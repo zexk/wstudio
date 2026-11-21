@@ -12594,27 +12594,80 @@ test "gamepad sustains shared chord tones, modifies held chords and plays melody
     const pad = &app.pad_instrument;
     const c = @as(u128, 1) << 60;
     const triad = c | c << 4 | c << 7;
-    pad.update(&app, Key.left.bit(), true);
+    pad.update(&app, .{ .keys = Key.left.bit() }, true);
     try std.testing.expectEqual(triad, pad.sounding);
-    pad.update(&app, Key.left.bit() | Key.r2.bit() | Key.l2.bit(), true);
+    pad.update(&app, .{ .keys = Key.left.bit() | Key.r2.bit() | Key.l2.bit() }, true);
     try std.testing.expectEqual((triad & ~c) | c << 11 | c << 12, pad.sounding);
-    pad.update(&app, Key.left.bit() | Key.right.bit(), true);
+    pad.update(&app, .{ .keys = Key.left.bit() | Key.right.bit() }, true);
     try std.testing.expectEqual(triad | c << 11, pad.sounding);
-    pad.update(&app, Key.right.bit(), true);
+    pad.update(&app, .{ .keys = Key.right.bit() }, true);
     try std.testing.expectEqual((triad & ~c) | c << 11, pad.sounding);
-    pad.update(&app, Key.select.bit() | Key.south.bit(), true);
+    pad.update(&app, .{ .keys = Key.select.bit() | Key.south.bit() }, true);
     try std.testing.expectEqual(c << 12, pad.sounding);
-    pad.update(&app, Key.south.bit() | Key.r2.bit(), true);
+    pad.update(&app, .{ .keys = Key.south.bit() | Key.r2.bit() }, true);
     try std.testing.expectEqual(c << 24, pad.sounding);
-    pad.update(&app, Key.south.bit(), false);
+    pad.update(&app, .{ .keys = Key.south.bit() }, false);
     try std.testing.expectEqual(0, pad.sounding);
-    pad.update(&app, Key.south.bit(), true);
+    pad.update(&app, .{ .keys = Key.south.bit() }, true);
     try std.testing.expectEqual(0, pad.sounding);
-    pad.update(&app, 0, true);
+    pad.update(&app, .{ .keys = 0 }, true);
     app.session.project.scale = .{ .root = 2, .kind = .minor };
-    pad.update(&app, Key.right.bit(), true);
+    pad.update(&app, .{ .keys = Key.right.bit() }, true);
     try std.testing.expectEqual(c << 5, pad.sounding);
     try std.testing.expectEqual(0, app.session.racks.items[0].pattern_player.?.note_count);
+}
+
+test "gamepad four shoulder modifiers produce sixteen distinct held chords" {
+    var app = try pianoRollApp();
+    defer app.deinit();
+    const Key = @import("../input/pad_instrument.zig").Key;
+    const scale = ws.theory.Scale{};
+    var seen: [16]u128 = undefined;
+    const qualities = [_]ws.theory.ChordQuality{ .triad, .seventh, .sus2, .sus4, .add9, .ninth, .eleventh, .thirteenth };
+    for (qualities, 0..) |quality, family| {
+        var keys = Key.left.bit();
+        if (family & 1 != 0) keys |= Key.r2.bit();
+        if (family & 2 != 0) keys |= Key.l1.bit();
+        if (family & 4 != 0) keys |= Key.r1.bit();
+        for (0..2) |inversion| {
+            if (inversion == 1) keys |= Key.l2.bit();
+            const chord = scale.chordAt(60, quality).inverted(@intCast(inversion));
+            var expected: u128 = 0;
+            for (chord.pitches[0..chord.count]) |pitch| expected |= @as(u128, 1) << pitch;
+            app.pad_instrument.update(&app, .{ .keys = keys }, true);
+            const index = family * 2 + inversion;
+            seen[index] = app.pad_instrument.sounding;
+            try std.testing.expectEqual(expected, seen[index]);
+            try std.testing.expect(std.mem.indexOfScalar(u128, seen[0..index], seen[index]) == null);
+        }
+    }
+    app.pad_instrument.update(&app, .{ .keys = 0 }, true);
+    try std.testing.expectEqual(0, app.pad_instrument.sounding);
+}
+
+test "gamepad sticks reach the synth and reset on focus loss" {
+    var app = try pianoRollApp();
+    defer app.deinit();
+    const pad = &app.pad_instrument;
+    var input: @import("../input/pad_instrument.zig").Input = .{};
+    var block: [64]types.Sample = undefined;
+    const synth = &app.session.racks.items[0].instrument.poly_synth;
+    input.sticks(0.04, 0, -0.05);
+    try std.testing.expectEqual(0, input.bend);
+    try std.testing.expectEqual(0, input.wheel);
+    input.sticks(-1, 0, -1);
+    pad.update(&app, input, true);
+    app.session.engine.process(&block);
+    try std.testing.expectApproxEqAbs(@as(f32, -2), synth.pitch_bend_semitones, 0.001);
+    try std.testing.expectEqual(@as(f32, 1), synth.mod_wheel);
+    input.sticks(1, 0, 0);
+    pad.update(&app, input, true);
+    app.session.engine.process(&block);
+    try std.testing.expectApproxEqAbs(@as(f32, 2), synth.pitch_bend_semitones, 0.001);
+    try std.testing.expectEqual(@as(f32, 0), synth.mod_wheel);
+    pad.update(&app, input, false);
+    app.session.engine.process(&block);
+    try std.testing.expectEqual(@as(f32, 0), synth.pitch_bend_semitones);
 }
 
 test "gamepad live chord reaches MIDI capture and the rolling piano recorder" {
@@ -12625,7 +12678,7 @@ test "gamepad live chord reaches MIDI capture and the rolling piano recorder" {
     var block: [64]types.Sample = undefined;
     app.session.engine.process(&block);
     const Key = @import("../input/pad_instrument.zig").Key;
-    app.pad_instrument.update(&app, Key.left.bit(), true);
+    app.pad_instrument.update(&app, .{ .keys = Key.left.bit() }, true);
     const pp = &app.session.racks.items[0].pattern_player.?;
     try std.testing.expectEqual(3, pp.note_count);
     try std.testing.expectEqual(3, app.retrospective_midi_len);

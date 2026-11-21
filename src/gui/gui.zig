@@ -281,7 +281,7 @@ pub fn run(init: std.process.Init, init_path: ?[]const u8, runtime: *config_mod.
         glfw.pollEvents();
         if (window.shouldClose() and !app.core.requestQuit()) window.setShouldClose(false);
         app.core.tick(std.Io.Timestamp.now(init.io, .awake).nanoseconds);
-        app.core.pad_instrument.update(&app.core, gamepadKeys(), window.getAttribute(.focused));
+        app.core.pad_instrument.update(&app.core, gamepadInput(), window.getAttribute(.focused));
         app.core.reportAudioHealth(audio.takeHealth());
         if (app.core.preparePendingReload()) |prepared| {
             audio.stop();
@@ -406,22 +406,24 @@ test {
     _ = app_mod;
 }
 
-fn gamepadKeys() u16 {
+fn gamepadInput() @import("../input/pad_instrument.zig").Input {
     const Key = @import("../input/pad_instrument.zig").Key;
-    const bindings = [_]?Key{ .south, .east, .west, .north, null, null, .select, null, null, null, null, .up, .right, .down, .left };
+    const bindings = [_]?Key{ .south, .east, .west, .north, .l1, .r1, .select, .start, .guide, .l3, .r3, .up, .right, .down, .left };
     for (0..glfw.Joystick.maximum_supported) |i| {
         const joy: glfw.Joystick = @enumFromInt(i);
         const pad = joy.asGamepad() orelse continue;
         const state = pad.getState() catch continue;
-        var keys: u16 = 0;
+        var input: @import("../input/pad_instrument.zig").Input = .{};
         for (state.buttons, bindings) |action, binding| {
             if (action == .press) {
-                if (binding) |key| keys |= key.bit();
+                if (binding) |key| input.keys |= key.bit();
             }
         }
-        if (state.axes[@intFromEnum(glfw.Gamepad.Axis.left_trigger)] > 0) keys |= Key.l2.bit();
-        if (state.axes[@intFromEnum(glfw.Gamepad.Axis.right_trigger)] > 0) keys |= Key.r2.bit();
-        return keys;
+        if (state.axes[@intFromEnum(glfw.Gamepad.Axis.left_trigger)] > 0) input.keys |= Key.l2.bit();
+        if (state.axes[@intFromEnum(glfw.Gamepad.Axis.right_trigger)] > 0) input.keys |= Key.r2.bit();
+        const Axis = glfw.Gamepad.Axis;
+        input.sticks(state.axes[@intFromEnum(Axis.left_x)], state.axes[@intFromEnum(Axis.right_x)], state.axes[@intFromEnum(Axis.right_y)]);
+        return input;
     }
-    return 0;
+    return .{};
 }

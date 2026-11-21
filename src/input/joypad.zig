@@ -1,11 +1,15 @@
 const std = @import("std");
 const linux = std.os.linux;
+const Input = @import("pad_instrument.zig").Input;
 const Key = @import("pad_instrument.zig").Key;
 const App = @import("../ui/app.zig").App;
 
 fd: i32 = -1,
-keys: u16 = 0,
-trigger_axes: u16 = 0,
+input: Input = .{},
+left_x: f32 = 0,
+right_x: f32 = 0,
+right_y: f32 = 0,
+trigger_axes: u32 = 0,
 retry_ns: i96 = 0,
 axes: [64]u8 = undefined,
 buttons: [512]u16 = undefined,
@@ -17,7 +21,10 @@ pub fn close(self: *Pad) void {
     if (@import("builtin").os.tag != .linux) return;
     if (self.fd >= 0) _ = linux.close(self.fd);
     self.fd = -1;
-    self.keys = 0;
+    self.input = .{};
+    self.left_x = 0;
+    self.right_x = 0;
+    self.right_y = 0;
     self.trigger_axes = 0;
 }
 
@@ -41,9 +48,15 @@ fn connect(self: *Pad) void {
     }
 }
 
+fn dispatch(self: *Pad, app: *App) void {
+    var input = self.input;
+    input.keys |= self.trigger_axes;
+    app.pad_instrument.update(app, input, true);
+}
+
 pub fn poll(self: *Pad, app: *App) void {
     if (@import("builtin").os.tag != .linux) return;
-    defer app.pad_instrument.update(app, self.keys | self.trigger_axes, true);
+    defer self.dispatch(app);
     if (self.fd < 0) {
         if (app.now_ns < self.retry_ns or (app.view != .piano_roll and app.view != .tracks)) return;
         self.retry_ns = app.now_ns + std.time.ns_per_s;
@@ -65,39 +78,50 @@ pub fn poll(self: *Pad, app: *App) void {
                     0x131 => .east,
                     0x134 => .west,
                     0x133 => .north,
+                    0x136 => .l1,
+                    0x137 => .r1,
                     0x138 => .l2,
                     0x139 => .r2,
                     0x13a => .select,
+                    0x13b => .start,
+                    0x13c => .guide,
+                    0x13d => .l3,
+                    0x13e => .r3,
                     0x220 => .up,
                     0x221 => .down,
                     0x222 => .left,
                     0x223 => .right,
                     else => continue,
                 };
-                set(&self.keys, key, ev.value != 0);
+                set(&self.input.keys, key, ev.value != 0);
             },
             2 => {
                 if (ev.number >= self.axes.len) continue;
+                const value = @as(f32, @floatFromInt(ev.value)) / 32767.0;
                 switch (self.axes[ev.number]) {
+                    0 => self.left_x = value,
+                    3 => self.right_x = value,
+                    4 => self.right_y = value,
                     16 => {
-                        set(&self.keys, .left, ev.value < 0);
-                        set(&self.keys, .right, ev.value > 0);
+                        set(&self.input.keys, .left, ev.value < 0);
+                        set(&self.input.keys, .right, ev.value > 0);
                     },
                     17 => {
-                        set(&self.keys, .up, ev.value < 0);
-                        set(&self.keys, .down, ev.value > 0);
+                        set(&self.input.keys, .up, ev.value < 0);
+                        set(&self.input.keys, .down, ev.value > 0);
                     },
                     2 => set(&self.trigger_axes, .l2, ev.value > 0),
                     5 => set(&self.trigger_axes, .r2, ev.value > 0),
                     else => continue,
                 }
+                self.input.sticks(self.left_x, self.right_x, self.right_y);
             },
             else => continue,
         }
-        app.pad_instrument.update(app, self.keys | self.trigger_axes, true);
+        self.dispatch(app);
     }
 }
 
-fn set(mask: *u16, key: Key, pressed: bool) void {
+fn set(mask: *u32, key: Key, pressed: bool) void {
     if (pressed) mask.* |= key.bit() else mask.* &= ~key.bit();
 }

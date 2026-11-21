@@ -4498,6 +4498,8 @@ pub const App = struct {
             self.pad_instrument.track = op.apply(track);
             if (self.pad_instrument.track == null) {
                 self.pad_instrument.sounding = 0;
+                self.pad_instrument.bend = 0;
+                self.pad_instrument.wheel = 0;
                 self.pad_instrument.blocked |= self.pad_instrument.previous;
             }
         }
