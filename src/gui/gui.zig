@@ -277,12 +277,11 @@ pub fn run(init: std.process.Init, init_path: ?[]const u8, runtime: *config_mod.
 
     if (build_options.gui_test) gui_test.start(&app);
 
-    var buttons_down = [_]u16{0} ** glfw.Joystick.maximum_supported;
     while (!window.shouldClose() and !app.core.should_quit and test_exit == null) {
         glfw.pollEvents();
         if (window.shouldClose() and !app.core.requestQuit()) window.setShouldClose(false);
         app.core.tick(std.Io.Timestamp.now(init.io, .awake).nanoseconds);
-        pollGamepads(&app.core, &buttons_down, window.getAttribute(.focused));
+        app.core.pad_instrument.update(&app.core, gamepadKeys(), window.getAttribute(.focused));
         app.core.reportAudioHealth(audio.takeHealth());
         if (app.core.preparePendingReload()) |prepared| {
             audio.stop();
@@ -407,24 +406,22 @@ test {
     _ = app_mod;
 }
 
-fn pollGamepads(core: *@import("../ui/app.zig").App, previous: *[glfw.Joystick.maximum_supported]u16, focused: bool) void {
-    const piano = @import("../ui/editors/piano.zig");
-    const bindings = [_]?piano.PadButton{ .chord, .note, .stamp_chord, .stamp_note, .previous, .next, null, null, null, null, null, .up, .right, .down, .left };
-    for (previous, 0..) |*last, i| {
+fn gamepadKeys() u16 {
+    const Key = @import("../input/pad_instrument.zig").Key;
+    const bindings = [_]?Key{ .south, .east, .west, .north, null, null, .select, null, null, null, null, .up, .right, .down, .left };
+    for (0..glfw.Joystick.maximum_supported) |i| {
         const joy: glfw.Joystick = @enumFromInt(i);
-        var mask: u16 = 0;
-        if (joy.asGamepad()) |pad| {
-            if (pad.getState()) |state| {
-                for (state.buttons, bindings, 0..) |action, binding, index| {
-                    if (action != .press) continue;
-                    const bit = @as(u16, 1) << @intCast(index);
-                    mask |= bit;
-                    if (focused and last.* & bit == 0) {
-                        if (binding) |button| piano.gamepad(core, button);
-                    }
-                }
-            } else |_| {}
+        const pad = joy.asGamepad() orelse continue;
+        const state = pad.getState() catch continue;
+        var keys: u16 = 0;
+        for (state.buttons, bindings) |action, binding| {
+            if (action == .press) {
+                if (binding) |key| keys |= key.bit();
+            }
         }
-        last.* = mask;
+        if (state.axes[@intFromEnum(glfw.Gamepad.Axis.left_trigger)] > 0) keys |= Key.l2.bit();
+        if (state.axes[@intFromEnum(glfw.Gamepad.Axis.right_trigger)] > 0) keys |= Key.r2.bit();
+        return keys;
     }
+    return 0;
 }

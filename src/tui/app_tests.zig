@@ -12587,28 +12587,56 @@ test "every no-arg command that edits the project is undoable" {
     }
 }
 
-test "gamepad auditions scale chords and commits chord or melody explicitly" {
+test "gamepad sustains shared chord tones, modifies held chords and plays melody" {
     var app = try pianoRollApp();
     defer app.deinit();
-    const pp = &app.session.racks.items[0].pattern_player.?;
-    app.session.project.scale = .{ .root = 0, .kind = .major };
-    app.piano_cursor_pitch = 60;
-    piano_ed.gamepad(&app, .up);
-    try std.testing.expectEqual(62, app.piano_cursor_pitch);
-    try std.testing.expectEqual(3, app.note_off_len);
-    piano_ed.gamepad(&app, .next);
-    piano_ed.gamepad(&app, .next);
-    try std.testing.expectEqual(.seventh, app.piano_chord_quality);
-    try std.testing.expectEqual(0, pp.note_count);
-    piano_ed.gamepad(&app, .stamp_chord);
-    try std.testing.expect(pp.noteAt(65, 0) != null);
-    piano_ed.gamepad(&app, .right);
-    piano_ed.gamepad(&app, .stamp_note);
-    try std.testing.expect(pp.noteAt(62, 0.25) != null);
-    try std.testing.expect(app.piano_cursor_step > 1);
+    const Key = @import("../input/pad_instrument.zig").Key;
+    const pad = &app.pad_instrument;
+    const c = @as(u128, 1) << 60;
+    const triad = c | c << 4 | c << 7;
+    pad.update(&app, Key.left.bit(), true);
+    try std.testing.expectEqual(triad, pad.sounding);
+    pad.update(&app, Key.left.bit() | Key.r2.bit() | Key.l2.bit(), true);
+    try std.testing.expectEqual((triad & ~c) | c << 11 | c << 12, pad.sounding);
+    pad.update(&app, Key.left.bit() | Key.right.bit(), true);
+    try std.testing.expectEqual(triad | c << 11, pad.sounding);
+    pad.update(&app, Key.right.bit(), true);
+    try std.testing.expectEqual((triad & ~c) | c << 11, pad.sounding);
+    pad.update(&app, Key.select.bit() | Key.south.bit(), true);
+    try std.testing.expectEqual(c << 12, pad.sounding);
+    pad.update(&app, Key.south.bit() | Key.r2.bit(), true);
+    try std.testing.expectEqual(c << 24, pad.sounding);
+    pad.update(&app, Key.south.bit(), false);
+    try std.testing.expectEqual(0, pad.sounding);
+    pad.update(&app, Key.south.bit(), true);
+    try std.testing.expectEqual(0, pad.sounding);
+    pad.update(&app, 0, true);
+    app.session.project.scale = .{ .root = 2, .kind = .minor };
+    pad.update(&app, Key.right.bit(), true);
+    try std.testing.expectEqual(c << 5, pad.sounding);
+    try std.testing.expectEqual(0, app.session.racks.items[0].pattern_player.?.note_count);
 }
 
-test "gamepad Linux events ignore initialization and releases and detach cleanly" {
+test "gamepad live chord reaches MIDI capture and the rolling piano recorder" {
+    var app = try pianoRollApp();
+    defer app.deinit();
+    app.modal.mode = .insert;
+    _ = app.session.engine.send(.play);
+    var block: [64]types.Sample = undefined;
+    app.session.engine.process(&block);
+    const Key = @import("../input/pad_instrument.zig").Key;
+    app.pad_instrument.update(&app, Key.left.bit(), true);
+    const pp = &app.session.racks.items[0].pattern_player.?;
+    try std.testing.expectEqual(3, pp.note_count);
+    try std.testing.expectEqual(3, app.retrospective_midi_len);
+    for ([_]u7{ 60, 64, 67 }, app.retrospective_midi[0..3]) |pitch, note| {
+        try std.testing.expect(pp.noteAt(pitch, 0) != null);
+        try std.testing.expectEqual(pitch, note.pitch);
+        try std.testing.expectEqual(app.piano_track, note.track);
+    }
+}
+
+test "gamepad Linux events release sounding notes on disconnect" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     const linux = std.os.linux;
     var app = try pianoRollApp();
@@ -12625,10 +12653,11 @@ test "gamepad Linux events ignore initialization and releases and detach cleanly
     };
     const bytes = std.mem.asBytes(&events);
     const written = linux.write(fds[1], bytes.ptr, bytes.len);
-    _ = linux.close(fds[1]);
     try std.testing.expectEqual(bytes.len, written);
     pad.poll(&app);
-    try std.testing.expectEqual(3, app.note_off_len);
-    try std.testing.expectEqual(3, app.session.racks.items[0].pattern_player.?.note_count);
+    try std.testing.expectEqual(3, @popCount(app.pad_instrument.sounding));
+    _ = linux.close(fds[1]);
+    pad.poll(&app);
+    try std.testing.expectEqual(0, app.pad_instrument.sounding);
     try std.testing.expectEqual(-1, pad.fd);
 }

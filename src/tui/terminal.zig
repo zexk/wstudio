@@ -109,14 +109,14 @@ pub const Terminal = struct {
 
     /// Waits up to `timeout_ms` for input, then reads whatever is
     /// available. Returns the filled prefix of `buf` (empty on timeout).
-    pub fn readInput(self: *const Terminal, buf: []u8, timeout_ms: i32) ![]const u8 {
-        var fds = [_]std.posix.pollfd{.{
+    pub fn readInput(self: *const Terminal, buf: []u8, timeout_ms: i32, wake_fd: i32) ![]const u8 {
+        var fds = [_]std.posix.pollfd{ .{
             .fd = self.stdin_fd,
             .events = std.posix.POLL.IN,
             .revents = 0,
-        }};
+        }, .{ .fd = wake_fd, .events = std.posix.POLL.IN, .revents = 0 } };
         const ready = try std.posix.poll(&fds, timeout_ms);
-        if (ready == 0) return buf[0..0];
+        if (ready == 0 or fds[0].revents == 0) return buf[0..0];
         const n = try std.posix.read(self.stdin_fd, buf);
         return buf[0..n];
     }

@@ -48,11 +48,21 @@ picks the file, `f` browses its presets.
 
 ## Gamepad
 
-Press `p` on a melodic track to open its piano roll in normal mode. D-pad up/down moves the root
-by scale degree (semitone without a project scale) and previews the chord.
-L1/R1 cycle chord quality. D-pad left/right moves one grid step.
-Cross/A previews the chord and Square/X writes it. Circle/B previews a single
-note and Triangle/Y writes it and advances by the note length.
+Select a melodic track or open its piano roll. Hold a button to sound its
+scale degree and release it to stop. Multiple buttons can sound together.
+The project scale and keyboard octave set the pitches (default C major, C4).
+
+| Degree | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Button | D-pad left | Up | Right | Down | Square/X | Triangle/Y | Circle/B | Cross/A |
+
+Chord mode plays a triad per button. Hold L2/LT for first inversion,
+R2/RT for a seventh, or both for an inverted seventh. Modifiers also
+reshape held chords. Press Create/Select/Back to switch to melody mode.
+The same buttons now play individual scale notes. L2 and R2 shift them
+down or up an octave. To capture a performance, use piano-roll insert
+mode with the transport rolling. Notes use the current grid and piano-roll
+note length. `:capture-midi` can also recover the last 30 seconds of playing.
 
 The GUI uses GLFW gamepad mappings. The Linux TUI reads the first accessible
 standard gamepad from /dev/input/js*. USB and Bluetooth use the same controls.

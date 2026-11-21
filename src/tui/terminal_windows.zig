@@ -181,7 +181,7 @@ pub const Terminal = struct {
     /// The poll itself must not trust the raw event *count* either - see
     /// `queueHasReadableInput` for why byte-free records are filtered out
     /// before committing to the blocking `ReadFile`.
-    pub fn readInput(self: *const Terminal, buf: []u8, timeout_ms: i32) ![]const u8 {
+    pub fn readInput(self: *const Terminal, buf: []u8, timeout_ms: i32, _: i32) ![]const u8 {
         const slice_ms: i32 = 5;
         var remaining: i32 = timeout_ms;
         while (true) {

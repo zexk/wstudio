@@ -712,6 +712,7 @@ pub const App = struct {
     /// by `f`/`F` - see `dsp.pattern.NoteField`. Global and not persisted,
     /// same bucket as `piano_grid`: a view setting, not part of the music.
     piano_note_field: ws.dsp.pattern.NoteField = .velocity,
+    pad_instrument: @import("../input/pad_instrument.zig") = .{},
     /// Chord quality `c`/`C` stamp and `o`/`O` cycle - see
     /// `theory.ChordQuality`. Global, not persisted, same bucket as
     /// `piano_note_field`.
@@ -1332,14 +1333,18 @@ pub const App = struct {
         midi_in.active_track.store(track, .monotonic);
         if (midi_in.dirty.swap(false, .acquire)) self.dirty = true;
         while (midi_in.note_queue.pop()) |recorded| {
-            const snap = self.session.engine.uiSnapshot();
-            self.rememberMidiNote(track, recorded.pitch, recorded.vel, self.now_ns, snap.position_frames, snap.playing);
-            self.recordMidiNote(recorded.pitch, recorded.vel);
+            self.captureInputNote(track, recorded.pitch, recorded.vel);
         }
         const dropped = midi_in.dropped_notes.swap(0, .acq_rel);
         if (dropped != 0) {
             self.setStatus("MIDI input backlog: {d} note{s} not recorded", .{ dropped, if (dropped == 1) "" else "s" });
         }
+    }
+
+    pub fn captureInputNote(self: *App, track: u16, pitch: u7, velocity: u7) void {
+        const snap = self.session.engine.uiSnapshot();
+        self.rememberMidiNote(track, pitch, velocity, self.now_ns, snap.position_frames, snap.playing);
+        self.recordMidiNote(pitch, velocity);
     }
 
     pub fn rememberMidiNote(self: *App, track: u16, pitch: u7, velocity: u7, at_ns: i96, position_frames: u64, playing: bool) void {
@@ -4489,6 +4494,13 @@ pub const App = struct {
                 field.* = op_.apply(field.*) orelse std.math.maxInt(u16);
             }
         }.f;
+        if (self.pad_instrument.track) |track| {
+            self.pad_instrument.track = op.apply(track);
+            if (self.pad_instrument.track == null) {
+                self.pad_instrument.sounding = 0;
+                self.pad_instrument.blocked |= self.pad_instrument.previous;
+            }
+        }
         remapField(&self.synth_track, op);
         remapField(&self.drum_track, op);
         remapField(&self.piano_track, op);
@@ -4913,6 +4925,7 @@ pub const App = struct {
     /// `app.session = loaded`. `last_view` deliberately stays: the next
     /// tick() then emits ViewEnter for the forced jump to `.tracks`.
     pub fn resetForNewSession(self: *App) void {
+        self.pad_instrument = .{ .blocked = self.pad_instrument.previous, .previous = self.pad_instrument.previous };
         // A project swap mid-record-pass (rare, but `:e`/`:w new` etc. don't
         // guard against it) would otherwise leave the capture device open
         // and stamp onto tracks that no longer exist.

@@ -1,9 +1,11 @@
 const std = @import("std");
 const linux = std.os.linux;
-const piano = @import("../ui/editors/piano.zig");
+const Key = @import("pad_instrument.zig").Key;
 const App = @import("../ui/app.zig").App;
 
 fd: i32 = -1,
+keys: u16 = 0,
+trigger_axes: u16 = 0,
 retry_ns: i96 = 0,
 axes: [64]u8 = undefined,
 buttons: [512]u16 = undefined,
@@ -15,6 +17,8 @@ pub fn close(self: *Pad) void {
     if (@import("builtin").os.tag != .linux) return;
     if (self.fd >= 0) _ = linux.close(self.fd);
     self.fd = -1;
+    self.keys = 0;
+    self.trigger_axes = 0;
 }
 
 fn connect(self: *Pad) void {
@@ -39,8 +43,9 @@ fn connect(self: *Pad) void {
 
 pub fn poll(self: *Pad, app: *App) void {
     if (@import("builtin").os.tag != .linux) return;
+    defer app.pad_instrument.update(app, self.keys | self.trigger_axes, true);
     if (self.fd < 0) {
-        if (app.now_ns < self.retry_ns or app.view != .piano_roll) return;
+        if (app.now_ns < self.retry_ns or (app.view != .piano_roll and app.view != .tracks)) return;
         self.retry_ns = app.now_ns + std.time.ns_per_s;
         self.connect();
         if (self.fd < 0) return;
@@ -53,27 +58,46 @@ pub fn poll(self: *Pad, app: *App) void {
             self.close();
             return;
         }
-        const action: piano.PadButton = switch (ev.kind) {
-            1 => if (ev.value == 1) switch (self.buttons[ev.number]) {
-                0x130 => .chord,
-                0x131 => .note,
-                0x134 => .stamp_chord,
-                0x133 => .stamp_note,
-                0x136 => .previous,
-                0x137 => .next,
-                0x220 => .up,
-                0x221 => .down,
-                0x222 => .left,
-                0x223 => .right,
-                else => continue,
-            } else continue,
-            2 => if (ev.value != 0 and ev.number < self.axes.len) switch (self.axes[ev.number]) {
-                16 => if (ev.value < 0) .left else .right,
-                17 => if (ev.value < 0) .up else .down,
-                else => continue,
-            } else continue,
+        switch (ev.kind) {
+            1 => {
+                const key: Key = switch (self.buttons[ev.number]) {
+                    0x130 => .south,
+                    0x131 => .east,
+                    0x134 => .west,
+                    0x133 => .north,
+                    0x138 => .l2,
+                    0x139 => .r2,
+                    0x13a => .select,
+                    0x220 => .up,
+                    0x221 => .down,
+                    0x222 => .left,
+                    0x223 => .right,
+                    else => continue,
+                };
+                set(&self.keys, key, ev.value != 0);
+            },
+            2 => {
+                if (ev.number >= self.axes.len) continue;
+                switch (self.axes[ev.number]) {
+                    16 => {
+                        set(&self.keys, .left, ev.value < 0);
+                        set(&self.keys, .right, ev.value > 0);
+                    },
+                    17 => {
+                        set(&self.keys, .up, ev.value < 0);
+                        set(&self.keys, .down, ev.value > 0);
+                    },
+                    2 => set(&self.trigger_axes, .l2, ev.value > 0),
+                    5 => set(&self.trigger_axes, .r2, ev.value > 0),
+                    else => continue,
+                }
+            },
             else => continue,
-        };
-        piano.gamepad(app, action);
+        }
+        app.pad_instrument.update(app, self.keys | self.trigger_axes, true);
     }
+}
+
+fn set(mask: *u16, key: Key, pressed: bool) void {
+    if (pressed) mask.* |= key.bit() else mask.* &= ~key.bit();
 }

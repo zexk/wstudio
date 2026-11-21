@@ -96,41 +96,6 @@ pub fn switchTo(app: *App, track: u16) void {
     app.view = .piano_roll;
 }
 
-pub const PadButton = enum { up, down, left, right, previous, next, chord, stamp_chord, note, stamp_note };
-
-pub fn gamepad(app: *App, button: PadButton) void {
-    if (app.view != .piano_roll or app.modal.mode != .normal or app.pending_prefix != null or app.piano_grab or app.piano_stamp) return;
-    const pp = currentPatternPlayer(app) orelse return;
-    const steps = pattern_mod.clampStep(pp.length_beats * stepsPerBeatF(app));
-    switch (button) {
-        .left, .right => return moveStep(app, steps, if (button == .left) -1 else 1),
-        .up, .down => {
-            const delta: i32 = if (button == .up) 1 else -1;
-            var pitch = @as(i32, app.piano_cursor_pitch) + delta;
-            while (pitch >= 0 and pitch <= 127) : (pitch += delta) {
-                if (app.session.project.scale) |scale| if (!scale.contains(@intCast(pitch))) continue;
-                app.piano_cursor_pitch = @intCast(pitch);
-                break;
-            }
-            ensureVisible(app);
-        },
-        .previous, .next => app.piano_chord_quality = app.piano_chord_quality.cycle(if (button == .next) 1 else -1),
-        .note, .stamp_note => {
-            app.playNote(app.piano_track, app.piano_cursor_pitch, app.now_ns);
-            if (button == .stamp_note) stepEnter(app, steps, true);
-            return;
-        },
-        .chord, .stamp_chord => {},
-    }
-    const chord = cursorChord(app, app.piano_chord_quality, 0);
-    for (chord.pitches[0..chord.count]) |pitch| app.playNote(app.piano_track, pitch, app.now_ns);
-    app.setStatus("pad {s} {s}", .{ theory.pitchClassName(@intCast(app.piano_cursor_pitch % 12)), app.piano_chord_quality.label() });
-    if (button == .stamp_chord) {
-        app.modal.count = 0;
-        stampChord(app, app.piano_chord_quality, true);
-    }
-}
-
 fn cursorChord(app: *App, quality: theory.ChordQuality, inversion: u3) theory.Scale.Chord {
     const scale = app.session.project.scale orelse
         theory.Scale{ .root = @intCast(app.piano_cursor_pitch % 12), .kind = .major };
