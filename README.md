@@ -46,6 +46,17 @@ strings, harp, and mallets.
 `SoundFont` is the separate instrument for your own `.sf2` banks: `:load`
 picks the file, `f` browses its presets.
 
+## Gamepad
+
+Press `p` on a melodic track to open its piano roll in normal mode. D-pad up/down moves the root
+by scale degree (semitone without a project scale) and previews the chord.
+L1/R1 cycle chord quality. D-pad left/right moves one grid step.
+Cross/A previews the chord and Square/X writes it. Circle/B previews a single
+note and Triangle/Y writes it and advances by the note length.
+
+The GUI uses GLFW gamepad mappings. The Linux TUI reads the first accessible
+standard gamepad from /dev/input/js*. USB and Bluetooth use the same controls.
+
 ## External plugins
 
 wstudio hosts stereo CLAP instruments and effects using the

@@ -410,6 +410,8 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process
     var last_title: [512]u8 = undefined;
     var last_title_len: usize = 0;
 
+    var pad: @import("../input/joypad.zig") = .{};
+    defer pad.close();
     while (!app.should_quit) {
         // Only written when it actually changed: some terminals flicker
         // their tab on every title write.
@@ -435,6 +437,7 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process
             else => app.handleKey(key, now),
         };
         app.tick(now);
+        pad.poll(&app);
         app.reportAudioHealth(audio.takeHealth());
 
         // zig fmt: off

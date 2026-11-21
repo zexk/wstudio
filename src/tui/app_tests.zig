@@ -12586,3 +12586,49 @@ test "every no-arg command that edits the project is undoable" {
         }
     }
 }
+
+test "gamepad auditions scale chords and commits chord or melody explicitly" {
+    var app = try pianoRollApp();
+    defer app.deinit();
+    const pp = &app.session.racks.items[0].pattern_player.?;
+    app.session.project.scale = .{ .root = 0, .kind = .major };
+    app.piano_cursor_pitch = 60;
+    piano_ed.gamepad(&app, .up);
+    try std.testing.expectEqual(62, app.piano_cursor_pitch);
+    try std.testing.expectEqual(3, app.note_off_len);
+    piano_ed.gamepad(&app, .next);
+    piano_ed.gamepad(&app, .next);
+    try std.testing.expectEqual(.seventh, app.piano_chord_quality);
+    try std.testing.expectEqual(0, pp.note_count);
+    piano_ed.gamepad(&app, .stamp_chord);
+    try std.testing.expect(pp.noteAt(65, 0) != null);
+    piano_ed.gamepad(&app, .right);
+    piano_ed.gamepad(&app, .stamp_note);
+    try std.testing.expect(pp.noteAt(62, 0.25) != null);
+    try std.testing.expect(app.piano_cursor_step > 1);
+}
+
+test "gamepad Linux events ignore initialization and releases and detach cleanly" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const linux = std.os.linux;
+    var app = try pianoRollApp();
+    defer app.deinit();
+    var fds: [2]i32 = undefined;
+    try std.testing.expectEqual(0, linux.pipe2(&fds, .{ .NONBLOCK = true }));
+    var pad: @import("../input/joypad.zig") = .{ .fd = fds[0] };
+    defer pad.close();
+    pad.buttons[4] = 0x134;
+    const events = [_]extern struct { time: u32 = 0, value: i16, kind: u8, number: u8 = 4 }{
+        .{ .kind = 0x81, .value = 1 },
+        .{ .kind = 1, .value = 0 },
+        .{ .kind = 1, .value = 1 },
+    };
+    const bytes = std.mem.asBytes(&events);
+    const written = linux.write(fds[1], bytes.ptr, bytes.len);
+    _ = linux.close(fds[1]);
+    try std.testing.expectEqual(bytes.len, written);
+    pad.poll(&app);
+    try std.testing.expectEqual(3, app.note_off_len);
+    try std.testing.expectEqual(3, app.session.racks.items[0].pattern_player.?.note_count);
+    try std.testing.expectEqual(-1, pad.fd);
+}
