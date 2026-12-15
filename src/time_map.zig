@@ -26,7 +26,8 @@ fn safeTempo(bpm: f64) f64 {
 fn segmentSeconds(start_bpm: f64, end_bpm: f64, total_beats: f64, elapsed_beats: f64, ramp: bool) f64 {
     if (!ramp or start_bpm == end_bpm) return elapsed_beats * 60.0 / start_bpm;
     const slope = (end_bpm - start_bpm) / total_beats;
-    return 60.0 / slope * @log((start_bpm + slope * elapsed_beats) / start_bpm);
+    // Adding a tiny tempo change to the base BPM loses precision before division.
+    return 60.0 / slope * std.math.log1p(slope * elapsed_beats / start_bpm);
 }
 
 pub fn secondsAtBeat(points: []const TempoPoint, default_bpm: f64, target_beat: f64) f64 {
@@ -73,7 +74,7 @@ pub fn beatAtSeconds(points: []const TempoPoint, default_bpm: f64, target_second
             const elapsed = target - seconds;
             if (!point.ramp_to_next or bpm == next_bpm) return beat + elapsed * bpm / 60.0;
             const slope = (next_bpm - bpm) / (next.beat - beat);
-            return beat + bpm * (@exp(elapsed * slope / 60.0) - 1.0) / slope;
+            return beat + bpm * std.math.expm1(elapsed * slope / 60.0) / slope;
         }
         seconds += duration;
         beat = next.beat;
@@ -112,6 +113,17 @@ test "tempo changes and ramps round-trip beat and seconds" {
     try std.testing.expectApproxEqAbs(@as(f64, 2), secondsAtBeat(&points, 120, 4), 1e-9);
     const seconds = secondsAtBeat(&points, 120, 7);
     try std.testing.expectApproxEqAbs(@as(f64, 7), beatAtSeconds(&points, 120, seconds), 1e-9);
+}
+
+test "shallow tempo ramps retain sub-beat timing in both directions" {
+    for ([_]f64{ 1e-10, -1e-10 }) |delta| {
+        const points = [_]TempoPoint{
+            .{ .beat = 0, .bpm = 120, .ramp_to_next = true },
+            .{ .beat = 64, .bpm = 120 + delta },
+        };
+        try std.testing.expectApproxEqAbs(@as(f64, 0.125), secondsAtBeat(&points, 120, 0.25), 1e-10);
+        try std.testing.expectApproxEqAbs(@as(f64, 0.25), beatAtSeconds(&points, 120, 0.125), 1e-10);
+    }
 }
 
 test "invalid positions clamp to the timeline start" {
