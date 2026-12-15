@@ -431,19 +431,18 @@ pub const Session = struct {
         };
     }
 
-    /// Flatten every pad's MIDI notes into one pitched pattern, each note
-    /// keeping its own recorded pitch (which is the pad index for
-    /// grid-programmed hits, but can differ for an imported drum MIDI file) -
-    /// same conversion `splitDrumTrack` uses per-pad, merged across all pads
-    /// here since the destination is a single chromatic voice, not one track
-    /// per pad.
-    fn flattenDrumMidi(dm: *const DrumMachine, out: []Note) usize {
+    fn flattenDrumMidi(rows: []const []?DrumMachine.MidiNote, steps_per_beat: u8, root: ?u7, out: []Note) ![]Note {
         var n: usize = 0;
-        for (0..DrumMachine.max_pads) |pad| {
-            if (n >= out.len) break;
-            n += dm.copyPadMidi(@intCast(pad), out[n..]);
+        for (rows) |row| {
+            for (row) |maybe_note| {
+                const note = maybe_note orelse continue;
+                if (n == out.len) return error.PatternFull;
+                out[n] = note.toPattern(steps_per_beat);
+                if (root) |pitch| out[n].pitch = pitch;
+                n += 1;
+            }
         }
-        return n;
+        return out[0..n];
     }
 
     /// Drop every clip's per-instrument-param automation lane on `track_idx` -
@@ -477,17 +476,9 @@ pub const Session = struct {
                 .drum => |d| d,
                 .melodic, .audio => continue, // not expected on a drum track, but leave it be
             };
-            var n: usize = 0;
-            for (drum.midi) |pad_notes| {
-                for (pad_notes) |maybe_note| {
-                    const note = maybe_note orelse continue;
-                    if (n >= notes.len) break;
-                    notes[n] = note.toPattern(drum.steps_per_beat);
-                    n += 1;
-                }
-            }
+            const hits = try flattenDrumMidi(&drum.midi, drum.steps_per_beat, null, &notes);
             const length_beats = @as(f64, @floatFromInt(drum.step_count)) / @as(f64, @floatFromInt(drum.steps_per_beat));
-            converted[i] = .{ .notes = try self.allocator.dupe(Note, notes[0..n]), .length_beats = @max(1.0, length_beats) };
+            converted[i] = .{ .notes = try self.allocator.dupe(Note, hits), .length_beats = @max(1.0, length_beats) };
         }
 
         for (lane.clips.items, converted) |*c, maybe_melodic| {
@@ -529,9 +520,9 @@ pub const Session = struct {
         if (old_kind == .drum_machine and isMelodicKind(new_kind)) {
             const dm = &old_rack.instrument.drum_machine;
             var notes: [pattern_mod.max_notes]Note = undefined;
-            const n = flattenDrumMidi(dm, &notes);
+            const hits = try flattenDrumMidi(&dm.midi, dm.steps_per_beat, null, &notes);
             const live_length = @as(f64, @floatFromInt(dm.step_count)) / @as(f64, @floatFromInt(dm.steps_per_beat));
-            new_rack.pattern_player.?.setNotes(notes[0..n], live_length);
+            new_rack.pattern_player.?.setNotes(hits, live_length);
             new_rack.pattern_player.?.setSwing(dm.swing.load(.monotonic));
 
             try self.convertLaneDrumToMelodic(track_idx);
@@ -735,12 +726,10 @@ pub const Session = struct {
             fresh.* = copied;
 
             const pp = &out_rack.pattern_player.?;
-            const notes = try self.allocator.alloc(Note, @max(dm.step_count, 1));
-            defer self.allocator.free(notes);
-            const note_count: usize = dm.copyPadMidi(pad_idx, notes);
-            for (notes[0..note_count]) |*note| note.pitch = fresh.root_note;
+            var notes: [pattern_mod.max_notes]Note = undefined;
+            const hits = try flattenDrumMidi(dm.midi[pad_idx..][0..1], dm.steps_per_beat, fresh.root_note, &notes);
             const live_length = @as(f64, @floatFromInt(dm.step_count)) / @as(f64, @floatFromInt(dm.steps_per_beat));
-            pp.setNotes(notes[0..note_count], live_length);
+            pp.setNotes(hits, live_length);
             pp.setSwing(dm.swing.load(.monotonic));
 
             const source_lane = self.arrangement.lane(track_idx).?;
@@ -750,21 +739,13 @@ pub const Session = struct {
                     .drum => |v| v,
                     .melodic, .audio => continue,
                 };
-                const clip_notes = try self.allocator.alloc(Note, @max(drum.step_count, 1));
-                defer self.allocator.free(clip_notes);
-                var clip_note_count: usize = 0;
-                for (drum.midi[pad_idx]) |maybe_note| {
-                    var note = (maybe_note orelse continue).toPattern(drum.steps_per_beat);
-                    note.pitch = fresh.root_note;
-                    clip_notes[clip_note_count] = note;
-                    clip_note_count += 1;
-                }
+                const clip_notes = try flattenDrumMidi(drum.midi[pad_idx..][0..1], drum.steps_per_beat, fresh.root_note, &notes);
                 const pattern_beats = @as(f64, @floatFromInt(drum.step_count)) / @as(f64, @floatFromInt(drum.steps_per_beat));
                 var melodic = try Clip.initMelodic(
                     self.allocator,
                     clip.start_tick,
                     clip.length_ticks,
-                    clip_notes[0..clip_note_count],
+                    clip_notes,
                     pattern_beats,
                 );
                 melodic.layer = clip.layer;
@@ -2003,6 +1984,28 @@ test "changeInstrumentKind flattens a drum machine's pads into one melodic patte
         .drum, .audio => return error.ExpectedMelodicClip,
     };
     try std.testing.expectEqual(@as(usize, 2), melodic.notes.len);
+}
+
+test "changeInstrumentKind and split reject oversized drum patterns without losing hits" {
+    var s = try testSession();
+    defer s.deinit();
+    try s.setInstrument(0, .drum_machine);
+    const dm = &s.racks.items[0].instrument.drum_machine;
+    dm.setPadSamples(0, try s.allocator.dupe(f32, &.{0.25}), "kick");
+    dm.setStepCount(pattern_mod.max_notes + 1);
+    dm.fillPad(0);
+    try std.testing.expectError(error.PatternFull, s.changeInstrumentKind(0, .poly_synth));
+    try std.testing.expectError(error.PatternFull, s.splitDrumTrack(0));
+    try std.testing.expect(dm.midi[0][pattern_mod.max_notes] != null);
+
+    try s.stampClip(0, 0);
+    dm.clearPad(0);
+    try std.testing.expectError(error.PatternFull, s.changeInstrumentKind(0, .poly_synth));
+    try std.testing.expectError(error.PatternFull, s.splitDrumTrack(0));
+    try std.testing.expectEqual(1, s.racks.items.len);
+    try std.testing.expect(s.racks.items[0].instrument == .drum_machine);
+    const drum = s.arrangement.lane(0).?.clips.items[0].content.drum;
+    try std.testing.expect(drum.midi[0][pattern_mod.max_notes] != null);
 }
 
 test "changeInstrumentKind clears notes when there's no compatible mapping" {
