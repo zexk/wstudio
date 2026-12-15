@@ -522,7 +522,6 @@ pub fn build(b: *std.Build) void {
     run_clap_integration_test.addArtifactArg(clap_test_plugin);
     run_clap_integration_test.step.dependOn(&install_plugin_bridge.step);
     run_clap_integration_test.setEnvironmentVariable("WSTUDIO_PLUGIN_BRIDGE_EXE", plugin_bridge_path);
-    if (test_filter == null) test_step.dependOn(&run_clap_integration_test.step);
 
     // Drives `Bridge` directly against the same CLAP test plugin, killing
     // (SIGKILL) or freezing (SIGSTOP) the child process from outside to
@@ -543,7 +542,6 @@ pub fn build(b: *std.Build) void {
     run_crash_hang_test.addArtifactArg(clap_test_plugin);
     run_crash_hang_test.step.dependOn(&install_plugin_bridge.step);
     run_crash_hang_test.setEnvironmentVariable("WSTUDIO_PLUGIN_BRIDGE_EXE", plugin_bridge_path);
-    if (test_filter == null) test_step.dependOn(&run_crash_hang_test.step);
 
     const vst3_test_plugin = b.addLibrary(.{
         .name = "wstudio-vst3-test",
@@ -581,7 +579,12 @@ pub fn build(b: *std.Build) void {
     run_vst3_integration_test.addDirectoryArg(wf.getDirectory().path(b, "wstudio-test.vst3"));
     run_vst3_integration_test.step.dependOn(&install_plugin_bridge.step);
     run_vst3_integration_test.setEnvironmentVariable("WSTUDIO_PLUGIN_BRIDGE_EXE", plugin_bridge_path);
-    if (test_filter == null) test_step.dependOn(&run_vst3_integration_test.step);
+
+    const plugin_tests = b.step("test-plugins", "Run CLAP, VST3 and plugin bridge integration tests");
+    plugin_tests.dependOn(&run_clap_integration_test.step);
+    plugin_tests.dependOn(&run_vst3_integration_test.step);
+    plugin_tests.dependOn(&run_crash_hang_test.step);
+    if (test_filter == null) test_step.dependOn(plugin_tests);
 
     const check_step = b.step("check", "Build wstudio and run all tests");
     check_step.dependOn(&exe.step);
