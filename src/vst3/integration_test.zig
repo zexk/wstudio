@@ -64,6 +64,7 @@ fn runScenario(gpa: std.mem.Allocator, io: std.Io, module_path: []const u8, bund
     @memcpy(padded[0..component_state.len], component_state);
     try effect.loadState(padded, padded);
     try std.testing.expectEqual(@as(f64, 0.5), effect.parameterValue(100).?);
+    effect.setParameterAt(100, 0.9, 1);
     try effect.loadState(component_state, controller_state);
     try std.testing.expectEqual(@as(f64, 0.5), effect.parameterValue(100).?);
     var effect_audio = [_]ws.types.Sample{ 0.1, -0.2, 0.3, -0.4 };

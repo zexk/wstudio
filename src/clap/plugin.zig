@@ -474,8 +474,7 @@ pub const ClapPlugin = struct {
     /// Bridged-mode only: events queued by `handleEvent`/`setParameter`
     /// between blocks, published to the child on the next `processBlock`
     /// - the parent-process counterpart of `Direct.events`.
-    pending_events: [wire.max_events]wire.WireEvent = undefined,
-    pending_count: u32 = 0,
+    pending: wire.PendingEvents = .{},
     automatable_params: [max_parameters]device_mod.AutomatableParam = undefined,
     automatable_names: [max_parameters][256]u8 = undefined,
     automatable_count: usize = 0,
@@ -625,19 +624,11 @@ pub const ClapPlugin = struct {
         switch (self.impl) {
             .direct => |*d| d.processBlock(buf),
             .bridged => |b| {
-                b.processBlock(buf, self.pending_events[0..self.pending_count], self.transport);
-                self.pending_count = 0;
+                b.processBlock(buf, self.pending.take(), self.transport);
             },
         }
         // A third-party plugin's output is untrusted - see `scrubNonFinite`.
         types.scrubNonFinite(buf);
-    }
-
-    fn pushPending(self: *ClapPlugin, w: wire.WireEvent) void {
-        if (self.pending_count < wire.max_events) {
-            self.pending_events[self.pending_count] = w;
-            self.pending_count += 1;
-        }
     }
 
     pub fn handleEvent(self: *ClapPlugin, event: device_mod.Event) void {
@@ -645,7 +636,7 @@ pub const ClapPlugin = struct {
             .direct => |*d| d.handleEvent(self, event),
             .bridged => {
                 const self_ptr: *anyopaque = @ptrCast(self);
-                if (wire.fromDeviceEvent(event, self_ptr)) |w| self.pushPending(w);
+                if (wire.fromDeviceEvent(event, self_ptr)) |w| self.pending.push(w);
             },
         }
     }
@@ -753,7 +744,7 @@ pub const ClapPlugin = struct {
     pub fn setParameterAt(self: *ClapPlugin, id_value: u32, cookie: ?*anyopaque, value: f64, sample_offset: u32) void {
         switch (self.impl) {
             .direct => |*d| d.pushParameter(id_value, cookie, value, sample_offset),
-            .bridged => self.pushPending(.{ .kind = .clap_param, .param_id = id_value, .cookie = cookie, .value = value, .sample_offset = sample_offset }),
+            .bridged => self.pending.push(.{ .kind = .clap_param, .param_id = id_value, .cookie = cookie, .value = value, .sample_offset = sample_offset }),
         }
     }
 
@@ -774,7 +765,9 @@ pub const ClapPlugin = struct {
             .bridged => |b| {
                 const reply = try b.call(.load_state, bytes);
                 if (reply.len != 1) return error.RpcProtocolError;
-                return reply[0] != 0;
+                if (reply[0] == 0) return false;
+                self.pending.discardParameters();
+                return true;
             },
         }
     }
@@ -797,7 +790,7 @@ pub const ClapPlugin = struct {
         switch (self.impl) {
             .direct => |*d| d.reset(),
             .bridged => |b| {
-                self.pending_count = 0;
+                self.pending.len = 0;
                 b.requestReset();
             },
         }
@@ -1240,6 +1233,14 @@ const Direct = struct {
         var reader = StateReader{ .bytes = bytes };
         var stream = abi.InputStream{ .ctx = &reader, .read = StateReader.read };
         if (!state.load(self.plugin, &stream)) return error.PluginStateLoadFailed;
+        // Pending controls belong to the previous preset. Keep musical events.
+        var kept: u32 = 0;
+        for (self.events.events[0..self.events.len]) |event| {
+            if (event == .param) continue;
+            self.events.events[kept] = event;
+            kept += 1;
+        }
+        self.events.len = kept;
         self.host_context.state_dirty.store(false, .release);
         return true;
     }

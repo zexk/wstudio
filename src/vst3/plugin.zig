@@ -538,8 +538,7 @@ pub const Vst3Plugin = struct {
     transport: ?*const Transport = null,
     /// Bridged-mode only: events queued by `handleEvent`/`setParameter`
     /// between blocks, published to the child on the next `processBlock`.
-    pending_events: [wire.max_events]wire.WireEvent = undefined,
-    pending_count: u32 = 0,
+    pending: wire.PendingEvents = .{},
     /// Bridged-mode only: populated once at load time over RPC (the same
     /// eager-population loop `Direct.loadModule` runs itself, just fed by
     /// `parameterCount`/`parameterInfo` calls instead of direct vtable
@@ -834,19 +833,11 @@ pub const Vst3Plugin = struct {
         switch (self.impl) {
             .direct => |*d| d.processBlock(buf),
             .bridged => |b| {
-                b.processBlock(buf, self.pending_events[0..self.pending_count], self.transport);
-                self.pending_count = 0;
+                b.processBlock(buf, self.pending.take(), self.transport);
             },
         }
         // A third-party plugin's output is untrusted - see `scrubNonFinite`.
         types.scrubNonFinite(buf);
-    }
-
-    fn pushPending(self: *Vst3Plugin, w: wire.WireEvent) void {
-        if (self.pending_count < wire.max_events) {
-            self.pending_events[self.pending_count] = w;
-            self.pending_count += 1;
-        }
     }
 
     pub fn handleEvent(self: *Vst3Plugin, event: device_mod.Event) void {
@@ -854,7 +845,7 @@ pub const Vst3Plugin = struct {
             .direct => |*d| d.handleEvent(self, event),
             .bridged => {
                 const self_ptr: *anyopaque = @ptrCast(self);
-                if (wire.fromDeviceEvent(event, self_ptr)) |w| self.pushPending(w);
+                if (wire.fromDeviceEvent(event, self_ptr)) |w| self.pending.push(w);
             },
         }
     }
@@ -962,6 +953,7 @@ pub const Vst3Plugin = struct {
                 if (component_bytes.len > rpc_max_payload or controller_bytes.len > rpc_max_payload)
                     return error.StatePayloadTooLarge;
                 _ = try b.call(.load_state, component_bytes);
+                self.pending.discardParameters();
                 try self.loadControllerState(controller_bytes);
             },
         }
@@ -1000,7 +992,7 @@ pub const Vst3Plugin = struct {
     pub fn setParameterAt(self: *Vst3Plugin, id: u32, value: f64, sample_offset: u32) void {
         switch (self.impl) {
             .direct => |*d| d.setParameter(id, value, sample_offset),
-            .bridged => self.pushPending(.{ .kind = .vst3_param, .param_id = id, .value = value, .sample_offset = sample_offset }),
+            .bridged => self.pending.push(.{ .kind = .vst3_param, .param_id = id, .value = value, .sample_offset = sample_offset }),
         }
     }
 
@@ -1008,7 +1000,7 @@ pub const Vst3Plugin = struct {
         switch (self.impl) {
             .direct => |*d| d.reset(),
             .bridged => |b| {
-                self.pending_count = 0;
+                self.pending.len = 0;
                 b.requestReset();
             },
         }
@@ -1383,10 +1375,10 @@ const Direct = struct {
     }
 
     fn loadState(self: *Direct, component_bytes: []const u8, controller_bytes: []const u8) !void {
-        self.param_changes.len = 0;
         var component_stream = try MemoryStream.initRead(self.allocator, component_bytes);
         defer component_stream.deinit();
         if (self.component.vtable.set_state(self.component, &component_stream.interface) != 0) return error.ComponentStateLoadFailed;
+        self.param_changes.len = 0;
         if (self.controller) |controller| {
             component_stream.position = 0;
             // Same optionality on the way back in: syncing the controller to

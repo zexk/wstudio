@@ -69,6 +69,35 @@ pub const WireEvent = extern struct {
     value: f64 = 0,
 };
 
+pub const PendingEvents = struct {
+    events: [max_events]WireEvent = undefined,
+    len: usize = 0,
+
+    pub fn push(self: *PendingEvents, event: WireEvent) void {
+        if (self.len == self.events.len) return;
+        self.events[self.len] = event;
+        self.len += 1;
+    }
+
+    pub fn take(self: *PendingEvents) []const WireEvent {
+        defer self.len = 0;
+        return self.events[0..self.len];
+    }
+
+    pub fn discardParameters(self: *PendingEvents) void {
+        var kept: usize = 0;
+        for (self.events[0..self.len]) |event| {
+            switch (event.kind) {
+                .automation_param, .clap_param, .vst3_param => continue,
+                else => {},
+            }
+            self.events[kept] = event;
+            kept += 1;
+        }
+        self.len = kept;
+    }
+};
+
 /// Converts an engine `Event` addressed at `self_ptr` into wire form, or
 /// null if this device isn't the intended target (clap_param/vst3_param
 /// broadcasts) or the event has no meaning for a hosted plugin

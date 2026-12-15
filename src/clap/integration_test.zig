@@ -49,6 +49,7 @@ fn runScenario(gpa: std.mem.Allocator, io: std.Io, plugin_path: []const u8) !voi
     plugin.setParameter(7, null, 1);
     plugin.device().process(&samples);
     try std.testing.expectEqual(@as(f64, 1), plugin.parameterValue(7).?);
+    plugin.setParameterAt(7, null, 2, 1);
     try std.testing.expect(try plugin.loadState(state));
     try std.testing.expectEqual(@as(f64, 3), plugin.parameterValue(7).?);
 
