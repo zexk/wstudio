@@ -339,6 +339,7 @@ pub const PatternPlayer = struct {
     // ── Audio-thread-only state ──────────────────────────────────────────────
     /// Which MIDI pitches are currently sounding (audio thread only).
     sounding:        [128]u16 = [_]u16{0} ** 128,
+    short_releases:  [128]u16 = @splat(0),
     /// Pitches removed by the UI thread before their scheduled note-off.
     pending_note_off: [2]std.atomic.Value(u64) = .{ .init(0), .init(0) },
     // zig fmt: on
@@ -729,12 +730,14 @@ pub const PatternPlayer = struct {
 
     // ── Audio thread ─────────────────────────────────────────────────────────
 
-    /// Fire note_offs then note_ons for notes whose (swung) boundaries fall
-    /// in [lo, hi). `lo` and `hi` are beat positions within [0, loop_beats) -
-    /// non-wrapping. `swing_pct` shifts a note's start (and, to keep its
-    /// audible length exact, its matching note_off) as a single unit - never
-    /// the onset alone - so a swung note-off can never land before its own
-    /// swung onset.
+    // A block straddling a loop boundary uses one continuous interval so a
+    // short note can start before the wrap and end in the same block.
+    fn blockBeat(self: *PatternPlayer, beat: f64, loop: f64, lo: f64) f64 {
+        if (self.song_mode) return beat;
+        const phase = @mod(beat, loop);
+        return if (phase < lo) phase + loop else phase;
+    }
+
     fn scanRange(
         self: *PatternPlayer,
         notes: []const Note,
@@ -745,19 +748,22 @@ pub const PatternPlayer = struct {
     ) void {
         // note_offs first so same-pitch re-triggers work correctly
         for (notes) |n| {
+            if (self.sounding[n.pitch] == 0) continue;
             const swung = swungBeat(n.start_beat, swing_pct);
-            const start = if (self.song_mode) swung else @mod(swung, loop_beats);
-            const end = start + n.duration_beat;
-            const off = if (self.song_mode) end else @mod(end, loop_beats);
-            if (self.sounding[n.pitch] > 0 and off >= lo and off < hi) {
+            const off = self.blockBeat(swung + n.duration_beat, loop_beats, lo);
+            if (off >= lo and off < hi) {
+                const start = self.blockBeat(swung, loop_beats, lo);
+                if (start >= lo and start + n.duration_beat < hi) continue;
                 self.target.sendEvent(.{ .note_off = .{ .note = n.pitch } });
                 self.sounding[n.pitch] -= 1;
             }
         }
         for (notes) |n| {
-            const swung = swungBeat(n.start_beat, swing_pct);
-            const start = if (self.song_mode) swung else @mod(swung, loop_beats);
+            const start = self.blockBeat(swungBeat(n.start_beat, swing_pct), loop_beats, lo);
             if (start >= lo and start < hi) {
+                // Devices receive events before rendering. Give sub-block
+                // hits one block to sound before sending their note-offs.
+                if (start + n.duration_beat < hi) self.short_releases[n.pitch] +|= 1;
                 self.target.sendEvent(.{ .note_on = .{ .note = n.pitch, .velocity = n.velocity, .art = n.art } });
                 if (n.pitch_bend.count > 0) self.target.sendEvent(.{ .midi2_per_note_pitch_bend = .{
                     .note = n.pitch,
@@ -788,6 +794,7 @@ pub const PatternPlayer = struct {
     }
 
     fn releaseSounding(self: *PatternPlayer) void {
+        @memset(&self.short_releases, 0);
         for (&self.sounding, 0..) |*sounding, pitch| {
             while (sounding.* > 0) : (sounding.* -= 1)
                 self.target.sendEvent(.{ .note_off = .{ .note = @intCast(pitch) } });
@@ -809,6 +816,13 @@ pub const PatternPlayer = struct {
         const pos = self.transport.position_frames;
         const end_pos = pos +| frames;
 
+        for (&self.short_releases, 0..) |*count, pitch| {
+            while (count.* > 0 and self.sounding[pitch] > 0) : (count.* -= 1) {
+                self.target.sendEvent(.{ .note_off = .{ .note = @intCast(pitch) } });
+                self.sounding[pitch] -= 1;
+            }
+            count.* = 0;
+        }
         for (&self.pending_note_off, 0..) |*pending, word| {
             var bits = pending.swap(0, .acq_rel);
             while (bits != 0) {
@@ -849,16 +863,7 @@ pub const PatternPlayer = struct {
         const e = s + (end_beat - start_beat);
 
         const swing_pct = self.swing.load(.monotonic);
-        if (self.song_mode) {
-            // No wraparound in song mode - clamp to the arrangement's end.
-            self.scanRange(notes, loop, s, @min(e, loop), swing_pct);
-        } else if (e >= loop) {
-            // Block spans the loop boundary: two non-wrapping scans.
-            self.scanRange(notes, loop, s, loop, swing_pct);
-            self.scanRange(notes, loop, 0.0, @min(e - loop, loop), swing_pct);
-        } else {
-            self.scanRange(notes, loop, s, e, swing_pct);
-        }
+        self.scanRange(notes, loop, s, if (self.song_mode) @min(e, loop) else e, swing_pct);
         emitPitchBends(notes, loop, self.target, s, self.song_mode, swing_pct);
     }
 
@@ -881,6 +886,28 @@ fn testSynth() !PolySynth {
     return PolySynth.init(std.testing.allocator, 48_000);
 }
 
+test "PatternPlayer releases sub-block hits without cutting a longer note at the same pitch" {
+    var synth = try testSynth();
+    defer synth.deinit();
+    var transport: Transport = .{ .sample_rate = 48_000 };
+    var pp = PatternPlayer.init(synth.device(), &transport);
+    pp.addNote(.{ .pitch = 60, .start_beat = 0, .duration_beat = 1 });
+    pp.addNote(.{ .pitch = 60, .start_beat = 0.001, .duration_beat = 0.001 });
+    transport.play();
+    var buf = [_]types.Sample{0} ** 512;
+    pp.processBlock(&buf);
+    try std.testing.expectEqual(2, pp.sounding[60]);
+    transport.advance(256);
+    pp.processBlock(&buf);
+    try std.testing.expectEqual(1, pp.sounding[60]);
+
+    pp.reset();
+    pp.scanRange(&.{.{ .pitch = 61, .start_beat = 3.999, .duration_beat = 0.002 }}, 4, 3.99, 4.01, 50);
+    try std.testing.expectEqual(1, pp.sounding[61]);
+    pp.processBlock(&buf);
+    try std.testing.expectEqual(0, pp.sounding[61]);
+}
+
 test "PatternPlayer swing past song end cannot trigger or release notes at song start" {
     var synth = try testSynth();
     defer synth.deinit();
@@ -894,6 +921,8 @@ test "PatternPlayer swing past song end cannot trigger or release notes at song 
     pp.sounding[62] = 1;
     pp.scanRange(&notes, 4, 0, 0.1, 75);
     try std.testing.expectEqual(0, pp.sounding[60]);
+    try std.testing.expectEqual(1, pp.sounding[62]);
+    pp.scanRange(&notes, 4, 0.1, 0.2, 75);
     try std.testing.expectEqual(1, pp.sounding[62]);
     pp.song_mode = false;
     pp.scanRange(&notes, 4, 0, 0.1, 75);
