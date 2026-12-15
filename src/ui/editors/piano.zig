@@ -928,24 +928,17 @@ pub fn eraseNoteAt(app: *App, pitch: u7, start_beat: f64) bool {
     return true;
 }
 
-/// GUI shift+drag adapter: FL's clone-on-drag. `moveNoteTo` has already
-/// carried the note to its target, so this puts a copy back where the drag
-/// started, reading length and velocity off the moved note. Shares the
-/// move's undo entry (captured before either half existed in its new shape),
-/// so one undo removes the clone too.
+/// Keyboard and terminal drags move the note first, then restore its
+/// source under the same undo entry.
 pub fn cloneNoteBack(app: *App, source_pitch: u7, source_step: u16, target_pitch: u7, target_step: u16) bool {
     const pp = currentPatternPlayer(app) orelse return false;
     const moved = pp.noteAt(target_pitch, stepToBeat(app, target_step)) orelse return false;
     const start_beat = stepToBeat(app, source_step);
     if (pp.noteStartsAt(source_pitch, start_beat)) return false;
-    if (!pp.tryAddNote(.{
-        .pitch = source_pitch,
-        .start_beat = start_beat,
-        .duration_beat = moved.duration_beat,
-        .velocity = moved.velocity,
-        .art = moved.art,
-        .pitch_bend = moved.pitch_bend,
-    })) {
+    var original = moved.*;
+    original.pitch = source_pitch;
+    original.start_beat = start_beat;
+    if (!pp.tryAddNote(original)) {
         app.setStatus("pattern full ({d} notes max)", .{pattern_mod.max_notes});
         return false;
     }

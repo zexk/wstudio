@@ -7977,7 +7977,7 @@ test "piano roll Y clones a note through the keyboard grab path" {
     var app = try pianoRollApp();
     defer app.deinit();
     const pp = &app.session.racks.items[0].pattern_player.?;
-    pp.addNote(.{ .pitch = 60, .start_beat = 0.0, .duration_beat = 0.5, .velocity = 0.7 });
+    pp.addNote(.{ .pitch = 60, .start_beat = 0.0, .duration_beat = 0.5, .velocity = 0.7, .channel = 9, .midi_track = 3 });
     app.piano_cursor_step = 0;
     app.piano_cursor_pitch = 60;
 
@@ -7987,7 +7987,9 @@ test "piano roll Y clones a note through the keyboard grab path" {
     app.handleKey(.escape, 0);
 
     try std.testing.expectEqual(@as(u16, 2), pp.note_count);
-    try std.testing.expect(pp.noteAt(60, 0.0) != null);
+    const original = pp.noteAt(60, 0.0).?;
+    try std.testing.expectEqual(9, original.channel);
+    try std.testing.expectEqual(3, original.midi_track);
     const clone = pp.noteAt(61, 1.0).?;
     try std.testing.expectApproxEqAbs(@as(f64, 0.5), clone.duration_beat, 1e-9);
     try std.testing.expectApproxEqAbs(@as(f32, 0.7), clone.velocity, 1e-6);
