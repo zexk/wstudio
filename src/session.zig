@@ -758,13 +758,20 @@ pub const Session = struct {
                     clip_note_count += 1;
                 }
                 const pattern_beats = @as(f64, @floatFromInt(drum.step_count)) / @as(f64, @floatFromInt(drum.steps_per_beat));
-                try out_lane.place(self.allocator, try Clip.initMelodic(
+                var melodic = try Clip.initMelodic(
                     self.allocator,
                     clip.start_tick,
                     clip.length_ticks,
                     clip_notes[0..clip_note_count],
                     pattern_beats,
-                ));
+                );
+                melodic.layer = clip.layer;
+                const mix: Clip.Automation = .{ .gain = clip.automation.gain, .pan = clip.automation.pan };
+                melodic.automation = mix.dupe(self.allocator) catch |err| {
+                    melodic.deinit(self.allocator);
+                    return err;
+                };
+                try out_lane.place(self.allocator, melodic);
             }
         }
 
@@ -2487,7 +2494,18 @@ test "split drum track creates sampler MIDI tracks and arrangement clips" {
     dm.setStepVel(0, 1, 95);
     try s.stampClip(0, 1);
 
+    const lane = s.arrangement.lane(0).?;
+    var second = try lane.clips.items[0].dupe(s.allocator);
+    second.layer = 1;
+    second.automation.pan = try s.allocator.dupe(AutomationPoint, &.{.{ .beat = 0, .value = -0.5 }});
+    try lane.place(s.allocator, second);
+
     const count = try s.splitDrumTrack(0);
+    for (s.arrangement.lanes.items) |out| {
+        try std.testing.expectEqual(2, out.clips.items.len);
+        try std.testing.expectEqual(1, out.clips.items[1].layer);
+        try std.testing.expectEqual(-0.5, out.clips.items[1].automation.pan[0].value);
+    }
     try std.testing.expectEqual(@as(u8, 16), count);
     try std.testing.expectEqual(@as(usize, 16), s.racks.items.len);
     try std.testing.expect(s.racks.items[0].instrument == .sampler);
