@@ -280,7 +280,7 @@ pub const Session = struct {
     /// source) but finish identically.
     fn finishTrackInsert(self: *Session, idx: u16, total: u16, rack: *Rack, gain: f32, pan: f32, muted: bool) void {
         self.engine.applyInsertTrack(idx, total, gain, pan, muted);
-        self.syncTrackChain(idx, rack);
+        self.adoptRack(idx, rack);
         self.remapTrackReferences(.{ .insert = idx });
     }
 
@@ -404,13 +404,16 @@ pub const Session = struct {
     /// arrangement. The buffer is regenerated before the per-device flags
     /// flip so the audio thread never sees a flag ahead of valid data.
     fn adoptRack(self: *Session, track_idx: usize, rack: *Rack) void {
+        if (self.song_mode) self.rebuildSongData();
+        setRackSongMode(rack, self.song_mode);
         self.syncTrackChain(@intCast(track_idx), rack);
-        if (!self.song_mode) return;
-        self.rebuildSongData();
-        if (rack.pattern_player) |*pp| pp.song_mode = true;
+    }
+
+    fn setRackSongMode(rack: *Rack, on: bool) void {
+        if (rack.pattern_player) |*pp| pp.song_mode = on;
         switch (rack.instrument) {
-            .drum_machine => |*dm| dm.song_mode = true,
-            .slicer => |*sl| sl.song_mode = true,
+            .drum_machine => |*dm| dm.song_mode = on,
+            .slicer => |*sl| sl.song_mode = on,
             else => {},
         }
     }
@@ -851,8 +854,6 @@ pub const Session = struct {
         self.finishTrackInsert(idx, total, rack, types.dbToGain(meta.gain_db), meta.pan, meta.muted);
         self.pushSoloGroup(idx, meta.soloed, meta.group);
         self.pushTrackSends(idx);
-
-        if (self.song_mode) self.rebuildSongData();
     }
 
     /// Pushes a freshly-inserted track's solo/group state to the engine -
@@ -911,8 +912,6 @@ pub const Session = struct {
         self.finishTrackInsert(idx, idx, new_rack, types.dbToGain(src.gain_db), src.pan, src.muted);
         self.pushSoloGroup(idx, src.soloed, src.group);
         self.pushTrackSends(idx);
-
-        if (self.song_mode) self.rebuildSongData();
 
         return idx;
     }
@@ -1069,14 +1068,7 @@ pub const Session = struct {
             }
         }
         _ = self.engine.send(.all_notes_off);
-        for (self.racks.items) |rack| {
-            if (rack.pattern_player) |*pp| pp.song_mode = on;
-            switch (rack.instrument) {
-                .drum_machine => |*dm| dm.song_mode = on,
-                .slicer => |*sl| sl.song_mode = on,
-                else => {},
-            }
-        }
+        for (self.racks.items) |rack| setRackSongMode(rack, on);
     }
 
     /// Toggle the click track.
@@ -2196,6 +2188,26 @@ test "deleteTrack rejects invalid index without mutating session" {
     try std.testing.expectError(error.InvalidTrack, s.deleteTrack(99));
     try std.testing.expectEqual(@as(usize, 2), s.project.tracks.items.len);
     try std.testing.expectEqual(@as(usize, 2), s.racks.items.len);
+}
+
+test "duplicateTrack follows song playback instead of looping live notes" {
+    var s = try testSession();
+    defer s.deinit();
+    try s.setInstrument(0, .poly_synth);
+    s.racks.items[0].pattern_player.?.addNote(.{ .pitch = 60, .start_beat = 0, .duration_beat = 1 });
+    try s.stampClip(0, 1);
+    s.setSongMode(true);
+    const idx = try s.duplicateTrack(0);
+    const pp = &s.racks.items[idx].pattern_player.?;
+    try std.testing.expect(pp.song_mode);
+    try std.testing.expectEqual(4, pp.song_notes[0].start_beat);
+
+    try s.setInstrument(0, .drum_machine);
+    const drum = try s.duplicateTrack(0);
+    try std.testing.expect(s.racks.items[drum].instrument.drum_machine.song_mode);
+    s.setSongMode(false);
+    try std.testing.expect(!pp.song_mode);
+    try std.testing.expect(!s.racks.items[drum].instrument.drum_machine.song_mode);
 }
 
 test "duplicateTrack copies params and appends at the end" {
