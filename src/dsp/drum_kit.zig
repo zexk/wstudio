@@ -286,7 +286,9 @@ fn metalHat(allocator: std.mem.Allocator, sr: u32, p: HatParams) std.mem.Allocat
         } else 0;
         s.* = bell + ((metal + air) * expEnv(t, p.decay) + hit) * gate;
     }
-    normalize(buf, 0.85);
+    // Diffusion lowers crest factor. Leave 3 dB more peak headroom to
+    // keep the wash balanced against the other pads at existing gains.
+    normalize(buf, if (diffuse) 0.60 else 0.85);
     return buf;
 }
 
@@ -411,6 +413,7 @@ fn percGen(allocator: std.mem.Allocator, sr: u32, p: PercParams) std.mem.Allocat
 /// Tunable knobs behind `rim()` - see `rimGen`. Defaults reproduce the
 /// original shipped rim exactly.
 pub const RimParams = struct {
+    tr808_bell: bool = false,
     tone1_hz: f32 = 1720.0,
     tone2_hz: f32 = 1130.0,
     tone_decay: f32 = 150.0,
@@ -422,11 +425,38 @@ pub const RimParams = struct {
     dur_s: f32 = 0.08,
 };
 
+/// Same two oscillators and resonant band as the phonk-cowbell synth patch.
+/// A fast accent over the ringing pair replaces the rim's noise click.
+fn analogBell(buf: []f32, sr: f32, p: RimParams) void {
+    // Constant-peak bandpass, Q 4.82. Keep the centre below Nyquist.
+    const omega = tau * @min(881.0 / sr, 0.45);
+    const alpha = @sin(omega) / (2 * 4.82);
+    const b = alpha / (1 + alpha);
+    const a1 = -2 * @cos(omega) / (1 + alpha);
+    const a2 = (1 - alpha) / (1 + alpha);
+    var z1: f32 = 0;
+    var z2: f32 = 0;
+    for (buf, 0..) |*sample, i| {
+        const t = @as(f32, @floatFromInt(i)) / sr;
+        const pair = square(t * p.tone1_hz) + square(t * p.tone2_hz);
+        const x = pair * (expEnv(t, p.tone_decay) + expEnv(t, p.click_decay));
+        const y = b * x + z1;
+        z1 = z2 - a1 * y;
+        z2 = -b * x - a2 * y;
+        sample.* = saturate(y, p.drive);
+    }
+}
+
 /// Short, bright metallic click: two high sines plus a noise transient, hard
 /// saturated for snap.
 fn rimGen(allocator: std.mem.Allocator, sr: u32, p: RimParams) std.mem.Allocator.Error![]f32 {
     const srf: f32 = @floatFromInt(sr);
     const buf = try allocator.alloc(f32, frames(sr, p.dur_s));
+    if (p.tr808_bell) {
+        analogBell(buf, srf, p);
+        normalize(buf, 0.9);
+        return buf;
+    }
     var prng = std.Random.DefaultPrng.init(0x71b0);
     const rand = prng.random();
     var p1: f32 = 0;
@@ -882,7 +912,7 @@ pub const variants = [_]KitVariant{
             // not-quite-interval that reads as metal. This pair was 560/845, which
             // is 721 cents: neither the machine's interval nor the acoustic
             // cowbell's 1:1.44 that the percussion kit uses.
-            .{ .name = "cowbell", .kind = .rim, .params = .{ .rim = .{ .tone1_hz = 540.0, .tone2_hz = 800.0, .tone_decay = 15.0, .click_decay = 100.0, .drive = 2.2, .dur_s = 0.35 } }, .gain = 0.62 },
+            .{ .name = "cowbell", .kind = .rim, .params = .{ .rim = .{ .tr808_bell = true, .tone1_hz = 540.0, .tone2_hz = 800.0, .tone_decay = 15.0, .click_decay = 100.0, .drive = 0.85, .dur_s = 0.35 } }, .gain = 0.62 },
         },
     },
     .{
