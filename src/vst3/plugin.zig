@@ -329,7 +329,7 @@ const HostContext = struct {
     handler: abi.ComponentHandler = .{ .vtable = &vtable },
     application: abi.HostApplication = .{ .vtable = &application_vtable },
     allocator: std.mem.Allocator,
-    restart_flags: std.atomic.Value(i32) = .init(0),
+    restart_requested: std.atomic.Value(bool) = .init(false),
     state_dirty: std.atomic.Value(bool) = .init(false),
 
     fn from(raw: *anyopaque) *HostContext {
@@ -362,7 +362,7 @@ const HostContext = struct {
         return 0;
     }
     fn restart(raw: *anyopaque, flags: i32) callconv(abi.abi_callconv) abi.Result {
-        _ = from(raw).restart_flags.fetchOr(flags, .release);
+        if (flags & 3 != 0) from(raw).restart_requested.store(true, .release);
         return 0;
     }
     const vtable: abi.ComponentHandlerVTable = .{ .query_interface = query, .add_ref = ref, .release = ref, .begin_edit = begin, .perform_edit = perform, .end_edit = end, .restart_component = restart };
@@ -1252,8 +1252,8 @@ const Direct = struct {
     fn processBlock(self: *Direct, buf: []types.Sample) void {
         const frames = buf.len / 2;
         if (frames == 0 or frames > types.max_block_frames or buf.len % 2 != 0) return;
-        const restart_flags = self.host_context.restart_flags.load(.acquire);
-        if (restart_flags & 3 != 0 and !self.restart_in_progress.load(.acquire)) {
+        // Only the audio thread can acknowledge a request by stopping processing.
+        if (!self.restart_in_progress.load(.acquire) and self.host_context.restart_requested.swap(false, .acquire)) {
             self.restart_in_progress.store(true, .release);
             _ = self.processor.vtable.set_processing(self.processor, 0);
             self.restart_ready.store(true, .release);
@@ -1516,10 +1516,22 @@ const Direct = struct {
                 std.log.err("VST3 restart failed: {s}", .{&self.class_id});
             if (restarted) self.restart_in_progress.store(false, .release);
         }
-        _ = self.host_context.restart_flags.swap(0, .acquire);
         return self.host_context.state_dirty.swap(false, .acquire);
     }
 };
+
+test "VST3 main thread polling cannot consume a restart before the audio thread" {
+    var host: HostContext = .{ .allocator = std.testing.allocator };
+    var direct: Direct = undefined;
+    direct.host_context = &host;
+    direct.editor = null;
+    direct.restart_ready = .init(false);
+    _ = HostContext.restart(&host, 2);
+    _ = direct.serviceMainThread();
+    try std.testing.expect(host.restart_requested.swap(false, .acquire));
+    _ = HostContext.restart(&host, 4);
+    try std.testing.expect(!host.restart_requested.load(.acquire));
+}
 
 test "VST3 memory stream reads writes and seeks" {
     var stream = MemoryStream.init(std.testing.allocator);
