@@ -280,33 +280,19 @@ fn dispatch(shared: *Shared, req: rpc.Received, writer: *std.Io.Writer) !void {
                 },
             }
         },
-        .save_state => {
-            switch (shared.plugin) {
-                .clap => |p| {
-                    const state = p.saveState(std.heap.page_allocator) catch {
-                        try rpc.send(writer, req.kind, true, &.{});
-                        return;
-                    };
-                    defer if (state) |s| std.heap.page_allocator.free(s);
-                    try rpc.send(writer, req.kind, false, state orelse &.{});
-                },
-                .vst3 => |p| {
-                    const component = p.saveComponentState(std.heap.page_allocator) catch {
-                        try rpc.send(writer, req.kind, true, &.{});
-                        return;
-                    };
-                    defer std.heap.page_allocator.free(component);
-                    const controller = (p.saveControllerState(std.heap.page_allocator) catch null);
-                    defer if (controller) |c| std.heap.page_allocator.free(c);
-                    var buf: [rpc.max_payload]u8 = undefined;
-                    const controller_bytes = controller orelse &.{};
-                    const payload = ws.vst3.encodeStateForWire(&buf, component, controller_bytes) catch |err| {
-                        try rpc.send(writer, req.kind, true, @errorName(err));
-                        return;
-                    };
-                    try rpc.send(writer, req.kind, false, payload);
-                },
-            }
+        .save_state, .save_controller_state => {
+            const allocator = std.heap.page_allocator;
+            const state: ?[]u8 = switch (shared.plugin) {
+                .clap => |p| p.saveState(allocator) catch |err| return rpc.send(writer, req.kind, true, @errorName(err)),
+                .vst3 => |p| if (req.kind == .save_controller_state)
+                    p.saveControllerState(allocator) catch |err| return rpc.send(writer, req.kind, true, @errorName(err))
+                else
+                    p.saveComponentState(allocator) catch |err| return rpc.send(writer, req.kind, true, @errorName(err)),
+            };
+            defer if (state) |bytes| allocator.free(bytes);
+            const bytes = state orelse &.{};
+            if (bytes.len > rpc.max_payload) return rpc.send(writer, req.kind, true, "StatePayloadTooLarge");
+            try rpc.send(writer, req.kind, false, bytes);
         },
         .load_state => {
             switch (shared.plugin) {

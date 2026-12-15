@@ -42,6 +42,7 @@ pub const Kind = enum(u32) {
     load_state,
     attach_transport,
     shutdown,
+    save_controller_state,
 };
 
 pub const Header = extern struct {

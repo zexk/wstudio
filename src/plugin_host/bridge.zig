@@ -417,6 +417,9 @@ fn rpcFailure(payload: []const u8) anyerror!void {
     if (std.mem.eql(u8, payload, "X11WindowProtocolFailed")) return error.X11WindowProtocolFailed;
     if (std.mem.eql(u8, payload, "Win32WindowFailed")) return error.Win32WindowFailed;
     if (std.mem.eql(u8, payload, "CocoaWindowFailed")) return error.CocoaWindowFailed;
+    inline for (.{ error.ComponentStateSaveFailed, error.ControllerStateSaveFailed, error.PluginStateSaveFailed, error.StatePayloadTooLarge }) |err| {
+        if (std.mem.eql(u8, payload, @errorName(err))) return err;
+    }
     return error.RpcCallFailed;
 }
 

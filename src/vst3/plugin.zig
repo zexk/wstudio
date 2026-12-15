@@ -939,7 +939,7 @@ pub const Vst3Plugin = struct {
             .direct => |*d| d.saveComponentState(allocator),
             .bridged => |b| {
                 const resp = try b.call(.save_state, &.{});
-                return try savedComponentFromWire(allocator, resp);
+                return try allocator.dupe(u8, resp);
             },
         };
     }
@@ -948,8 +948,9 @@ pub const Vst3Plugin = struct {
         return switch (self.impl) {
             .direct => |*d| d.saveControllerState(allocator),
             .bridged => |b| {
-                const resp = try b.call(.save_state, &.{});
-                return try savedControllerFromWire(allocator, resp);
+                const resp = try b.call(.save_controller_state, &.{});
+                if (resp.len == 0) return null;
+                return try allocator.dupe(u8, resp);
             },
         };
     }
@@ -1058,29 +1059,6 @@ pub const Vst3Plugin = struct {
 };
 
 const rpc_max_payload = @import("../plugin_host/rpc.zig").max_payload;
-
-/// `save_state`'s bridged response packs both streams as the child's
-/// `dispatch` already frames them (u32 length + bytes, twice) - see
-/// child_main.zig's `.save_state` VST3 arm. Component state is
-/// unconditionally present.
-fn savedComponentFromWire(allocator: std.mem.Allocator, payload: []const u8) ![]u8 {
-    if (payload.len < 4) return error.ComponentStateSaveFailed;
-    const len = std.mem.readInt(u32, payload[0..4], .little);
-    if (len > payload.len - 4) return error.ComponentStateSaveFailed;
-    return try allocator.dupe(u8, payload[4..][0..len]);
-}
-
-fn savedControllerFromWire(allocator: std.mem.Allocator, payload: []const u8) !?[]u8 {
-    if (payload.len < 4) return error.ComponentStateSaveFailed;
-    const component_len = std.mem.readInt(u32, payload[0..4], .little);
-    if (component_len > payload.len - 4) return error.ComponentStateSaveFailed;
-    const rest = payload[4 + component_len ..];
-    if (rest.len < 4) return error.ComponentStateSaveFailed;
-    const controller_len = std.mem.readInt(u32, rest[0..4], .little);
-    if (controller_len > rest.len - 4) return error.ComponentStateSaveFailed;
-    if (controller_len == 0) return null;
-    return try allocator.dupe(u8, rest[4..][0..controller_len]);
-}
 
 /// Wire format for `load_state`'s request - matches what child_main.zig's
 /// `.load_state` VST3 arm expects to unpack: u32 length + component
@@ -1668,14 +1646,7 @@ test "VST3 sample position clamps beyond signed ABI range" {
     try std.testing.expectEqual(std.math.maxInt(i64), vstSamplePosition(std.math.maxInt(u64)));
 }
 
-test "VST3 state wire decoder rejects oversized fields" {
-    const oversized = [_]u8{ 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0 };
-    try std.testing.expectError(error.ComponentStateSaveFailed, savedComponentFromWire(std.testing.allocator, &oversized));
-    try std.testing.expectError(error.ComponentStateSaveFailed, savedControllerFromWire(std.testing.allocator, &oversized));
-
-    const oversized_controller = [_]u8{ 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff };
-    try std.testing.expectError(error.ComponentStateSaveFailed, savedControllerFromWire(std.testing.allocator, &oversized_controller));
-
+test "VST3 state wire encoder rejects oversized fields" {
     var state_buf: [16]u8 = undefined;
     try std.testing.expectError(error.StatePayloadTooLarge, encodeStateForWire(&state_buf, "123456789", &.{}));
     try std.testing.expectError(error.StatePayloadTooLarge, encodeStateForWire(state_buf[0..7], &.{}, &.{}));

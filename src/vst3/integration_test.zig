@@ -103,6 +103,9 @@ fn runScenario(gpa: std.mem.Allocator, io: std.Io, module_path: []const u8, bund
 
     var mono = try ws.vst3.Vst3Plugin.loadModule(gpa, module_path, bundle_path, "5753544d4f4e4f465800000000000001", 48_000, false);
     defer mono.deinit();
+    const mono_state = try mono.saveComponentState(gpa);
+    defer gpa.free(mono_state);
+    try std.testing.expectError(error.ControllerStateSaveFailed, mono.saveControllerState(gpa));
     // The mono fixture exposes its controller only through queryInterface.
     try std.testing.expect(mono.hasGui());
     try std.testing.expectEqual(@as(usize, 1), mono.parameterCount());

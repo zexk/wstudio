@@ -367,6 +367,7 @@ fn controllerSetState(raw: *anyopaque, stream: *anyopaque) callconv(abi.abi_call
     return streamRead(stream, &controllerOwner(raw).param);
 }
 fn controllerGetState(raw: *anyopaque, stream: *anyopaque) callconv(abi.abi_callconv) abi.Result {
+    if (controllerOwner(raw) == &mono_effect) return -1;
     return streamWrite(stream, controllerOwner(raw).param);
 }
 fn viewQuery(raw: *anyopaque, iid: *const abi.Tuid, object: *?*anyopaque) callconv(abi.abi_callconv) abi.Result {
