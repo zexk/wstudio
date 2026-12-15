@@ -100,20 +100,40 @@ pub const Clip = struct {
             self.synth_params.deinit(allocator);
         }
 
-        /// Slide every curve back by `beats`, for a clip that just lost that
-        /// much off its front. Points now before the clip start keep their
-        /// slot at beat 0 rather than being dropped: they are what the curve
-        /// held at the cut, and `dsp.automation.interpolate` reads the last
-        /// point at or before a beat, so removing them would leave the
-        /// remainder starting from the wrong value.
-        pub fn dropFront(self: *Automation, beats: f64) void {
+        pub fn dropFront(self: *Automation, allocator: std.mem.Allocator, beats: f64) void {
             if (beats <= 0) return;
-            for ([_][]AutomationPoint{ self.gain, self.pan }) |curve| shiftPoints(curve, beats);
-            for (self.synth_params.items) |sp| shiftPoints(sp.points, beats);
+            shiftPoints(allocator, &self.gain, beats, true);
+            shiftPoints(allocator, &self.pan, beats, false);
+            for (self.synth_params.items) |*sp| shiftPoints(allocator, &sp.points, beats, false);
         }
 
-        fn shiftPoints(points: []AutomationPoint, beats: f64) void {
-            for (points) |*point| point.beat = @max(0, point.beat - beats);
+        fn shiftPoints(allocator: std.mem.Allocator, points: *[]AutomationPoint, beats: f64, gain: bool) void {
+            var past: usize = 0;
+            while (past < points.len and points.*[past].beat <= beats) past += 1;
+            if (past > 0) {
+                var boundary = points.*[past - 1];
+                if (past < points.len and boundary.beat < beats and boundary.curve != .hold) {
+                    // Gain is stored in dB but interpolated in linear amplitude.
+                    const types = @import("core/types.zig");
+                    var pair = [_]AutomationPoint{ boundary, points.*[past] };
+                    if (gain) for (&pair) |*p| {
+                        p.value = types.dbToGain(p.value);
+                    };
+                    const value = automation_mod.interpolate(&pair, beats).?;
+                    boundary.value = if (gain) types.gainToDb(value) else value;
+                }
+                boundary.beat = 0;
+                // If shrinking fails, coincident points still agree at the cut.
+                @memset(points.*[0..past], boundary);
+                if (past > 1) {
+                    if (allocator.dupe(AutomationPoint, points.*[past - 1 ..])) |trimmed| {
+                        allocator.free(points.*);
+                        points.* = trimmed;
+                        past = 1;
+                    } else |_| {}
+                }
+            }
+            for (points.*[past..]) |*point| point.beat -= beats;
         }
 
         pub fn dupe(self: Automation, allocator: std.mem.Allocator) !Automation {
@@ -387,7 +407,7 @@ pub const Clip = struct {
     ///                     stretch_ratio: f32) u64
     ///
     /// Alternate takes and the fade lengths ride along unchanged either way.
-    pub fn dropFront(self: *Clip, ticks: u32, audio_cursor: anytype) void {
+    pub fn dropFront(self: *Clip, allocator: std.mem.Allocator, ticks: u32, audio_cursor: anytype) void {
         const drop = @min(ticks, self.length_ticks);
         if (drop == 0) return;
         const span = self.length_ticks;
@@ -424,7 +444,7 @@ pub const Clip = struct {
                 a.source_length_frames -|= consumed;
             },
         }
-        self.automation.dropFront(time_grid.tickToBeat(drop));
+        self.automation.dropFront(allocator, time_grid.tickToBeat(drop));
     }
 
     fn noteBeforeStart(_: void, a: Note, b: Note) bool {
@@ -538,7 +558,7 @@ pub const Lane = struct {
         try self.clips.ensureUnusedCapacity(allocator, 1);
         const left = &self.clips.items[i];
         var right = try left.dupe(allocator);
-        right.dropFront(hi - left.start_tick, audio_cursor);
+        right.dropFront(allocator, hi - left.start_tick, audio_cursor);
         left.length_ticks = lo - left.start_tick;
         self.clips.insertAssumeCapacity(i + 1, right);
     }
@@ -576,7 +596,7 @@ pub const Lane = struct {
             if (start < lo) {
                 c.length_ticks = lo - start; // trim the tail
             } else {
-                c.dropFront(hi - start, audio_cursor); // trim the head, content and all
+                c.dropFront(allocator, hi - start, audio_cursor); // trim the head, content and all
             }
             i += 1;
         }
@@ -855,7 +875,7 @@ test "drum front trim moves stored note starts with their cells" {
     midi[2][7].?.duration_steps = 3;
     var clip = Clip.initDrum(0, 4 * time_grid.ticks_per_beat, .{ .midi = midi, .step_count = 16 });
     defer clip.deinit(a);
-    clip.dropFront(time_grid.ticks_per_beat, {});
+    clip.dropFront(a, time_grid.ticks_per_beat, {});
     const row = clip.content.drum.midi[2];
     try testing.expectEqual(13, row[13].?.step);
     try testing.expectEqual(3, row[3].?.step);
@@ -1091,6 +1111,26 @@ test "swapLanes ignores invalid indices" {
     try testing.expectEqual(@as(usize, 1), arrangement.lanes.items.len);
 }
 
+test "front trim starts automation at the value under the cut" {
+    const a = testing.allocator;
+    var clip = Clip.initAudio(0, 4 * time_grid.ticks_per_beat, .{ .source_id = 1, .source_start_frame = 0, .source_length_frames = 100 });
+    defer clip.deinit(a);
+    clip.automation.pan = try a.dupe(AutomationPoint, &.{
+        .{ .beat = 0, .value = -1 },
+        .{ .beat = 1, .value = 0 },
+        .{ .beat = 3, .value = 1 },
+    });
+    clip.automation.gain = try a.dupe(AutomationPoint, &.{
+        .{ .beat = 0, .value = -6, .curve = .hold },
+        .{ .beat = 3, .value = 0 },
+    });
+    clip.dropFront(a, 2 * time_grid.ticks_per_beat, {});
+    try testing.expectEqual(0.5, automation_mod.interpolate(clip.automation.pan, 0).?);
+    try testing.expectEqual(0.75, automation_mod.interpolate(clip.automation.pan, 0.5).?);
+    try testing.expectEqual(2, clip.automation.pan.len);
+    try testing.expectEqual(-6, automation_mod.interpolate(clip.automation.gain, 0.5).?);
+}
+
 test "a cut through a clip leaves the right half playing where the left one stopped" {
     const a = testing.allocator;
     var lane: Lane = .{};
@@ -1118,7 +1158,8 @@ test "a cut through a clip leaves the right half playing where the left one stop
     // 3 beats dropped, pattern is 1 beat long: rotation is 0, and the notes
     // keep their places. The curve, which is clip-relative, slides back by 3.
     try testing.expectApproxEqAbs(@as(f64, 0.0), right.automation.gain[0].beat, 1e-9);
-    try testing.expectApproxEqAbs(@as(f64, 0.0), right.automation.gain[1].beat, 1e-9);
+    try testing.expectEqual(1, right.automation.gain.len);
+    try testing.expectEqual(0, right.automation.gain[0].value);
 
     // A drop the pattern does not divide: a 2-beat pattern, cut from beat 1 to
     // beat 3, so the right half opens 3 beats into the pattern - one beat in,
@@ -1253,7 +1294,7 @@ test "a front trim consumes the material actually under the cut, not a proportio
         .source_length_frames = 48_000,
     });
     defer clip.deinit(a);
-    clip.dropFront(time_grid.ticks_per_beat / 2, cursor);
+    clip.dropFront(a, time_grid.ticks_per_beat / 2, cursor);
     try std.testing.expectEqual(@as(u64, 24_000), clip.content.audio.source_start_frame);
     try std.testing.expectEqual(@as(u64, 24_000), clip.content.audio.source_length_frames);
 }
