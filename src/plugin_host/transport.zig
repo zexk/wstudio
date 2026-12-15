@@ -32,6 +32,11 @@ pub const WireEventKind = enum(u8) {
     automation_param,
     clap_param,
     vst3_param,
+    midi2_cc,
+    midi2_pitch_bend,
+    channel_pressure,
+    poly_pressure,
+    program_change,
 };
 
 /// Flat, fixed-size stand-in for `dsp.device.Event` that can live in shared
@@ -47,6 +52,10 @@ pub const WireEventKind = enum(u8) {
 pub const WireEvent = extern struct {
     kind: WireEventKind = .none,
     note: u8 = 0,
+    program: u8 = 0,
+    bank_msb: u8 = 0,
+    bank_lsb: u8 = 0,
+    has_bank: bool = false,
     velocity: f32 = 0,
     pan: f32 = 0,
     fine_cents: f32 = 0,
@@ -72,6 +81,17 @@ pub fn fromDeviceEvent(ev: device_mod.Event, self_ptr: *anyopaque) ?WireEvent {
         .all_off => .{ .kind = .all_off },
         .cc => |c| .{ .kind = .cc, .cc = c.cc, .cc_value = c.value },
         .pitch_bend => |b| .{ .kind = .pitch_bend, .bend = b.bend },
+        .midi2_cc => |c| .{ .kind = .midi2_cc, .cc = c.cc, .value = c.value },
+        .midi2_pitch_bend => |b| .{ .kind = .midi2_pitch_bend, .value = b.value },
+        .channel_pressure => |p| .{ .kind = .channel_pressure, .value = p.value },
+        .poly_pressure => |p| .{ .kind = .poly_pressure, .note = p.note, .value = p.value },
+        .program_change => |p| .{
+            .kind = .program_change,
+            .program = p.program,
+            .has_bank = p.bank != null,
+            .bank_msb = if (p.bank) |bank| bank.msb else 0,
+            .bank_lsb = if (p.bank) |bank| bank.lsb else 0,
+        },
         .midi2_per_note_pitch_bend => |b| .{ .kind = .midi2_per_note_pitch_bend, .note = b.note, .value = b.value },
         .automation_param => |p| .{ .kind = .automation_param, .param_id = p.id, .sample_offset = p.sample_offset, .value = p.value },
         .clap_param => |p| if (p.target == self_ptr) .{ .kind = .clap_param, .param_id = p.id, .cookie = p.cookie, .value = p.value, .sample_offset = p.sample_offset } else null,
@@ -91,6 +111,14 @@ pub fn toDeviceEvent(wire: WireEvent, self_ptr: *anyopaque) ?device_mod.Event {
         .all_off => .all_off,
         .cc => .{ .cc = .{ .cc = @intCast(wire.cc), .value = @intCast(wire.cc_value) } },
         .pitch_bend => .{ .pitch_bend = .{ .bend = wire.bend } },
+        .midi2_cc => .{ .midi2_cc = .{ .cc = @intCast(wire.cc), .value = @floatCast(wire.value) } },
+        .midi2_pitch_bend => .{ .midi2_pitch_bend = .{ .value = @floatCast(wire.value) } },
+        .channel_pressure => .{ .channel_pressure = .{ .value = @floatCast(wire.value) } },
+        .poly_pressure => .{ .poly_pressure = .{ .note = @intCast(wire.note), .value = @floatCast(wire.value) } },
+        .program_change => .{ .program_change = .{
+            .program = @intCast(wire.program),
+            .bank = if (wire.has_bank) .{ .msb = @intCast(wire.bank_msb), .lsb = @intCast(wire.bank_lsb) } else null,
+        } },
         .midi2_per_note_pitch_bend => .{ .midi2_per_note_pitch_bend = .{ .note = @intCast(wire.note), .value = @floatCast(wire.value) } },
         .automation_param => .{ .automation_param = .{ .id = wire.param_id, .value = @floatCast(wire.value), .sample_offset = wire.sample_offset } },
         .clap_param => .{ .clap_param = .{ .target = self_ptr, .id = wire.param_id, .cookie = wire.cookie, .value = wire.value, .sample_offset = wire.sample_offset } },
@@ -294,6 +322,22 @@ test "fromDeviceEvent drops clap_param not addressed at this instance" {
     try std.testing.expect(fromDeviceEvent(ev, self_ptr) == null);
     const mine_ev: device_mod.Event = .{ .clap_param = .{ .target = self_ptr, .id = 5, .cookie = null, .value = 1.0 } };
     try std.testing.expect(fromDeviceEvent(mine_ev, self_ptr) != null);
+}
+
+test "WireEvent preserves high resolution controls, pressure and optional program banks" {
+    const events = [_]device_mod.Event{
+        .{ .midi2_cc = .{ .cc = 74, .value = 0.12345 } },
+        .{ .midi2_pitch_bend = .{ .value = -0.375 } },
+        .{ .channel_pressure = .{ .value = 0.9 } },
+        .{ .poly_pressure = .{ .note = 65, .value = 0.4 } },
+        .{ .program_change = .{ .program = 9 } },
+        .{ .program_change = .{ .program = 4, .bank = .{ .msb = 0, .lsb = 0 } } },
+        .{ .program_change = .{ .program = 127, .bank = .{ .msb = 3, .lsb = 92 } } },
+    };
+    for (events) |event| {
+        const wire = fromDeviceEvent(event, undefined).?;
+        try std.testing.expectEqualDeep(event, toDeviceEvent(wire, undefined).?);
+    }
 }
 
 test "WireEvent preserves parameter sample offset" {
