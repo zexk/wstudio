@@ -1775,22 +1775,8 @@ pub const Session = struct {
         for (lane.clips.items) |c| {
             const clip_start_beat = time_grid.tickToBeat(c.start_tick);
             const clip_span_beats = time_grid.tickToBeat(c.length_ticks);
-            for (c.automation.gain) |p| {
-                if (p.beat > clip_span_beats) continue;
-                // Points are edited in dB; the engine curve stores linear
-                // gain, the same unit `TrackState.gain` already uses.
-                self.appendFlatAutomation(&gain_pts, .{
-                    .beat = clip_start_beat + p.beat,
-                    .value = types.dbToGain(p.value),
-                });
-            }
-            for (c.automation.pan) |p| {
-                if (p.beat > clip_span_beats) continue;
-                self.appendFlatAutomation(&pan_pts, .{
-                    .beat = clip_start_beat + p.beat,
-                    .value = p.value,
-                });
-            }
+            self.appendClipCurve(&gain_pts, c.automation.gain, clip_start_beat, clip_span_beats, true);
+            self.appendClipCurve(&pan_pts, c.automation.pan, clip_start_beat, clip_span_beats, false);
             for (c.automation.synth_params.items) |sp| {
                 var s: usize = 0;
                 while (s < param_count and (param_ids[s] != sp.param_id or param_instances[s] != sp.instance_id)) : (s += 1) {}
@@ -1800,16 +1786,7 @@ pub const Session = struct {
                     param_instances[param_count] = sp.instance_id;
                     param_count += 1;
                 }
-                for (sp.points) |p| {
-                    if (p.beat > clip_span_beats) continue;
-                    // Already the unit PolySynth.setParamAbsolute expects
-                    // (Hz for cutoff, etc.) - no conversion needed, unlike
-                    // gain's dB->linear.
-                    self.appendFlatAutomation(&param_pts[s], .{
-                        .beat = clip_start_beat + p.beat,
-                        .value = p.value,
-                    });
-                }
+                self.appendClipCurve(&param_pts[s], sp.points, clip_start_beat, clip_span_beats, false);
             }
         }
         self.engine.setTrackAutomation(track, .gain, gain_pts.items);
@@ -1818,6 +1795,16 @@ pub const Session = struct {
         // last rebuild must not linger in a stale slot forever.
         self.engine.clearTrackSynthParams(track);
         for (0..param_count) |slot| self.engine.setTrackSynthParam(track, @intCast(slot), param_instances[slot], param_ids[slot], param_pts[slot].items);
+    }
+
+    fn appendClipCurve(self: *Session, out: *std.ArrayList(AutomationPoint), curve: []const AutomationPoint, start: f64, span: f64, gain: bool) void {
+        for (curve) |source| {
+            if (source.beat > span) continue;
+            var point = source;
+            point.beat += start;
+            if (gain) point.value = types.dbToGain(source.value);
+            self.appendFlatAutomation(out, point);
+        }
     }
 
     fn appendFlatAutomation(self: *Session, points: *std.ArrayList(AutomationPoint), point: AutomationPoint) void {
@@ -2745,6 +2732,27 @@ test "duplicateTrack carries color and group along with gain/pan/mute/solo" {
     try std.testing.expectEqual(@as(?u8, g), s.engine.trackAt(dup).*.group);
 }
 
+test "song automation keeps clip curve shapes on gain pan and parameters" {
+    var s = try testSession();
+    defer s.deinit();
+    try s.setInstrument(0, .poly_synth);
+    const lane = s.arrangement.lane(0).?;
+    try lane.place(s.allocator, try Clip.initMelodic(s.allocator, 32, 128, &.{}, 4));
+    const curves = &lane.clips.items[0].automation;
+    const param = try curves.synthParamPoints(s.allocator, 0, 21);
+    for ([_]*[]AutomationPoint{ &curves.gain, &curves.pan, param }) |points| {
+        try automation_mod.setPoint(s.allocator, points, 0, 0);
+        try automation_mod.setPoint(s.allocator, points, 1, 1);
+        points.*[0].curve = .hold;
+    }
+    curves.pan[0].curve = .ease;
+    s.setSongMode(true);
+    const active = &s.engine.automation[0];
+    try std.testing.expectEqual(1, active.gain.valueAt(1.5).?);
+    try std.testing.expectEqual(0.15625, active.pan.valueAt(1.25).?);
+    try std.testing.expectEqual(0, active.synth_slots[0].curve.valueAt(1.5).?);
+}
+
 test "song-mode gain automation ramps a track's level down over the clip" {
     var s = try testSession();
     defer s.deinit();
@@ -2755,7 +2763,7 @@ test "song-mode gain automation ramps a track's level down over the clip" {
     // from the automation curve, not the note's own attack/release.
     const lane = s.arrangement.lane(0).?;
     const notes = [_]Note{.{ .pitch = 60, .start_beat = 0.0, .duration_beat = 4.0, .velocity = 1.0 }};
-    try lane.place(s.allocator, try Clip.initMelodic(s.allocator, 0, 1, &notes, 4.0));
+    try lane.place(s.allocator, try Clip.initMelodic(s.allocator, 0, 4 * time_grid.ticks_per_beat, &notes, 4.0));
     const clip = lane.clipAt(0).?;
     try automation_mod.setPoint(s.allocator, &clip.automation.gain, 0.0, 0.0); // 0 dB
     try automation_mod.setPoint(s.allocator, &clip.automation.gain, 1.0, -40.0); // -40 dB by beat 1
