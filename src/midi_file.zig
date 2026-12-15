@@ -37,38 +37,11 @@ pub fn write(allocator: std.mem.Allocator, notes: []const Note, tempo_bpm: f64) 
     var track: std.ArrayListUnmanaged(u8) = .empty;
     defer track.deinit(allocator);
 
-    const safe_tempo = if (std.math.isFinite(tempo_bpm) and tempo_bpm > 0) tempo_bpm else default_tempo_bpm;
-    const mpqn: u32 = @intFromFloat(std.math.clamp(60_000_000.0 / safe_tempo, 1.0, 16_777_215.0));
-    try writeVarLen(allocator, &track, 0);
-    try track.appendSlice(allocator, &.{ 0xFF, 0x51, 0x03, @intCast(mpqn >> 16), @intCast((mpqn >> 8) & 0xFF), @intCast(mpqn & 0xFF) });
-
-    const Ev = struct { tick: u64, is_off: bool, pitch: u7, vel7: u7 };
-    var events: std.ArrayListUnmanaged(Ev) = .empty;
+    try appendTempo(allocator, &track, 0, tempo_bpm);
+    var events: std.ArrayListUnmanaged(WriteEvent) = .empty;
     defer events.deinit(allocator);
-    for (notes) |n| {
-        const start_tick = beatToTick(n.start_beat);
-        const dur_ticks = @max(1, beatToTick(n.duration_beat));
-        const velocity = if (std.math.isFinite(n.velocity)) n.velocity else 1.0;
-        const vel7: u7 = @intFromFloat(std.math.clamp(velocity, 0.0, 1.0) * 127.0);
-        try events.append(allocator, .{ .tick = start_tick, .is_off = false, .pitch = n.pitch, .vel7 = @max(vel7, 1) });
-        try events.append(allocator, .{ .tick = start_tick +| dur_ticks, .is_off = true, .pitch = n.pitch, .vel7 = 0 });
-    }
-    std.mem.sort(Ev, events.items, {}, struct {
-        fn lessThan(_: void, a: Ev, b: Ev) bool {
-            if (a.tick != b.tick) return a.tick < b.tick;
-            return a.is_off and !b.is_off; // offs before ons at the same tick
-        }
-    }.lessThan);
-
-    var prev_tick: u64 = 0;
-    for (events.items) |ev| {
-        try writeVarLen(allocator, &track, ev.tick - prev_tick);
-        prev_tick = ev.tick;
-        const status: u8 = if (ev.is_off) 0x80 else 0x90;
-        try track.appendSlice(allocator, &.{ status, @intCast(ev.pitch), @intCast(ev.vel7) });
-    }
-    try writeVarLen(allocator, &track, 0);
-    try track.appendSlice(allocator, &.{ 0xFF, 0x2F, 0x00 });
+    for (notes) |note| try appendNoteEvents(allocator, &events, note);
+    try writeEvents(allocator, &track, events.items);
 
     var out: std.ArrayListUnmanaged(u8) = .empty;
     errdefer out.deinit(allocator);
@@ -77,9 +50,7 @@ pub fn write(allocator: std.mem.Allocator, notes: []const Note, tempo_bpm: f64) 
     try appendU16Be(allocator, &out, 0); // format 0
     try appendU16Be(allocator, &out, 1); // ntrks
     try appendU16Be(allocator, &out, ticks_per_quarter);
-    try out.appendSlice(allocator, "MTrk");
-    try appendU32Be(allocator, &out, @intCast(track.items.len));
-    try out.appendSlice(allocator, track.items);
+    try appendTrackChunk(allocator, &out, track.items);
     return out.toOwnedSlice(allocator);
 }
 
@@ -89,6 +60,29 @@ const WriteEvent = struct {
     bytes: [3]u8,
     len: u2,
 };
+
+fn appendNoteEvents(allocator: std.mem.Allocator, events: *std.ArrayListUnmanaged(WriteEvent), note: Note) !void {
+    const tick = beatToTick(note.start_beat);
+    const velocity = if (std.math.isFinite(note.velocity)) note.velocity else 1.0;
+    const velocity7: u7 = @intFromFloat(std.math.clamp(velocity, 0.0, 1.0) * 127.0);
+    try events.append(allocator, .{ .tick = tick, .order = 1, .bytes = .{ 0x90 | @as(u8, note.channel), note.pitch, @max(velocity7, 1) }, .len = 3 });
+    try events.append(allocator, .{ .tick = tick +| @max(1, beatToTick(note.duration_beat)), .order = 0, .bytes = .{ 0x80 | @as(u8, note.channel), note.pitch, 0 }, .len = 3 });
+}
+
+fn writeEvents(allocator: std.mem.Allocator, track: *std.ArrayListUnmanaged(u8), events: []WriteEvent) !void {
+    std.mem.sort(WriteEvent, events, {}, struct {
+        fn lessThan(_: void, a: WriteEvent, b: WriteEvent) bool {
+            return a.tick < b.tick or (a.tick == b.tick and a.order < b.order);
+        }
+    }.lessThan);
+    var previous_tick: u64 = 0;
+    for (events) |event| {
+        try writeVarLen(allocator, track, event.tick - previous_tick);
+        try track.appendSlice(allocator, event.bytes[0..event.len]);
+        previous_tick = event.tick;
+    }
+    try finishTrack(allocator, track);
+}
 
 pub fn writeProject(allocator: std.mem.Allocator, notes: []const Note, midi_events: []const MidiEvent, tempo_points: []const time_map.TempoPoint, tempo_bpm: f64) ![]u8 {
     var max_track: u16 = 0;
@@ -132,11 +126,7 @@ pub fn writeProject(allocator: std.mem.Allocator, notes: []const Note, midi_even
         defer events.deinit(allocator);
         for (notes) |note| {
             if (note.midi_track != midi_track) continue;
-            const tick = beatToTick(note.start_beat);
-            const velocity = if (std.math.isFinite(note.velocity)) note.velocity else 1.0;
-            const velocity7: u7 = @intFromFloat(std.math.clamp(velocity, 0.0, 1.0) * 127.0);
-            try events.append(allocator, .{ .tick = tick, .order = 1, .bytes = .{ 0x90 | @as(u8, note.channel), note.pitch, @max(velocity7, 1) }, .len = 3 });
-            try events.append(allocator, .{ .tick = tick +| @max(1, beatToTick(note.duration_beat)), .order = 0, .bytes = .{ 0x80 | @as(u8, note.channel), note.pitch, 0 }, .len = 3 });
+            try appendNoteEvents(allocator, &events, note);
         }
         for (midi_events) |event| {
             if (event.midi_track != midi_track) continue;
@@ -150,11 +140,6 @@ pub fn writeProject(allocator: std.mem.Allocator, notes: []const Note, midi_even
             };
             try events.append(allocator, write_event);
         }
-        std.mem.sort(WriteEvent, events.items, {}, struct {
-            fn lessThan(_: void, a: WriteEvent, b: WriteEvent) bool {
-                return a.tick < b.tick or (a.tick == b.tick and a.order < b.order);
-            }
-        }.lessThan);
         var track: std.ArrayListUnmanaged(u8) = .empty;
         defer track.deinit(allocator);
         var name_buf: [32]u8 = undefined;
@@ -163,13 +148,7 @@ pub fn writeProject(allocator: std.mem.Allocator, notes: []const Note, midi_even
         try track.appendSlice(allocator, &.{ 0xFF, 0x03 });
         try writeVarLen(allocator, &track, name.len);
         try track.appendSlice(allocator, name);
-        previous_tick = 0;
-        for (events.items) |event| {
-            try writeVarLen(allocator, &track, event.tick - previous_tick);
-            try track.appendSlice(allocator, event.bytes[0..event.len]);
-            previous_tick = event.tick;
-        }
-        try finishTrack(allocator, &track);
+        try writeEvents(allocator, &track, events.items);
         try appendTrackChunk(allocator, &out, track.items);
     }
     return out.toOwnedSlice(allocator);
@@ -505,6 +484,23 @@ fn readU32Be(b: []const u8) u32 {
 
 fn readU16Be(b: []const u8) u16 {
     return (@as(u16, b[0]) << 8) | b[1];
+}
+
+test "format-0 export keeps simultaneous equal pitches on different channels" {
+    const a = std.testing.allocator;
+    const bytes = try write(a, &.{
+        .{ .pitch = 60, .channel = 1, .start_beat = 0, .duration_beat = 2 },
+        .{ .pitch = 60, .channel = 9, .start_beat = 0, .duration_beat = 1 },
+    }, 120);
+    defer a.free(bytes);
+    const parsed = try parse(a, bytes);
+    defer parsed.deinit(a);
+    try std.testing.expectEqual(2, parsed.notes.len);
+    for (parsed.notes) |note| switch (note.channel) {
+        1 => try std.testing.expectEqual(2, note.duration_beat),
+        9 => try std.testing.expectEqual(1, note.duration_beat),
+        else => return error.UnexpectedChannel,
+    };
 }
 
 test "write then parse round-trips notes, tempo, and length" {
