@@ -517,10 +517,7 @@ pub const Session = struct {
     ) !bool {
         if (isMelodicKind(old_kind) and isMelodicKind(new_kind)) {
             if (old_rack.pattern_player) |*old_pp| {
-                var notes: [pattern_mod.max_notes]Note = undefined;
-                const n = old_pp.copyNotes(&notes);
-                new_rack.pattern_player.?.setNotes(notes[0..n], old_pp.length_beats);
-                new_rack.pattern_player.?.swing.store(old_pp.swing.load(.monotonic), .monotonic);
+                new_rack.pattern_player.?.copyLiveFrom(old_pp);
             }
             self.clearClipParamAutomation(track_idx);
             return true;
@@ -1962,6 +1959,23 @@ test "setInstrument keeps the new device in the current song mode" {
 
     try s.setInstrument(0, .sampler);
     try std.testing.expect(s.racks.items[0].pattern_player.?.song_mode);
+}
+
+test "track copies retain channel events across duplication and instrument changes" {
+    var s = try testSession();
+    defer s.deinit();
+    try s.setInstrument(0, .poly_synth);
+    const pp = &s.racks.items[0].pattern_player.?;
+    pp.setMidiEvents(&.{.{ .beat = 1.25, .channel = 9, .midi_track = 4, .data = .{ .program_change = 23 } }});
+    pp.setSwing(61);
+    const copy = try s.duplicateTrack(0);
+    try std.testing.expect(try s.changeInstrumentKind(0, .sampler));
+    for ([_]usize{ 0, copy }) |index| {
+        const dst = &s.racks.items[index].pattern_player.?;
+        try std.testing.expectEqual(1, dst.midi_event_count);
+        try std.testing.expectEqualDeep(pp.midi_events[0], dst.midi_events[0]);
+        try std.testing.expectEqual(61, dst.swing.load(.monotonic));
+    }
 }
 
 test "changeInstrumentKind copies the live pattern between melodic kinds" {

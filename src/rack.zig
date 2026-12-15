@@ -844,10 +844,7 @@ pub const Rack = struct {
         // a pointer into it (same rule as Session.setInstrument).
         if (self.pattern_player) |*pp| {
             var new_pp = PatternPlayer.init(rack.instrument.device().?, transport);
-            new_pp.note_count = pp.note_count;
-            new_pp.notes = pp.notes;
-            new_pp.length_beats = pp.length_beats;
-            new_pp.swing.store(pp.swing.load(.monotonic), .monotonic);
+            new_pp.copyLiveFrom(pp);
             rack.pattern_player = new_pp;
         }
 

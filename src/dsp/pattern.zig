@@ -435,6 +435,14 @@ pub const PatternPlayer = struct {
         self.length_beats = if (std.math.isFinite(length_beats)) @max(1.0, length_beats) else 4.0;
     }
 
+    /// Control thread only. Copy musical data into a fresh player without
+    /// inheriting the source's target, transport or sounding voices.
+    pub fn copyLiveFrom(self: *PatternPlayer, source: *const PatternPlayer) void {
+        self.setNotes(source.notes[0..source.note_count], source.length_beats);
+        self.setMidiEvents(source.midi_events[0..source.midi_event_count]);
+        self.setSwing(source.swing.load(.monotonic));
+    }
+
     pub fn setMidiEvents(self: *PatternPlayer, events: []const MidiEvent) void {
         const count = @min(events.len, @as(usize, max_midi_events));
         @memcpy(self.midi_events[0..count], events[0..count]);
