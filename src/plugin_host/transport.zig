@@ -74,7 +74,13 @@ pub const PendingEvents = struct {
     len: usize = 0,
 
     pub fn push(self: *PendingEvents, event: WireEvent) void {
-        if (self.len == self.events.len) return;
+        if (self.len == self.events.len) {
+            // A dropped release can hold a voice forever. An overloaded
+            // block sacrifices its last event to silence the instrument.
+            if (event.kind == .note_off or event.kind == .all_off)
+                self.events[self.len - 1] = .{ .kind = .all_off };
+            return;
+        }
         self.events[self.len] = event;
         self.len += 1;
     }
@@ -342,6 +348,17 @@ pub fn waitUntil(deadline_ns: u64, predicate: anytype) bool {
         }
         std.Thread.yield() catch {};
     }
+}
+
+test "WireEvent overflow cannot strand notes or replay a previous block" {
+    var pending: PendingEvents = .{};
+    for (0..max_events) |_| pending.push(.{ .kind = .note_on, .note = 60 });
+    pending.push(.{ .kind = .note_off, .note = 60 });
+    pending.push(.{ .kind = .note_on, .note = 61 });
+    const batch = pending.take();
+    try std.testing.expectEqual(max_events, batch.len);
+    try std.testing.expectEqual(WireEventKind.all_off, batch[max_events - 1].kind);
+    try std.testing.expectEqual(0, pending.take().len);
 }
 
 test "WireEvent round-trips note_on through toDeviceEvent" {
