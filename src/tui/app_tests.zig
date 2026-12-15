@@ -7973,6 +7973,24 @@ test "piano roll M grabs a note; h/l/j/k drag it as one undo step" {
     try std.testing.expect(!app.piano_grab);
 }
 
+test "full piano pattern refuses a clone without moving the original" {
+    var app = try pianoMouseApp();
+    defer app.deinit();
+    const pp = &app.session.racks.items[0].pattern_player.?;
+    @memset(&pp.notes, .{ .pitch = 60, .start_beat = 1, .duration_beat = 0.25 });
+    pp.notes[0] = .{ .pitch = 72, .start_beat = 0, .duration_beat = 0.25 };
+    pp.note_count = pp.notes.len;
+    app.piano_cursor_pitch = 72;
+    app.piano_cursor_step = 0;
+    app.handleKey(.{ .char = 'Y' }, 0);
+    try std.testing.expect(!app.piano_grab);
+    app.handleMouse(.{ .x = 7, .y = app_mod.content_top + 3, .button = .left, .kind = .press, .shift = true }, 80, 24, 0);
+    app.handleMouse(.{ .x = 10, .y = app_mod.content_top + 4, .button = .left, .kind = .drag, .shift = true }, 80, 24, 0);
+    app.handleMouse(.{ .x = 10, .y = app_mod.content_top + 4, .button = .left, .kind = .release, .shift = true }, 80, 24, 0);
+    try std.testing.expect(pp.noteStartsAt(72, 0));
+    try std.testing.expectEqual(0, app.history.undo_stack.items.len);
+}
+
 test "piano roll Y clones a note through the keyboard grab path" {
     var app = try pianoRollApp();
     defer app.deinit();

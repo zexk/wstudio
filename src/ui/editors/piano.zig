@@ -301,32 +301,18 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
             // previous beat (matches the drum grid's own w/b granularity).
             'w' => { jumpBar(app, max_step, app.takeCount()); return true; },
             'b' => { jumpBar(app, max_step, -app.takeCount()); return true; },
-            // M grabs the note under the cursor for dragging (see above).
-            'M' => {
+            'M', 'Y' => {
                 if (noteAtCursor(app, pp) == null) {
                     app.setStatus("no note under cursor", .{});
                     return true;
                 }
-                // One grab = one undo entry, however far the drag goes.
-                history.push(app, history.captureMelodic(app, app.piano_track));
-                app.piano_clone_source = null;
+                const clone = c == 'Y';
+                if (clone and !canClone(app, pp)) return true;
+                history.recordMelodic(app, app.piano_track);
+                app.piano_clone_source = if (clone) .{ .pitch = app.piano_cursor_pitch, .step = app.piano_cursor_step } else null;
                 app.piano_grab = true;
                 app.piano_grab_delta = .{};
-                app.setStatus("moving note - h/l step, H/L beat, j/k pitch, J/K octave", .{});
-                return true;
-            },
-            // Y is FL's shift-drag for keyboard: move the held note, then
-            // leave its source copy behind when the grab drops.
-            'Y' => {
-                if (noteAtCursor(app, pp) == null) {
-                    app.setStatus("no note under cursor", .{});
-                    return true;
-                }
-                history.push(app, history.captureMelodic(app, app.piano_track));
-                app.piano_clone_source = .{ .pitch = app.piano_cursor_pitch, .step = app.piano_cursor_step };
-                app.piano_grab = true;
-                app.piano_grab_delta = .{};
-                app.setStatus("cloning note - h/l step, H/L beat, j/k pitch, J/K octave", .{});
+                app.setStatus("{s} note - h/l step, H/L beat, j/k pitch, J/K octave", .{if (clone) "cloning" else "moving"});
                 return true;
             },
             // </> nudge the selected per-note field (count-scaled); f/F pick
@@ -826,6 +812,14 @@ fn resizeOrLen(app: *App, delta: f64) void {
     }
 }
 
+// A terminal grab moves first and restores the source on drop. Check
+// capacity before moving so a failed copy cannot become a move.
+fn canClone(app: *App, pp: *const pattern_mod.PatternPlayer) bool {
+    if (pp.note_count < pattern_mod.max_notes) return true;
+    app.setStatus("pattern full ({d} notes max)", .{pattern_mod.max_notes});
+    return false;
+}
+
 /// The mouse identifies a note by its exact beat even after zooming out
 /// puts several starts on the same snap line.
 pub fn moveNoteTo(app: *App, source_pitch: u7, source_beat: f64, target_pitch: u7, target_step: u16, clone: bool) bool {
@@ -834,7 +828,7 @@ pub fn moveNoteTo(app: *App, source_pitch: u7, source_beat: f64, target_pitch: u
     const source_step = pattern_mod.clampStep(@floor(source_beat * stepsPerBeatF(app)));
     const target_beat = source_beat + stepToBeat(app, target_step) - stepToBeat(app, source_step);
     if (target_beat >= pp.length_beats or pp.noteStartsAt(target_pitch, target_beat)) return false;
-    if (clone and pp.note_count == pattern_mod.max_notes) return false;
+    if (clone and !canClone(app, pp)) return false;
     var moved = source.*;
     moved.pitch = target_pitch;
     moved.start_beat = target_beat;
@@ -1619,6 +1613,7 @@ pub fn handleMouse(app: *App, ev: modal_mod.MouseEvent, row: usize, cols: u16) v
             app.piano_cursor_pitch = pitch;
             const start_beat = stepToBeat(app, step);
             if (pp.noteCovering(pitch, start_beat)) |note| {
+                if (ev.shift and !canClone(app, pp)) return;
                 const note_step = pattern_mod.clampStep(@round(note.start_beat * stepsPerBeatF(app)));
                 app.piano_mouse_grab_offset = step - note_step;
                 app.piano_cursor_step = note_step;
