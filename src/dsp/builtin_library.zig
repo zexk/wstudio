@@ -141,7 +141,40 @@ pub fn load(allocator: std.mem.Allocator, io: std.Io, id: Id, sample_rate: u32) 
     defer dir.close(io);
     const text = try dir.readFileAlloc(io, id.sfzFile(), allocator, .limited(1024 * 1024));
     defer allocator.free(text);
-    return sfz.parse(allocator, io, dir, text, id.label(), sample_rate);
+    const bank = try sfz.parse(allocator, io, dir, text, id.label(), sample_rate);
+    // Keep dynamics within each bank. FreePats winds arrive near full scale,
+    // while the orchestral takes leave considerable room for ensemble playing.
+    const trim: f32 = switch (id) {
+        .grand, .concert_harp, .kalimba => 1,
+        .upright => 0.68,
+        .harpsichord => 1.15,
+        .pipe_organ => 0.84,
+        .glockenspiel, .marimba, .xylophone => 0.72,
+        .vibraphone => 0.92,
+        .harmonica => 0.88,
+        .nylon_guitar, .electric_guitar, .honky_tonk => 0.48,
+        .ukulele => 0.85,
+        .finger_bass => 0.52,
+        .picked_bass => 0.58,
+        .tenor_sax => 0.32,
+        .clarinet, .recorder => 0.22,
+        .violin_section => 1.8,
+        .viola_section, .cello_section => 0.58,
+        .contrabass_pizz => 2,
+        .flute => 1.4,
+        .muted_trumpet => 1.55,
+    };
+    for (bank.presets[0].regions) |*region| {
+        region.attenuation_gain *= trim;
+        // A few fortissimo takes already exceed full scale with SFZ gain.
+        // Leave headroom for interpolation without raising softer takes.
+        if (region.attenuation_gain > 0.82) {
+            var peak: f32 = 0;
+            for (bank.sample_data[region.start..region.end]) |s| peak = @max(peak, @abs(s));
+            if (peak * region.attenuation_gain > 0.82) region.attenuation_gain = 0.82 / peak;
+        }
+    }
+    return bank;
 }
 
 fn findRoot(allocator: std.mem.Allocator, io: std.Io, buf: []u8) ![]const u8 {

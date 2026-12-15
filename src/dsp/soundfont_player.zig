@@ -336,6 +336,8 @@ pub const SoundfontPlayer = struct {
         for (preset.regions) |region| {
             if (note < region.key_lo or note > region.key_hi) continue;
             if (vel127 < region.vel_lo or vel127 > region.vel_hi) continue;
+            const gain = region.velocity.gain(vel127, vel);
+            if (gain <= 0) continue;
             // Round-robin member: only the one whose turn it is fires, so a
             // repeated note alternates takes instead of machine-gunning one
             // sample. `seq_length == 1` (every SF2 region) always passes.
@@ -357,7 +359,7 @@ pub const SoundfontPlayer = struct {
                         v.region.exclusive_class == region.exclusive_class) v.active = false;
                 }
             }
-            self.spawnVoice(region, note, vel, block_start);
+            self.spawnVoice(region, note, gain, block_start);
         }
     }
 

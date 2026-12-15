@@ -29,6 +29,7 @@ const Settings = struct {
     key_hi: u8 = 127,
     vel_lo: u8 = 0,
     vel_hi: u8 = 127,
+    velocity: Region.Velocity = .{},
     root_key: u8 = 60,
     scale_tuning_cents: f32 = 100,
     tune_cents: f32 = 0,
@@ -145,7 +146,17 @@ fn apply(s: *Settings, key: []const u8, value: []const u8) ParseError!void {
         s.key_lo = v;
         s.key_hi = v;
         s.root_key = v;
-    } else if (std.mem.eql(u8, key, "lokey")) s.key_lo = try midi(value) else if (std.mem.eql(u8, key, "hikey")) s.key_hi = try midi(value) else if (std.mem.eql(u8, key, "lovel") or std.mem.eql(u8, key, "xfin_lovel")) s.vel_lo = try midi(value) else if (std.mem.eql(u8, key, "hivel") or std.mem.eql(u8, key, "xfout_hivel")) s.vel_hi = try midi(value) else if (std.mem.eql(u8, key, "pitch_keycenter")) s.root_key = try midi(value) else if (std.mem.eql(u8, key, "pitch_keytrack")) s.scale_tuning_cents = try float(value) else if (std.mem.eql(u8, key, "tune")) s.tune_cents = try float(value) else if (std.mem.eql(u8, key, "volume")) s.volume_db = try float(value) else if (std.mem.eql(u8, key, "global_volume")) s.global_volume_db = try float(value) else if (std.mem.eql(u8, key, "offset")) s.offset = try uint(u32, value) else if (std.mem.eql(u8, key, "loop_start")) s.loop_start = try uint(u32, value) else if (std.mem.eql(u8, key, "loop_end")) s.loop_end = try uint(u32, value) else if (std.mem.eql(u8, key, "ampeg_attack")) s.attack_s = try nonnegative(value) else if (std.mem.eql(u8, key, "ampeg_decay")) s.decay_s = try nonnegative(value) else if (std.mem.eql(u8, key, "ampeg_sustain")) s.sustain = std.math.clamp((try float(value)) / 100, 0, 1) else if (std.mem.eql(u8, key, "ampeg_release")) s.release_s = try nonnegative(value) else if (std.mem.eql(u8, key, "seq_position")) s.seq_position = try uint(u16, value) else if (std.mem.eql(u8, key, "seq_length")) s.seq_length = try uint(u16, value) else if (std.mem.eql(u8, key, "amp_veltrack") or std.mem.eql(u8, key, "rt_decay") or std.mem.eql(u8, key, "xfin_hivel") or std.mem.eql(u8, key, "xfout_lovel")) {
+    } else if (std.mem.eql(u8, key, "xfin_lovel")) {
+        s.velocity.in_lo = try midi(value);
+    } else if (std.mem.eql(u8, key, "xfin_hivel")) {
+        s.velocity.in_hi = try midi(value);
+    } else if (std.mem.eql(u8, key, "xfout_lovel")) {
+        s.velocity.out_lo = try midi(value);
+    } else if (std.mem.eql(u8, key, "xfout_hivel")) {
+        s.velocity.out_hi = try midi(value);
+    } else if (std.mem.eql(u8, key, "lokey")) s.key_lo = try midi(value) else if (std.mem.eql(u8, key, "hikey")) s.key_hi = try midi(value) else if (std.mem.eql(u8, key, "lovel")) s.vel_lo = try midi(value) else if (std.mem.eql(u8, key, "hivel")) s.vel_hi = try midi(value) else if (std.mem.eql(u8, key, "pitch_keycenter")) s.root_key = try midi(value) else if (std.mem.eql(u8, key, "pitch_keytrack")) s.scale_tuning_cents = try float(value) else if (std.mem.eql(u8, key, "tune")) s.tune_cents = try float(value) else if (std.mem.eql(u8, key, "volume")) s.volume_db = try float(value) else if (std.mem.eql(u8, key, "global_volume")) s.global_volume_db = try float(value) else if (std.mem.eql(u8, key, "offset")) s.offset = try uint(u32, value) else if (std.mem.eql(u8, key, "loop_start")) s.loop_start = try uint(u32, value) else if (std.mem.eql(u8, key, "loop_end")) s.loop_end = try uint(u32, value) else if (std.mem.eql(u8, key, "ampeg_attack")) s.attack_s = try nonnegative(value) else if (std.mem.eql(u8, key, "ampeg_decay")) s.decay_s = try nonnegative(value) else if (std.mem.eql(u8, key, "ampeg_sustain")) s.sustain = std.math.clamp((try float(value)) / 100, 0, 1) else if (std.mem.eql(u8, key, "ampeg_release")) s.release_s = try nonnegative(value) else if (std.mem.eql(u8, key, "seq_position")) s.seq_position = try uint(u16, value) else if (std.mem.eql(u8, key, "seq_length")) s.seq_length = try uint(u16, value) else if (std.mem.eql(u8, key, "amp_veltrack")) {
+        s.velocity.tracking = std.math.clamp(try float(value), 0, 100) / 100;
+    } else if (std.mem.eql(u8, key, "rt_decay")) {
         _ = try float(value);
     } else if (std.mem.eql(u8, key, "ampeg_dynamic") or std.mem.eql(u8, key, "group_label")) {
         // Editor metadata and an envelope-recalculation hint: neither changes
@@ -201,6 +212,7 @@ fn appendRegion(allocator: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, sampl
         .key_hi = s.key_hi,
         .vel_lo = s.vel_lo,
         .vel_hi = s.vel_hi,
+        .velocity = s.velocity,
         .root_key = s.root_key,
         .scale_tuning_cents = s.scale_tuning_cents,
         .tune_semitones = (s.tune_cents + rate_cents) / 100,
@@ -348,7 +360,7 @@ test "SFZ loop points land in the pool, offset and all" {
 }
 
 test "SFZ rejects MIDI-domain values above 127" {
-    inline for ([_][]const u8{ "key", "lokey", "hikey", "pitch_keycenter", "lovel", "hivel", "xfin_lovel", "xfout_hivel", "locc64", "hicc64", "on_locc64", "on_hicc64" }) |opcode| {
+    inline for ([_][]const u8{ "key", "lokey", "hikey", "pitch_keycenter", "lovel", "hivel", "xfin_lovel", "xfin_hivel", "xfout_lovel", "xfout_hivel", "locc64", "hicc64", "on_locc64", "on_hicc64" }) |opcode| {
         var settings: Settings = .{};
         try std.testing.expectError(error.InvalidValue, apply(&settings, opcode, "128"));
     }
@@ -417,4 +429,23 @@ test "a region's volume overrides the scope above it, and global_volume stacks" 
     // VCSL patch relies on.
     const stacked = try gainOf(tmp.dir, "<global>\nglobal_volume=2\n<region>\nsample=tone.wav\nvolume=10\n");
     try std.testing.expectApproxEqRel(std.math.pow(f32, 10, 12.0 / 20.0), stacked, 1e-4);
+}
+
+test "SFZ mallet layers crossfade at constant power and organ ignores strike strength" {
+    var soft: Settings = .{};
+    var hard: Settings = .{};
+    try apply(&soft, "xfout_lovel", "70");
+    try apply(&soft, "xfout_hivel", "100");
+    try apply(&hard, "xfin_lovel", "70");
+    try apply(&hard, "xfin_hivel", "100");
+    for (0..128) |i| {
+        const v: u8 = @intCast(i);
+        const a = soft.velocity.gain(v, 0.6);
+        const b = hard.velocity.gain(v, 0.6);
+        try std.testing.expectApproxEqAbs(@as(f32, 0.36), a * a + b * b, 1e-6);
+        if (v <= 70) try std.testing.expectEqual(@as(f32, 0), b);
+        if (v >= 100) try std.testing.expectEqual(@as(f32, 0), a);
+    }
+    try apply(&soft, "amp_veltrack", "0");
+    try std.testing.expectEqual(@as(f32, 1), soft.velocity.gain(25, 0.2));
 }

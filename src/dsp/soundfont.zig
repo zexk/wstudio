@@ -163,6 +163,7 @@ pub const Region = struct {
     key_hi: u8,
     vel_lo: u8,
     vel_hi: u8,
+    velocity: Velocity = .{},
 
     /// MIDI key that plays this region at its recorded pitch.
     root_key: u8,
@@ -205,6 +206,23 @@ pub const Region = struct {
     /// which is what SF2 regions and non-sequenced SFZ regions get.
     seq_position: u8 = 1,
     seq_length: u8 = 1,
+
+    pub const Velocity = struct {
+        in_lo: u8 = 0,
+        in_hi: u8 = 0,
+        out_lo: u8 = 127,
+        out_hi: u8 = 127,
+        tracking: f32 = 1,
+
+        pub fn gain(self: Velocity, midi: u8, vel: f32) f32 {
+            if (midi < self.in_lo or midi > self.out_hi or vel <= 0) return 0;
+            // Equal power for overlapping takes recorded independently.
+            var power: f32 = 1;
+            if (midi < self.in_hi) power *= @as(f32, @floatFromInt(midi - self.in_lo)) / @as(f32, @floatFromInt(self.in_hi - self.in_lo));
+            if (midi > self.out_lo) power *= @as(f32, @floatFromInt(self.out_hi - midi)) / @as(f32, @floatFromInt(self.out_hi - self.out_lo));
+            return @sqrt(power) * (vel * self.tracking + (1 - self.tracking));
+        }
+    };
 };
 
 pub const Preset = struct {
