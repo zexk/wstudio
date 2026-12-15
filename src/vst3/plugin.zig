@@ -453,8 +453,11 @@ const ParamQueue = struct {
     fn add(raw: *anyopaque, offset: i32, value: f64, index: *i32) callconv(abi.abi_callconv) abi.Result {
         const self = from(raw);
         if (self.len == max_points) return -1;
-        self.points[self.len] = .{ .offset = offset, .value = value };
-        index.* = @intCast(self.len);
+        var i = self.len;
+        while (i > 0 and self.points[i - 1].offset > offset) : (i -= 1)
+            self.points[i] = self.points[i - 1];
+        self.points[i] = .{ .offset = offset, .value = value };
+        index.* = @intCast(i);
         self.len += 1;
         return 0;
     }
@@ -500,7 +503,7 @@ const ParamChanges = struct {
     fn push(self: *ParamChanges, id: u32, offset: u32, value: f64) void {
         var queue_index: i32 = 0;
         const queue = add(self, &id, &queue_index) orelse return;
-        _ = queue.vtable.add_point(queue, @intCast(offset), value, &queue_index);
+        _ = queue.vtable.add_point(queue, @intCast(@min(offset, std.math.maxInt(i32))), value, &queue_index);
     }
     const vtable: abi.ParameterChangesVTable = .{ .query_interface = query, .add_ref = ref, .release = ref, .get_parameter_count = count, .get_parameter_data = get, .add_parameter_data = add };
 };
@@ -1668,8 +1671,8 @@ test "VST3 state wire decoder rejects oversized fields" {
 
 test "VST3 parameter queue preserves sample offsets" {
     var changes: ParamChanges = .{};
-    changes.push(7, 12, 0.25);
     changes.push(7, 48, 0.75);
+    changes.push(7, 12, 0.25);
     const queue = ParamChanges.get(&changes.interface, 0).?;
     try std.testing.expectEqual(@as(i32, 2), queue.vtable.get_point_count(queue));
     var offset: i32 = 0;
@@ -1677,4 +1680,8 @@ test "VST3 parameter queue preserves sample offsets" {
     try std.testing.expectEqual(@as(abi.Result, 0), queue.vtable.get_point(queue, 1, &offset, &value));
     try std.testing.expectEqual(@as(i32, 48), offset);
     try std.testing.expectEqual(@as(f64, 0.75), value);
+    changes.push(7, 12, 0.5);
+    try std.testing.expectEqual(0, queue.vtable.get_point(queue, 1, &offset, &value));
+    try std.testing.expectEqual(12, offset);
+    try std.testing.expectEqual(0.5, value);
 }
