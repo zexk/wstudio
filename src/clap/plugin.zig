@@ -1045,6 +1045,12 @@ const Direct = struct {
     /// actually hold (`Direct`'s own address differs, being embedded
     /// inside `ClapPlugin.impl`).
     pub fn handleEvent(self: *Direct, outer: *ClapPlugin, event: device_mod.Event) void {
+        if (self.events.len == max_events and (event == .note_off or event == .all_off) and self.note_dialect != .none) {
+            // Reserve the last slot for a release covering every held pitch.
+            self.events.len -= 1;
+            self.allNotesOff();
+            return;
+        }
         switch (event) {
             .note_on => |note| switch (self.note_dialect) {
                 .clap => self.pushNote(abi.event_note_on, note.note, note.velocity),
@@ -1056,11 +1062,7 @@ const Direct = struct {
                 .midi => self.pushMidi(.{ 0x80, note.note, 0 }),
                 .none => {},
             },
-            .all_off => switch (self.note_dialect) {
-                .clap => self.pushNote(abi.event_note_choke, null, 0),
-                .midi => self.pushMidi(.{ 0xb0, 123, 0 }),
-                .none => {},
-            },
+            .all_off => self.allNotesOff(),
             .cc => |cc| if (self.supports_midi) self.pushMidi(.{ 0xb0, cc.cc, cc.value }),
             .midi2_cc => |cc| if (self.supports_midi) self.pushMidi(.{ 0xb0, cc.cc, @intFromFloat(@round(cc.value * 127.0)) }),
             .pitch_bend => |bend| if (self.supports_midi)
@@ -1107,6 +1109,14 @@ const Direct = struct {
             .event_type = event_type,
             .flags = 0,
         };
+    }
+
+    fn allNotesOff(self: *Direct) void {
+        switch (self.note_dialect) {
+            .clap => self.pushNote(abi.event_note_choke, null, 0),
+            .midi => self.pushMidi(.{ 0xb0, 123, 0 }),
+            .none => {},
+        }
     }
 
     fn pushNote(self: *Direct, event_type: u16, key: ?u7, velocity: f32) void {
@@ -1564,6 +1574,22 @@ fn makeTransportEvent(transport: *const Transport) abi.EventTransport {
         .tsig_num = meter.numerator,
         .tsig_denom = meter.denominator,
     };
+}
+
+test "CLAP saturated event lists still release voices in both note dialects" {
+    var plugin: ClapPlugin = undefined;
+    var d: Direct = undefined;
+    for ([_]NoteDialect{ .clap, .midi }) |dialect| {
+        d.note_dialect = dialect;
+        d.events = EventList.init();
+        for (0..max_events) |_| d.handleEvent(&plugin, .{ .note_on = .{ .note = 60, .velocity = 1 } });
+        d.handleEvent(&plugin, .{ .note_off = .{ .note = 60 } });
+        const last = d.events.events[max_events - 1];
+        if (dialect == .clap) {
+            try std.testing.expectEqual(abi.event_note_choke, last.note.header.event_type);
+            try std.testing.expectEqual(-1, last.note.key);
+        } else try std.testing.expectEqual([3]u8{ 0xb0, 123, 0 }, last.midi.data);
+    }
 }
 
 test "CLAP MIDI pitch bend uses two seven-bit data bytes" {
