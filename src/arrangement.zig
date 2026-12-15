@@ -532,6 +532,17 @@ pub const Lane = struct {
         self.clips.clearRetainingCapacity();
     }
 
+    /// Reserve before taking a pointer into the list. Both a simple split
+    /// and an interior cut can grow the list and move the original clip.
+    fn splitClip(self: *Lane, allocator: std.mem.Allocator, i: usize, lo: u32, hi: u32, audio_cursor: anytype) !void {
+        try self.clips.ensureUnusedCapacity(allocator, 1);
+        const left = &self.clips.items[i];
+        var right = try left.dupe(allocator);
+        right.dropFront(hi - left.start_tick, audio_cursor);
+        left.length_ticks = lo - left.start_tick;
+        self.clips.insertAssumeCapacity(i + 1, right);
+    }
+
     /// Remove `[lo, hi)` from every clip it touches: a clip fully inside the
     /// range is deleted outright, a clip the range only clips one edge of is
     /// trimmed to whatever's left outside the range, and a clip the range
@@ -558,19 +569,7 @@ pub const Lane = struct {
                 continue; // next clip just shifted into position i
             }
             if (start < lo and end > hi) {
-                // The cut is a strict interior range: split into two clips.
-                // Dupe (which only reads c) first, then reserve - the
-                // reservation can reallocate and invalidate `c`, so the left
-                // remainder is trimmed through a fresh index rather than
-                // through that pointer.
-                var right = try c.dupe(allocator);
-                self.clips.ensureUnusedCapacity(allocator, 1) catch |err| {
-                    right.deinit(allocator);
-                    return err;
-                };
-                right.dropFront(hi - start, audio_cursor);
-                self.clips.items[i].length_ticks = lo - start;
-                self.clips.insertAssumeCapacity(i + 1, right);
+                try self.splitClip(allocator, i, lo, hi, audio_cursor);
                 i += 2;
                 continue;
             }
@@ -605,14 +604,7 @@ pub const Lane = struct {
                 i += 1;
                 continue;
             }
-            var right = try c.dupe(allocator);
-            self.clips.ensureUnusedCapacity(allocator, 1) catch |err| {
-                right.deinit(allocator);
-                return err;
-            };
-            right.dropFront(at - c.start_tick, audio_cursor);
-            self.clips.items[i].length_ticks = at - c.start_tick;
-            self.clips.insertAssumeCapacity(i + 1, right);
+            try self.splitClip(allocator, i, at, at, audio_cursor);
             i += 2; // past the remainder and the piece just inserted
             split_any = true;
         }
@@ -1169,6 +1161,7 @@ test "splitAt divides a clip without losing a tick of it" {
     defer lane.deinit(a);
     try lane.place(a, Clip.initDrum(0, 100, .{ .step_count = 16 }));
 
+    lane.clips.shrinkAndFree(a, lane.clips.items.len);
     try testing.expect(try lane.splitAt(a, 40, {}));
     try testing.expectEqual(@as(usize, 2), lane.clips.items.len);
     try testing.expectEqual(@as(u32, 0), lane.clips.items[0].start_tick);
