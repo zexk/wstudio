@@ -155,13 +155,18 @@ pub const TransportWire = extern struct {
     beat_unit: u8 = 4,
     playing: bool = false,
     loop_enabled: bool = false,
-    _pad: [4]u8 = .{ 0, 0, 0, 0 },
+    tempo_count: u8 = 0,
+    meter_count: u8 = 0,
+    tempos: [transport_mod.max_tempo_points]extern struct { beat: f64, bpm: f64, ramp: bool } = undefined,
+    meters: [transport_mod.max_meter_points]extern struct { beat: f64, numerator: u8, denominator: u8 } = undefined,
     position_frames: u64 = 0,
     loop_start_frames: u64 = 0,
     loop_end_frames: u64 = 0,
 
     pub fn from(t: *const transport_mod.Transport) TransportWire {
-        return .{
+        var wire: TransportWire = .{
+            .tempo_count = t.tempo_point_count,
+            .meter_count = t.meter_point_count,
             .sample_rate = t.sample_rate,
             .tempo_bpm = t.tempo_bpm,
             .beats_per_bar = t.time_signature.beats_per_bar,
@@ -172,10 +177,15 @@ pub const TransportWire = extern struct {
             .loop_start_frames = t.loop_start_frames,
             .loop_end_frames = t.loop_end_frames,
         };
+        for (t.tempoPoints(), 0..) |p, i| wire.tempos[i] = .{ .beat = p.beat, .bpm = p.bpm, .ramp = p.ramp_to_next };
+        for (t.meterPoints(), 0..) |p, i| wire.meters[i] = .{ .beat = p.beat, .numerator = p.numerator, .denominator = p.denominator };
+        return wire;
     }
 
-    pub fn toTransport(self: TransportWire) transport_mod.Transport {
-        return .{
+    pub fn toTransport(self: *const TransportWire) transport_mod.Transport {
+        var t: transport_mod.Transport = .{
+            .tempo_point_count = @min(self.tempo_count, self.tempos.len),
+            .meter_point_count = @min(self.meter_count, self.meters.len),
             .sample_rate = self.sample_rate,
             .tempo_bpm = self.tempo_bpm,
             .time_signature = .{ .beats_per_bar = self.beats_per_bar, .beat_unit = self.beat_unit },
@@ -185,6 +195,9 @@ pub const TransportWire = extern struct {
             .loop_start_frames = self.loop_start_frames,
             .loop_end_frames = self.loop_end_frames,
         };
+        for (self.tempos[0..t.tempo_point_count], 0..) |p, i| t.tempo_points[i] = .{ .beat = p.beat, .bpm = p.bpm, .ramp_to_next = p.ramp };
+        for (self.meters[0..t.meter_point_count], 0..) |p, i| t.meter_points[i] = .{ .beat = p.beat, .numerator = p.numerator, .denominator = p.denominator };
+        return t;
     }
 };
 
@@ -367,6 +380,18 @@ test "monotonicNs advances and sleepNs actually sleeps" {
     const t1 = monotonicNs();
     try std.testing.expect(t1 > t0);
     try std.testing.expect(t1 - t0 >= 5 * std.time.ns_per_ms);
+}
+
+test "TransportWire preserves tempo ramps, meter changes and loop beat positions" {
+    var t: transport_mod.Transport = .{ .sample_rate = 48000, .position_frames = 144000, .loop_end_frames = 192000 };
+    t.setTempoPoint(.{ .beat = 0, .bpm = 120, .ramp_to_next = true });
+    t.setTempoPoint(.{ .beat = 8, .bpm = 90 });
+    t.setMeterPoint(.{ .beat = 4, .numerator = 7, .denominator = 8 });
+    const back = TransportWire.from(&t).toTransport();
+    try std.testing.expectEqual(t.currentTempo(), back.currentTempo());
+    try std.testing.expectEqual(t.currentMeter(), back.currentMeter());
+    try std.testing.expectEqual(t.positionBarBeat(), back.positionBarBeat());
+    try std.testing.expectEqual(t.beatsAtFrames(t.loop_end_frames), back.beatsAtFrames(back.loop_end_frames));
 }
 
 test "TransportWire round-trips through Transport" {
