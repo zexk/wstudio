@@ -404,9 +404,16 @@ pub const Session = struct {
     /// arrangement. The buffer is regenerated before the per-device flags
     /// flip so the audio thread never sees a flag ahead of valid data.
     fn adoptRack(self: *Session, track_idx: usize, rack: *Rack) void {
-        if (self.song_mode) self.rebuildSongData();
+        if (self.song_mode) self.rebuildSongData() else self.syncPatternAudio(@intCast(track_idx));
         setRackSongMode(rack, self.song_mode);
         self.syncTrackChain(@intCast(track_idx), rack);
+    }
+
+    fn syncPatternAudio(self: *Session, track: u16) void {
+        if (self.racks.items[track].rendered_loop)
+            self.syncTrackAudio(track)
+        else
+            self.engine.setTrackAudioRegions(track, &.{});
     }
 
     fn setRackSongMode(rack: *Rack, on: bool) void {
@@ -1029,10 +1036,7 @@ pub const Session = struct {
                 self.engine.setTrackAutomation(@intCast(i), .gain, &.{});
                 self.engine.setTrackAutomation(@intCast(i), .pan, &.{});
                 self.engine.clearTrackSynthParams(@intCast(i));
-                if (self.racks.items[i].rendered_loop)
-                    self.syncAudioRegions(@intCast(i), self.arrangement.lane(i).?)
-                else
-                    self.engine.setTrackAudioRegions(@intCast(i), &.{});
+                self.syncPatternAudio(@intCast(i));
             }
         }
         _ = self.engine.send(.all_notes_off);
@@ -2224,6 +2228,24 @@ test "duplicateTrack copies params and appends at the end" {
     _ = s.engine.send(.play);
     var block: [128]@import("core/types.zig").Sample = undefined;
     s.engine.process(&block);
+}
+
+test "duplicateTrack publishes rendered loops and replacement clears them in pattern mode" {
+    var s = try testSession();
+    defer s.deinit();
+    try s.setInstrument(0, .audio);
+    s.racks.items[0].rendered_loop = true;
+    try s.project.addAudioSourceWithId(5, "kick.wav", 48000, 1, &.{ 0.25, -0.25 });
+    try s.arrangement.lane(0).?.place(s.allocator, Clip.initAudio(0, 32, .{
+        .source_id = 5,
+        .source_start_frame = 0,
+        .source_length_frames = 2,
+    }));
+    s.syncTrackAudio(0);
+    const idx = try s.duplicateTrack(0);
+    try std.testing.expect(s.engine.trackAt(idx).audio_lane.?.regions[0].loop);
+    try s.setInstrument(0, .poly_synth);
+    try std.testing.expect(s.engine.trackAt(0).audio_lane == null);
 }
 
 test "duplicateTrack deep-copies sampler audio and drum kit pads" {
