@@ -311,11 +311,11 @@ fn dispatch(shared: *Shared, req: rpc.Received, writer: *std.Io.Writer) !void {
         .load_state => {
             switch (shared.plugin) {
                 .clap => |p| {
-                    _ = p.loadState(req.payload) catch {
+                    const loaded = p.loadState(req.payload) catch {
                         try rpc.send(writer, req.kind, true, &.{});
                         return;
                     };
-                    try rpc.send(writer, req.kind, false, &.{});
+                    try rpc.send(writer, req.kind, false, &.{@intFromBool(loaded)});
                 },
                 .vst3 => |p| {
                     if (req.payload.len < 4) return error.RpcProtocolError;

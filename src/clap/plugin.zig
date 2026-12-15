@@ -772,8 +772,9 @@ pub const ClapPlugin = struct {
         switch (self.impl) {
             .direct => |*d| return d.loadState(bytes),
             .bridged => |b| {
-                _ = try b.call(.load_state, bytes);
-                return true;
+                const reply = try b.call(.load_state, bytes);
+                if (reply.len != 1) return error.RpcProtocolError;
+                return reply[0] != 0;
             },
         }
     }

@@ -61,6 +61,7 @@ fn runScenario(gpa: std.mem.Allocator, io: std.Io, plugin_path: []const u8) !voi
 
     const mono = try ws.dsp.ClapPlugin.load(gpa, plugin_path, "studio.wstudio.test.mono", 48_000);
     defer mono.deinit();
+    try std.testing.expect(!try mono.loadState(state));
     mono.setParameter(7, null, 2);
     var mono_samples = [_]f32{ 1, 3, 2, 4 };
     mono.device().process(&mono_samples);

@@ -403,12 +403,12 @@ const plugin_gui: abi.PluginGui = .{
     .hide = guiHide,
 };
 
-fn getExtension(_: *const abi.Plugin, id: [*:0]const u8) callconv(.c) ?*const anyopaque {
+fn getExtension(plugin_ptr: *const abi.Plugin, id: [*:0]const u8) callconv(.c) ?*const anyopaque {
     const name = @import("std").mem.span(id);
     if (@import("std").mem.eql(u8, name, "clap.audio-ports")) return &audio_ports;
     if (@import("std").mem.eql(u8, name, "clap.note-ports")) return &note_ports;
     if (@import("std").mem.eql(u8, name, "clap.params")) return &params;
-    if (@import("std").mem.eql(u8, name, "clap.state")) return &plugin_state;
+    if (@import("std").mem.eql(u8, name, "clap.state")) return if (plugin_ptr.desc == &mono_descriptor) null else &plugin_state;
     if (@import("std").mem.eql(u8, name, "clap.latency")) return &plugin_latency;
     if (@import("std").mem.eql(u8, name, "clap.tail")) return &plugin_tail;
     if (@import("std").mem.eql(u8, name, "clap.gui")) return &plugin_gui;
