@@ -1065,16 +1065,10 @@ const Direct = struct {
             },
             .cc => |cc| if (self.supports_midi) self.pushMidi(.{ 0xb0, cc.cc, cc.value }),
             .midi2_cc => |cc| if (self.supports_midi) self.pushMidi(.{ 0xb0, cc.cc, @intFromFloat(@round(cc.value * 127.0)) }),
-            .pitch_bend => |bend| {
-                if (!self.supports_midi) return;
-                const value: u14 = @intCast(@as(i32, bend.bend) + 8192);
-                self.pushMidi(.{ 0xe0, @truncate(value), @truncate(value >> 7) });
-            },
-            .midi2_pitch_bend => |bend| {
-                if (!self.supports_midi) return;
-                const value: u14 = @intFromFloat(@round((bend.value + 1.0) * 8191.5));
-                self.pushMidi(.{ 0xe0, @truncate(value), @truncate(value >> 7) });
-            },
+            .pitch_bend => |bend| if (self.supports_midi)
+                self.pushPitchBend(@intCast(std.math.clamp(@as(i32, bend.bend) + 8192, 0, 16383))),
+            .midi2_pitch_bend => |bend| if (self.supports_midi)
+                self.pushPitchBend(@intFromFloat(@round((std.math.clamp(bend.value, -1, 1) + 1.0) * 8191.5))),
             .midi2_per_note_pitch_bend => |bend| if (self.note_dialect == .clap) self.pushNoteTuning(bend.note, bend.value * 2.0),
             .channel_pressure => |pressure| if (self.supports_midi) self.pushMidi(.{ 0xd0, @intFromFloat(@round(pressure.value * 127.0)), 0 }),
             .poly_pressure => |pressure| if (self.supports_midi) self.pushMidi(.{ 0xa0, pressure.note, @intFromFloat(@round(pressure.value * 127.0)) }),
@@ -1138,6 +1132,10 @@ const Direct = struct {
             .key = key,
             .value = semitones,
         } });
+    }
+
+    fn pushPitchBend(self: *Direct, value: u14) void {
+        self.pushMidi(.{ 0xe0, @intCast(value & 0x7f), @intCast(value >> 7) });
     }
 
     fn pushMidi(self: *Direct, data: [3]u8) void {
@@ -1560,6 +1558,19 @@ fn makeTransportEvent(transport: *const Transport) abi.EventTransport {
         .tsig_num = meter.numerator,
         .tsig_denom = meter.denominator,
     };
+}
+
+test "CLAP MIDI pitch bend uses two seven-bit data bytes" {
+    var plugin: ClapPlugin = undefined;
+    var d: Direct = undefined;
+    d.events = EventList.init();
+    d.supports_midi = true;
+    d.handleEvent(&plugin, .{ .pitch_bend = .{ .bend = 128 } });
+    d.handleEvent(&plugin, .{ .midi2_pitch_bend = .{ .value = 1 } });
+    d.handleEvent(&plugin, .{ .pitch_bend = .{ .bend = -32768 } });
+    try std.testing.expectEqual([3]u8{ 0xe0, 0, 65 }, d.events.events[0].midi.data);
+    try std.testing.expectEqual([3]u8{ 0xe0, 127, 127 }, d.events.events[1].midi.data);
+    try std.testing.expectEqual([3]u8{ 0xe0, 0, 0 }, d.events.events[2].midi.data);
 }
 
 test "CLAP event list preserves event order and ABI headers" {
