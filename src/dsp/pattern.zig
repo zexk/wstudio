@@ -722,8 +722,7 @@ pub const PatternPlayer = struct {
     /// stay exactly on the grid, so boundary positions stay non-decreasing.
     fn swungBeat(beat: f64, swing_pct: f32) f64 {
         if (swing_pct == 50.0) return beat; // fast path: dead straight
-        const step: i64 = @intFromFloat(@floor(beat / 0.25));
-        if (@mod(step, 2) == 0) return beat;
+        if (@mod(beat, 0.5) < 0.25) return beat;
         const delay: f64 = 0.25 * @as(f64, swing_pct - 50.0) / 50.0;
         return beat + delay;
     }
@@ -736,33 +735,35 @@ pub const PatternPlayer = struct {
     /// audible length exact, its matching note_off) as a single unit - never
     /// the onset alone - so a swung note-off can never land before its own
     /// swung onset.
-    pub fn scanRange(
+    fn scanRange(
+        self: *PatternPlayer,
         notes: []const Note,
         loop_beats: f64,
-        sounding: *[128]u16,
-        target: dsp.Device,
         lo: f64,
         hi: f64,
         swing_pct: f32,
     ) void {
         // note_offs first so same-pitch re-triggers work correctly
         for (notes) |n| {
-            const start = @mod(swungBeat(n.start_beat, swing_pct), loop_beats);
-            const off = @mod(start + n.duration_beat, loop_beats);
-            if (sounding[n.pitch] > 0 and off >= lo and off < hi) {
-                target.sendEvent(.{ .note_off = .{ .note = n.pitch } });
-                sounding[n.pitch] -= 1;
+            const swung = swungBeat(n.start_beat, swing_pct);
+            const start = if (self.song_mode) swung else @mod(swung, loop_beats);
+            const end = start + n.duration_beat;
+            const off = if (self.song_mode) end else @mod(end, loop_beats);
+            if (self.sounding[n.pitch] > 0 and off >= lo and off < hi) {
+                self.target.sendEvent(.{ .note_off = .{ .note = n.pitch } });
+                self.sounding[n.pitch] -= 1;
             }
         }
         for (notes) |n| {
-            const start = @mod(swungBeat(n.start_beat, swing_pct), loop_beats);
+            const swung = swungBeat(n.start_beat, swing_pct);
+            const start = if (self.song_mode) swung else @mod(swung, loop_beats);
             if (start >= lo and start < hi) {
-                target.sendEvent(.{ .note_on = .{ .note = n.pitch, .velocity = n.velocity, .art = n.art } });
-                if (n.pitch_bend.count > 0) target.sendEvent(.{ .midi2_per_note_pitch_bend = .{
+                self.target.sendEvent(.{ .note_on = .{ .note = n.pitch, .velocity = n.velocity, .art = n.art } });
+                if (n.pitch_bend.count > 0) self.target.sendEvent(.{ .midi2_per_note_pitch_bend = .{
                     .note = n.pitch,
                     .value = n.pitch_bend.valueAt(0.0) / pitch_bend_range_semitones,
                 } });
-                sounding[n.pitch] +|= 1;
+                self.sounding[n.pitch] +|= 1;
             }
         }
     }
@@ -850,13 +851,13 @@ pub const PatternPlayer = struct {
         const swing_pct = self.swing.load(.monotonic);
         if (self.song_mode) {
             // No wraparound in song mode - clamp to the arrangement's end.
-            scanRange(notes, loop, &self.sounding, self.target, s, @min(e, loop), swing_pct);
+            self.scanRange(notes, loop, s, @min(e, loop), swing_pct);
         } else if (e >= loop) {
             // Block spans the loop boundary: two non-wrapping scans.
-            scanRange(notes, loop, &self.sounding, self.target, s, loop, swing_pct);
-            scanRange(notes, loop, &self.sounding, self.target, 0.0, @min(e - loop, loop), swing_pct);
+            self.scanRange(notes, loop, s, loop, swing_pct);
+            self.scanRange(notes, loop, 0.0, @min(e - loop, loop), swing_pct);
         } else {
-            scanRange(notes, loop, &self.sounding, self.target, s, e, swing_pct);
+            self.scanRange(notes, loop, s, e, swing_pct);
         }
         emitPitchBends(notes, loop, self.target, s, self.song_mode, swing_pct);
     }
@@ -880,6 +881,26 @@ fn testSynth() !PolySynth {
     return PolySynth.init(std.testing.allocator, 48_000);
 }
 
+test "PatternPlayer swing past song end cannot trigger or release notes at song start" {
+    var synth = try testSynth();
+    defer synth.deinit();
+    var transport: Transport = .{ .sample_rate = 48_000 };
+    var pp = PatternPlayer.init(synth.device(), &transport);
+    const notes = [_]Note{
+        .{ .pitch = 60, .start_beat = 3.9375, .duration_beat = 0.25 },
+        .{ .pitch = 62, .start_beat = 3.75, .duration_beat = 0.1875 },
+    };
+    pp.song_mode = true;
+    pp.sounding[62] = 1;
+    pp.scanRange(&notes, 4, 0, 0.1, 75);
+    try std.testing.expectEqual(0, pp.sounding[60]);
+    try std.testing.expectEqual(1, pp.sounding[62]);
+    pp.song_mode = false;
+    pp.scanRange(&notes, 4, 0, 0.1, 75);
+    try std.testing.expectEqual(1, pp.sounding[60]);
+    try std.testing.expectEqual(0, pp.sounding[62]);
+}
+
 test "PatternPlayer sends interpolated per-note pitch bend while note sounds" {
     var synth = try testSynth();
     defer synth.deinit();
@@ -891,7 +912,7 @@ test "PatternPlayer sends interpolated per-note pitch bend while note sounds" {
     pp.notes[0] = .{ .pitch = 60, .start_beat = 0.0, .duration_beat = 1.0, .pitch_bend = bend };
     pp.note_count = 1;
 
-    PatternPlayer.scanRange(pp.notes[0..1], 4.0, &pp.sounding, synth.device(), 0.0, 0.1, 50.0);
+    pp.scanRange(pp.notes[0..1], 4.0, 0.0, 0.1, 50.0);
     PatternPlayer.emitPitchBends(pp.notes[0..1], 4.0, synth.device(), 0.5, false, 50.0);
     var found = false;
     for (synth.voices) |voice| {
@@ -935,21 +956,21 @@ test "swing delays a note on an off-beat 16th, mirroring DrumMachine's math" {
     const loop: f64 = 4.0;
 
     // Straight (50%): fires right at 0.25, silent afterward.
-    PatternPlayer.scanRange(pp.notes[0..1], loop, &pp.sounding, synth.device(), 0.25, 0.375, 50.0);
+    pp.scanRange(pp.notes[0..1], loop, 0.25, 0.375, 50.0);
     try std.testing.expect(pp.sounding[60] > 0);
     pp.sounding[60] = 0;
 
     // 75% swing: silent through the straight boundary (0.25) up to just
     // before the swung one (0.375), then fires exactly there.
-    PatternPlayer.scanRange(pp.notes[0..1], loop, &pp.sounding, synth.device(), 0.25, 0.375, 75.0);
+    pp.scanRange(pp.notes[0..1], loop, 0.25, 0.375, 75.0);
     try std.testing.expectEqual(@as(u16, 0), pp.sounding[60]);
-    PatternPlayer.scanRange(pp.notes[0..1], loop, &pp.sounding, synth.device(), 0.375, 0.5, 75.0);
+    pp.scanRange(pp.notes[0..1], loop, 0.375, 0.5, 75.0);
     try std.testing.expect(pp.sounding[60] > 0);
 
     // Even steps (step 0, start_beat 0.0) stay exactly on the grid regardless
     // of swing - only odd (off-beat) steps shift.
     pp.notes[0] = .{ .pitch = 62, .start_beat = 0.0, .duration_beat = 0.25 };
-    PatternPlayer.scanRange(pp.notes[0..1], loop, &pp.sounding, synth.device(), 0.0, 0.1, 75.0);
+    pp.scanRange(pp.notes[0..1], loop, 0.0, 0.1, 75.0);
     try std.testing.expect(pp.sounding[62] > 0);
 }
 
@@ -982,11 +1003,11 @@ test "scanRange fires note_on then note_off across loop boundary" {
     const loop: f64 = 4.0;
 
     // Note should fire at beat 0.5
-    PatternPlayer.scanRange(pp.notes[0..1], loop, &pp.sounding, synth.device(), 0.0, 1.0, 50.0);
+    pp.scanRange(pp.notes[0..1], loop, 0.0, 1.0, 50.0);
     try std.testing.expect(pp.sounding[60] > 0);
 
     // Note off fires at beat 1.0 (start of next scan)
-    PatternPlayer.scanRange(pp.notes[0..1], loop, &pp.sounding, synth.device(), 1.0, 2.0, 50.0);
+    pp.scanRange(pp.notes[0..1], loop, 1.0, 2.0, 50.0);
     try std.testing.expectEqual(@as(u16, 0), pp.sounding[60]);
 }
 
@@ -999,13 +1020,13 @@ test "scanRange tracks overlapping same-pitch notes independently" {
     pp.notes[1] = .{ .pitch = 60, .start_beat = 0.5, .duration_beat = 1.0 };
     pp.note_count = 2;
 
-    PatternPlayer.scanRange(pp.notes[0..2], 4.0, &pp.sounding, synth.device(), 0.0, 0.25, 50.0);
+    pp.scanRange(pp.notes[0..2], 4.0, 0.0, 0.25, 50.0);
     try std.testing.expectEqual(@as(u16, 1), pp.sounding[60]);
-    PatternPlayer.scanRange(pp.notes[0..2], 4.0, &pp.sounding, synth.device(), 0.5, 0.75, 50.0);
+    pp.scanRange(pp.notes[0..2], 4.0, 0.5, 0.75, 50.0);
     try std.testing.expectEqual(@as(u16, 2), pp.sounding[60]);
-    PatternPlayer.scanRange(pp.notes[0..2], 4.0, &pp.sounding, synth.device(), 1.0, 1.25, 50.0);
+    pp.scanRange(pp.notes[0..2], 4.0, 1.0, 1.25, 50.0);
     try std.testing.expectEqual(@as(u16, 1), pp.sounding[60]);
-    PatternPlayer.scanRange(pp.notes[0..2], 4.0, &pp.sounding, synth.device(), 1.5, 1.75, 50.0);
+    pp.scanRange(pp.notes[0..2], 4.0, 1.5, 1.75, 50.0);
     try std.testing.expectEqual(@as(u16, 0), pp.sounding[60]);
 }
 
