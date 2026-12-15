@@ -83,6 +83,33 @@ pub fn beatAtSeconds(points: []const TempoPoint, default_bpm: f64, target_second
     return beat + (target - seconds) * bpm / 60.0;
 }
 
+/// Meter changes open a new bar, even when they cut the previous bar short.
+pub fn beatAtBar(points: []const MeterPoint, default_meter: MeterPoint, target_bar: u64) f64 {
+    var meter = default_meter;
+    var remaining = target_bar;
+    for (points) |point| {
+        const length = meter.quarterBeatsPerBar();
+        const bars = @ceil(@max(point.beat - meter.beat, 0.0) / length);
+        if (bars >= @as(f64, @floatFromInt(std.math.maxInt(u64)))) break;
+        const count: u64 = @intFromFloat(bars);
+        if (remaining < count) break;
+        remaining -= count;
+        meter = point;
+    }
+    return meter.beat + @as(f64, @floatFromInt(remaining)) * meter.quarterBeatsPerBar();
+}
+
+test "meter segments count partial bars and handle the last addressable bar" {
+    const base = MeterPoint{ .beat = 0, .numerator = 4, .denominator = 4 };
+    const changes = [_]MeterPoint{
+        .{ .beat = 6, .numerator = 7, .denominator = 8 },
+        .{ .beat = std.math.floatMax(f64), .numerator = 1, .denominator = 4 },
+    };
+    try std.testing.expectEqual(9.5, beatAtBar(&changes, base, 3));
+    const last = std.math.maxInt(u64);
+    try std.testing.expectEqual(@as(f64, @floatFromInt(last)) * 3.5, beatAtBar(&changes, base, last));
+}
+
 pub fn meterAt(points: []const MeterPoint, default_meter: MeterPoint, beat: f64) MeterPoint {
     var result = default_meter;
     for (points) |point| {

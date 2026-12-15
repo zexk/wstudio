@@ -176,7 +176,7 @@ pub const Project = struct {
     }
 
     pub fn meterAtBeat(self: *const Project, beat: f64) time_map.MeterPoint {
-        return time_map.meterAt(self.meter_points.items, .{ .beat = 0, .numerator = @max(self.beats_per_bar, 1), .denominator = @max(self.meter_denominator, 1) }, beat);
+        return time_map.meterAt(self.meter_points.items, self.baseMeter(), beat);
     }
 
     /// One bar's length in quarter-note beats, which is the unit every
@@ -184,27 +184,15 @@ pub const Project = struct {
     /// in. The signature's beat unit counts: a 6/8 bar is three quarter notes,
     /// not six. Same figure `Transport.positionBarBeat` and `beatAtBar` use.
     pub fn quarterBeatsPerBar(self: *const Project) f64 {
-        return (time_map.MeterPoint{
-            .beat = 0,
-            .numerator = @max(self.beats_per_bar, 1),
-            .denominator = @max(self.meter_denominator, 1),
-        }).quarterBeatsPerBar();
+        return self.baseMeter().quarterBeatsPerBar();
     }
 
     pub fn beatAtBar(self: *const Project, target_bar: u32) f64 {
-        var segment_beat: f64 = 0;
-        var bars: u64 = 0;
-        var meter = time_map.MeterPoint{ .beat = 0, .numerator = @max(self.beats_per_bar, 1), .denominator = @max(self.meter_denominator, 1) };
-        for (self.meter_points.items) |point| {
-            const length = point.beat - segment_beat;
-            const bars_f = @ceil(@max(length, 0.0) / meter.quarterBeatsPerBar());
-            const segment_bars: u64 = if (bars_f >= @as(f64, @floatFromInt(std.math.maxInt(u64)))) std.math.maxInt(u64) else @intFromFloat(bars_f);
-            if (@as(u64, target_bar) < bars +| segment_bars) return segment_beat + @as(f64, @floatFromInt(@as(u64, target_bar) - bars)) * meter.quarterBeatsPerBar();
-            bars +|= segment_bars;
-            segment_beat = point.beat;
-            meter = point;
-        }
-        return segment_beat + @as(f64, @floatFromInt(@as(u64, target_bar) -| bars)) * meter.quarterBeatsPerBar();
+        return time_map.beatAtBar(self.meter_points.items, self.baseMeter(), target_bar);
+    }
+
+    fn baseMeter(self: *const Project) time_map.MeterPoint {
+        return .{ .beat = 0, .numerator = @max(self.beats_per_bar, 1), .denominator = @max(self.meter_denominator, 1) };
     }
 
     pub fn frameAtBar(self: *const Project, bar: u32) u64 {
