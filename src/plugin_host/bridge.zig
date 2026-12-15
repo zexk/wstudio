@@ -239,9 +239,8 @@ pub const Bridge = struct {
         // raw fd close) is not analysed for other targets at all.
         if (builtin.os.tag != .linux) return;
         rpc.send(&self.stdin_writer.interface, .shutdown, false, &.{}) catch {};
-        // A cooperative child exits on its own after `.shutdown`
-        // (`std.process.exit(0)` in its RPC dispatch loop), which the
-        // reaper thread's `child.wait()` already reaps. If it hasn't
+        // A cooperative child joins its audio thread and exits on `.shutdown`,
+        // which lets the reaper thread finish its wait. If it has not
         // within a short grace period (a hung/uncooperative child, or one
         // merely stopped rather than exited - which this whole feature
         // exists to recover from), send a raw SIGKILL rather than calling
@@ -312,7 +311,7 @@ pub const Bridge = struct {
             block.audio_in[0][i] = buf[i * 2];
             block.audio_in[1][i] = buf[i * 2 + 1];
         }
-        const published = @atomicRmw(u64, &block.input_seq, .Add, 1, .release) + 1;
+        const published = block.publish();
         const deadline = transport.monotonicNs() + block_timeout_ns;
         const Pred = struct {
             block: *transport.SharedBlock,

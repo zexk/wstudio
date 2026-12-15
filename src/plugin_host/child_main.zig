@@ -42,9 +42,10 @@ const RealPlugin = union(enum) {
 const Shared = struct {
     plugin: RealPlugin,
     block: *transport.SharedBlock,
+    stopping: std.atomic.Value(bool) = .init(false),
 };
 
-fn parseArgs(gpa: std.mem.Allocator, raw_args: std.process.Args) !struct {
+fn parseArgs(raw_args: std.process.Args) !struct {
     kind: []const u8,
     path: []const u8,
     id: []const u8,
@@ -52,7 +53,7 @@ fn parseArgs(gpa: std.mem.Allocator, raw_args: std.process.Args) !struct {
     instrument: bool,
     shm_fd: std.posix.fd_t,
 } {
-    var it = try std.process.Args.Iterator.initAllocator(raw_args, gpa);
+    var it = std.process.Args.Iterator.init(raw_args);
     defer it.deinit();
     _ = it.next();
     const kind = it.next() orelse return error.MissingArgs;
@@ -62,9 +63,9 @@ fn parseArgs(gpa: std.mem.Allocator, raw_args: std.process.Args) !struct {
     const instrument_str = it.next() orelse return error.MissingArgs;
     const shm_fd_str = it.next() orelse return error.MissingArgs;
     return .{
-        .kind = try gpa.dupe(u8, kind),
-        .path = try gpa.dupe(u8, path),
-        .id = try gpa.dupe(u8, id),
+        .kind = kind,
+        .path = path,
+        .id = id,
         .sample_rate = try std.fmt.parseInt(u32, sample_rate_str, 10),
         .instrument = std.mem.eql(u8, instrument_str, "1"),
         .shm_fd = try std.fmt.parseInt(std.posix.fd_t, shm_fd_str, 10),
@@ -114,24 +115,8 @@ fn audioLoop(shared: *Shared) void {
     var last_seq: u64 = 0;
     var buf: [transport.max_frames * 2]f32 = undefined;
     while (true) {
-        // Spin for a while, then yield - the same policy (and the same 200)
-        // as `transport.waitUntil`, which is what the parent waits with. A
-        // pure spin here reads a published block a hair sooner, but it also
-        // pegs a core per hosted plugin for as long as the plugin is loaded,
-        // so a project with more bridged plugins than the machine has cores
-        // starves every child at once: measured at 16 instances on 12 cores,
-        // callbacks went from 134us (8 instances) to 25ms, ten times the
-        // block deadline, while 16 of the same plugin in-process cost 40us.
-        var spins: u32 = 0;
-        while (@atomicLoad(u64, &block.input_seq, .acquire) == last_seq) {
-            std.atomic.spinLoopHint();
-            spins += 1;
-            if (spins >= 200) {
-                std.Thread.yield() catch {};
-                spins = 0;
-            }
-        }
-        last_seq = @atomicLoad(u64, &block.input_seq, .acquire);
+        last_seq = block.waitForInput(last_seq);
+        if (shared.stopping.load(.acquire)) return;
 
         if (@atomicRmw(u8, &block.reset_requested, .Xchg, 0, .acq_rel) != 0) {
             switch (shared.plugin) {
@@ -190,7 +175,7 @@ fn rpcLoop(shared: *Shared, reader: *std.Io.Reader, writer: *std.Io.Writer) void
     while (true) {
         const req = rpc.recv(reader, &scratch) catch return; // parent closed the pipe (or protocol error) - nothing left to serve
         dispatch(shared, req, writer) catch return;
-        if (req.kind == .shutdown) std.process.exit(0);
+        if (req.kind == .shutdown) return;
     }
 }
 
@@ -367,7 +352,7 @@ pub fn main(init: std.process.Init) !void {
     // grandchild for the same plugin, recursing.
     ws.plugin_host.bridge.sandbox_enabled.store(false, .release);
     const gpa = init.gpa;
-    const args = try parseArgs(gpa, init.minimal.args);
+    const args = try parseArgs(init.minimal.args);
 
     const shm = try std.posix.mmap(null, transport.SharedBlock.shm_size, .{ .READ = true, .WRITE = true }, .{ .TYPE = .SHARED }, args.shm_fd, 0);
     const block: *transport.SharedBlock = @ptrCast(@alignCast(shm.ptr));
@@ -385,7 +370,15 @@ pub fn main(init: std.process.Init) !void {
 
     var shared = Shared{ .plugin = plugin, .block = block };
     const audio_thread = try std.Thread.spawn(.{}, audioLoop, .{&shared});
-    audio_thread.detach();
+    defer {
+        // Stop processing before unloading plugins that own helper threads.
+        shared.stopping.store(true, .release);
+        _ = block.publish();
+        audio_thread.join();
+        switch (plugin) {
+            inline else => |p| p.deinit(),
+        }
+    }
 
     // rpcLoop runs on *this* thread rather than a spawned one: CLAP's
     // `HostContext` captured this thread's id as `main_thread_id` a few

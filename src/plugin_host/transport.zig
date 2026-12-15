@@ -8,14 +8,9 @@
 //! writes a new input block then bumps `input_seq`; the child, once it
 //! observes `input_seq` change, processes and bumps `output_seq` to match.
 //! The parent only ever waits for the seq value it just published, so
-//! there's no ABA risk even though both counters wrap eventually. Both
-//! sides busy-wait with a bounded deadline - see `waitFor` below.
-//!
-//! ponytail: spin-wait, not a futex/eventfd wake. Simpler and matches this
-//! codebase's existing spin-lock convention (see Sampler.processBlock's
-//! tryLock spin), at the cost of full CPU use on the child's audio-service
-//! thread whether or not a block is pending. Move to a real futex wait if
-//! profiling shows idle bridged plugins burning a noticeable core each.
+//! there's no ABA risk even though both counters wrap eventually. The
+//! parent has a bounded wait. The child sleeps between requests so that
+//! idle instances, including undo snapshots, consume no audio cores.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -190,6 +185,28 @@ pub const SharedBlock = extern struct {
     audio_out: [2][max_frames]f32 = undefined,
 
     pub const shm_size = @sizeOf(SharedBlock);
+
+    // FUTEX_WAIT compares the low word under the kernel's wait lock, so
+    // publishing between the sequence check and sleep cannot lose a wake.
+    fn futexWord(self: *SharedBlock) *u32 {
+        const words: *[2]u32 = @ptrCast(&self.input_seq);
+        return &words[if (builtin.cpu.arch.endian() == .little) 0 else 1];
+    }
+
+    pub fn publish(self: *SharedBlock) u64 {
+        const next = @atomicRmw(u64, &self.input_seq, .Add, 1, .release) +% 1;
+        if (builtin.os.tag == .linux)
+            _ = std.os.linux.futex_3arg(self.futexWord(), .{ .cmd = .WAKE, .private = false }, 1);
+        return next;
+    }
+
+    pub fn waitForInput(self: *SharedBlock, last: u64) u64 {
+        while (true) {
+            const seq = @atomicLoad(u64, &self.input_seq, .acquire);
+            if (seq != last) return seq;
+            _ = std.os.linux.futex_4arg(self.futexWord(), .{ .cmd = .WAIT, .private = false }, @truncate(last), null);
+        }
+    }
 };
 
 /// Raw monotonic clock read. This codebase's usual wall-clock access goes
