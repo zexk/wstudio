@@ -239,8 +239,7 @@ pub const ParseResult = struct {
     /// Allocator-owned, sorted by start_beat. Caller frees.
     notes: []Note,
     length_beats: f64,
-    /// The first Set Tempo meta event found across every track, or
-    /// `default_tempo_bpm` if the file never set one.
+    /// Tempo in effect at beat zero, before any later changes.
     tempo_bpm: f64,
     tempo_points: []time_map.TempoPoint,
     events: []MidiEvent,
@@ -274,7 +273,6 @@ pub fn parse(allocator: std.mem.Allocator, data: []const u8) ParseError!ParseRes
     errdefer events.deinit(allocator);
     var tempo_points: std.ArrayListUnmanaged(time_map.TempoPoint) = .empty;
     errdefer tempo_points.deinit(allocator);
-    var tempo_bpm: ?f64 = null;
     var truncated = false;
 
     var pos: usize = 8 + header_len;
@@ -285,7 +283,7 @@ pub fn parse(allocator: std.mem.Allocator, data: []const u8) ParseError!ParseRes
         const track_start = pos + 8;
         if (track_start + track_len > data.len) return error.Truncated;
         const track_end = track_start + track_len;
-        try parseTrack(allocator, data[track_start..track_end], ticks_per_beat, @intCast(track_i), &notes, &events, &tempo_points, &tempo_bpm, &truncated);
+        try parseTrack(allocator, data[track_start..track_end], ticks_per_beat, @intCast(track_i), &notes, &events, &tempo_points, &truncated);
         pos = track_end;
     }
     if (track_i != ntrks) return error.Truncated;
@@ -319,7 +317,7 @@ pub fn parse(allocator: std.mem.Allocator, data: []const u8) ParseError!ParseRes
     return .{
         .notes = owned_notes,
         .length_beats = length_beats,
-        .tempo_bpm = tempo_bpm orelse default_tempo_bpm,
+        .tempo_bpm = time_map.tempoAt(owned_tempo_points, default_tempo_bpm, 0),
         .tempo_points = owned_tempo_points,
         .events = try events.toOwnedSlice(allocator),
         .truncated = truncated,
@@ -334,7 +332,6 @@ fn parseTrack(
     notes: *std.ArrayListUnmanaged(Note),
     events: *std.ArrayListUnmanaged(MidiEvent),
     tempo_points: *std.ArrayListUnmanaged(time_map.TempoPoint),
-    tempo_bpm: *?f64,
     truncated: *bool,
 ) ParseError!void {
     // Currently-held note per (channel, pitch): its start tick and note-on
@@ -369,7 +366,6 @@ fn parseTrack(
                 const mpqn = (@as(u32, track[pos]) << 16) | (@as(u32, track[pos + 1]) << 8) | track[pos + 2];
                 if (mpqn > 0) {
                     const bpm = 60_000_000.0 / @as(f64, @floatFromInt(mpqn));
-                    if (tempo_bpm.* == null) tempo_bpm.* = bpm;
                     appendTimeline(allocator, tempo_points, time_map.TempoPoint{ .beat = @as(f64, @floatFromInt(tick)) / ticks_per_beat, .bpm = bpm }, time_map.max_tempo_points, truncated) catch return error.OutOfMemory;
                 }
             } else if (meta_type == 0x03 and std.mem.startsWith(u8, track[pos .. pos + event_len], "wstudio-track:")) {
@@ -682,6 +678,17 @@ test "format-1 export preserves a tempo point at beat zero" {
     const result = try parse(std.testing.allocator, bytes);
     defer result.deinit(std.testing.allocator);
     try std.testing.expectApproxEqAbs(@as(f64, 90), result.tempo_bpm, 0.01);
+}
+
+test "MIDI import honors default tempo before the first change" {
+    const data = "MThd\x00\x00\x00\x06\x00\x00\x00\x01\x00\x60" ++
+        "MTrk\x00\x00\x00\x0b" ++
+        "\x60\xff\x51\x03\x0f\x42\x40" ++ // 60 BPM at beat one
+        "\x00\xff\x2f\x00";
+    const result = try parse(std.testing.allocator, data);
+    defer result.deinit(std.testing.allocator);
+    try std.testing.expectEqual(default_tempo_bpm, result.tempo_bpm);
+    try std.testing.expectEqual(1.5, time_map.secondsAtBeat(result.tempo_points, result.tempo_bpm, 2));
 }
 
 test "MIDI import caps tempo points at the project limit" {
