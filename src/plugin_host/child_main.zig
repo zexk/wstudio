@@ -304,20 +304,15 @@ fn dispatch(shared: *Shared, req: rpc.Received, writer: *std.Io.Writer) !void {
                     try rpc.send(writer, req.kind, false, &.{@intFromBool(loaded)});
                 },
                 .vst3 => |p| {
-                    if (req.payload.len < 4) return error.RpcProtocolError;
-                    const component_len = std.mem.readInt(u32, req.payload[0..4], .little);
-                    if (req.payload.len < 8 or component_len > req.payload.len - 8) return error.RpcProtocolError;
-                    const component = req.payload[4..][0..component_len];
-                    const controller_len = std.mem.readInt(u32, req.payload[4 + component_len ..][0..4], .little);
-                    if (controller_len > req.payload.len - (8 + @as(usize, component_len))) return error.RpcProtocolError;
-                    const controller = req.payload[4 + component_len + 4 ..][0..controller_len];
-                    p.loadState(component, controller) catch {
-                        try rpc.send(writer, req.kind, true, &.{});
-                        return;
-                    };
+                    p.loadState(req.payload, &.{}) catch |err| return rpc.send(writer, req.kind, true, @errorName(err));
                     try rpc.send(writer, req.kind, false, &.{});
                 },
             }
+        },
+        .load_controller_state => {
+            if (shared.plugin != .vst3) return rpc.send(writer, req.kind, true, &.{});
+            shared.plugin.vst3.loadControllerState(req.payload) catch |err| return rpc.send(writer, req.kind, true, @errorName(err));
+            try rpc.send(writer, req.kind, false, &.{});
         },
         .attach_transport => try rpc.send(writer, req.kind, false, &.{}), // transport rides the shared audio block instead; nothing to do
     }

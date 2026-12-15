@@ -57,6 +57,13 @@ fn runScenario(gpa: std.mem.Allocator, io: std.Io, module_path: []const u8, bund
     var restart_audio = [_]ws.types.Sample{ 0, 0 };
     effect.processBlock(&restart_audio);
     _ = effect.serviceMainThread();
+    // Each stream fits the bridge independently, but the pair exceeds 1 MiB.
+    const padded = try gpa.alloc(u8, 600 * 1024);
+    defer gpa.free(padded);
+    @memset(padded, 0);
+    @memcpy(padded[0..component_state.len], component_state);
+    try effect.loadState(padded, padded);
+    try std.testing.expectEqual(@as(f64, 0.5), effect.parameterValue(100).?);
     try effect.loadState(component_state, controller_state);
     try std.testing.expectEqual(@as(f64, 0.5), effect.parameterValue(100).?);
     var effect_audio = [_]ws.types.Sample{ 0.1, -0.2, 0.3, -0.4 };

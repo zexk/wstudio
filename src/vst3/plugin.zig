@@ -959,10 +959,19 @@ pub const Vst3Plugin = struct {
         switch (self.impl) {
             .direct => |*d| return d.loadState(component_bytes, controller_bytes),
             .bridged => |b| {
-                var buf: [rpc_max_payload]u8 = undefined;
-                const payload = try encodeStateForWire(&buf, component_bytes, controller_bytes);
-                _ = try b.call(.load_state, payload);
+                if (component_bytes.len > rpc_max_payload or controller_bytes.len > rpc_max_payload)
+                    return error.StatePayloadTooLarge;
+                _ = try b.call(.load_state, component_bytes);
+                try self.loadControllerState(controller_bytes);
             },
+        }
+    }
+
+    pub fn loadControllerState(self: *Vst3Plugin, bytes: []const u8) !void {
+        if (bytes.len == 0) return;
+        switch (self.impl) {
+            .direct => |*d| try d.loadControllerState(bytes),
+            .bridged => |b| _ = try b.call(.load_controller_state, bytes),
         }
     }
 
@@ -1059,24 +1068,6 @@ pub const Vst3Plugin = struct {
 };
 
 const rpc_max_payload = @import("../plugin_host/rpc.zig").max_payload;
-
-/// Wire format for `load_state`'s request - matches what child_main.zig's
-/// `.load_state` VST3 arm expects to unpack: u32 length + component
-/// bytes, then u32 length + controller bytes.
-pub fn encodeStateForWire(buf: []u8, component_bytes: []const u8, controller_bytes: []const u8) ![]const u8 {
-    var pos: usize = 0;
-    if (buf.len < 8 or component_bytes.len > buf.len - 8 or controller_bytes.len > buf.len - 8 - component_bytes.len)
-        return error.StatePayloadTooLarge;
-    std.mem.writeInt(u32, buf[pos..][0..4], @intCast(component_bytes.len), .little);
-    pos += 4;
-    @memcpy(buf[pos..][0..component_bytes.len], component_bytes);
-    pos += component_bytes.len;
-    std.mem.writeInt(u32, buf[pos..][0..4], @intCast(controller_bytes.len), .little);
-    pos += 4;
-    @memcpy(buf[pos..][0..controller_bytes.len], controller_bytes);
-    pos += controller_bytes.len;
-    return buf[0..pos];
-}
 
 /// Speaker arrangement a bus already reports, for handing straight back to
 /// `set_bus_arrangements`. Falls back to deriving one from the channel
@@ -1404,13 +1395,17 @@ const Direct = struct {
             // component state above is what actually carries the sound.
             const sync = controller.vtable.set_component_state(controller, &component_stream.interface);
             if (sync != 0 and sync != abi.not_implemented) return error.ControllerComponentStateLoadFailed;
-            if (controller_bytes.len > 0) {
-                var controller_stream = try MemoryStream.initRead(self.allocator, controller_bytes);
-                defer controller_stream.deinit();
-                const restored = controller.vtable.set_state(controller, &controller_stream.interface);
-                if (restored != 0 and restored != abi.not_implemented) return error.ControllerStateLoadFailed;
-            }
         }
+        try self.loadControllerState(controller_bytes);
+    }
+
+    fn loadControllerState(self: *Direct, bytes: []const u8) !void {
+        const controller = self.controller orelse return;
+        if (bytes.len == 0) return;
+        var stream = try MemoryStream.initRead(self.allocator, bytes);
+        defer stream.deinit();
+        const restored = controller.vtable.set_state(controller, &stream.interface);
+        if (restored != 0 and restored != abi.not_implemented) return error.ControllerStateLoadFailed;
     }
 
     fn parameterValue(self: *const Direct, id: u32) ?f64 {
@@ -1644,12 +1639,6 @@ test "controller cleanup terminates only initialized instances and always releas
 test "VST3 sample position clamps beyond signed ABI range" {
     try std.testing.expectEqual(@as(i64, 48_000), vstSamplePosition(48_000));
     try std.testing.expectEqual(std.math.maxInt(i64), vstSamplePosition(std.math.maxInt(u64)));
-}
-
-test "VST3 state wire encoder rejects oversized fields" {
-    var state_buf: [16]u8 = undefined;
-    try std.testing.expectError(error.StatePayloadTooLarge, encodeStateForWire(&state_buf, "123456789", &.{}));
-    try std.testing.expectError(error.StatePayloadTooLarge, encodeStateForWire(state_buf[0..7], &.{}, &.{}));
 }
 
 test "VST3 parameter queue preserves sample offsets" {
