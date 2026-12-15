@@ -266,7 +266,7 @@ pub const Clip = struct {
     ) !Clip {
         const owned = try allocator.dupe(Note, notes);
         const safe_start = @min(start_tick, std.math.maxInt(u32) - 1);
-        const safe_length = @min(@max(1, length_ticks), std.math.maxInt(u32) - safe_start);
+        const safe_length = boundedLength(safe_start, length_ticks);
         const safe_length_beats = if (std.math.isFinite(length_beats))
             @max(1.0, length_beats)
         else
@@ -285,7 +285,7 @@ pub const Clip = struct {
         const safe_start = @min(start_tick, std.math.maxInt(u32) - 1);
         return .{
             .start_tick = safe_start,
-            .length_ticks = @min(@max(1, length_ticks), std.math.maxInt(u32) - safe_start),
+            .length_ticks = boundedLength(safe_start, length_ticks),
             .content = .{ .drum = drum },
         };
     }
@@ -294,7 +294,7 @@ pub const Clip = struct {
         const safe_start = @min(start_tick, std.math.maxInt(u32) - 1);
         return .{
             .start_tick = safe_start,
-            .length_ticks = @min(@max(1, length_ticks), std.math.maxInt(u32) - safe_start),
+            .length_ticks = boundedLength(safe_start, length_ticks),
             .content = .{ .audio = region },
         };
     }
@@ -339,27 +339,36 @@ pub const Clip = struct {
         return self.start_tick +| self.length_ticks;
     }
 
-    pub fn addAudioTake(self: *Clip, take: AudioRegion.Take) bool {
-        switch (self.content) {
-            .audio => {},
-            else => return false,
-        }
+    fn boundedLength(start: u32, length: u32) u32 {
+        return @min(@max(1, length), std.math.maxInt(u32) - start);
+    }
+
+    fn exchangeTake(self: *Clip, take: AudioRegion.Take) AudioRegion.Take {
         const audio = &self.content.audio;
-        for (&audio.alternate_takes) |*slot| {
-            if (slot.* != null) continue;
-            slot.* = .{ .source_id = audio.source_id, .source_start_frame = audio.source_start_frame, .source_length_frames = audio.source_length_frames, .length_ticks = self.length_ticks };
-            audio.source_id = take.source_id;
-            audio.source_start_frame = take.source_start_frame;
-            audio.source_length_frames = take.source_length_frames;
-            self.length_ticks = take.length_ticks;
-            return true;
-        }
-        for (0..audio.alternate_takes.len - 1) |i| audio.alternate_takes[i] = audio.alternate_takes[i + 1];
-        audio.alternate_takes[audio.alternate_takes.len - 1] = .{ .source_id = audio.source_id, .source_start_frame = audio.source_start_frame, .source_length_frames = audio.source_length_frames, .length_ticks = self.length_ticks };
+        const old: AudioRegion.Take = .{
+            .source_id = audio.source_id,
+            .source_start_frame = audio.source_start_frame,
+            .source_length_frames = audio.source_length_frames,
+            .length_ticks = self.length_ticks,
+        };
         audio.source_id = take.source_id;
         audio.source_start_frame = take.source_start_frame;
         audio.source_length_frames = take.source_length_frames;
-        self.length_ticks = take.length_ticks;
+        self.length_ticks = boundedLength(self.start_tick, take.length_ticks);
+        return old;
+    }
+
+    pub fn addAudioTake(self: *Clip, take: AudioRegion.Take) bool {
+        if (self.content != .audio) return false;
+        const slots = &self.content.audio.alternate_takes;
+        const old = self.exchangeTake(take);
+        for (slots) |*slot| {
+            if (slot.* != null) continue;
+            slot.* = old;
+            return true;
+        }
+        for (0..slots.len - 1) |i| slots[i] = slots[i + 1];
+        slots[slots.len - 1] = old;
         return true;
     }
 
@@ -371,8 +380,8 @@ pub const Clip = struct {
         const audio = &self.content.audio;
         const count = audio.takeCount() - 1;
         if (count == 0) return false;
-        const current: AudioRegion.Take = .{ .source_id = audio.source_id, .source_start_frame = audio.source_start_frame, .source_length_frames = audio.source_length_frames, .length_ticks = self.length_ticks };
         const selected = if (delta >= 0) audio.alternate_takes[0].? else audio.alternate_takes[count - 1].?;
+        const current = self.exchangeTake(selected);
         if (delta >= 0) {
             for (0..count - 1) |i| audio.alternate_takes[i] = audio.alternate_takes[i + 1];
             audio.alternate_takes[count - 1] = current;
@@ -381,10 +390,6 @@ pub const Clip = struct {
             while (i > 0) : (i -= 1) audio.alternate_takes[i] = audio.alternate_takes[i - 1];
             audio.alternate_takes[0] = current;
         }
-        audio.source_id = selected.source_id;
-        audio.source_start_frame = selected.source_start_frame;
-        audio.source_length_frames = selected.source_length_frames;
-        self.length_ticks = selected.length_ticks;
         return true;
     }
 
@@ -727,6 +732,15 @@ pub const Arrangement = struct {
 };
 
 const testing = std.testing;
+
+test "audio takes stay within timeline bounds after moving a clip" {
+    var clip = Clip.initAudio(0, 32, .{ .source_id = 1, .source_start_frame = 0, .source_length_frames = 10 });
+    try testing.expect(clip.addAudioTake(.{ .source_id = 2, .source_start_frame = 0, .source_length_frames = 10, .length_ticks = 0 }));
+    try testing.expectEqual(1, clip.length_ticks);
+    clip.start_tick = std.math.maxInt(u32) - 4;
+    try testing.expect(clip.cycleAudioTake(-1));
+    try testing.expectEqual(4, clip.length_ticks);
+}
 
 test "audio takes cycle through every alternate" {
     var clip = Clip.initAudio(0, 32, .{ .source_id = 1, .source_start_frame = 0, .source_length_frames = 10 });
