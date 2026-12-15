@@ -1756,10 +1756,7 @@ pub const Session = struct {
     /// FX-unit-targeted lanes (`instance_id != 0`) can exist on any track
     /// kind - slots are keyed by `(instance_id, param_id)`, not `param_id`
     /// alone, so an instrument lane and an FX-unit lane never collide even
-    /// if their ids happen to match. Clips are already stored
-    /// start_tick-ascending (`Lane.place`) and each clip's own points are
-    /// beat-ascending (`automation.setPoint`), so appending in clip order
-    /// needs no extra sort.
+    /// if their ids happen to match.
     fn flattenClipAutomation(self: *Session, track: u16, lane: *arr_mod.Lane) void {
         var gain_pts: std.ArrayList(AutomationPoint) = .empty;
         defer gain_pts.deinit(self.allocator);
@@ -1789,12 +1786,12 @@ pub const Session = struct {
                 self.appendClipCurve(&param_pts[s], sp.points, clip_start_beat, clip_span_beats, false);
             }
         }
-        self.engine.setTrackAutomation(track, .gain, gain_pts.items);
-        self.engine.setTrackAutomation(track, .pan, pan_pts.items);
+        self.engine.setTrackAutomation(track, .gain, orderedAutomation(gain_pts.items));
+        self.engine.setTrackAutomation(track, .pan, orderedAutomation(pan_pts.items));
         // Clear every slot first - a param removed from every clip since the
         // last rebuild must not linger in a stale slot forever.
         self.engine.clearTrackSynthParams(track);
-        for (0..param_count) |slot| self.engine.setTrackSynthParam(track, @intCast(slot), param_instances[slot], param_ids[slot], param_pts[slot].items);
+        for (0..param_count) |slot| self.engine.setTrackSynthParam(track, @intCast(slot), param_instances[slot], param_ids[slot], orderedAutomation(param_pts[slot].items));
     }
 
     fn appendClipCurve(self: *Session, out: *std.ArrayList(AutomationPoint), curve: []const AutomationPoint, start: f64, span: f64, gain: bool) void {
@@ -1803,16 +1800,26 @@ pub const Session = struct {
             var point = source;
             point.beat += start;
             if (gain) point.value = types.dbToGain(source.value);
-            self.appendFlatAutomation(out, point);
+            out.append(self.allocator, point) catch @panic("out of memory flattening automation");
         }
     }
 
-    fn appendFlatAutomation(self: *Session, points: *std.ArrayList(AutomationPoint), point: AutomationPoint) void {
-        if (points.items.len > 0 and @abs(points.items[points.items.len - 1].beat - point.beat) < 1e-9) {
-            points.items[points.items.len - 1] = point;
-            return;
+    fn earlierPoint(_: void, a: AutomationPoint, b: AutomationPoint) bool {
+        return a.beat < b.beat;
+    }
+
+    fn orderedAutomation(points: []AutomationPoint) []const AutomationPoint {
+        // Overlapping layers can interleave points. Stable order lets the
+        // later clip own a shared boundary after sorting.
+        if (!std.sort.isSorted(AutomationPoint, points, {}, earlierPoint))
+            std.mem.sort(AutomationPoint, points, {}, earlierPoint);
+        var count: usize = 0;
+        for (points) |point| {
+            if (count > 0 and @abs(points[count - 1].beat - point.beat) < 1e-9) count -= 1;
+            points[count] = point;
+            count += 1;
         }
-        points.append(self.allocator, point) catch @panic("out of memory flattening automation");
+        return points[0..count];
     }
 
     /// Whole bars needed to hold `len_beats`, at least one.
@@ -2817,6 +2824,29 @@ test "leaving song mode clears instrument parameter automation" {
     var block: [512]@import("core/types.zig").Sample = undefined;
     s.engine.process(&block);
     try std.testing.expectEqual(@as(f32, 1234.0), s.racks.items[0].instrument.poly_synth.filter_cutoff);
+}
+
+test "layered automation merges interleaved points in beat order" {
+    var s = try testSession();
+    defer s.deinit();
+    const lane = s.arrangement.lane(0).?;
+    const beat = time_grid.ticks_per_beat;
+    try lane.place(s.allocator, try Clip.initMelodic(s.allocator, 0, 4 * beat, &.{}, 4));
+    var overlay = try Clip.initMelodic(s.allocator, beat, 2 * beat, &.{}, 2);
+    overlay.layer = 1;
+    try lane.place(s.allocator, overlay);
+    const base = &lane.clips.items[0].automation.pan;
+    const top = &lane.clips.items[1].automation.pan;
+    try automation_mod.setPoint(s.allocator, base, 0, 0);
+    try automation_mod.setPoint(s.allocator, base, 2, -1);
+    try automation_mod.setPoint(s.allocator, base, 4, 0);
+    try automation_mod.setPoint(s.allocator, top, 0, 0.5);
+    try automation_mod.setPoint(s.allocator, top, 1, 1);
+    s.setSongMode(true);
+    const pan = &s.engine.automation[0].pan;
+    try std.testing.expectEqual(0.5, pan.valueAt(1).?);
+    try std.testing.expectEqual(1, pan.valueAt(2).?);
+    try std.testing.expectEqual(0.5, pan.valueAt(3).?);
 }
 
 test "later clip automation owns a shared boundary" {
