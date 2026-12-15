@@ -337,7 +337,7 @@ pub fn buildSession(allocator: std.mem.Allocator, snap: *const Snapshot) !Sessio
     // hand them a zero-length list to index.
     if (snap.tracks.len == 0) return error.MalformedProject;
     if (snap.sample_rate < 8_000 or snap.sample_rate > 384_000) return error.InvalidSampleRate;
-    const beats_per_bar = std.math.clamp(snap.beats_per_bar, 1, 16);
+    const beats_per_bar = std.math.clamp(snap.beats_per_bar, 1, @import("../time_map.zig").max_beats_per_bar);
     for (snap.arrangement) |lane| {
         for (lane.clips) |clip| {
             if (clip.length_ticks == 0) return error.MalformedProject;

@@ -264,7 +264,7 @@ pub const Project = struct {
     }
 
     pub fn setMeterPoint(self: *Project, point: time_map.MeterPoint) !void {
-        if (!std.math.isFinite(point.beat) or point.beat < 0 or point.numerator == 0 or point.numerator > 32 or !std.math.isPowerOfTwo(point.denominator) or point.denominator > 32) return error.InvalidMeterPoint;
+        if (!std.math.isFinite(point.beat) or point.beat < 0 or point.numerator == 0 or point.numerator > time_map.max_beats_per_bar or !std.math.isPowerOfTwo(point.denominator) or point.denominator > 32) return error.InvalidMeterPoint;
         for (self.meter_points.items) |*existing| {
             if (existing.beat == point.beat) {
                 existing.* = point;

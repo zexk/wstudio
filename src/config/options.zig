@@ -164,7 +164,7 @@ pub const option_specs = [_]OptionSpec{
     .{ .name = "preferred_frontend" },
     .{ .name = "default_tempo", .min = 20, .max = 400 },
     .{ .name = "default_sample_rate", .min = 8000, .max = 192000 },
-    .{ .name = "default_beats_per_bar", .min = 1, .max = 16 },
+    .{ .name = "default_beats_per_bar", .min = 1, .max = @import("wstudio").time_map.max_beats_per_bar },
     .{ .name = "default_octave", .min = 0, .max = 8 },
     .{ .name = "default_velocity", .min = 0, .max = 1 },
     .{ .name = "default_master_gain_db", .min = -40, .max = 6 },

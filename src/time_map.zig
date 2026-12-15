@@ -2,6 +2,7 @@ const std = @import("std");
 
 pub const max_tempo_points = 64;
 pub const max_meter_points = 64;
+pub const max_beats_per_bar = 32;
 
 pub const TempoPoint = struct {
     beat: f64,

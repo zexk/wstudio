@@ -3077,7 +3077,7 @@ test "every Project field survives a save and load" {
     p.tempo_bpm = 137.5;
     p.scale = .{ .root = 3, .kind = .dorian };
     p.tuning = tuning_mod.Preset.just_major.tuning(3);
-    p.beats_per_bar = 7;
+    p.beats_per_bar = 31;
     p.meter_denominator = 8;
     p.loop_enabled = true;
     p.loop_start_bar = 2;

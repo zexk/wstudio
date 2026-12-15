@@ -619,7 +619,7 @@ pub fn cmdSig(app: *App, args: []const u8) void {
         }
         break :blk parsed;
     } else @as(u8, 4);
-    if (n < 1 or n > 32 or !std.math.isPowerOfTwo(denominator) or denominator > 32) {
+    if (n < 1 or n > ws.time_map.max_beats_per_bar or !std.math.isPowerOfTwo(denominator) or denominator > 32) {
         app.setStatus("sig: numerator 1-32; denominator 1, 2, 4, 8, 16, or 32", .{});
         return;
     }
