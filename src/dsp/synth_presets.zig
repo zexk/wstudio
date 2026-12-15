@@ -2066,13 +2066,13 @@ pub const presets = [_]Preset{
     .{ .name = "downlifter", .category = "fx", .tags = &.{ "wstudio", "house", "dubstep" }, .patch = .{
         .wt_table = .basic, .wt_pos = 0.6666667, .unison = 4, .unison_detune = 30.0, .unison_spread = 1.0,
         .noise_level = 0.8, .noise_color = 0.8,
-        .attack_s = 0.004, .decay_s = 2.4, .sustain = 0.0, .release_s = 1.2, .env_curve = 0.4,
-        .filter_type = .lp, .filter_cutoff = 9000.0, .filter_res = 0.25,
-        .fenv_attack_s = 0.004, .fenv_decay_s = 2.2, .fenv_sustain = 0.0, .fenv_release_s = 1.0, .fenv_curve = 0.5,
-        .env3_attack_s = 0.004, .env3_decay_s = 2.0, .env3_sustain = 0.0, .env3_release_s = 1.0, .env3_curve = 0.45,
+        .attack_s = 0.004, .decay_s = 2.4, .sustain = 0.0, .release_s = 1.2, .env_curve = -0.2,
+        .filter_type = .lp, .filter_cutoff = 680.0, .filter_res = 0.25,
+        .fenv_attack_s = 0.004, .fenv_decay_s = 2.2, .fenv_sustain = 0.0, .fenv_release_s = 1.0, .fenv_curve = -0.18,
+        .env3_attack_s = 0.004, .env3_decay_s = 2.0, .env3_sustain = 0.0, .env3_release_s = 1.0, .env3_curve = -0.18,
         .mod_matrix = mods(&.{
             .{ .source = .fenv, .dest = 21,  .depth = 0.75 },
-            .{ .source = .env3, .dest = dP,  .depth = -0.6 },
+            .{ .source = .env3, .dest = dP,  .depth = 0.6 },
             .{ .source = .mac1, .dest = 21,  .depth = -0.5 },
             .{ .source = .mac3, .dest = 2, .depth = 0.45, .fx_instance_id = 1 },
             .{ .source = .mac2, .dest = 4,   .depth = 0.35 },
@@ -2098,7 +2098,7 @@ pub const presets = [_]Preset{
         .attack_s = 0.01, .decay_s = 1.0, .sustain = 0.0, .release_s = 0.3, .env_curve = 0.75,
         .filter_type = .ladder, .filter_cutoff = 700.0, .filter_res = 0.12, .filter_drive = 1.6,
         .fenv_attack_s = 0.01, .fenv_decay_s = 1.0, .fenv_sustain = 0.0, .fenv_release_s = 0.3, .fenv_curve = 0.7,
-        .env3_attack_s = 0.01, .env3_decay_s = 1.0, .env3_sustain = 0.0, .env3_release_s = 0.3, .env3_curve = 0.85,
+        .env3_attack_s = 0.96, .env3_decay_s = 1.0, .env3_sustain = 1.0, .env3_release_s = 10.0, .env3_curve = 0.38,
         .mod_matrix = mods(&.{
             .{ .source = .fenv, .dest = 21,  .depth = 0.8 },
             .{ .source = .env3, .dest = dP,  .depth = -1.0 },
@@ -2118,13 +2118,13 @@ pub const presets = [_]Preset{
     .{ .name = "impact-hit", .category = "fx", .tags = &.{ "wstudio", "techno", "trap" }, .patch = .{
         .wt_table = .basic, .wt_pos = 0.0, .voice_mode = .mono,
         .sub_level = 0.8, .sub_shape = .sine,
-        .noise_level = 0.5, .noise_color = 0.55,
-        .attack_s = 0.001, .decay_s = 1.6, .sustain = 0.0, .release_s = 1.4, .env_curve = 0.7,
+        .noise_level = 0.035, .noise_color = 0.55,
+        .attack_s = 0.001, .decay_s = 1.6, .sustain = 0.0, .release_s = 1.4, .env_curve = -0.56,
         .filter_type = .lp, .filter_cutoff = 2600.0, .filter_res = 0.1, .filter_drive = 2.0,
-        .fenv_attack_s = 0.001, .fenv_decay_s = 0.09, .fenv_sustain = 0.0, .fenv_release_s = 0.1, .fenv_curve = 0.8,
-        .env3_attack_s = 0.001, .env3_decay_s = 0.12, .env3_sustain = 0.0, .env3_release_s = 0.1, .env3_curve = 0.85,
+        .fenv_attack_s = 0.001, .fenv_decay_s = 0.09, .fenv_sustain = 0.0, .fenv_release_s = 0.1, .fenv_curve = -0.45,
+        .env3_attack_s = 0.001, .env3_decay_s = 0.12, .env3_sustain = 0.0, .env3_release_s = 0.1, .env3_curve = -0.62,
         .mod_matrix = mods(&.{
-            .{ .source = .env3,     .dest = dP,  .depth = -1.0 },
+            .{ .source = .env3,     .dest = dP,  .depth = 1.0 },
             .{ .source = .fenv,     .dest = 36,  .depth = 0.5 },
             .{ .source = .velocity, .dest = 21,  .depth = 0.3 },
             .{ .source = .mac3, .dest = 2, .depth = 0.5, .fx_instance_id = 2 },
@@ -2163,19 +2163,21 @@ pub const presets = [_]Preset{
         .{ .kind = .reverb, .params = &.{ .{ .idx = 0, .value = 0.9 }, .{ .idx = 1, .value = 0.5 }, .{ .idx = 2, .value = 0.4 } } },
     } },
 
-    // The transition that costs nothing: one sine falling an octave and a half
+    // The transition that costs nothing: a sine and sub falling an octave and a half
     // over two seconds. Trap and dubstep drops are still built on it, and it
     // is the one FX voice that must stay clean - no noise layer, so it lands
     // under a mix instead of on top of it.
     .{ .name = "sub-drop", .category = "fx", .tags = &.{ "wstudio", "trap", "dubstep" }, .patch = .{
         .wt_table = .basic, .wt_pos = 0.0, .voice_mode = .mono,
         .sub_level = 0.7, .sub_shape = .sine,
-        .attack_s = 0.006, .decay_s = 2.0, .sustain = 0.3, .release_s = 0.6, .env_curve = 0.3,
+        .attack_s = 0.006, .decay_s = 2.0, .sustain = 0.0, .release_s = 0.6, .env_curve = 0.45,
         .filter_type = .lp, .filter_cutoff = 900.0, .filter_res = 0.05, .filter_drive = 1.6,
-        .env3_attack_s = 0.004, .env3_decay_s = 1.8, .env3_sustain = 0.0, .env3_release_s = 0.5, .env3_curve = 0.55,
+        .env3_attack_s = 1.8, .env3_decay_s = 1.8, .env3_sustain = 1.0, .env3_release_s = 10.0, .env3_curve = 0.0,
         .mod_matrix = mods(&.{
+            // Two rows span 18 semitones within the one-octave depth limit.
+            .{ .source = .env3, .dest = dP, .depth = -0.5 },
             .{ .source = .env3, .dest = dP, .depth = -1.0 },
-            .{ .source = .env3, .dest = 21, .depth = -0.3 },
+            .{ .source = .env3, .dest = 21, .depth = -0.18 },
             .{ .source = .mac1, .dest = 21, .depth = 0.4 },
             .{ .source = .mac4, .dest = 2, .depth = 0.35, .fx_instance_id = 1 },
             .{ .source = .mac2, .dest = 34,  .depth = 0.3 },
@@ -3014,5 +3016,33 @@ test "no preset cuts a sounding note fast enough to click" {
             .{ p.name, p.patch.sustain, p.patch.release_s },
         );
         try std.testing.expect(p.patch.release_s >= 0.02);
+    }
+}
+
+test "falling FX lower the carrier pitch during the note" {
+    // At C3 even the highest starting pitch advances less than one
+    // cycle in 64 frames. Measure phase to ignore noise and harmonics.
+    const Probe = struct { name: []const u8, end_ms: usize, max_ratio: f32 };
+    for ([_]Probe{
+        .{ .name = "impact-hit", .end_ms = 125, .max_ratio = 0.65 },
+        .{ .name = "vinyl-stop", .end_ms = 925, .max_ratio = 0.6 },
+        .{ .name = "downlifter", .end_ms = 1900, .max_ratio = 0.75 },
+        .{ .name = "sub-drop", .end_ms = 1800, .max_ratio = 0.38 },
+    }) |probe| {
+        var s = try PolySynth.init(std.testing.allocator, 48_000);
+        defer s.deinit();
+        try s.applyPatchWithWavetables(find(probe.name).?);
+        s.noteOn(48, 1);
+        var first: f32 = 0;
+        var step: f32 = 0;
+        for (0..probe.end_ms * 48 / 64 + 1) |block| {
+            const phase = s.voices[0].phases[0];
+            var buf = [_]f32{0} ** 128;
+            s.processBlock(&buf);
+            step = @mod(s.voices[0].phases[0] - phase, 1);
+            if (block == 5) first = step;
+        }
+        errdefer std.debug.print("{s} step {d} to {d}\n", .{ probe.name, first, step });
+        try std.testing.expect(step > 0 and step < first * probe.max_ratio);
     }
 }
