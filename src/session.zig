@@ -766,7 +766,6 @@ pub const Session = struct {
         }
 
         try self.deleteTrack(track_idx);
-        if (self.song_mode) self.rebuildSongData();
         return pad_count;
     }
 
@@ -799,6 +798,7 @@ pub const Session = struct {
         // Other chains may be keyed by a track index that just
         // shifted (or off the deleted track itself) - rewrite and resync.
         self.remapTrackReferences(.{ .delete = @intCast(track_idx) });
+        if (self.song_mode) self.rebuildSongData();
     }
 
     /// Per-track mixer fields `restoreTrack` needs, mirroring `Track`'s own
@@ -2165,6 +2165,20 @@ fn groupGainLane(s: *Session, group: u8) ?usize {
         else => {},
     };
     return null;
+}
+
+test "deleteTrack shortens song playback when removing the final clip" {
+    var s = try testSession();
+    defer s.deinit();
+    try s.setInstrument(0, .poly_synth);
+    try s.stampClip(0, 0);
+    const idx = try s.duplicateTrack(0);
+    try s.stampClip(idx, 2);
+    s.setSongMode(true);
+    const pp = &s.racks.items[0].pattern_player.?;
+    try std.testing.expectEqual(12, pp.song_length_beats);
+    try s.deleteTrack(idx);
+    try std.testing.expectEqual(4, pp.song_length_beats);
 }
 
 test "deleteTrack rejects last track" {
