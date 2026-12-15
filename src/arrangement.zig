@@ -4,6 +4,7 @@
 const std = @import("std");
 const Note = @import("dsp/pattern.zig").Note;
 const DrumMachine = @import("dsp/drum_sampler.zig").DrumMachine;
+const step_grid_ops = @import("dsp/step_grid_ops.zig");
 const time_grid = @import("time_grid.zig");
 const automation_mod = @import("dsp/automation.zig");
 const AutomationPoint = automation_mod.AutomationPoint;
@@ -407,8 +408,8 @@ pub const Clip = struct {
                 const steps_f = @round(time_grid.tickToBeat(drop) * @as(f64, @floatFromInt(@max(d.steps_per_beat, 1))));
                 if (d.step_count > 0 and steps_f > 0) {
                     const by: usize = @as(usize, @intFromFloat(steps_f)) % d.step_count;
-                    if (by > 0) for (&d.midi) |row| {
-                        if (row.len == d.step_count) std.mem.rotate(?DrumMachine.MidiNote, row, by);
+                    if (by > 0) for (&d.midi, 0..) |row, lane| {
+                        if (row.len == d.step_count) step_grid_ops.rotateLane(&d.midi, @intCast(lane), -@as(i32, @intCast(by)));
                     };
                 }
             },
@@ -852,6 +853,21 @@ test "clip dupe deep-copies automation independently of content kind" {
     // Mutating the source's points must not affect the copy.
     src.automation.gain[0].value = 0.0;
     try testing.expectApproxEqAbs(@as(f32, -6.0), copy.automation.gain[0].value, 1e-6);
+}
+
+test "drum front trim moves stored note starts with their cells" {
+    const a = testing.allocator;
+    var midi = try DrumMachine.allocMidi(a, 16);
+    midi[2][1] = DrumMachine.gridNote(2, 1, 100);
+    midi[2][7] = DrumMachine.gridNote(2, 7, 95);
+    midi[2][7].?.duration_steps = 3;
+    var clip = Clip.initDrum(0, 4 * time_grid.ticks_per_beat, .{ .midi = midi, .step_count = 16 });
+    defer clip.deinit(a);
+    clip.dropFront(time_grid.ticks_per_beat, {});
+    const row = clip.content.drum.midi[2];
+    try testing.expectEqual(13, row[13].?.step);
+    try testing.expectEqual(3, row[3].?.step);
+    try testing.expectEqual(3, row[3].?.duration_steps);
 }
 
 test "clip dupe deep-copies drum midi notes independently" {
