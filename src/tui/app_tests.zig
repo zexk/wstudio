@@ -654,6 +654,10 @@ test ":import-midi undo restores notes events and tempo" {
     app.session.project.tempo_bpm = 100;
     try app.session.project.setTempoPoint(.{ .beat = 1, .bpm = 110 });
 
+    const meter = ws.time_map.MeterPoint{ .beat = 4, .numerator = 7, .denominator = 8 };
+    try app.session.project.setMeterPoint(meter);
+    try std.testing.expect(app.session.engine.send(.{ .set_meter_point = meter }));
+
     const bytes = try ws.midi_file.writeProject(std.testing.allocator, &.{.{
         .pitch = 60,
         .start_beat = 1,
@@ -669,6 +673,8 @@ test ":import-midi undo restores notes events and tempo" {
     app.handleKey(.enter, 0);
     var block: [64]types.Sample = undefined;
     app.session.engine.process(&block);
+    try std.testing.expectEqual(1, app.session.engine.transport.meter_point_count);
+    try std.testing.expectEqualDeep(meter, app.session.engine.transport.meter_points[0]);
 
     try std.testing.expectEqual(@as(u7, 60), pp.notes[0].pitch);
     try std.testing.expectEqual(@as(u16, 1), pp.midi_event_count);
@@ -679,6 +685,8 @@ test ":import-midi undo restores notes events and tempo" {
 
     history.doUndo(&app);
     app.session.engine.process(&block);
+    try std.testing.expectEqual(1, app.session.engine.transport.meter_point_count);
+    try std.testing.expectEqualDeep(meter, app.session.engine.transport.meter_points[0]);
     try std.testing.expectEqual(@as(u7, 50), pp.notes[0].pitch);
     try std.testing.expectEqual(@as(u16, 1), pp.midi_event_count);
     try std.testing.expectEqual(@as(u7, 1), pp.midi_events[0].data.cc.controller);
@@ -689,6 +697,8 @@ test ":import-midi undo restores notes events and tempo" {
 
     history.doRedo(&app);
     app.session.engine.process(&block);
+    try std.testing.expectEqual(1, app.session.engine.transport.meter_point_count);
+    try std.testing.expectEqualDeep(meter, app.session.engine.transport.meter_points[0]);
     try std.testing.expectEqual(@as(u7, 60), pp.notes[0].pitch);
     try std.testing.expectEqual(@as(u14, 12_000), pp.midi_events[0].data.pitch_bend);
     try std.testing.expectApproxEqAbs(@as(f64, 140), app.session.project.tempo_bpm, 0.01);

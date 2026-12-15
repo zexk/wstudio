@@ -622,15 +622,7 @@ pub fn cmdImportMidi(app: *App, args: []const u8) void {
     history.push(app, history.captureMidiImport(app, @intCast(m.track)));
     m.pp.setNotes(result.notes, result.length_beats);
     m.pp.setMidiEvents(result.events);
-    app.session.project.tempo_bpm = result.tempo_bpm;
-    app.session.project.tempo_points.clearRetainingCapacity();
-    _ = app.session.engine.send(.clear_time_map);
-    _ = app.session.engine.send(.{ .set_tempo = result.tempo_bpm });
-    for (result.tempo_points) |point| {
-        app.session.project.tempo_points.appendAssumeCapacity(point);
-        _ = app.session.engine.send(.{ .set_tempo_point = point });
-    }
-    app.session.syncLoop();
+    app.session.replaceTempoMapAssumeCapacity(result.tempo_bpm, result.tempo_points);
     piano_ed.syncLinkedClip(app);
     if (result.truncated)
         app.setStatus("imported {d} notes (some MIDI data capped) at {d:.0} BPM", .{ result.notes.len, result.tempo_bpm })

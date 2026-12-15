@@ -1586,6 +1586,18 @@ pub const Session = struct {
         _ = self.engine.send(.{ .set_track_group = .{ .track = @intCast(track_idx), .group = resolved } });
     }
 
+    /// MIDI import and undo reserve before touching notes. Meter changes
+    /// belong to the project and survive a tempo map replacement.
+    pub fn replaceTempoMapAssumeCapacity(self: *Session, bpm: f64, points: []const @import("time_map.zig").TempoPoint) void {
+        self.project.tempo_bpm = bpm;
+        self.project.tempo_points.clearRetainingCapacity();
+        self.project.tempo_points.appendSliceAssumeCapacity(points);
+        _ = self.engine.send(.{ .reset_tempo_map = bpm });
+        for (points) |point| _ = self.engine.send(.{ .set_tempo_point = point });
+        self.syncLoop();
+        if (self.song_mode) self.rebuildSongData();
+    }
+
     /// Push the project's A/B loop region (bars) to the audio thread as
     /// frames. Call after editing the loop or anything its bar math depends
     /// on (tempo, time signature).

@@ -594,15 +594,8 @@ fn applyEntry(app: *App, entry: undo_mod.Entry) ?undo_mod.Entry {
             restoreMelodic(app, m.melodic);
             pp.setMidiEvents(m.midi_events);
             app.allocator.free(m.midi_events);
-            app.session.project.tempo_bpm = m.tempo_bpm;
-            app.session.project.tempo_points.clearRetainingCapacity();
-            app.session.project.tempo_points.appendSliceAssumeCapacity(m.tempo_points);
+            app.session.replaceTempoMapAssumeCapacity(m.tempo_bpm, m.tempo_points);
             app.allocator.free(m.tempo_points);
-            _ = app.session.engine.send(.clear_time_map);
-            _ = app.session.engine.send(.{ .set_tempo = m.tempo_bpm });
-            for (app.session.project.tempo_points.items) |point| _ = app.session.engine.send(.{ .set_tempo_point = point });
-            app.session.syncLoop();
-            if (app.session.song_mode) app.session.rebuildSongData();
             return displaced;
         },
         .drum => |d| {
