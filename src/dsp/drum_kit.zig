@@ -73,6 +73,8 @@ fn normalize(buf: []f32, target: f32) void {
 pub const KickParams = struct {
     /// Pitch sweeps from `freq_end + freq_start_add` down to `freq_end` Hz.
     freq_end: f32 = 58.0,
+    shell: f32 = 0,
+    grit: f32 = 0,
     freq_start_add: f32 = 130.0,
     pitch_decay: f32 = 55.0,
     body_decay: f32 = 14.0,
@@ -92,6 +94,8 @@ fn kickGen(allocator: std.mem.Allocator, sr: u32, p: KickParams) std.mem.Allocat
     var prng = std.Random.DefaultPrng.init(0x4b1c);
     const rand = prng.random();
     var phase: f32 = 0;
+    var grit_hp: OnePole = .{};
+    const grit_a = cutoffAlpha(520, srf);
     var click_hp: OnePole = .{};
     const click_a = cutoffAlpha(1200.0, srf);
     for (buf, 0..) |*s, i| {
@@ -99,14 +103,19 @@ fn kickGen(allocator: std.mem.Allocator, sr: u32, p: KickParams) std.mem.Allocat
         // Body: fast, deep pitch drop - punch, not a held sub tone.
         const freq = p.freq_end + p.freq_start_add * expEnv(t, p.pitch_decay);
         // Punchy amp env: sharp transient, quick decay (snappy, no ring-out).
-        const body = @sin(tau * phase) * expEnv(t, p.body_decay);
+        // The shell outlasts the beater but dies before the fundamental.
+        const shell = if (p.shell > 0) p.shell * (@sin(tau * 2.37 * p.freq_end * t) + 0.6 * @sin(tau * 4.12 * p.freq_end * t)) * expEnv(t, p.body_decay * 1.8) else 0;
+        const body = @sin(tau * phase) * expEnv(t, p.body_decay) + shell;
         phase += freq / srf;
         if (phase >= 1.0) phase -= 1.0;
         // Click: highpassed noise + bright sine, gone in a few ms.
         const click_env = expEnv(t, p.click_decay);
         const click_raw = (rand.float(f32) * 2.0 - 1.0) * 0.6 + @sin(tau * p.click_freq * t) * 0.4;
         const click = click_hp.hp(click_raw, click_a) * click_env * p.click_mix;
-        s.* = saturate(body * p.drive, 1.0) * 0.9 + click;
+        const punch = saturate(body, p.drive);
+        // Drive the clipped edges separately so the sub stays solid.
+        const grit = if (p.grit > 0) saturate(grit_hp.hp(punch, grit_a), 5) * expEnv(t, p.body_decay * 0.45) else 0;
+        s.* = 0.9 * punch + p.grit * grit + click;
     }
     normalize(buf, 0.97);
     return buf;
@@ -116,6 +125,7 @@ fn kickGen(allocator: std.mem.Allocator, sr: u32, p: KickParams) std.mem.Allocat
 /// original shipped snare exactly.
 pub const SnareParams = struct {
     tone1_hz: f32 = 185.0,
+    snap: f32 = 0.18,
     tone2_hz: f32 = 278.0,
     tone_decay: f32 = 24.0,
     noise_decay: f32 = 17.0,
@@ -162,8 +172,8 @@ fn snareGen(allocator: std.mem.Allocator, sr: u32, p: SnareParams) std.mem.Alloc
     const mud_a = cutoffAlpha(170.0, srf);
     for (buf, 0..) |*s, i| {
         const t = @as(f32, @floatFromInt(i)) / srf;
-        // Shell: two detuned sines, fast decay.
-        const tone = twoToneBody(&p1, &p2, p.tone1_hz, p.tone2_hz, srf, t, p.tone_decay, p.tone_decay);
+        const tension = 1 + p.snap * expEnv(t, 125);
+        const tone = twoToneBody(&p1, &p2, p.tone1_hz * tension, p.tone2_hz * tension, srf, t, p.tone_decay, p.tone_decay * (1 + p.snap));
         // Snare buzz: noise band-passed ~0.9–8.5 kHz, slightly longer decay.
         const n = rand.float(f32) * 2.0 - 1.0;
         const noise = hp.hp(lp.lp(n, lp_a), hp_a) * expEnv(t, p.noise_decay);
@@ -172,7 +182,8 @@ fn snareGen(allocator: std.mem.Allocator, sr: u32, p: SnareParams) std.mem.Alloc
             break :blk noise * (1 - expEnv(t, 80)) * gate;
         } else 0;
         const dry = if (p.gate_s > 0) noise * expEnv(t, 20) else noise;
-        const mix = tone * 0.5 + dry * 0.85 + room * 0.65;
+        const crack = p.snap * n * expEnv(t, 310);
+        const mix = tone * 0.58 + dry * 0.78 + room * 0.65 + crack;
         s.* = saturate(mud.hp(mix, mud_a), p.drive);
     }
     normalize(buf, 0.95);
@@ -314,7 +325,7 @@ fn clapGen(allocator: std.mem.Allocator, sr: u32, p: ClapParams) std.mem.Allocat
     var hp: OnePole = .{};
     const lp_a = cutoffAlpha(p.lp_hz, srf);
     const hp_a = cutoffAlpha(p.hp_hz, srf);
-    const burst_offsets = [_]f32{ 0.0, 0.009, 0.018 };
+    const burst_offsets = [_]f32{ 0.0, 1.65 / p.burst_decay, 3.9 / p.burst_decay };
     for (buf, 0..) |*s, i| {
         const t = @as(f32, @floatFromInt(i)) / srf;
         const n = rand.float(f32) * 2.0 - 1.0;
@@ -325,7 +336,7 @@ fn clapGen(allocator: std.mem.Allocator, sr: u32, p: ClapParams) std.mem.Allocat
             if (t >= off) env = @max(env, expEnv(t - off, p.burst_decay));
         }
         // ... plus a softer room tail.
-        env += expEnv(t, p.tail_decay) * p.tail_mix;
+        env += (1 - expEnv(t, 100)) * expEnv(t, p.tail_decay) * p.tail_mix;
         s.* = band * env;
     }
     normalize(buf, 0.92);
@@ -749,6 +760,34 @@ pub const KitVariant = struct {
     /// First tag is always "wstudio"; the rest are genre associations.
     tags: []const []const u8,
     pads: [16]VariantSlot,
+    room: f32 = 0,
+    lowpass_hz: f32 = 0,
+
+    pub fn render(self: *const KitVariant, kind: GenKind, params: Params, allocator: std.mem.Allocator, sr: u32) ![]f32 {
+        if (self.room == 0 and self.lowpass_hz == 0) return genSlot(kind, params, allocator, sr);
+        const buf = try genRaw(kind, params, allocator, sr);
+        var peak: f32 = 0;
+        for (buf) |x| peak = @max(peak, @abs(x));
+        // Walk backwards so each tap only echoes once.
+        if (self.room > 0) {
+            for ([_]f32{ 0.0043, 0.0071, 0.0117, 0.0169, 0.0231 }, [_]f32{ 1, -0.83, 0.72, 0.58, -0.38 }) |time, level| {
+                const delay = frames(sr, time);
+                var i = buf.len;
+                while (i > delay) {
+                    i -= 1;
+                    buf[i] += buf[i - delay] * level * self.room;
+                }
+            }
+        }
+        if (self.lowpass_hz > 0) {
+            var lp: OnePole = .{};
+            const alpha = cutoffAlpha(self.lowpass_hz, @floatFromInt(sr));
+            for (buf) |*x| x.* = lp.lp(x.*, alpha);
+        }
+        normalize(buf, peak);
+        fadeOut(buf, sr);
+        return buf;
+    }
 };
 
 pub const variants = [_]KitVariant{
@@ -779,6 +818,7 @@ pub const variants = [_]KitVariant{
             } }, .gain = 0.90 },
             .{ .name = "snare", .kind = .snare, .params = .{ .snare = .{} }, .gain = 0.85 },
             .{ .name = "snare-2", .kind = .snare, .params = .{ .snare = .{
+                .snap = 0.24,
                 .tone1_hz = 190.0,
                 .tone2_hz = 280.0,
                 .tone_decay = 25.0,
@@ -810,6 +850,7 @@ pub const variants = [_]KitVariant{
         .name = "analog",
         .category = "analog",
         .tags = &.{ "wstudio", "techno" },
+        .lowpass_hz = 12000,
         .pads = .{
             .{ .name = "kick", .kind = .kick, .params = .{ .kick = .{
                 .freq_end = 45.0,
@@ -838,6 +879,7 @@ pub const variants = [_]KitVariant{
             // which is the library default and not any machine's interval. The
             // low oscillator keeps its tuning, so the kit stays as deep as it was.
             .{ .name = "snare", .kind = .snare, .params = .{ .snare = .{
+                .snap = 0.0,
                 .tone1_hz = 150.0,
                 .tone2_hz = 300.0,
                 .tone_decay = 18.0,
@@ -846,6 +888,7 @@ pub const variants = [_]KitVariant{
                 .dur_s = 0.3,
             } }, .gain = 0.80 },
             .{ .name = "snare-2", .kind = .snare, .params = .{ .snare = .{
+                .snap = 0.0,
                 .tone1_hz = 150.0,
                 .tone2_hz = 300.0,
                 .tone_decay = 18.0,
@@ -919,8 +962,11 @@ pub const variants = [_]KitVariant{
         .name = "acoustic",
         .category = "acoustic",
         .tags = &.{ "wstudio", "rock" },
+        .room = 0.17,
+        .lowpass_hz = 10500,
         .pads = .{
             .{ .name = "kick", .kind = .kick, .params = .{ .kick = .{
+                .shell = 0.31,
                 .freq_end = 62.0,
                 .freq_start_add = 150.0,
                 .pitch_decay = 70.0,
@@ -932,6 +978,7 @@ pub const variants = [_]KitVariant{
                 .dur_s = 0.22,
             } }, .gain = 1.00 },
             .{ .name = "kick-2", .kind = .kick, .params = .{ .kick = .{
+                .shell = 0.31,
                 .freq_end = 62.0,
                 .freq_start_add = 150.0,
                 .pitch_decay = 70.0,
@@ -947,6 +994,7 @@ pub const variants = [_]KitVariant{
                 .kind = .snare,
                 .params = .{
                     .snare = .{
+                        .snap = 0.52,
                         // 200/300 stays: those are the batter and resonant heads, which
                         // on a 14 inch drum really are tuned about a fifth apart (252/378
                         // is a published tuning), not two modes of one membrane.
@@ -961,6 +1009,7 @@ pub const variants = [_]KitVariant{
                 .gain = 0.90,
             },
             .{ .name = "snare-2", .kind = .snare, .params = .{ .snare = .{
+                .snap = 0.52,
                 .tone1_hz = 200.0,
                 .tone2_hz = 300.0,
                 .tone_decay = 30.0,
@@ -1041,8 +1090,9 @@ pub const variants = [_]KitVariant{
             .{ .name = "ride", .kind = .hat, .params = .{ .hat = .{ .bell_hz = 2750, .dur_s = 3.0, .decay = 1.4, .body_hz = 4200.0, .air_hz = 7800.0, .air_mix = 0.25, .attack_decay = 190.0, .attack_mix = 0.55 } }, .gain = 0.62 },
         },
     },
-    .{ .name = "industrial", .category = "industrial", .tags = &.{ "wstudio", "techno" }, .pads = .{
+    .{ .name = "industrial", .category = "industrial", .tags = &.{ "wstudio", "techno" }, .room = 0.24, .pads = .{
         .{ .name = "kick", .kind = .kick, .params = .{ .kick = .{
+            .grit = 0.28,
             .freq_end = 50.0,
             .freq_start_add = 110.0,
             .pitch_decay = 40.0,
@@ -1054,6 +1104,7 @@ pub const variants = [_]KitVariant{
             .dur_s = 0.5,
         } }, .gain = 1.00 },
         .{ .name = "kick-2", .kind = .kick, .params = .{ .kick = .{
+            .grit = 0.28,
             .freq_end = 50.0,
             .freq_start_add = 110.0,
             .pitch_decay = 40.0,
@@ -1065,6 +1116,7 @@ pub const variants = [_]KitVariant{
             .dur_s = 0.5,
         } }, .gain = 0.92, .tune = alt_kick },
         .{ .name = "snare", .kind = .snare, .params = .{ .snare = .{
+            .snap = 0.34,
             .tone1_hz = 140.0,
             .tone2_hz = 260.0,
             .tone_decay = 15.0,
@@ -1073,6 +1125,7 @@ pub const variants = [_]KitVariant{
             .dur_s = 0.32,
         } }, .gain = 0.85 },
         .{ .name = "snare-2", .kind = .snare, .params = .{ .snare = .{
+            .snap = 0.34,
             .tone1_hz = 140.0,
             .tone2_hz = 260.0,
             .tone_decay = 15.0,
@@ -1140,8 +1193,11 @@ pub const variants = [_]KitVariant{
         .name = "boombap",
         .category = "vinyl",
         .tags = &.{ "wstudio", "hip-hop", "boom-bap", "g-funk" },
+        .room = 0.105,
+        .lowpass_hz = 4400,
         .pads = .{
             .{ .name = "kick", .kind = .kick, .params = .{ .kick = .{
+                .shell = 0.22,
                 .freq_end = 52.0,
                 .freq_start_add = 70.0,
                 .pitch_decay = 45.0,
@@ -1155,6 +1211,7 @@ pub const variants = [_]KitVariant{
             // The g-funk sub: 46 Hz, 0.7 s, barely any click. Long enough to carry
             // a bassline on its own, which is the whole point of the voice.
             .{ .name = "kick-2", .kind = .kick, .params = .{ .kick = .{
+                .shell = 0.22,
                 .freq_end = 46.0,
                 .freq_start_add = 75.0,
                 .pitch_decay = 35.0,
@@ -1166,6 +1223,7 @@ pub const variants = [_]KitVariant{
                 .dur_s = 0.805,
             } }, .gain = 0.90 },
             .{ .name = "snare", .kind = .snare, .params = .{ .snare = .{
+                .snap = 0.38,
                 .tone1_hz = 165.0,
                 .tone2_hz = 245.0,
                 .tone_decay = 26.0,
@@ -1174,6 +1232,7 @@ pub const variants = [_]KitVariant{
                 .dur_s = 0.24,
             } }, .gain = 0.85 },
             .{ .name = "snare-2", .kind = .snare, .params = .{ .snare = .{
+                .snap = 0.38,
                 .tone1_hz = 175.0,
                 .tone2_hz = 250.0,
                 .tone_decay = 22.0,
@@ -1272,6 +1331,7 @@ pub const variants = [_]KitVariant{
                 .dur_s = 0.16,
             } }, .gain = 0.85 },
             .{ .name = "snare", .kind = .snare, .params = .{ .snare = .{
+                .snap = 0.43,
                 .tone1_hz = 210.0,
                 .tone2_hz = 330.0,
                 .tone_decay = 40.0,
@@ -1282,6 +1342,7 @@ pub const variants = [_]KitVariant{
                 .hp_hz = 1200.0,
             } }, .gain = 0.88 },
             .{ .name = "snare-2", .kind = .snare, .params = .{ .snare = .{
+                .snap = 0.43,
                 .tone1_hz = 250.0,
                 .tone2_hz = 380.0,
                 .tone_decay = 55.0,
@@ -1356,8 +1417,11 @@ pub const variants = [_]KitVariant{
         .name = "breaks",
         .category = "breakbeat",
         .tags = &.{ "wstudio", "jungle", "drum-and-bass" },
+        .room = 0.135,
+        .lowpass_hz = 8500,
         .pads = .{
             .{ .name = "kick", .kind = .kick, .params = .{ .kick = .{
+                .shell = 0.26,
                 .freq_end = 56.0,
                 .freq_start_add = 135.0,
                 .pitch_decay = 80.0,
@@ -1369,6 +1433,7 @@ pub const variants = [_]KitVariant{
                 .dur_s = 0.23,
             } }, .gain = 1.00 },
             .{ .name = "kick-2", .kind = .kick, .params = .{ .kick = .{
+                .shell = 0.26,
                 .freq_end = 44.0,
                 .freq_start_add = 90.0,
                 .pitch_decay = 45.0,
@@ -1380,6 +1445,7 @@ pub const variants = [_]KitVariant{
                 .dur_s = 0.517,
             } }, .gain = 0.88 },
             .{ .name = "snare", .kind = .snare, .params = .{ .snare = .{
+                .snap = 0.56,
                 .tone1_hz = 235.0,
                 .tone2_hz = 350.0,
                 .tone_decay = 26.0,
@@ -1392,6 +1458,7 @@ pub const variants = [_]KitVariant{
             // The ghost snare: same drum hit softer and choked, for the rolls
             // between the backbeats.
             .{ .name = "snare-2", .kind = .snare, .params = .{ .snare = .{
+                .snap = 0.56,
                 .tone1_hz = 260.0,
                 .tone2_hz = 390.0,
                 .tone_decay = 40.0,
@@ -1468,8 +1535,9 @@ pub const variants = [_]KitVariant{
     // 8 Hz, snare within 25 Hz, hat within 1.2 kHz), so the two ends of that
     // range live here as second voices: technopop's clicky 0.18 s kick and
     // kawaii's 10 kHz snare and 8 kHz hat.
-    .{ .name = "citypop", .category = "digital", .tags = &.{ "wstudio", "city-pop", "funk", "technopop", "kawaii" }, .pads = .{
+    .{ .name = "citypop", .category = "digital", .tags = &.{ "wstudio", "city-pop", "funk", "technopop", "kawaii" }, .room = 0.19, .lowpass_hz = 12500, .pads = .{
         .{ .name = "kick", .kind = .kick, .params = .{ .kick = .{
+            .shell = 0.07,
             .freq_end = 60.0,
             .freq_start_add = 140.0,
             .pitch_decay = 65.0,
@@ -1481,6 +1549,7 @@ pub const variants = [_]KitVariant{
             .dur_s = 0.25,
         } }, .gain = 1.00 },
         .{ .name = "kick-2", .kind = .kick, .params = .{ .kick = .{
+            .shell = 0.07,
             .freq_end = 55.0,
             .freq_start_add = 120.0,
             .pitch_decay = 80.0,
@@ -1492,6 +1561,7 @@ pub const variants = [_]KitVariant{
             .dur_s = 0.216,
         } }, .gain = 0.90 },
         .{ .name = "snare", .kind = .snare, .params = .{ .snare = .{
+            .snap = 0.29,
             .tone1_hz = 195.0,
             .tone2_hz = 285.0,
             .tone_decay = 26.0,
@@ -1502,6 +1572,7 @@ pub const variants = [_]KitVariant{
             .hp_hz = 950.0,
         } }, .gain = 0.90 },
         .{ .name = "snare-2", .kind = .snare, .params = .{ .snare = .{
+            .snap = 0.29,
             .tone1_hz = 220.0,
             .tone2_hz = 330.0,
             .tone_decay = 30.0,
@@ -1752,8 +1823,11 @@ pub const variants = [_]KitVariant{
         .name = "vaporwave",
         .category = "tape",
         .tags = &.{ "wstudio", "vaporwave", "chill" },
+        .room = 0.22,
+        .lowpass_hz = 2800,
         .pads = .{
             .{ .name = "kick", .kind = .kick, .params = .{ .kick = .{
+                .shell = 0.11,
                 .freq_end = 50.0,
                 .freq_start_add = 60.0,
                 .pitch_decay = 28.0,
@@ -1765,6 +1839,7 @@ pub const variants = [_]KitVariant{
                 .dur_s = 0.5,
             } }, .gain = 1.00 },
             .{ .name = "kick-2", .kind = .kick, .params = .{ .kick = .{
+                .shell = 0.11,
                 .freq_end = 50.0,
                 .freq_start_add = 60.0,
                 .pitch_decay = 28.0,
@@ -1776,6 +1851,7 @@ pub const variants = [_]KitVariant{
                 .dur_s = 0.5,
             } }, .gain = 0.88, .tune = alt_kick },
             .{ .name = "snare", .kind = .snare, .params = .{ .snare = .{
+                .snap = 0.08,
                 .tone1_hz = 155.0,
                 .tone2_hz = 225.0,
                 .tone_decay = 16.0,
@@ -1786,6 +1862,7 @@ pub const variants = [_]KitVariant{
                 .hp_hz = 600.0,
             } }, .gain = 0.80 },
             .{ .name = "snare-2", .kind = .snare, .params = .{ .snare = .{
+                .snap = 0.08,
                 .tone1_hz = 155.0,
                 .tone2_hz = 225.0,
                 .tone_decay = 16.0,
@@ -1854,10 +1931,11 @@ pub const variants = [_]KitVariant{
     },
     .{ .name = "hardcore", .category = "distorted", .tags = &.{ "wstudio", "j-core", "hardcore" }, .pads = .{
         .{ .name = "kick", .kind = .kick, .params = .{ .kick = .{
+            .grit = 0.86,
             .freq_end = 58.0,
             .freq_start_add = 220.0,
             .pitch_decay = 95.0,
-            .body_decay = 14.0,
+            .body_decay = 11.6,
             .click_decay = 180.0,
             .click_freq = 2400.0,
             .click_mix = 0.85,
@@ -1865,10 +1943,11 @@ pub const variants = [_]KitVariant{
             .dur_s = 0.44,
         } }, .gain = 1.00 },
         .{ .name = "kick-2", .kind = .kick, .params = .{ .kick = .{
+            .grit = 0.86,
             .freq_end = 58.0,
             .freq_start_add = 220.0,
             .pitch_decay = 95.0,
-            .body_decay = 14.0,
+            .body_decay = 11.6,
             .click_decay = 180.0,
             .click_freq = 2400.0,
             .click_mix = 0.85,
@@ -1876,6 +1955,7 @@ pub const variants = [_]KitVariant{
             .dur_s = 0.44,
         } }, .gain = 0.92, .tune = alt_kick },
         .{ .name = "snare", .kind = .snare, .params = .{ .snare = .{
+            .snap = 0.48,
             .tone1_hz = 215.0,
             .tone2_hz = 320.0,
             .tone_decay = 22.0,
@@ -1886,6 +1966,7 @@ pub const variants = [_]KitVariant{
             .hp_hz = 1300.0,
         } }, .gain = 0.85 },
         .{ .name = "snare-2", .kind = .snare, .params = .{ .snare = .{
+            .snap = 0.48,
             .tone1_hz = 215.0,
             .tone2_hz = 320.0,
             .tone_decay = 22.0,
@@ -1980,6 +2061,8 @@ pub const variants = [_]KitVariant{
         .name = "percussion",
         .category = "percussion",
         .tags = &.{ "wstudio", "latin", "afro-cuban" },
+        .room = 0.105,
+        .lowpass_hz = 11000,
         .pads = .{
             // Open tones, which are what a conga is tuned by: the drum rings
             // on after the hand leaves. The old set decayed in under a tenth
@@ -2065,7 +2148,7 @@ test "every kit variant's pads produce audible, finite output" {
     for (variants) |variant| {
         for (variant.pads) |slot| {
             const kind = slot.kind orelse continue; // empty slot (the "init" kit)
-            const buf = try genSlot(kind, slot.params, std.testing.allocator, 48_000);
+            const buf = try variant.render(kind, slot.params, std.testing.allocator, 48_000);
             defer std.testing.allocator.free(buf);
             try std.testing.expect(buf.len > 0);
             var peak: f32 = 0;
@@ -2096,11 +2179,11 @@ test "every crash strikes harder than the same crash without its stick hit" {
         for (v.pads) |slot| {
             if (slot.kind != .hat or !std.mem.eql(u8, slot.name, "crash")) continue;
             // 480 kHz so even the shortest crash (0.44 s) outruns the windows.
-            const hit = try genSlot(.hat, slot.params, std.testing.allocator, 480_000);
+            const hit = try v.render(.hat, slot.params, std.testing.allocator, 480_000);
             defer std.testing.allocator.free(hit);
             var flat_params = slot.params;
             flat_params.hat.attack_mix = 0;
-            const flat = try genSlot(.hat, flat_params, std.testing.allocator, 480_000);
+            const flat = try v.render(.hat, flat_params, std.testing.allocator, 480_000);
             defer std.testing.allocator.free(flat);
             // Most kits gain 1.5-1.9x here. The chiptune kit no longer takes
             // part: its crash is a `.chip` noise pad, which has no separate
@@ -2253,8 +2336,9 @@ test "no pad is cut off while it is still sounding" {
             // where they are cut off rather than decaying.
             if (std.mem.eql(u8, slot.name, "guiro") or std.mem.eql(u8, slot.name, "screech") or
                 std.mem.eql(u8, slot.name, "dive") or std.mem.eql(u8, slot.name, "zap")) continue;
-            const buf = try genSlot(kind, slot.params, std.testing.allocator, 48_000);
+            const buf = try v.render(kind, slot.params, std.testing.allocator, 48_000);
             defer std.testing.allocator.free(buf);
+            errdefer std.debug.print("{s}/{s}\n", .{ v.name, slot.name });
             const fade = 240;
             if (buf.len < fade + 480) continue;
             var peak: f32 = 0;
@@ -2270,8 +2354,9 @@ test "no pad is cut off while it is still sounding" {
 }
 
 test "citypop gated snare holds a wash then closes sharply" {
-    const slot = byName("citypop").?.pads[15];
-    const hit = try genSlot(.snare, slot.params, std.testing.allocator, 48000);
+    const v = byName("citypop").?;
+    const slot = v.pads[15];
+    const hit = try v.render(.snare, slot.params, std.testing.allocator, 48000);
     defer std.testing.allocator.free(hit);
     var before: f32 = 0;
     var after: f32 = 0;

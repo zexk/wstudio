@@ -1080,10 +1080,13 @@ pub const DrumMachine = struct {
                 self.choke_group[i] = 0;
                 continue;
             };
-            const samples = try drum_kit.genSlot(kind, slot.params, self.allocator, self.sample_rate);
+            const samples = try variant.render(kind, slot.params, self.allocator, self.sample_rate);
             self.setPadSamples(@intCast(i), samples, slot.name);
             const p = &self.pads[i].?.pad;
             p.gain = slot.gain;
+            // Both closed articulations stop the open hat. Percussion uses
+            // the same indices for bongos and timbales.
+            self.choke_group[i] = if (i >= 4 and i <= 6 and (kind == .hat or kind == .chip)) 1 else 0;
             // Slots that share a generator with their neighbour (kick-2, crash,
             // stick, ...) are told apart here rather than by duplicating the
             // generator; a slot with no tuning of its own resets these to the
@@ -1407,6 +1410,7 @@ test "a fresh machine is blank; a kit flavour fills pads 0-15, init empties them
     try std.testing.expect(peak > 0.01);
     // Hihat ships quieter than the kick by default.
     try std.testing.expect(dm.pads[4].?.pad.gain < dm.pads[0].?.pad.gain);
+    try std.testing.expectEqualSlices(u8, &.{ 1, 1, 1, 0 }, dm.choke_group[4..8]);
     // The second kick is its own drum (the folded-in eurobeat one), so it
     // differs in the audio rather than in the pad tuning that used to
     // separate it. "stick" is still the rim retuned - that pairing stands.
