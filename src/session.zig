@@ -1638,12 +1638,9 @@ pub const Session = struct {
                                 const abs_start = rep_start + note.start_beat;
                                 if (abs_start >= clip_span_beats) continue;
                                 const remaining = clip_span_beats - abs_start;
-                                notes[n] = .{
-                                    .pitch = note.pitch,
-                                    .start_beat = clip_start_beat + abs_start,
-                                    .duration_beat = @min(note.duration_beat, remaining),
-                                    .velocity = note.velocity,
-                                };
+                                notes[n] = note;
+                                notes[n].start_beat = clip_start_beat + abs_start;
+                                notes[n].duration_beat = @min(note.duration_beat, remaining);
                                 n += 1;
                             }
                             if (n >= notes.len) break;
@@ -2338,13 +2335,26 @@ test "song mode flattens a melodic clip to absolute beats" {
     defer s.deinit();
     try s.setInstrument(0, .poly_synth);
     const pp = &s.racks.items[0].pattern_player.?;
-    pp.addNote(.{ .pitch = 60, .start_beat = 1.0, .duration_beat = 1.0 });
+    var bend: pattern_mod.PitchBendCurve = .{};
+    try std.testing.expect(bend.setPoint(0, 3));
+    pp.addNote(.{
+        .pitch = 60,
+        .start_beat = 1.0,
+        .duration_beat = 1.0,
+        .art = .{ .pan = -0.5, .fine_cents = 12 },
+        .pitch_bend = bend,
+        .channel = 9,
+        .midi_track = 3,
+    });
     pp.length_beats = 4.0; // one bar in 4/4
     try s.stampClip(0, 2); // place the clip at bar 2
 
     s.setSongMode(true);
     try std.testing.expect(pp.song_mode);
     try std.testing.expectEqual(@as(u16, 1), pp.song_note_count);
+    var expected = pp.notes[0];
+    expected.start_beat = 9;
+    try std.testing.expectEqualDeep(expected, pp.song_notes[0]);
     // bar 2 = beat 8, plus the note's 1-beat offset → absolute beat 9.
     try std.testing.expectApproxEqAbs(@as(f64, 9.0), pp.song_notes[0].start_beat, 1e-9);
     // Arrangement spans bars 0..3 (the clip covers bar 2) → 12 beats.
