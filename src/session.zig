@@ -995,36 +995,14 @@ pub const Session = struct {
 
         switch (rack.instrument) {
             .empty, .audio => return,
-            .drum_machine => |*dm| {
-                var drum: Clip.Drum = .{
-                    .midi = try DrumMachine.dupeMidi(self.allocator, &dm.midi),
-                    .step_count = dm.step_count,
-                    .steps_per_beat = dm.steps_per_beat,
-                    .variant = dm.variant,
+            inline .drum_machine, .slicer => |*inst| {
+                const drum: Clip.Drum = .{
+                    .midi = try DrumMachine.dupeMidi(self.allocator, &inst.midi),
+                    .step_count = inst.step_count,
+                    .steps_per_beat = inst.steps_per_beat,
+                    .variant = inst.variant,
                 };
-                errdefer DrumMachine.freeMidi(self.allocator, &drum.midi);
-                try lane.place(self.allocator, Clip.initDrum(
-                    // zig fmt: off
-                    start_tick, self.stampLengthTicks(track_idx), drum,
-                    // zig fmt: on
-                ));
-            },
-            // Slicer patterns are the same 64-row step grid a drum bank is
-            // (`Slicer.max_slices == DrumMachine.max_pads`), so they stamp
-            // as the same `.drum` clip content - no third clip kind.
-            .slicer => |*sl| {
-                var drum: Clip.Drum = .{
-                    .midi = try Slicer.dupeMidi(self.allocator, &sl.midi),
-                    .step_count = sl.step_count,
-                    .steps_per_beat = sl.steps_per_beat,
-                    .variant = sl.variant,
-                };
-                errdefer Slicer.freeMidi(self.allocator, &drum.midi);
-                try lane.place(self.allocator, Clip.initDrum(
-                    // zig fmt: off
-                    start_tick, self.stampLengthTicks(track_idx), drum,
-                    // zig fmt: on
-                ));
+                try lane.place(self.allocator, Clip.initDrum(start_tick, self.stampLengthTicks(track_idx), drum));
             },
             else => {
                 const pp = if (rack.pattern_player) |*p| p else return;
@@ -2418,6 +2396,19 @@ test "song mode clips melodic note duration at the arrangement edge" {
     try std.testing.expectEqual(@as(u16, 1), pp.song_note_count);
     try std.testing.expectApproxEqAbs(@as(f64, 1.0), pp.song_notes[0].duration_beat, 1e-9);
     try std.testing.expectApproxEqAbs(@as(f64, 1.0), pp.song_length_beats, 1e-9);
+}
+
+test "stampClip transfers grid ownership even when lane allocation fails" {
+    var s = try testSession();
+    defer s.deinit();
+    try s.setInstrument(0, .drum_machine);
+    const original = s.allocator;
+    // Fail lane growth after all pad rows have been copied.
+    var failing = std.testing.FailingAllocator.init(original, .{ .fail_index = DrumMachine.max_pads });
+    s.allocator = failing.allocator();
+    defer s.allocator = original;
+    try std.testing.expectError(error.OutOfMemory, s.stampClip(0, 0));
+    try std.testing.expectEqual(0, s.arrangement.lane(0).?.clips.items.len);
 }
 
 test "stampClip captures the active drum variant" {
