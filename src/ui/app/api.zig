@@ -412,7 +412,7 @@ pub fn apiFxBypass(self: *App, target: undo_mod.FxTarget, slot: usize, on: bool)
 }
 
 /// Param count for a unit, narrowed the same way the editor narrows it
-/// (CLAP reports its own count; `comp`'s scpad row only exists when the
+/// (CLAP reports its own count; Sidechain's pad row only exists when the
 /// sidechain track is a drum machine).
 pub fn apiFxParamCount(self: *App, target: undo_mod.FxTarget, slot: usize) ApiFxError!usize {
     const unit = try self.apiFxUnit(target, slot);
@@ -426,7 +426,13 @@ pub fn apiFxParamSet(self: *App, target: undo_mod.FxTarget, slot: usize, param: 
     if (param >= spectrum_ed.visibleParamCount(self, unit.kind(), &unit.payload)) return error.SlotOutOfRange;
     history.flushFxNudge(self);
     history.push(self, history.captureFxRaw(self, target));
-    spectrum_ed.setParam(self, &unit.payload, param, value);
+    if (unit.kind() == .sidechain and param == ws.dsp.fx_params.sidechain_idx) {
+        spectrum_ed.setSource(self, &unit.payload, switch (target) {
+            .track => |t| .{ .track = t },
+            .group => |g| .{ .group = g },
+            .master => .master,
+        }, value, false);
+    } else spectrum_ed.setParam(self, &unit.payload, param, value);
     history.syncFxTarget(self, target);
 }
 

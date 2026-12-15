@@ -64,7 +64,7 @@ pub const spectrum_band_count: usize = 80;
 /// The insertable kinds in picker display order (signal-flow-ish: dynamics,
 /// tone, character, modulation, time).
 pub const picker_kinds = [_]FxKind{
-    .gate, .comp, .expander, .mb_comp, .ott, .limiter, .clipper, .transient_shaper, .eq, .filter, .crossover, .utility, .stereo_width, .auto_pan, .sat, .amp, .crush, .chorus, .flanger, .tape, .phaser, .freq_shift, .pitch_shift, .delay, .reverb,
+    .gate, .comp, .sidechain, .expander, .mb_comp, .ott, .limiter, .clipper, .transient_shaper, .eq, .filter, .crossover, .utility, .stereo_width, .auto_pan, .sat, .amp, .crush, .chorus, .flanger, .tape, .phaser, .freq_shift, .pitch_shift, .delay, .reverb,
 };
 
 comptime {
@@ -146,25 +146,19 @@ pub fn compactHz(buf: []u8, hz: f32) []const u8 {
 pub const paramCount = fx_p.paramCount;
 
 /// True if `track` currently hosts a drum machine - the only instrument
-/// with individually addressable pads, so the only one `scpad` (see
+/// with individually addressable pads, so the only one `pad` (see
 /// `visibleParamCount`) makes sense against.
 fn trackIsDrumMachine(app: *App, track: u16) bool {
     if (track >= app.session.racks.items.len) return false;
     return std.meta.activeTag(app.session.racks.items[track].instrument) == .drum_machine;
 }
 
-/// `paramCount`, narrowed to what this specific unit instance should
-/// actually show/cycle through: `comp`'s `scpad` row (idx 6, "which pad on
-/// the sidechain track") only makes sense once a sidechain track is picked
-/// AND that track is a drum machine - every other instrument has no pad
-/// concept. Every other kind (and `comp` itself, absent that condition)
-/// falls through to the static `paramCount`.
 pub fn visibleParamCount(app: *App, k: FxKind, p: *const FxPayload) usize {
     if (k == .clap) return @intCast(p.clap.parameterCount());
     if (k == .vst3) return p.vst3.parameterCount();
-    if (k == .comp) {
-        const show_scpad = if (p.comp.sidechain_source) |sc| trackIsDrumMachine(app, sc.track) else false;
-        if (!show_scpad) return paramCount(k) - 1;
+    if (k == .sidechain) {
+        const show_pad = if (p.sidechain.sidechain_source) |sc| !sc.is_group and trackIsDrumMachine(app, sc.track) else false;
+        if (!show_pad) return paramCount(k) - 1;
     }
     return paramCount(k);
 }
@@ -262,9 +256,8 @@ const reverb_specs = fx_p.reverb_specs;
 const delay_specs = fx_p.delay_specs;
 const ott_specs = fx_p.ott_specs;
 const limiter_specs = fx_p.limiter_specs;
-const comp_specs = fx_p.comp_specs;
-const sc_idx = fx_p.comp_sidechain_idx;
-const sc_pad_idx = fx_p.comp_sidechain_pad_idx;
+const sc_idx = fx_p.sidechain_idx;
+const sc_pad_idx = fx_p.sidechain_pad_idx;
 
 /// Param name at `idx` in `p` - bounds match `paramCount`.
 pub const paramName = fx_p.paramName;
@@ -305,11 +298,11 @@ test "invalid CLAP parameter metadata has safe UI fallbacks" {
 }
 
 /// Current value of param `idx` in `p` - bounds match `paramCount`. Only
-/// the rows `fx_params.getParam` can't reach (comp's sidechain pair, live
+/// the rows `fx_params.getParam` can't reach (sidechain pair, live
 /// plugin values) are handled here.
 pub fn getParam(p: *const FxPayload, idx: usize) f32 {
     return switch (p.*) {
-        .comp => |c| switch (idx) {
+        .sidechain => |c| switch (idx) {
             // Sidechain source, encoded as 0 = none, positive N = 1-based
             // track index (matches the tracks view's own 1-based row
             // numbering), negative -N = 1-based group bus index (see
@@ -321,7 +314,7 @@ pub fn getParam(p: *const FxPayload, idx: usize) f32 {
                 -(@as(f32, @floatFromInt(s.track)) + 1.0)
             else
                 @as(f32, @floatFromInt(s.track)) + 1.0) else 0.0,
-            // Sidechain pad, same 0=none/N=1-based encoding as idx 6 - only
+            // Sidechain pad, same 0=none/N=1-based encoding as the source row - only
             // meaningful once a track is picked there; see `setParam`.
             sc_pad_idx => if (c.sidechain_source) |s| (if (s.pad) |pd| @as(f32, @floatFromInt(pd)) + 1.0 else 0.0) else 0.0,
             else => fx_p.getParam(p, idx),
@@ -342,11 +335,11 @@ pub fn getParam(p: *const FxPayload, idx: usize) f32 {
 
 /// [min, max] of param `idx` in `p` - the same bounds `setParam` clamps to,
 /// exported so the view can draw each param as a filled bar (barRow wants a
-/// 0..1-ish normalised value). `app` is only needed by comp's sidechain
+/// 0..1-ish normalised value). `app` is only needed by sidechain
 /// rows, whose bounds are "how many tracks/groups the session has".
 pub fn paramRange(app: *App, p: *const FxPayload, idx: usize) [2]f32 {
     return switch (p.*) {
-        .comp => switch (idx) {
+        .sidechain => switch (idx) {
             // Negative half of the range is group buses (see `getParam`'s
             // doc comment for the encoding), positive half is tracks.
             sc_idx => .{ -@as(f32, @floatFromInt(ws.engine.max_groups)), @floatFromInt(app.session.project.tracks.items.len) },
@@ -369,7 +362,7 @@ pub fn paramRange(app: *App, p: *const FxPayload, idx: usize) [2]f32 {
 /// slider implies a continuum to scrub through; a 2-state switch reads
 /// clearer as the bracket-pair widget every other toggle in the app already
 /// uses. Null for every param that's actually continuous (or has more than
-/// two states, like `comp`'s sidechain-source spinner, which keeps its bar
+/// two states, like Sidechain's source spinner, which keeps its bar
 /// since "which of up to 64 tracks" doesn't fit two brackets).
 pub fn paramToggleNames(k: FxKind, idx: usize) ?[2][]const u8 {
     return switch (k) {
@@ -419,7 +412,7 @@ pub fn paramToggleNames(k: FxKind, idx: usize) ?[2][]const u8 {
 /// instead, same reasoning as `paramToggleNames` above for 2-state params.
 pub fn isListParam(k: FxKind, idx: usize) bool {
     return switch (k) {
-        .comp => idx == sc_idx or idx == sc_pad_idx,
+        .sidechain => idx == sc_idx or idx == sc_pad_idx,
         // The amp's MODEL: three named voicings, not a quantity to scrub.
         .amp => idx == 8,
         // Five named curves, not a percentage.
@@ -465,53 +458,18 @@ pub fn paramDisabled(p: *const FxPayload, idx: usize) bool {
 
 /// Clamped absolute set of param `idx` in `p` - bounds match `paramRange`.
 /// Delegates to `fx_params.setParamAbsolute` for every param that is just a
-/// DSP field; the rows below need `app` (comp's sidechain source resolves
+/// DSP field; the rows below need `app` (sidechain source resolves
 /// against the session's tracks) or the engine command queue.
 pub fn setParam(app: *App, p: *FxPayload, idx: usize, value: f32) void {
     switch (p.*) {
-        .comp => |*c| {
-            switch (idx) {
-                sc_idx => {
-                    const rounded = std.math.clamp(
-                        @round(value),
-                        -@as(f32, @floatFromInt(ws.engine.max_groups)),
-                        @as(f32, @floatFromInt(app.session.project.tracks.items.len)),
-                    );
-                    if (@abs(rounded) < 0.5) {
-                        c.sidechain_source = null;
-                    } else if (rounded < 0.0) {
-                        const group: u16 = @intFromFloat(-rounded - 1.0);
-                        c.sidechain_source = .{ .track = group, .pad = null, .is_group = true };
-                    } else {
-                        const track: u16 = @intFromFloat(rounded - 1.0);
-                        const pad = if (c.sidechain_source) |sc| (if (sc.is_group) null else sc.pad) else null;
-                        c.sidechain_source = .{ .track = track, .pad = pad, .is_group = false };
-                    }
-                },
-                // Only meaningful once a TRACK is picked at idx 6 (a group
-                // source has no pad concept) - a no-op otherwise, same as
-                // before a source existed at all.
-                sc_pad_idx => if (c.sidechain_source) |sc| if (!sc.is_group) {
-                    const rounded = std.math.clamp(@round(value), 0.0, @as(f32, @floatFromInt(DrumMachine.max_pads)));
-                    c.sidechain_source = .{
-                        .track = sc.track,
-                        .pad = if (rounded < 0.5) null else @intFromFloat(rounded - 1.0),
-                        .is_group = false,
-                    };
-                },
-                else => fx_p.setParamAbsolute(p, idx, value),
-            }
-            if (idx == sc_idx) if (c.sidechain_source) |source| {
-                const consumer: ws.Session.SidechainConsumer = switch (currentTarget(app)) {
-                    .track => .{ .track = app.eq_track },
-                    .group => .{ .group = app.eq_group },
-                    .master => .master,
-                };
-                if (app.session.sidechainWouldCycle(consumer, source)) {
-                    c.sidechain_source = null;
-                    app.setStatus("sidechain cycle rejected", .{});
-                }
-            };
+        .sidechain => |*c| switch (idx) {
+            sc_idx => setSource(app, p, currentConsumer(app), value, false),
+            sc_pad_idx => if (c.sidechain_source) |*sc| {
+                if (sc.is_group or !trackIsDrumMachine(app, sc.track) or !std.math.isFinite(value)) return;
+                const pad = std.math.clamp(@round(value), 0, DrumMachine.max_pads);
+                sc.pad = if (pad == 0) null else @intFromFloat(pad - 1);
+            },
+            else => fx_p.setParamAbsolute(p, idx, value),
         },
         // Routed through the engine command queue, not a direct
         // `plugin.setParameter` call: that mutates the plugin's own
@@ -543,11 +501,11 @@ pub fn setParam(app: *App, p: *FxPayload, idx: usize, value: f32) void {
 }
 /// Nudge step for `j`/`k` (`coarse` = `J`/`K`). Only CLAP needs the
 /// plugin's own range to size a step; everything else comes from the shared
-/// table, except comp's sidechain-track row, which steps whole track
+/// table, except sidechain-track row, which steps whole track
 /// indices.
 fn paramStep(p: *const FxPayload, idx: usize, coarse: bool) f32 {
     return switch (p.*) {
-        .comp => if (idx == sc_idx and coarse) 5.0 else fx_p.paramStep(p, idx, coarse),
+        .sidechain => if (idx == sc_idx and coarse) 5.0 else fx_p.paramStep(p, idx, coarse),
         .clap => |plugin| blk: {
             const info = plugin.parameterInfo(@intCast(idx)) orelse break :blk 0;
             const range = clapRange(info.min_value, info.max_value) orelse break :blk 0;
@@ -627,7 +585,7 @@ pub fn focusedUnit(app: *App, fx: *const Fx) ?*FxUnit {
 /// param (`app.fx_param`) - see `automation_ed.addFxParamLane`'s doc comment
 /// for why this is a separate entry point from the instrument param picker.
 /// Master/group chains have no clip to attach a lane to, so this only fires
-/// for a track's own chain; comp's sidechain rows aren't automatable.
+/// for a track's own chain; sidechain rows aren't automatable.
 fn addFocusedFxParamLane(app: *App, target: EqTarget) void {
     if (target != .track) {
         app.setStatus("FX automation is per-track only", .{});
@@ -950,6 +908,51 @@ pub fn toggleSpectrumFreeze(app: *App, target: EqTarget) void {
     app.setStatus("spectrum: {s}", .{if (app.eq_spectrum_frozen) "frozen" else "live"});
 }
 
+fn currentConsumer(app: *App) ws.Session.SidechainConsumer {
+    return switch (currentTarget(app)) {
+        .track => .{ .track = app.eq_track },
+        .group => .{ .group = app.eq_group },
+        .master => .master,
+    };
+}
+
+pub fn stepParam(app: *App, p: *FxPayload, idx: usize, value: f32) void {
+    if (p.* == .sidechain and idx == sc_idx)
+        return setSource(app, p, currentConsumer(app), value, true);
+    setParam(app, p, idx, value);
+}
+
+// Steppers must skip feedback loops to reach tracks beyond their own.
+// Groups only render after all tracks, in bank order.
+pub fn setSource(app: *App, p: *FxPayload, consumer: ws.Session.SidechainConsumer, value: f32, stepping: bool) void {
+    if (!std.math.isFinite(value)) return;
+    const range = paramRange(app, p, sc_idx);
+    const dir: f32 = if (value > getParam(p, sc_idx)) 1 else -1;
+    var candidate = std.math.clamp(@round(value), range[0], range[1]);
+    const source = &p.sidechain.sidechain_source;
+    while (candidate >= range[0] and candidate <= range[1]) : (candidate += dir) {
+        if (candidate == 0) {
+            source.* = null;
+            return;
+        }
+        const index: u16 = @intFromFloat(@abs(candidate) - 1);
+        const group = candidate < 0;
+        const unavailable = group and (consumer == .track or (consumer == .group and index >= consumer.group) or app.session.groups[index] == null);
+        if (unavailable or app.session.sidechainWouldCycle(consumer, .{ .track = index, .is_group = group })) {
+            if (stepping) continue;
+            app.setStatus("sidechain source unavailable", .{});
+            return;
+        }
+        const pad = if (source.*) |sc| sc.pad else null;
+        source.* = .{
+            .track = index,
+            .is_group = group,
+            .pad = if (!group and trackIsDrumMachine(app, index)) pad else null,
+        };
+        return;
+    }
+}
+
 fn nudge(app: *App, target: EqTarget, key: u8) void {
     const fx = fxPtr(app, target) orelse return;
     const u = focusedUnit(app, fx) orelse return;
@@ -962,8 +965,7 @@ fn nudge(app: *App, target: EqTarget, key: u8) void {
         cur * std.math.pow(f32, 2.0, dir * cnt * (if (coarse) @as(f32, 12) else 1) / 12.0)
     else
         cur + dir * cnt * paramStep(&u.payload, app.fx_param, coarse);
-    setParam(app, &u.payload, app.fx_param, next);
-    clearStaleSidechainPad(app, &u.payload);
+    stepParam(app, &u.payload, app.fx_param, next);
     app.dirty = true;
     syncChain(app, target);
 }
@@ -1018,27 +1020,6 @@ fn cycleParam(app: *App, target: EqTarget, dir: i2) void {
     history.flushFxNudge(app);
     if (n == 0) return;
     app.fx_param = if (dir < 0) (app.fx_param + n - (cnt % n)) % n else (app.fx_param + cnt) % n;
-}
-
-/// Drops a `comp`'s `scpad` selection the moment its sidechain track (idx
-/// 5) stops being a drum machine - e.g. nudging the track picker off a
-/// drum track, or onto one that's since had its instrument swapped out
-/// from under it. Left alone, a stale non-null `pad` silently breaks the
-/// detector instead of falling back to whole-track sidechain: the engine
-/// zeroes the per-pad capture buffer and only a `DrumMachine` device ever
-/// fills it back in (`Event.capture_pad` is a no-op on every other
-/// instrument), so the compressor would read permanent silence and never
-/// trigger - invisibly, since `visibleParamCount` also hides the row that
-/// would let the user notice and fix it. A no-op whenever `pad` is already
-/// null or the track is still a drum machine.
-pub fn clearStaleSidechainPad(app: *App, p: *FxPayload) void {
-    switch (p.*) {
-        .comp => |*c| if (c.sidechain_source) |sc| {
-            if (sc.pad != null and !sc.is_group and !trackIsDrumMachine(app, sc.track))
-                c.sidechain_source = .{ .track = sc.track, .pad = null, .is_group = sc.is_group };
-        },
-        else => {},
-    }
 }
 
 // zig fmt: off
@@ -1147,7 +1128,7 @@ pub const body_row0: usize = 6;        // title + strip(3) + hint + section
 // zig fmt: on
 
 /// Short terminals can't fit the boxed strip + hint + the biggest editor
-/// body (comp's 5 rows) inside the rows-5 content budget, so below this
+/// body (5 parameter rows) inside the rows-5 content budget, so below this
 /// the strip collapses to its middle row and the hint line is dropped -
 /// keeping the app header pinned down to 13 rows, same floor as before
 /// the rack revamp. Uniform per-height (not per-focus) so the layout
@@ -1377,6 +1358,13 @@ pub fn formatValue(app: anytype, buf: []u8, p: *const ws.FxPayload, idx: usize) 
             9 => if (v >= 0.5) "RMS" else "peak",
             // 0 is off for both detector filters, which reads better than 0Hz.
             10, 11 => if (v < 20.0) "off" else std.fmt.bufPrint(buf, "{d:.0}Hz", .{v}) catch "?",
+            else => "?",
+        },
+        .sidechain => switch (idx) {
+            1 => std.fmt.bufPrint(buf, "{d:.0}%", .{v * 100.0}) catch "?",
+            2 => std.fmt.bufPrint(buf, "{d:.1}dB", .{v}) catch "?",
+            3 => std.fmt.bufPrint(buf, "{d:.1}ms", .{v}) catch "?",
+            4 => std.fmt.bufPrint(buf, "{d:.0}ms", .{v}) catch "?",
             // Include the track/group name so changing this routing does
             // not require memorizing which numbered row holds the kick.
             // Keep the number too, since that is what h/l is cycling
@@ -1397,10 +1385,10 @@ pub fn formatValue(app: anytype, buf: []u8, p: *const ws.FxPayload, idx: usize) 
             },
             // As with the track picker, keep the number visible while
             // adding the name users actually recognize from the drum grid.
-            // A group source has no pad concept (see `setParam`'s idx-7
+            // A group source has no pad concept (see `setParam`'s pad
             // no-op branch).
-            sc_pad_idx => if (v < 0.5) "-" else blk: {
-                const source = p.comp.sidechain_source orelse
+            sc_pad_idx => if (v < 0.5) "all" else blk: {
+                const source = p.sidechain.sidechain_source orelse
                     break :blk std.fmt.bufPrint(buf, "pad {d:.0}", .{v}) catch "?";
                 if (source.is_group) break :blk "-";
                 if (source.track >= app.session.racks.items.len)

@@ -539,10 +539,9 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.key("",             "  compensates output so a big boost/cut doesn't also change the overall volume)");
     t.key("p",            "EQ only: flip the spectrum analyzer between pre-EQ and post-EQ (default)");
     t.key("f",            "EQ only: freeze the spectrum analyzer on its current snapshot for A/B comparison");
-    t.key("",             "a compressor's 'sidechain' param: h/l cycles none/track N - its envelope then");
-    t.key("",             "  detects from track N's signal instead of its own input (duck a bass off a kick)");
-    t.key("",             "  'scpad' (next param): h/l cycles none/pad N - narrows detection to one drum pad");
-    t.key("",             "  in that track (e.g. just the kick, not the whole kit) instead of its whole mix");
+    t.key("",             "Sidechain: h/l selects the source track or bus. None leaves audio dry.");
+    t.key("",             "  Depth sets the ducking mix. Threshold, attack and release shape the dip.");
+    t.key("",             "  On a drum track, choose a pad to duck on kick hits alone or use all pads.");
     t.key("",             "Multiband: 2 crossover splits (low/mid/high), each band its own thresh/ratio/");
     t.key("",             "  makeup; 'style' h/l toggles classic (downward only) <-> OTT (also squashes");
     t.key("",             "  quiet signal UP toward the threshold); 'mix' blends dry <-> fully processed");

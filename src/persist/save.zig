@@ -560,6 +560,10 @@ pub fn chainToSnap(aa: std.mem.Allocator, fx: *const Fx) ![]FxUnitSnap {
                 .knee_db = c.knee_db,
                 .hold_ms = c.hold_ms, .mode = c.mode, .mix = c.mix,
                 .sc_mode = c.sc_mode, .sc_hpf_hz = c.sc_hpf_hz, .sc_lpf_hz = c.sc_lpf_hz,
+            } } },
+            .sidechain => |c| .{ .content = .{ .sidechain = .{
+                .threshold_db = c.threshold_db, .attack_ms = c.attack_ms,
+                .release_ms = c.release_ms, .depth = c.mix,
                 .sidechain_source = if (c.sidechain_source) |sc| sc.track else null,
                 .sidechain_pad = if (c.sidechain_source) |sc| sc.pad else null,
                 .sidechain_is_group = if (c.sidechain_source) |sc| sc.is_group else false,

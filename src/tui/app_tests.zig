@@ -10346,9 +10346,10 @@ test "FX chain: A adds an automation lane for the focused unit's focused param" 
     try std.testing.expectEqual(@as(usize, 1), clip.automation.synth_params.items.len);
     try std.testing.expectEqual(comp_unit.instance_id, clip.automation.synth_params.items[0].instance_id);
 
-    // Comp's sidechain row isn't automatable - A is a no-op there.
+    // Routing is not an automation target.
     app.view = .track_spectrum;
-    app.fx_param = ws.dsp.fx_params.comp_sidechain_idx;
+    _ = try app.session.racks.items[0].fx.insert(app.session.allocator, 0, .sidechain, app.session.project.sample_rate);
+    app.fx_param = ws.dsp.fx_params.sidechain_idx;
     _ = spectrum_ed.handleKey(&app, .{ .char = 'A' });
     try std.testing.expectEqual(@as(usize, 1), clip.automation.synth_params.items.len);
 }
@@ -10522,48 +10523,47 @@ test "multiband compressor style renders as a bracketed toggle, not a slider" {
     try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "[OTT") != null);
 }
 
-test "compressor's scpad row only shows once the sidechain track is a drum machine" {
+test "sidechain pad row only shows once the sidechain track is a drum machine" {
     var app = try testApp(); // synth(0), sampler(1), drums(2)
     defer app.deinit();
     spectrum_ed.switchToTrack(&app, 0);
     _ = spectrum_ed.handleKey(&app, .{ .char = 'a' });
-    spectrum_ed.insertFromPicker(&app, .comp);
+    spectrum_ed.insertFromPicker(&app, .sidechain);
     const fx = &app.session.racks.items[0].fx;
     const payload = &fx.units.items[0].payload;
-    // Every comp row except scpad, which only appears for a drum-machine source.
-    const comp_rows = ws.dsp.fx_params.paramCount(.comp) - 1;
+    // Every row except pad, which only appears for a drum-machine source.
+    const rows = ws.dsp.fx_params.paramCount(.sidechain) - 1;
 
-    // No sidechain source picked yet: scpad stays hidden.
-    try std.testing.expectEqual(comp_rows, spectrum_ed.visibleParamCount(&app, .comp, payload));
+    // No sidechain source picked yet: pad stays hidden.
+    try std.testing.expectEqual(rows, spectrum_ed.visibleParamCount(&app, .sidechain, payload));
 
     // Sidechain pointed at track 1 (a sampler, not a drum machine): still hidden.
-    payload.comp.sidechain_source = .{ .track = 1, .pad = null };
-    try std.testing.expectEqual(comp_rows, spectrum_ed.visibleParamCount(&app, .comp, payload));
+    _ = spectrum_ed.handleKey(&app, .{ .char = 'l' });
+    try std.testing.expectEqual(@as(u16, 1), payload.sidechain.sidechain_source.?.track);
+    try std.testing.expectEqual(rows, spectrum_ed.visibleParamCount(&app, .sidechain, payload));
 
-    // Sidechain pointed at track 2 (the drum machine): scpad appears.
-    payload.comp.sidechain_source = .{ .track = 2, .pad = null };
-    try std.testing.expectEqual(comp_rows + 1, spectrum_ed.visibleParamCount(&app, .comp, payload));
+    // Sidechain pointed at track 2 (the drum machine): pad appears.
+    _ = spectrum_ed.handleKey(&app, .{ .char = 'l' });
+    try std.testing.expectEqual(@as(u16, 2), payload.sidechain.sidechain_source.?.track);
+    try std.testing.expectEqual(rows + 1, spectrum_ed.visibleParamCount(&app, .sidechain, payload));
 
     var buf: [32 * 1024]u8 = undefined;
     var w = std.Io.Writer.fixed(&buf);
     try tui_mod.draw(&app, &w, .{ .cols = 100, .rows = 30 });
-    try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "scpad") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "pad") != null);
 
-    // Pick a pad, then nudge the sidechain track (idx 6) off the drum
-    // machine and onto the sampler - the now-stale pad selection must
-    // clear itself (see clearStaleSidechainPad's doc comment for why a
-    // lingering pad silently zeroes the detector instead of falling back
-    // to whole-track sidechain).
-    payload.comp.sidechain_source = .{ .track = 2, .pad = 3 };
-    app.fx_param = ws.dsp.fx_params.comp_sidechain_idx;
+    app.fx_param = ws.dsp.fx_params.sidechain_pad_idx;
+    _ = spectrum_ed.handleKey(&app, .{ .char = 'l' });
+    try std.testing.expectEqual(@as(?u8, 0), payload.sidechain.sidechain_source.?.pad);
+    app.fx_param = ws.dsp.fx_params.sidechain_idx;
     _ = spectrum_ed.handleKey(&app, .{ .char = 'h' }); // track 2 -> track 1
-    try std.testing.expectEqual(@as(u16, 1), payload.comp.sidechain_source.?.track);
-    try std.testing.expectEqual(@as(?u8, null), payload.comp.sidechain_source.?.pad);
-    try std.testing.expectEqual(comp_rows, spectrum_ed.visibleParamCount(&app, .comp, payload));
+    try std.testing.expectEqual(@as(u16, 1), payload.sidechain.sidechain_source.?.track);
+    try std.testing.expectEqual(@as(?u8, null), payload.sidechain.sidechain_source.?.pad);
+    try std.testing.expectEqual(rows, spectrum_ed.visibleParamCount(&app, .sidechain, payload));
 
     w = std.Io.Writer.fixed(&buf);
     try tui_mod.draw(&app, &w, .{ .cols = 100, .rows = 30 });
-    try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "scpad") == null);
+    try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "pad") == null);
 }
 
 test "FX chain: a param nudge followed by a structural edit are two separate undo steps" {

@@ -271,7 +271,7 @@ pub const Session = struct {
 
     /// Common tail of `insertTrack`/`restoreTrack`/`duplicateTrack`: syncs
     /// the engine's own track-array copy to the just-inserted rack/track,
-    /// then remaps any compressor sidechaining off a track shifted up by
+    /// then remaps any Sidechain FX keyed by a track shifted up by
     /// this insert (a no-op for `duplicateTrack`'s always-append case,
     /// since nothing before an appended index shifts - but it keeps that
     /// call correct if the insert position there ever changes). Split out
@@ -799,7 +799,7 @@ pub const Session = struct {
         self.project.removeTrack(track_idx);
         _ = self.armed.orderedRemove(track_idx);
 
-        // Compressors elsewhere may sidechain off a track index that just
+        // Other chains may be keyed by a track index that just
         // shifted (or off the deleted track itself) - rewrite and resync.
         self.remapTrackReferences(.{ .delete = @intCast(track_idx) });
     }
@@ -1138,11 +1138,11 @@ pub const Session = struct {
 
     /// Push `rack`'s chain (instrument/pattern-player + active FX units) to
     /// the audio thread, AND the sidechain-detector routing for any
-    /// compressor in that chain (see `Rack.sidechainSources`) - the two
+    /// Sidechain FX in that chain (see `Rack.sidechainSources`) - the two
     /// always go together since the audio thread never introspects chain
     /// contents itself to discover sidechain routing live (see
     /// `Engine.setTrackSidechainSources`'s doc comment). Call after any
-    /// change that could move where a compressor sits in the chain (insert,
+    /// change that could move where Sidechain sits in the chain (insert,
     /// remove, reorder, bypass) or change its `sidechain_source`, not just
     /// after a fresh instrument swap.
     pub fn syncTrackChain(self: *Session, idx: u16, rack: *rack_mod.Rack) void {
@@ -1216,7 +1216,7 @@ pub const Session = struct {
     /// thread, plus their sidechain-detector routing - same idea as
     /// `syncTrackChain`, but the master bus has no instrument slot, just
     /// `master_fx`. Call after inserting, removing, reordering, or bypassing
-    /// a master FX unit, or changing a compressor's `sidechain_source`.
+    /// a master FX unit, or changing a Sidechain source.
     pub fn syncMasterChain(self: *Session) void {
         self.master_fx.attachTransport(&self.engine.transport);
         var buf: [rack_mod.Fx.max_units]dsp.Device = undefined;
@@ -1399,14 +1399,14 @@ pub const Session = struct {
         }
     };
 
-    /// Rewrite every persisted track reference - compressor sidechain
+    /// Rewrite every persisted track reference - sidechain
     /// sources and modulation-controller targets - after track indices
     /// shift, then push the refreshed routing to the engine. Both name a
     /// specific track the user picked, so both must follow that track (or
     /// clear when it is deleted); walking them together keeps the three
     /// structural call sites from having to remember two functions.
     ///
-    /// Without this a compressor keeps its raw index and silently starts
+    /// Without this Sidechain keeps its raw index and silently starts
     /// detecting from whatever track slid into it, and a controller starts
     /// driving a knob on a track the user never wired it to - same reason
     /// `TrackState.group` values are per-track state the engine shifts in
@@ -1419,7 +1419,7 @@ pub const Session = struct {
                     // not a track index - stable across track reordering,
                     // same reason `TrackState.group` itself never needed
                     // this remap either. Leave it untouched.
-                    .comp => |*c| if (c.sidechain_source) |sc| if (!sc.is_group) {
+                    .sidechain => |*c| if (c.sidechain_source) |sc| if (!sc.is_group) {
                         c.sidechain_source = if (op_.apply(sc.track)) |nt|
                             .{ .track = nt, .pad = sc.pad, .is_group = false }
                         else
@@ -1543,7 +1543,7 @@ pub const Session = struct {
             // the engine's copy of a dropped one has to be cleared by hand.
             self.engine.setMixAutomation(.{ .group_gain = idx }, &.{});
         }
-        // A compressor sidechaining off this group names it by bank index,
+        // Sidechain refers to this group by bank index,
         // which `remapTrackReferences` deliberately leaves alone because a
         // track reorder never moves it. A delete does: the slot is freed in
         // place and the next `addGroup` takes the first free one, so a
@@ -1551,7 +1551,7 @@ pub const Session = struct {
         const clearSc = struct {
             fn go(fx: *rack_mod.Fx, gone: u8) void {
                 for (fx.units.items) |u| switch (u.payload) {
-                    .comp => |*c| if (c.sidechain_source) |sc| {
+                    .sidechain => |*c| if (c.sidechain_source) |sc| {
                         if (sc.is_group and sc.track == gone) c.sidechain_source = null;
                     },
                     else => {},
@@ -2044,11 +2044,11 @@ test "deleteTrack removes project+rack and retires it" {
 }
 
 /// Point all four kinds of track-index reference at `track`, so one edit can
-/// be checked against every consumer at once: a compressor sidechain, an LFO
+/// be checked against every consumer at once: a sidechain, an LFO
 /// controller target, a learned CC binding, and a send-level automation lane.
 fn referenceEverythingAt(s: *Session, track: u16) !void {
-    const comp_unit = try s.racks.items[0].fx.insert(s.allocator, 0, .comp, s.project.sample_rate);
-    comp_unit.payload.comp.sidechain_source = .{ .track = track };
+    const duck = try s.racks.items[0].fx.insert(s.allocator, 0, .sidechain, s.project.sample_rate);
+    duck.payload.sidechain.sidechain_source = .{ .track = track };
     s.project.controllers[0] = .{ .targets = @splat(null) };
     s.project.controllers[0].?.targets[0] = .{ .track = track, .param_id = 3, .center = 0.5, .lo = 0, .hi = 1 };
     s.project.cc_bindings[0] = .{ .cc = 7, .target = .{ .track = track, .param_id = 3, .center = 0.5, .lo = 0, .hi = 1 } };
@@ -2064,7 +2064,7 @@ fn referenceEverythingAt(s: *Session, track: u16) !void {
 
 fn sidechainTrack(s: *Session) ?u16 {
     for (s.racks.items[0].fx.units.items) |u| switch (u.payload) {
-        .comp => |c| return if (c.sidechain_source) |sc| sc.track else null,
+        .sidechain => |c| return if (c.sidechain_source) |sc| sc.track else null,
         else => {},
     };
     return null;
@@ -2515,37 +2515,37 @@ test "syncMasterChain pushes master_fx's active units to the engine" {
     try std.testing.expectEqual(@as(usize, 1), s.engine.master_chain.slice().len);
 }
 
-test "syncTrackChain pushes a compressor's sidechain_source to the engine, parallel to the chain" {
+test "syncTrackChain pushes the sidechain source to the engine, parallel to the chain" {
     var s = try testSession();
     defer s.deinit();
     try s.setInstrument(0, .poly_synth);
     const rack = s.racks.items[0];
 
     // Chain slot order: pattern_player(0), instrument(1), then FX from slot 2.
-    const comp_unit = try rack.fx.insert(s.allocator, 0, .comp, s.project.sample_rate);
-    comp_unit.payload.comp.sidechain_source = .{ .track = 5 };
+    const duck = try rack.fx.insert(s.allocator, 0, .sidechain, s.project.sample_rate);
+    duck.payload.sidechain.sidechain_source = .{ .track = 5 };
     s.syncTrackChain(0, rack);
 
     const slots = s.engine.track_sidechain[0];
     try std.testing.expectEqual(@as(?Compressor.SidechainSource, null), slots[0]); // pattern_player
     try std.testing.expectEqual(@as(?Compressor.SidechainSource, null), slots[1]); // instrument
-    try std.testing.expectEqual(@as(u16, 5), slots[2].?.track); // the compressor
+    try std.testing.expectEqual(@as(u16, 5), slots[2].?.track); // Sidechain
 
     // Clearing it and re-syncing clears the routing too, not just leftover state.
-    comp_unit.payload.comp.sidechain_source = null;
+    duck.payload.sidechain.sidechain_source = null;
     s.syncTrackChain(0, rack);
     try std.testing.expectEqual(@as(?Compressor.SidechainSource, null), s.engine.track_sidechain[0][2]);
 }
 
-test "syncTrackChain pushes a compressor's sidechain pad routing to the engine too" {
+test "syncTrackChain pushes sidechain pad routing to the engine too" {
     var s = try testSession();
     defer s.deinit();
     try s.setInstrument(0, .drum_machine);
     const rack = s.racks.items[0];
 
-    // No pattern_player for a drum machine - instrument at slot 0, comp at 1.
-    const comp_unit = try rack.fx.insert(s.allocator, 0, .comp, s.project.sample_rate);
-    comp_unit.payload.comp.sidechain_source = .{ .track = 4, .pad = 2 };
+    // No pattern_player for a drum machine - instrument at slot 0, Sidechain at 1.
+    const duck = try rack.fx.insert(s.allocator, 0, .sidechain, s.project.sample_rate);
+    duck.payload.sidechain.sidechain_source = .{ .track = 4, .pad = 2 };
     s.syncTrackChain(0, rack);
 
     const slot = s.engine.track_sidechain[0][1].?;
@@ -2557,14 +2557,14 @@ test "syncMasterChain and syncGroupChain push sidechain routing too" {
     var s = try testSession();
     defer s.deinit();
 
-    const master_comp = try s.master_fx.insert(s.allocator, 0, .comp, s.project.sample_rate);
-    master_comp.payload.comp.sidechain_source = .{ .track = 2 };
+    const master_duck = try s.master_fx.insert(s.allocator, 0, .sidechain, s.project.sample_rate);
+    master_duck.payload.sidechain.sidechain_source = .{ .track = 2 };
     s.syncMasterChain();
     try std.testing.expectEqual(@as(u16, 2), s.engine.master_sidechain_sources[0].?.track);
 
     const idx = try s.addGroup("bus");
-    const group_comp = try s.groups[idx].?.fx.insert(s.allocator, 0, .comp, s.project.sample_rate);
-    group_comp.payload.comp.sidechain_source = .{ .track = 3 };
+    const group_duck = try s.groups[idx].?.fx.insert(s.allocator, 0, .sidechain, s.project.sample_rate);
+    group_duck.payload.sidechain.sidechain_source = .{ .track = 3 };
     s.syncGroupChain(idx);
     try std.testing.expectEqual(@as(u16, 3), s.engine.groups[idx].sidechain_sources[0].?.track);
 }
@@ -2573,11 +2573,11 @@ test "sidechain cycles are rejected before engine publication" {
     var s = try testSession();
     defer s.deinit();
     _ = try s.addTrack("second");
-    const first = try s.racks.items[0].fx.insert(s.allocator, 0, .comp, s.project.sample_rate);
-    const second = try s.racks.items[1].fx.insert(s.allocator, 0, .comp, s.project.sample_rate);
-    first.payload.comp.sidechain_source = .{ .track = 1 };
+    const first = try s.racks.items[0].fx.insert(s.allocator, 0, .sidechain, s.project.sample_rate);
+    const second = try s.racks.items[1].fx.insert(s.allocator, 0, .sidechain, s.project.sample_rate);
+    first.payload.sidechain.sidechain_source = .{ .track = 1 };
     s.syncTrackChain(0, s.racks.items[0]);
-    second.payload.comp.sidechain_source = .{ .track = 0 };
+    second.payload.sidechain.sidechain_source = .{ .track = 0 };
     s.syncTrackChain(1, s.racks.items[1]);
 
     try std.testing.expect(s.engine.track_sidechain[0][0] != null);
@@ -2589,39 +2589,39 @@ test "track cannot sidechain from its own destination group" {
     defer s.deinit();
     const group = try s.addGroup("bus");
     s.assignTrackGroup(0, group);
-    const comp = try s.racks.items[0].fx.insert(s.allocator, 0, .comp, s.project.sample_rate);
-    comp.payload.comp.sidechain_source = .{ .track = group, .is_group = true };
+    const duck = try s.racks.items[0].fx.insert(s.allocator, 0, .sidechain, s.project.sample_rate);
+    duck.payload.sidechain.sidechain_source = .{ .track = group, .is_group = true };
     s.syncTrackChain(0, s.racks.items[0]);
 
     try std.testing.expectEqual(@as(?Compressor.SidechainSource, null), s.engine.track_sidechain[0][0]);
 }
 
-test "deleteTrack remaps other compressors' sidechain_source track indices" {
+test "deleteTrack remaps sidechain source track indices" {
     var s = try testSession();
     defer s.deinit();
     _ = try s.addTrack("kick"); // idx 1: the sidechain source
     _ = try s.addTrack("bass"); // idx 2: carries the compressor
 
     const rack = s.racks.items[2];
-    const comp = try rack.fx.insert(s.allocator, 0, .comp, s.project.sample_rate);
-    comp.payload.comp.sidechain_source = .{ .track = 1, .pad = 3 };
+    const duck = try rack.fx.insert(s.allocator, 0, .sidechain, s.project.sample_rate);
+    duck.payload.sidechain.sidechain_source = .{ .track = 1, .pad = 3 };
     s.syncTrackChain(2, rack);
 
     // Deleting track 0 shifts the source 1 -> 0 (and the consumer 2 -> 1);
     // the compressor must keep detecting from the same musical track, pad
     // untouched by the shift.
     try s.deleteTrack(0);
-    try std.testing.expectEqual(@as(u16, 0), s.racks.items[1].fx.units.items[0].payload.comp.sidechain_source.?.track);
-    try std.testing.expectEqual(@as(?u8, 3), s.racks.items[1].fx.units.items[0].payload.comp.sidechain_source.?.pad);
+    try std.testing.expectEqual(@as(u16, 0), s.racks.items[1].fx.units.items[0].payload.sidechain.sidechain_source.?.track);
+    try std.testing.expectEqual(@as(?u8, 3), s.racks.items[1].fx.units.items[0].payload.sidechain.sidechain_source.?.pad);
     try std.testing.expectEqual(@as(u16, 0), s.engine.track_sidechain[1][0].?.track);
 
     // Deleting the source itself clears the routing back to self-detection.
     try s.deleteTrack(0);
-    try std.testing.expectEqual(@as(?Compressor.SidechainSource, null), s.racks.items[0].fx.units.items[0].payload.comp.sidechain_source);
+    try std.testing.expectEqual(@as(?Compressor.SidechainSource, null), s.racks.items[0].fx.units.items[0].payload.sidechain.sidechain_source);
     try std.testing.expectEqual(@as(?Compressor.SidechainSource, null), s.engine.track_sidechain[0][0]);
 }
 
-test "deleteTrack/insertTrack/swapTracks leave a group-sourced compressor's sidechain_source untouched" {
+test "deleteTrack/insertTrack/swapTracks leave a group sidechain source untouched" {
     var s = try testSession();
     defer s.deinit();
     _ = try s.addTrack("kick"); // idx 1
@@ -2629,41 +2629,41 @@ test "deleteTrack/insertTrack/swapTracks leave a group-sourced compressor's side
     const g = try s.addGroup("drums");
 
     const rack = s.racks.items[2];
-    const comp = try rack.fx.insert(s.allocator, 0, .comp, s.project.sample_rate);
-    comp.payload.comp.sidechain_source = .{ .track = g, .pad = null, .is_group = true };
+    const duck = try rack.fx.insert(s.allocator, 0, .sidechain, s.project.sample_rate);
+    duck.payload.sidechain.sidechain_source = .{ .track = g, .pad = null, .is_group = true };
     s.syncTrackChain(2, rack);
 
     // A group index is stable across track reindexing - unlike the
     // track-indexed case above, none of these should touch it.
     try s.deleteTrack(0);
-    var sc = s.racks.items[1].fx.units.items[0].payload.comp.sidechain_source.?;
+    var sc = s.racks.items[1].fx.units.items[0].payload.sidechain.sidechain_source.?;
     try std.testing.expectEqual(g, sc.track);
     try std.testing.expect(sc.is_group);
 
     _ = try s.insertTrack(0, "pad"); // insert at 0 shifts every later index up by one
-    sc = s.racks.items[2].fx.units.items[0].payload.comp.sidechain_source.?;
+    sc = s.racks.items[2].fx.units.items[0].payload.sidechain.sidechain_source.?;
     try std.testing.expectEqual(g, sc.track);
     try std.testing.expect(sc.is_group);
 
-    s.swapTracks(1, 2); // bass (holding the comp) is at index 2 here; swap moves it to 1
-    sc = s.racks.items[1].fx.units.items[0].payload.comp.sidechain_source.?;
+    s.swapTracks(1, 2); // bass (holding Sidechain) is at index 2 here; swap moves it to 1
+    sc = s.racks.items[1].fx.units.items[0].payload.sidechain.sidechain_source.?;
     try std.testing.expectEqual(g, sc.track);
     try std.testing.expect(sc.is_group);
 }
 
-test "swapTracks follows a compressor's sidechain_source through the swap" {
+test "swapTracks follows the sidechain source through the swap" {
     var s = try testSession();
     defer s.deinit();
     _ = try s.addTrack("kick"); // idx 1: the sidechain source
     _ = try s.addTrack("bass"); // idx 2: carries the compressor
 
     const rack = s.racks.items[2];
-    const comp = try rack.fx.insert(s.allocator, 0, .comp, s.project.sample_rate);
-    comp.payload.comp.sidechain_source = .{ .track = 1 };
+    const duck = try rack.fx.insert(s.allocator, 0, .sidechain, s.project.sample_rate);
+    duck.payload.sidechain.sidechain_source = .{ .track = 1 };
     s.syncTrackChain(2, rack);
 
     s.swapTracks(0, 1);
-    try std.testing.expectEqual(@as(u16, 0), s.racks.items[2].fx.units.items[0].payload.comp.sidechain_source.?.track);
+    try std.testing.expectEqual(@as(u16, 0), s.racks.items[2].fx.units.items[0].payload.sidechain.sidechain_source.?.track);
     try std.testing.expectEqual(@as(u16, 0), s.engine.track_sidechain[2][0].?.track);
 }
 
@@ -3002,20 +3002,20 @@ test "duplicateTrack carries every Track field, including ones added later" {
     }
 }
 
-test "deleting a group clears the compressors sidechaining off it" {
+test "deleting a group clears sidechain routes keyed by it" {
     var s = try testSession();
     defer s.deinit();
     const g = try s.addGroup("drums");
-    const unit = try s.racks.items[0].fx.insert(s.allocator, 0, .comp, s.project.sample_rate);
-    unit.payload.comp.sidechain_source = .{ .track = g, .pad = null, .is_group = true };
+    const unit = try s.racks.items[0].fx.insert(s.allocator, 0, .sidechain, s.project.sample_rate);
+    unit.payload.sidechain.sidechain_source = .{ .track = g, .pad = null, .is_group = true };
 
     s.deleteGroup(g);
     // The bank frees the slot in place and `addGroup` takes the first free
     // one, so a stale reference does not just point at nothing - it points
     // at whatever group is created next.
-    try std.testing.expect(unit.payload.comp.sidechain_source == null);
+    try std.testing.expect(unit.payload.sidechain.sidechain_source == null);
 
     const reused = try s.addGroup("bass");
     try std.testing.expectEqual(g, reused);
-    try std.testing.expect(unit.payload.comp.sidechain_source == null);
+    try std.testing.expect(unit.payload.sidechain.sidechain_source == null);
 }

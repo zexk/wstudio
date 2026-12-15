@@ -1108,7 +1108,7 @@ pub fn applyFxChain(
             },
             else => |_, saved_kind| blk: {
                 const kind: rack_mod.FxKind = switch (saved_kind) {
-                    .gate => .gate, .comp => .comp, .mb_comp => .mb_comp, .ott => .ott, .limiter => .limiter, .transient_shaper => .transient_shaper,
+                    .gate => .gate, .comp => .comp, .sidechain => .sidechain, .mb_comp => .mb_comp, .ott => .ott, .limiter => .limiter, .transient_shaper => .transient_shaper,
                     .expander => .expander, .clipper => .clipper, .crossover => .crossover,
                     .eq => .eq, .filter => .filter, .utility => .utility, .stereo_width => .stereo_width, .auto_pan => .auto_pan, .sat => .sat, .amp => .amp, .crush => .crush, .chorus => .chorus,
                     .phaser => .phaser, .flanger => .flanger, .tape => .tape,
@@ -1141,6 +1141,13 @@ pub fn applyFxChain(
                 if (std.math.isFinite(cs.sc_mode)) c.sc_mode = cs.sc_mode;
                 if (std.math.isFinite(cs.sc_hpf_hz)) c.sc_hpf_hz = cs.sc_hpf_hz;
                 if (std.math.isFinite(cs.sc_lpf_hz)) c.sc_lpf_hz = cs.sc_lpf_hz;
+            },
+            .sidechain => |cs| {
+                const c = &unit.payload.sidechain;
+                if (std.math.isFinite(cs.threshold_db)) c.threshold_db = cs.threshold_db;
+                if (std.math.isFinite(cs.attack_ms)) c.attack_ms = cs.attack_ms;
+                if (std.math.isFinite(cs.release_ms)) c.release_ms = cs.release_ms;
+                if (std.math.isFinite(cs.depth)) c.mix = cs.depth;
                 c.sidechain_source = if (cs.sidechain_source) |src| .{
                     .track = if (cs.sidechain_is_group)
                         @min(src, engine_mod.max_groups - 1)
@@ -1365,7 +1372,7 @@ fn buildPresetFx(allocator: std.mem.Allocator, patch: *const PolySynth.Patch, s:
                 v.damp = patch.fx_reverb_damp;
                 v.mix = patch.fx_reverb_mix;
             },
-            .filter, .limiter, .crossover, .utility, .stereo_width, .auto_pan, .transient_shaper, .pitch_shift, .expander, .clipper, .amp, .clap, .vst3 => unreachable,
+            .sidechain, .filter, .limiter, .crossover, .utility, .stereo_width, .auto_pan, .transient_shaper, .pitch_shift, .expander, .clipper, .amp, .clap, .vst3 => unreachable,
         }
     }
 }

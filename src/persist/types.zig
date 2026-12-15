@@ -47,7 +47,7 @@ const AutomationPoint = automation_mod.AutomationPoint;
 const tuning_mod = @import("../dsp/tuning.zig");
 const controller_mod = @import("../dsp/controller.zig");
 /// Exact format version this build writes and reads. See FORMAT.md.
-pub const file_version: u32 = 81;
+pub const file_version: u32 = 82;
 
 /// First four bytes of every .wsj. The file is a container: a 12-byte
 /// header, the audio cache (user sample blobs, concatenated), then this
@@ -372,7 +372,14 @@ pub const CompSnap = struct {
     /// Detector high-pass / low-pass in Hz; 0 = off.
     sc_hpf_hz: f32 = 0.0,
     sc_lpf_hz: f32 = 0.0,
-    /// Null uses ordinary self-detecting compression.
+};
+
+pub const SidechainSnap = struct {
+    threshold_db: f32 = -18.0,
+    attack_ms: f32 = 1.0,
+    release_ms: f32 = 80.0,
+    depth: f32 = 1.0,
+    /// Null leaves the input dry.
     sidechain_source: ?u16 = null,
     /// Drum pad within source track to key off; null uses whole track mix.
     /// Ignored when `sidechain_source` is null.
@@ -674,6 +681,7 @@ pub const Vst3Snap = struct {
 
 pub const FxContentSnap = union(enum) {
     comp: CompSnap,
+    sidechain: SidechainSnap,
     expander: ExpanderSnap,
     clipper: ClipperSnap,
     crossover: CrossoverSnap,

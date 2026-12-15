@@ -4,7 +4,7 @@
 //! can reach it without depending on the UI module. Split out of
 //! ui/editors/fx_editor.zig, which originally owned this table alone; that
 //! file now delegates here and keeps only the pieces that need `*App`
-//! (comp's sidechain track/pad rows, CLAP/VST3 host-state params).
+//! (sidechain track/pad rows, CLAP/VST3 host-state params).
 //!
 //! `idx` is local to one FxUnit instance, not a track- or session-wide id -
 //! callers pair it with the unit's `instance_id` to name a target uniquely,
@@ -93,7 +93,7 @@ comptime {
 /// One row of the per-kind param table driving the "plain" FX kinds below -
 /// everything that reduces to reading/writing one f32 field (or, for a
 /// couple of clamped/derived params, calling an existing method) against a
-/// static range. EQ, multiband comp, and comp's sidechain rows don't fit
+/// static range. EQ, multiband comp, and sidechain rows don't fit
 /// this shape (banded indexing, cross-field/App-derived state) and keep
 /// their own switch arms instead.
 const ParamSpec = struct {
@@ -339,10 +339,6 @@ pub const limiter_specs = [_]ParamSpec{
     .{ .name = "alr rel", .field = "alr_release_ms", .min = 10.0, .max = 2000.0, .step_fine = 10.0, .step_coarse = 100.0 },
 };
 
-/// `comp`'s first 6 params only - idx 6/7 are the sidechain track/pad
-/// spinners, which need an `App` and cross-field state this table can't
-/// express, so they stay UI-only (see ui/editors/fx_editor.zig) and
-/// `isAutomatable` excludes them.
 pub const comp_specs = [_]ParamSpec{
     .{ .name = "thresh", .field = "threshold_db", .min = -60.0, .max = 0.0, .step_fine = 1.0, .step_coarse = 6.0 },
     .{ .name = "ratio", .field = "ratio", .min = 1.0, .max = 20.0, .step_fine = 0.5, .step_coarse = 2.0 },
@@ -353,25 +349,31 @@ pub const comp_specs = [_]ParamSpec{
     .{ .name = "hold", .field = "hold_ms", .min = 0.0, .max = 500.0, .step_fine = 5.0, .step_coarse = 50.0 },
     .{ .name = "mode", .field = "mode", .min = 0.0, .max = 1.0, .step_fine = 1.0, .step_coarse = 1.0, .round = true },
     .{ .name = "mix", .field = "mix", .min = 0.0, .max = 1.0, .step_fine = 0.05, .step_coarse = 0.2 },
-    .{ .name = "sc det", .field = "sc_mode", .min = 0.0, .max = 1.0, .step_fine = 1.0, .step_coarse = 1.0, .round = true },
-    .{ .name = "sc hpf", .field = "sc_hpf_hz", .min = 0.0, .max = 2000.0, .step_fine = 10.0, .step_coarse = 100.0 },
-    .{ .name = "sc lpf", .field = "sc_lpf_hz", .min = 0.0, .max = 20000.0, .step_fine = 100.0, .step_coarse = 1000.0 },
+    .{ .name = "detector", .field = "sc_mode", .min = 0.0, .max = 1.0, .step_fine = 1.0, .step_coarse = 1.0, .round = true },
+    .{ .name = "det hpf", .field = "sc_hpf_hz", .min = 0.0, .max = 2000.0, .step_fine = 10.0, .step_coarse = 100.0 },
+    .{ .name = "det lpf", .field = "sc_lpf_hz", .min = 0.0, .max = 20000.0, .step_fine = 100.0, .step_coarse = 1000.0 },
 };
 
-/// The two UI-only comp rows (sidechain track, sidechain pad) sit directly
-/// after `comp_specs`, so every switch over them keys off these instead of
-/// literals - appending a comp param moves both.
-pub const comp_sidechain_idx = comp_specs.len;
-pub const comp_sidechain_pad_idx = comp_specs.len + 1;
+// Keep source first and the optional drum pad last so hiding it leaves
+// automation IDs unchanged.
+const sidechain_specs = [_]ParamSpec{
+    .{ .name = "depth", .field = "mix", .min = 0.0, .max = 1.0, .step_fine = 0.05, .step_coarse = 0.2 },
+    comp_specs[0],
+    comp_specs[2],
+    comp_specs[3],
+};
+pub const sidechain_idx = 0;
+pub const sidechain_pad_idx = sidechain_specs.len + 1;
 
-/// Param count for kind `k`, including the two UI-only comp sidechain rows
+/// Param count for kind `k`, including the two UI-only sidechain rows
 /// and excluding CLAP/VST3 (those enumerate dynamically via the plugin's own
 /// `parameterCount`, not this static table - see `isAutomatable`).
 pub fn paramCount(k: FxKind) usize {
     return switch (k) {
         .eq => eq_mod.num_eq_bands * eq_fields_per_band,
         .mb_comp => mb_comp_param_count,
-        .comp => comp_specs.len + 2, // + sidechain track + sidechain pad
+        .comp => comp_specs.len,
+        .sidechain => sidechain_pad_idx + 1,
         .gate => gate_specs.len,
         .filter => filter_specs.len,
         .utility => utility_specs.len,
@@ -400,14 +402,14 @@ pub fn paramCount(k: FxKind) usize {
 }
 
 /// True if `idx` on kind `k` is a plain DSP param this module's
-/// getParam/setParamAbsolute can address directly - false for comp's
+/// getParam/setParamAbsolute can address directly - false for
 /// sidechain rows and any CLAP/VST3 index (those need `*App`/the plugin
 /// host and stay UI-only). Automation lanes and the mod-matrix should only
 /// ever target ids this returns true for.
 pub fn isAutomatable(k: FxKind, idx: usize) bool {
     if (idx >= paramCount(k)) return false;
     return switch (k) {
-        .comp => idx < comp_specs.len,
+        .sidechain => idx != sidechain_idx and idx != sidechain_pad_idx,
         .clap, .vst3 => false,
         else => true,
     };
@@ -450,10 +452,11 @@ pub fn paramName(p: *const FxPayload, idx: usize) []const u8 {
             mb_mix => "mix",
             else => mbBandParamName(mbBandField(idx)),
         },
-        .comp => switch (idx) {
-            comp_sidechain_idx => "sidechain",
-            comp_sidechain_pad_idx => "scpad",
-            else => tableName(&comp_specs, idx),
+        .comp => tableName(&comp_specs, idx),
+        .sidechain => switch (idx) {
+            sidechain_idx => "source",
+            sidechain_pad_idx => "pad",
+            else => tableName(&sidechain_specs, idx - 1),
         },
         .gate => tableName(&gate_specs, idx),
         .filter => tableName(&filter_specs, idx),
@@ -521,9 +524,10 @@ pub fn getParam(p: *const FxPayload, idx: usize) f32 {
                 };
             },
         },
-        .comp => |*c| switch (idx) {
-            comp_sidechain_idx, comp_sidechain_pad_idx => 0.0,
-            else => tableGet(c, &comp_specs, idx),
+        .comp => |*c| tableGet(c, &comp_specs, idx),
+        .sidechain => |*c| switch (idx) {
+            sidechain_idx, sidechain_pad_idx => 0.0,
+            else => tableGet(c, &sidechain_specs, idx - 1),
         },
         .gate => |*g| tableGet(g, &gate_specs, idx),
         .filter => |*f| tableGet(f, &filter_specs, idx),
@@ -551,7 +555,7 @@ pub fn getParam(p: *const FxPayload, idx: usize) f32 {
     };
 }
 
-/// [min, max] of param `idx` in a unit of kind `k`. Comp's sidechain rows
+/// [min, max] of param `idx` in a unit of kind `k`. Sidechain rows
 /// (6/7) return a dummy range - never hit through `isAutomatable`-gated
 /// callers.
 pub fn paramRange(p: *const FxPayload, idx: usize) [2]f32 {
@@ -582,9 +586,10 @@ pub fn paramRange(p: *const FxPayload, idx: usize) [2]f32 {
                 else => .{ -24.0, 24.0 }, // makeup
             },
         },
-        .comp => switch (idx) {
-            comp_sidechain_idx, comp_sidechain_pad_idx => .{ 0.0, 0.0 },
-            else => tableRange(&comp_specs, idx),
+        .comp => tableRange(&comp_specs, idx),
+        .sidechain => switch (idx) {
+            sidechain_idx, sidechain_pad_idx => .{ 0.0, 0.0 },
+            else => tableRange(&sidechain_specs, idx - 1),
         },
         .gate => tableRange(&gate_specs, idx),
         .filter => tableRange(&filter_specs, idx),
@@ -617,7 +622,7 @@ pub fn paramRange(p: *const FxPayload, idx: usize) [2]f32 {
 }
 
 /// Clamped absolute set of param `idx` in `p` - bounds match `paramRange`.
-/// Comp's sidechain rows (6/7) and CLAP/VST3 are no-ops here (never hit
+/// Sidechain routing rows and CLAP/VST3 are no-ops here (never hit
 /// through `isAutomatable`-gated callers; see ui/editors/fx_editor.zig for
 /// the UI paths that do handle them).
 pub fn setParamAbsolute(p: *FxPayload, idx: usize, value: f32) void {
@@ -665,9 +670,10 @@ pub fn setParamAbsolute(p: *FxPayload, idx: usize, value: f32) void {
                 }
             },
         },
-        .comp => |*c| switch (idx) {
-            comp_sidechain_idx, comp_sidechain_pad_idx => {},
-            else => tableSet(c, &comp_specs, idx, value),
+        .comp => |*c| tableSet(c, &comp_specs, idx, value),
+        .sidechain => |*c| switch (idx) {
+            sidechain_idx, sidechain_pad_idx => {},
+            else => tableSet(c, &sidechain_specs, idx - 1, value),
         },
         .gate => |*g| tableSet(g, &gate_specs, idx, value),
         .filter => |*f| tableSet(f, &filter_specs, idx, value),
@@ -699,7 +705,7 @@ pub fn setParamAbsolute(p: *FxPayload, idx: usize, value: f32) void {
 /// per param so a single press is a musically useful move (1 dB fine / 6 dB
 /// coarse for EQ and comp threshold, fractions for the 0..1-ish delay/reverb
 /// knobs). `ui/editors/fx_editor.zig` wraps this for the rows it owns
-/// (comp sidechain, CLAP ranges).
+/// (sidechain, CLAP ranges).
 pub fn paramStep(p: *const FxPayload, idx: usize, coarse: bool) f32 {
     return switch (p.*) {
         .eq => |*e| switch (eqBandField(idx).field) {
@@ -728,9 +734,10 @@ pub fn paramStep(p: *const FxPayload, idx: usize, coarse: bool) f32 {
                 else => if (coarse) @as(f32, 3.0) else 0.5, // makeup
             },
         },
-        .comp => switch (idx) {
-            comp_sidechain_idx, comp_sidechain_pad_idx => 1.0,
-            else => tableStep(&comp_specs, idx, coarse),
+        .comp => tableStep(&comp_specs, idx, coarse),
+        .sidechain => switch (idx) {
+            sidechain_idx, sidechain_pad_idx => 1.0,
+            else => tableStep(&sidechain_specs, idx - 1, coarse),
         },
         .gate => tableStep(&gate_specs, idx, coarse),
         .filter => tableStep(&filter_specs, idx, coarse),
@@ -758,9 +765,9 @@ pub fn paramStep(p: *const FxPayload, idx: usize, coarse: bool) f32 {
     };
 }
 
-test "isAutomatable excludes comp sidechain rows and every clap/vst3 index" {
-    try std.testing.expect(!isAutomatable(.comp, comp_sidechain_idx));
-    try std.testing.expect(!isAutomatable(.comp, comp_sidechain_pad_idx));
+test "isAutomatable excludes sidechain rows and every clap/vst3 index" {
+    try std.testing.expect(!isAutomatable(.sidechain, sidechain_idx));
+    try std.testing.expect(!isAutomatable(.sidechain, sidechain_pad_idx));
     try std.testing.expect(isAutomatable(.comp, 0));
     try std.testing.expect(!isAutomatable(.clap, 0));
     try std.testing.expect(!isAutomatable(.vst3, 0));

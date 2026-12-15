@@ -361,7 +361,7 @@ fn plotAxes(kind: ws.FxKind) PlotAxes {
 
 fn showsEffectCurve(kind: ws.FxKind) bool {
     return switch (kind) {
-        .utility, .stereo_width, .auto_pan, .mb_comp, .ott, .transient_shaper, .tape, .clap, .vst3 => false,
+        .sidechain, .utility, .stereo_width, .auto_pan, .mb_comp, .ott, .transient_shaper, .tape, .clap, .vst3 => false,
         else => true,
     };
 }
@@ -602,7 +602,7 @@ fn meterRows(unit: *ws.FxUnit, rows: *[3]MeterRow, text: *[3][20]u8) []const Met
             rows[0] = .{ .label = "OPEN", .value = gate.gain, .text = fmtPercent(&text[0], gate.gain) };
             return rows[0..1];
         },
-        .comp => |*comp| {
+        .comp, .sidechain => |*comp| {
             rows[0] = .{ .label = "GAIN RED.", .value = -comp.gain_reduction_db / 24.0, .text = fmtDb(&text[0], comp.gain_reduction_db) };
             return rows[0..1];
         },
@@ -829,7 +829,7 @@ fn drawParamToggle(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit,
     }
 }
 
-/// List-entry param (`isListParam`, e.g. the compressor's sidechain
+/// List-entry param (`isListParam`, e.g. Sidechain's source
 /// track/pad) as a prev/next stepper showing the resolved name instead of a
 /// knob - see `widgets.listStepper`.
 fn drawParamList(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, index: usize) void {
@@ -851,8 +851,7 @@ fn drawParamList(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, i
 fn applyParamResult(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, index: usize, value: f32, result: widgets.KnobResult) void {
     if (result.changed) {
         history.noteFxNudge(&app.core, target, app.core.fx_focus, index);
-        spectrum_ed.setParam(&app.core, &unit.payload, index, value);
-        spectrum_ed.clearStaleSidechainPad(&app.core, &unit.payload);
+        spectrum_ed.stepParam(&app.core, &unit.payload, index, value);
         app.core.fx_param = index;
         app.core.dirty = true;
         syncChain(app, target);
@@ -957,6 +956,7 @@ test "filter display follows selected response mode" {
 }
 
 test "effect display uses truthful curve types" {
+    try std.testing.expect(!showsEffectCurve(.sidechain));
     try std.testing.expect(!showsEffectCurve(.mb_comp));
     try std.testing.expect(!showsEffectCurve(.tape));
     try std.testing.expect(showsEffectCurve(.sat));

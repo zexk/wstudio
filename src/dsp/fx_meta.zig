@@ -28,7 +28,8 @@ pub const EffectSpec = struct {
 // zig fmt: off
 pub const effect_specs = [_]EffectSpec{
     .{ .label = "GATE",       .editor_title = "GATE",           .strip_label = "GATE", .badge_label = "gate", .category = "DYNAMICS",   .description = "Tighten noise and transients",             .display_label = "TRANSFER" },
-    .{ .label = "COMP",       .editor_title = "COMPRESSOR",     .strip_label = "COMP", .badge_label = "cmp",  .category = "DYNAMICS",   .description = "Control dynamics and sidechain",            .display_label = "TRANSFER" },
+    .{ .label = "COMP",       .editor_title = "COMPRESSOR",     .strip_label = "COMP", .badge_label = "cmp",  .category = "DYNAMICS",   .description = "Control dynamics              ",            .display_label = "TRANSFER" },
+    .{ .label = "SIDECHAIN",  .editor_title = "SIDECHAIN",      .strip_label = "DUCK", .badge_label = "duck", .category = "DYNAMICS",   .description = "Duck audio from a track, pad or bus",        .display_label = "DUCKING" },
     .{ .label = "MB COMP",    .editor_title = "MULTIBAND COMP", .strip_label = "MBCP", .badge_label = "mbc",  .category = "DYNAMICS",   .description = "Shape dynamics across three bands",          .display_label = "BAND GAIN" },
     .{ .label = "OTT",        .editor_title = "OTT",            .strip_label = "OTT",  .badge_label = "ott",  .category = "DYNAMICS",   .description = "Fast upward and downward compression",       .display_label = "BAND GAIN" },
     .{ .label = "LIMITER",    .editor_title = "LIMITER",        .strip_label = "LIM",  .badge_label = "lim",  .category = "DYNAMICS",   .description = "Catch peaks at a fixed ceiling",              .display_label = "TRANSFER" },

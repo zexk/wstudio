@@ -523,7 +523,7 @@ pub fn drawFxView(
                 try endLine(w);
                 body_lines += 1;
             },
-            .comp => |*comp| {
+            .comp, .sidechain => |*comp| {
                 try w.print(dim ++ "   gain reduction  {d:.1}dB" ++ rst, .{@max(0, -comp.gain_reduction_db)});
                 try endLine(w);
                 body_lines += 1;

@@ -331,7 +331,7 @@ test "buildSession: v10 fx_chain keeps user order, duplicates, and bypass" {
 }
 
 // zig fmt: off
-test "buildSession: a compressor's sidechain_source loads, clamps, and reaches the engine's routing" {
+test "buildSession: sidechain source loads, clamps, and reaches the engine's routing" {
     const testing = std.testing;
     const snap: Snapshot = .{
         .sample_rate = 48_000,
@@ -339,14 +339,14 @@ test "buildSession: a compressor's sidechain_source loads, clamps, and reaches t
         .racks = &.{.{
             .label = "bass", .content = .empty,
             .fx_chain = &.{
-                .{ .content = .{ .comp = .{ .sidechain_source = 3 } } },
+                .{ .content = .{ .sidechain = .{ .sidechain_source = 3 } } },
             },
         }},
     };
     var session = try buildSession(testing.allocator, &snap);
     defer session.deinit();
-    try testing.expectEqual(@as(u16, 3), session.racks.items[0].fx.units.items[0].payload.comp.sidechain_source.?.track);
-    try testing.expectEqual(@as(u16, 3), session.engine.track_sidechain[0][0].?.track); // no instrument -> comp is slot 0
+    try testing.expectEqual(@as(u16, 3), session.racks.items[0].fx.units.items[0].payload.sidechain.sidechain_source.?.track);
+    try testing.expectEqual(@as(u16, 3), session.engine.track_sidechain[0][0].?.track); // no instrument -> Sidechain is slot 0
 
     // A hand-edited out-of-range value clamps to the last valid track index.
     const snap2: Snapshot = .{
@@ -355,16 +355,16 @@ test "buildSession: a compressor's sidechain_source loads, clamps, and reaches t
         .racks = &.{.{
             .label = "bass", .content = .empty,
             .fx_chain = &.{
-                .{ .content = .{ .comp = .{ .sidechain_source = 65_000 } } },
+                .{ .content = .{ .sidechain = .{ .sidechain_source = 65_000 } } },
             },
         }},
     };
     var session2 = try buildSession(testing.allocator, &snap2);
     defer session2.deinit();
-    try testing.expectEqual(@as(u16, engine_mod.max_tracks - 1), session2.racks.items[0].fx.units.items[0].payload.comp.sidechain_source.?.track);
+    try testing.expectEqual(@as(u16, engine_mod.max_tracks - 1), session2.racks.items[0].fx.units.items[0].payload.sidechain.sidechain_source.?.track);
 }
 
-test "buildSession: a compressor's sidechain_pad loads, clamps, and combines with sidechain_source" {
+test "buildSession: sidechain pad loads, clamps, and combines with sidechain_source" {
     const testing = std.testing;
     const snap: Snapshot = .{
         .sample_rate = 48_000,
@@ -372,13 +372,13 @@ test "buildSession: a compressor's sidechain_pad loads, clamps, and combines wit
         .racks = &.{.{
             .label = "bass", .content = .empty,
             .fx_chain = &.{
-                .{ .content = .{ .comp = .{ .sidechain_source = 3, .sidechain_pad = 200 } } },
+                .{ .content = .{ .sidechain = .{ .sidechain_source = 3, .sidechain_pad = 200 } } },
             },
         }},
     };
     var session = try buildSession(testing.allocator, &snap);
     defer session.deinit();
-    const sc = session.racks.items[0].fx.units.items[0].payload.comp.sidechain_source.?;
+    const sc = session.racks.items[0].fx.units.items[0].payload.sidechain.sidechain_source.?;
     try testing.expectEqual(@as(u16, 3), sc.track);
     // A hand-edited out-of-range pad clamps to the last valid pad index.
     try testing.expectEqual(@as(u8, DrumMachine.max_pads - 1), sc.pad.?);
@@ -402,7 +402,7 @@ const TestProjectPath = struct {
     // zig fmt: on
 };
 
-test "save/load round-trip persists a compressor's sidechain_source" {
+test "save/load round-trip persists sidechain source" {
     const testing = std.testing;
     var project_path = TestProjectPath.init();
     defer project_path.deinit();
@@ -410,17 +410,27 @@ test "save/load round-trip persists a compressor's sidechain_source" {
 
     var session = try Session.initDefault(testing.allocator);
     defer session.deinit();
-    const unit = try session.racks.items[0].fx.insert(testing.allocator, 0, .comp, session.project.sample_rate);
-    unit.payload.comp.sidechain_source = .{ .track = 7, .pad = 2 };
+    const unit = try session.racks.items[0].fx.insert(testing.allocator, 0, .sidechain, session.project.sample_rate);
+    unit.payload.sidechain.sidechain_source = .{ .track = 7, .pad = 2 };
+    unit.payload.sidechain.mix = 0.6;
+    unit.payload.sidechain.threshold_db = -25;
+    unit.payload.sidechain.attack_ms = 3;
+    unit.payload.sidechain.release_ms = 210;
 
     var loaded = try testRoundTrip(&session, wsj_path);
     defer loaded.deinit();
-    const sc = loaded.racks.items[0].fx.units.items[0].payload.comp.sidechain_source.?;
+    const duck = loaded.racks.items[0].fx.units.items[0].payload.sidechain;
+    try testing.expect(duck.external_only);
+    try testing.expectEqual(@as(f32, 0.6), duck.mix);
+    try testing.expectEqual(@as(f32, -25), duck.threshold_db);
+    try testing.expectEqual(@as(f32, 3), duck.attack_ms);
+    try testing.expectEqual(@as(f32, 210), duck.release_ms);
+    const sc = duck.sidechain_source.?;
     try testing.expectEqual(@as(u16, 7), sc.track);
     try testing.expectEqual(@as(?u8, 2), sc.pad);
 }
 
-test "save/load round-trip persists a compressor's group-sourced sidechain (sidechain_is_group)" {
+test "save/load round-trip persists group sidechain source" {
     const testing = std.testing;
     var project_path = TestProjectPath.init();
     defer project_path.deinit();
@@ -429,12 +439,12 @@ test "save/load round-trip persists a compressor's group-sourced sidechain (side
     var session = try Session.initDefault(testing.allocator);
     defer session.deinit();
     const g = try session.addGroup("drums");
-    const unit = try session.racks.items[0].fx.insert(testing.allocator, 0, .comp, session.project.sample_rate);
-    unit.payload.comp.sidechain_source = .{ .track = g, .pad = null, .is_group = true };
+    const unit = try session.racks.items[0].fx.insert(testing.allocator, 0, .sidechain, session.project.sample_rate);
+    unit.payload.sidechain.sidechain_source = .{ .track = g, .pad = null, .is_group = true };
 
     var loaded = try testRoundTrip(&session, wsj_path);
     defer loaded.deinit();
-    const sc = loaded.racks.items[0].fx.units.items[0].payload.comp.sidechain_source.?;
+    const sc = loaded.racks.items[0].fx.units.items[0].payload.sidechain.sidechain_source.?;
     try testing.expectEqual(@as(u16, g), sc.track);
     try testing.expect(sc.is_group);
     try testing.expectEqual(@as(?u8, null), sc.pad);
@@ -470,7 +480,7 @@ test "save/load round-trip persists a track's aux sends (master + group)" {
     try testing.expectApproxEqAbs(types.dbToGain(-18.0), last.level, 1e-4);
 }
 
-test "an old .wsj with no sidechain_is_group/sends fields loads with unchanged prior behavior" {
+test "sidechain defaults to a track source without sends" {
     const testing = std.testing;
     const snap: Snapshot = .{
         .sample_rate = 48_000,
@@ -479,13 +489,13 @@ test "an old .wsj with no sidechain_is_group/sends fields loads with unchanged p
             .label = "bass",
             .content = .empty,
             .fx_chain = &.{
-                .{ .content = .{ .comp = .{ .sidechain_source = 3 } } },
+                .{ .content = .{ .sidechain = .{ .sidechain_source = 3 } } },
             },
         }},
     };
     var session = try buildSession(testing.allocator, &snap);
     defer session.deinit();
-    const sc = session.racks.items[0].fx.units.items[0].payload.comp.sidechain_source.?;
+    const sc = session.racks.items[0].fx.units.items[0].payload.sidechain.sidechain_source.?;
     try testing.expectEqual(@as(u16, 3), sc.track);
     try testing.expect(!sc.is_group);
     for (session.project.tracks.items[0].sends) |s| try testing.expectEqual(@as(?project_mod.SendSlot, null), s);

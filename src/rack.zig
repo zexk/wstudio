@@ -127,6 +127,7 @@ const fade_chunk_frames: usize = 128;
 pub const FxPayload = union(enum) {
     gate: Gate,
     comp: Compressor,
+    sidechain: Compressor,
     mb_comp: MultibandComp,
     ott: Ott,
     limiter: Limiter,
@@ -325,7 +326,10 @@ pub const FxUnit = struct {
         const target: f32 = if (self.bypassed) 0.0 else 1.0;
         if (!std.math.isFinite(self.wet)) self.wet = target;
         if (self.wet == target) {
-            if (target == 0.0) return;
+            if (target == 0.0) {
+                if (self.payload == .sidechain) self.payload.sidechain.reset();
+                return;
+            }
             self.processPayload(buf);
             return;
         }
@@ -334,12 +338,17 @@ pub const FxUnit = struct {
         // of the largest block the engine can hand out - the fade only
         // lasts a few milliseconds, so the chunking never costs anything
         // in the steady state.
+        // Each process call consumes its detector, so slice it with the audio.
+        const detector = if (self.payload == .sidechain) self.payload.sidechain.detector else null;
         var chunk: [fade_chunk_frames * 2]types.Sample = undefined;
         var off: usize = 0;
         while (off < buf.len) {
             const len = @min(buf.len - off, chunk.len);
             const slice = buf[off..][0..len];
             @memcpy(chunk[0..len], slice);
+            if (detector) |d| {
+                self.payload.sidechain.detector = if (d.len == buf.len) d[off..][0..len] else null;
+            }
             self.processPayload(slice);
             var f: usize = 0;
             while (f + 1 < len) : (f += 2) {
@@ -537,6 +546,7 @@ pub const Fx = struct {
         return switch (kind) {
             .gate    => .{ .gate = Gate.init(sr) },
             .comp    => .{ .comp = Compressor.init(sr) },
+            .sidechain => .{ .sidechain = Compressor.initSidechain(sr) },
             .mb_comp => .{ .mb_comp = MultibandComp.init(sr) },
             .ott     => blk: {
                 var ott = Ott.init(sr);
@@ -684,7 +694,7 @@ pub const Fx = struct {
 
     /// Sidechain-detector source per chain slot, parallel to `chain()`'s own
     /// device ordering (same units, same order, so the two always line up).
-    /// Only `.comp` payloads with `sidechain_source` set produce a non-null
+    /// Only `.sidechain` payloads with `sidechain_source` set produce a non-null
     /// entry; every other unit kind has no such concept. Feeds `Engine.
     /// set*SidechainSources` - see `Session`'s chain-sync call sites, which
     /// call this alongside `chain()` any time the chain (re)syncs.
@@ -692,7 +702,7 @@ pub const Fx = struct {
         var len: usize = 0;
         for (self.units.items) |u| {
             buf[len] = switch (u.payload) {
-                .comp => |c| c.sidechain_source,
+                .sidechain => |c| c.sidechain_source,
                 else => null,
             };
             len += 1;
@@ -931,19 +941,26 @@ pub const Rack = struct {
     }
 };
 
-test "a unit's device forwards events to its payload instead of swallowing them" {
+test "sidechain ducks only with a live detector, including during bypass fades" {
     var fx = Fx{};
     defer fx.deinit(std.testing.allocator);
-    const unit = try fx.insert(std.testing.allocator, 0, .comp, 48_000);
+    const unit = try fx.insert(std.testing.allocator, 0, .sidechain, 48_000);
+    const detector = [_]types.Sample{1.0} ** 1024;
+    var audio = detector;
+    const dev = unit.device();
+    dev.process(&audio);
+    try std.testing.expectEqualSlices(types.Sample, &detector, &audio);
 
-    // The engine hands a compressor its sidechain detector through exactly
-    // this path (Engine.processChainWithSidechain -> Device.sendEvent). A
-    // unit device with no `.event` in its vtable drops it silently, and the
-    // comp self-detects - which is what killed every sidechain in the app.
-    const detector = [_]types.Sample{1.0} ** 8;
-    unit.device().sendEvent(.{ .set_sidechain_buf = .{ .buf = &detector } });
-    try std.testing.expect(unit.payload.comp.detector != null);
-    try std.testing.expectEqual(@as(usize, 8), unit.payload.comp.detector.?.len);
+    unit.setBypassed(true);
+    unit.bypassed = false;
+    dev.sendEvent(.{ .set_sidechain_buf = .{ .buf = &detector } });
+    dev.process(&audio);
+    try std.testing.expect(audio[1023] < 0.5);
+
+    audio = detector;
+    dev.process(&audio);
+    try std.testing.expectEqualSlices(types.Sample, &detector, &audio);
+    try std.testing.expectEqual(@as(f32, 0), unit.payload.sidechain.gain_reduction_db);
 }
 
 test "chain follows insertion order, not a fixed slot order" {
@@ -1145,8 +1162,8 @@ test "Fx.dupe deep-copies params and heap buffers independently (used by undo's 
 }
 
 const internal_fx_kinds = [_]FxKind{
-    .gate,     .comp,    .mb_comp, .ott,    .limiter, .transient_shaper, .eq,         .filter,      .crossover, .utility, .stereo_width, .auto_pan, .sat, .crush,
-    .expander, .clipper, .chorus,  .phaser, .flanger, .tape,             .freq_shift, .pitch_shift, .delay,     .reverb,  .amp,
+    .gate,     .comp,    .sidechain, .mb_comp, .ott,     .limiter, .transient_shaper, .eq,          .filter, .crossover, .utility, .stereo_width, .auto_pan, .sat, .crush,
+    .expander, .clipper, .chorus,    .phaser,  .flanger, .tape,    .freq_shift,       .pitch_shift, .delay,  .reverb,    .amp,
 };
 
 test "every FX payload stays finite when constructed with zero sample rate" {

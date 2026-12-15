@@ -84,25 +84,23 @@ pub const Compressor = struct {
     hold_left: f32 = 0.0,
     /// Most recent gain change before makeup, for UI metering.
     gain_reduction_db: f32 = 0.0,
-    /// Which track (and optionally which drum pad) this compressor's
-    /// envelope follower should detect from instead of its own input -
-    /// `null` (default) is ordinary self-detecting compression. Persisted
-    /// (see persist.zig's CompSnap); the engine translates this into a
-    /// per-chain-slot routing table on the control thread whenever the
-    /// chain syncs (see `Session`'s sidechain resync), since the audio
-    /// thread never introspects chain contents live.
+    /// Control-thread routing only. Session publishes a parallel slot table
+    /// so the audio thread never reads the source while the UI edits it.
     sidechain_source: ?SidechainSource = null,
-    /// This block's external detector signal, pushed by the engine via
-    /// `Event.set_sidechain_buf` right before `process()` runs, only when
-    /// `sidechain_source` is set and that track was actually rendered this
-    /// block. Consumed (reset to null) at the start of every `processBlock`
-    /// call, so a source that stops rendering (deleted, deactivated, or the
-    /// chain hasn't resynced yet) falls back to self-detection rather than
-    /// reusing a stale buffer from a prior block.
+    /// Sidechain passes audio through if the engine has no source this block.
+    external_only: bool = false,
+    /// Borrowed for one processBlock call via Event.set_sidechain_buf.
     detector: ?[]const Sample = null,
 
     pub fn init(sample_rate: u32) Compressor {
         return .{ .sample_rate = @floatFromInt(@max(sample_rate, 1)) };
+    }
+
+    pub fn initSidechain(sample_rate: u32) Compressor {
+        var c = init(sample_rate);
+        c.external_only = true;
+        c.attack_ms = 1;
+        return c;
     }
 
     pub const device = dsp.deviceOf(@This());
@@ -187,6 +185,10 @@ pub const Compressor = struct {
         // back to self-detection rather than risking an out-of-bounds read.
         const det = if (self.detector) |d| (if (d.len == buf.len) d else null) else null;
         self.detector = null;
+        if (self.external_only and det == null) {
+            self.reset();
+            return;
+        }
 
         // Detector shaping. Left at defaults every branch is skipped and the
         // level is the same stereo peak it always was, bit for bit.
@@ -227,6 +229,8 @@ pub const Compressor = struct {
             buf[i * 2] *= blended;
             buf[i * 2 + 1] *= blended;
         }
+        // Depth blends dry audio back in. Meter the actual ducking.
+        if (self.external_only) self.gain_reduction_db = types.gainToDb(1 - mix + mix * types.dbToGain(self.gain_reduction_db));
     }
 
     pub fn handleEvent(self: *Compressor, ev: dsp.Event) void {
