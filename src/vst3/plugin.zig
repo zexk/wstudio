@@ -650,14 +650,19 @@ pub const Vst3Plugin = struct {
         var controller_initialized = false;
         errdefer releaseController(controller, controller_initialized);
         var controller_id: abi.Tuid = undefined;
-        if (component.vtable.get_controller_class_id(component, &controller_id) == 0) {
-            var controller_raw: ?*anyopaque = null;
+        var controller_raw: ?*anyopaque = null;
+        // A single-component plugin shares its initialized lifetime with the processor.
+        if (component.vtable.query_interface(component, &abi.edit_controller_iid, &controller_raw) == 0) {
+            controller = @ptrCast(@alignCast(controller_raw orelse return error.ControllerCreateFailed));
+        } else if (component.vtable.get_controller_class_id(component, &controller_id) == 0) {
             if (module.factory.vtable.create_instance(module.factory, &controller_id, &abi.edit_controller_iid, &controller_raw) == 0) {
                 controller = @ptrCast(@alignCast(controller_raw orelse return error.ControllerCreateFailed));
                 if (controller.?.vtable.initialize(controller.?, @ptrCast(&host_context.application)) != 0) return error.ControllerInitializeFailed;
                 controller_initialized = true;
-                if (controller.?.vtable.set_component_handler(controller.?, &host_context.handler) != 0) return error.ComponentHandlerRejected;
             }
+        }
+        if (controller) |value| {
+            if (value.vtable.set_component_handler(value, &host_context.handler) != 0) return error.ComponentHandlerRejected;
         }
         var midi_mapping: ?*abi.MidiMapping = null;
         if (controller) |value| {
@@ -670,7 +675,8 @@ pub const Vst3Plugin = struct {
         }
         var component_connection: ?*abi.ConnectionPoint = null;
         var controller_connection: ?*abi.ConnectionPoint = null;
-        if (controller) |value| {
+        if (controller_initialized) {
+            const value = controller.?;
             var component_connection_raw: ?*anyopaque = null;
             var controller_connection_raw: ?*anyopaque = null;
             const component_result = component.vtable.query_interface(component, &abi.connection_point_iid, &component_connection_raw);
@@ -774,6 +780,7 @@ pub const Vst3Plugin = struct {
                 .component = component,
                 .processor = processor,
                 .controller = controller,
+                .controller_initialized = controller_initialized,
                 .midi_mapping = midi_mapping,
                 .component_connection = component_connection,
                 .controller_connection = controller_connection,
@@ -1183,6 +1190,7 @@ const Direct = struct {
     component: *abi.Component,
     processor: *abi.AudioProcessor,
     controller: ?*abi.EditController,
+    controller_initialized: bool,
     midi_mapping: ?*abi.MidiMapping,
     component_connection: ?*abi.ConnectionPoint,
     controller_connection: ?*abi.ConnectionPoint,
@@ -1225,9 +1233,8 @@ const Direct = struct {
         if (self.controller_connection) |value| _ = value.vtable.release(value);
         if (self.controller) |value| {
             _ = value.vtable.set_component_handler(value, null);
-            _ = value.vtable.terminate(value);
-            _ = value.vtable.release(value);
         }
+        releaseController(self.controller, self.controller_initialized);
         _ = self.component.vtable.terminate(self.component);
         _ = self.component.vtable.release(self.component);
         self.module.close();

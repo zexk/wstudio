@@ -101,6 +101,9 @@ fn runScenario(gpa: std.mem.Allocator, io: std.Io, module_path: []const u8, bund
 
     var mono = try ws.vst3.Vst3Plugin.loadModule(gpa, module_path, bundle_path, "5753544d4f4e4f465800000000000001", 48_000, false);
     defer mono.deinit();
+    // The mono fixture exposes its controller only through queryInterface.
+    try std.testing.expect(mono.hasGui());
+    try std.testing.expectEqual(@as(usize, 1), mono.parameterCount());
     var mono_audio = [_]ws.types.Sample{ 0.2, 0.6 };
     mono.processBlock(&mono_audio);
     try std.testing.expectApproxEqAbs(@as(f32, 0.8), mono_audio[0], 0.0001);

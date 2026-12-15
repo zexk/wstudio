@@ -106,6 +106,10 @@ fn processorOwner(raw: *anyopaque) *Instance {
 }
 fn componentQuery(raw: *anyopaque, iid: *const abi.Tuid, object: *?*anyopaque) callconv(abi.abi_callconv) abi.Result {
     const owner = componentOwner(raw);
+    if (owner.channels == 1 and std.mem.eql(u8, iid, &abi.edit_controller_iid)) {
+        object.* = @ptrCast(&owner.controller);
+        return 0;
+    }
     if (std.mem.eql(u8, iid, &abi.component_iid)) object.* = @ptrCast(&owner.component) else if (std.mem.eql(u8, iid, &abi.audio_processor_iid)) object.* = @ptrCast(&owner.processor) else {
         object.* = null;
         return -1;
@@ -126,7 +130,8 @@ fn terminate(_: *anyopaque) callconv(abi.abi_callconv) abi.Result {
 }
 fn getController(raw: *anyopaque, id: *abi.Tuid) callconv(abi.abi_callconv) abi.Result {
     const owner = componentOwner(raw);
-    id.* = if (owner.instrument) instrument_controller_id else if (owner.channels == 1) mono_controller_id else effect_controller_id;
+    if (owner.channels == 1) return abi.not_implemented;
+    id.* = if (owner.instrument) instrument_controller_id else effect_controller_id;
     return 0;
 }
 fn setIoMode(_: *anyopaque, _: i32) callconv(abi.abi_callconv) abi.Result {
