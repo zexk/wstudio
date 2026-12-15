@@ -356,6 +356,11 @@ pub const TomParams = struct {
     seed: u64,
 };
 
+fn membraneModes(t: f32, hz: f32, decay: f32) f32 {
+    const angle = tau * hz * t;
+    return (0.54 * @sin(angle * 2.14) + 0.37 * @sin(angle * 2.65)) * expEnv(t, 4.5 * decay);
+}
+
 /// Pitch-swept tom with a noise attack and saturated body.
 fn tomGen(allocator: std.mem.Allocator, sr: u32, p: TomParams) std.mem.Allocator.Error![]f32 {
     const srf: f32 = @floatFromInt(sr);
@@ -366,9 +371,11 @@ fn tomGen(allocator: std.mem.Allocator, sr: u32, p: TomParams) std.mem.Allocator
     var phase: f32 = 0;
     for (buf, 0..) |*s, i| {
         const t = @as(f32, @floatFromInt(i)) / srf;
-        const norm = t / p.dur_s;
+        // Drumhead tension settles shortly after impact. Electronic sweeps
+        // and effects follow their programmed contour for the entire hit.
+        const norm = if (p.upper_mix > 0) 1 - expEnv(t, 34) else t / p.dur_s;
         const freq = p.freq_start * std.math.exp(log_ratio * norm);
-        const upper = if (p.upper_mix == 0) 0 else p.upper_mix * @sin(tau * 1.59 * p.freq_end * t) * expEnv(t, 2.2 * p.body_decay);
+        const upper = if (p.upper_mix == 0) 0 else p.upper_mix * (@sin(tau * 1.59 * p.freq_end * t) * expEnv(t, 2.2 * p.body_decay) + membraneModes(t, p.freq_end, p.body_decay));
         const body = @sin(tau * phase) * expEnv(t, p.body_decay) + upper;
         phase += freq / srf;
         if (phase >= 1.0) phase -= 1.0;
@@ -390,6 +397,7 @@ pub const PercParams = struct {
     body_decay: f32 = 30.0,
     slap_decay: f32 = 220.0,
     slap_mix: f32 = 0.4,
+    skin: f32 = 0,
     /// The upper partial's decay as a multiple of `body_decay`. A struck
     /// membrane's (1,1) mode is damped harder than its fundamental and dies
     /// first; 1.0 is the old behaviour, where both rang equally.
@@ -415,7 +423,8 @@ fn percGen(allocator: std.mem.Allocator, sr: u32, p: PercParams) std.mem.Allocat
         const t = @as(f32, @floatFromInt(i)) / srf;
         const body = twoToneBody(&p1, &p2, p.tone1_hz, p.tone2_hz, srf, t, p.body_decay, p.body_decay * p.tone2_decay_mul);
         const slap = hp.hp(rand.float(f32) * 2.0 - 1.0, hp_a) * expEnv(t, p.slap_decay) * p.slap_mix;
-        s.* = saturate((body + slap) * p.drive, 1.0);
+        const skin = if (p.skin == 0) 0 else p.skin * membraneModes(t, p.tone1_hz, p.body_decay);
+        s.* = saturate((body + skin + slap) * p.drive, 1.0);
     }
     normalize(buf, 0.93);
     return buf;
@@ -1275,6 +1284,7 @@ pub const variants = [_]KitVariant{
             // diving an octave. The pitch stays where it was, at the geometric
             // mean of the old sweep.
             .{ .name = "tom-1", .kind = .tom, .params = .{ .tom = .{
+                .upper_mix = 0.32,
                 .freq_start = 150.0,
                 .freq_end = 133.0,
                 .dur_s = 0.63,
@@ -1285,6 +1295,7 @@ pub const variants = [_]KitVariant{
                 .seed = 0x741,
             } }, .gain = 0.80 },
             .{ .name = "tom-2", .kind = .tom, .params = .{ .tom = .{
+                .upper_mix = 0.32,
                 .freq_start = 105.0,
                 .freq_end = 93.0,
                 .dur_s = 0.714,
@@ -1501,6 +1512,7 @@ pub const variants = [_]KitVariant{
             // diving an octave. The pitch stays where it was, at the geometric
             // mean of the old sweep.
             .{ .name = "tom-1", .kind = .tom, .params = .{ .tom = .{
+                .upper_mix = 0.48,
                 .freq_start = 200.0,
                 .freq_end = 177.0,
                 .dur_s = 0.48,
@@ -1511,6 +1523,7 @@ pub const variants = [_]KitVariant{
                 .seed = 0x7e1,
             } }, .gain = 0.84 },
             .{ .name = "tom-2", .kind = .tom, .params = .{ .tom = .{
+                .upper_mix = 0.48,
                 .freq_start = 145.0,
                 .freq_end = 128.0,
                 .dur_s = 0.522,
@@ -1905,6 +1918,7 @@ pub const variants = [_]KitVariant{
             // diving an octave. The pitch stays where it was, at the geometric
             // mean of the old sweep.
             .{ .name = "tom-1", .kind = .tom, .params = .{ .tom = .{
+                .upper_mix = 0.25,
                 .freq_start = 140.0,
                 .freq_end = 124.0,
                 .dur_s = 0.875,
@@ -1915,6 +1929,7 @@ pub const variants = [_]KitVariant{
                 .seed = 0x791,
             } }, .gain = 0.75 },
             .{ .name = "tom-2", .kind = .tom, .params = .{ .tom = .{
+                .upper_mix = 0.25,
                 .freq_start = 104.0,
                 .freq_end = 92.0,
                 .dur_s = 0.96,
@@ -2067,25 +2082,25 @@ pub const variants = [_]KitVariant{
             // Open tones, which are what a conga is tuned by: the drum rings
             // on after the hand leaves. The old set decayed in under a tenth
             // of a second, which is a muffled tone, not an open one.
-            .{ .name = "tumba", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 147.0, .tone2_hz = 234.0, .body_decay = 11.0, .tone2_decay_mul = 2.2, .slap_mix = 0.22, .drive = 1.4, .dur_s = 0.5, .seed = 0x811 } }, .gain = 0.90 },
-            .{ .name = "conga", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 196.0, .tone2_hz = 312.0, .body_decay = 13.0, .tone2_decay_mul = 2.2, .slap_mix = 0.25, .drive = 1.4, .dur_s = 0.45, .seed = 0x812 } }, .gain = 0.88 },
-            .{ .name = "quinto", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 262.0, .tone2_hz = 417.0, .body_decay = 16.0, .tone2_decay_mul = 2.2, .slap_mix = 0.3, .drive = 1.4, .dur_s = 0.38, .seed = 0x813 } }, .gain = 0.86 },
+            .{ .name = "tumba", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 147.0, .tone2_hz = 234.0, .body_decay = 11.0, .tone2_decay_mul = 2.2, .slap_mix = 0.22, .drive = 1.4, .dur_s = 0.5, .skin = 0.33, .seed = 0x811 } }, .gain = 0.90 },
+            .{ .name = "conga", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 196.0, .tone2_hz = 312.0, .body_decay = 13.0, .tone2_decay_mul = 2.2, .slap_mix = 0.25, .drive = 1.4, .dur_s = 0.45, .skin = 0.36, .seed = 0x812 } }, .gain = 0.88 },
+            .{ .name = "quinto", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 262.0, .tone2_hz = 417.0, .body_decay = 16.0, .tone2_decay_mul = 2.2, .slap_mix = 0.3, .drive = 1.4, .dur_s = 0.38, .skin = 0.38, .seed = 0x813 } }, .gain = 0.86 },
             // Same drum as the quinto, struck at the edge with a cupped hand:
             // the head is choked, so the tone barely speaks and the crack
             // carries it. That crack is the reason the drum can be heard over
             // a band at all.
-            .{ .name = "slap", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 262.0, .tone2_hz = 417.0, .body_decay = 55.0, .tone2_decay_mul = 2.2, .slap_decay = 260.0, .slap_mix = 0.95, .drive = 2.6, .dur_s = 0.14, .seed = 0x814 } }, .gain = 0.84 },
+            .{ .name = "slap", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 262.0, .tone2_hz = 417.0, .body_decay = 55.0, .tone2_decay_mul = 2.2, .slap_decay = 260.0, .slap_mix = 0.95, .drive = 2.6, .dur_s = 0.14, .skin = 0.53, .seed = 0x814 } }, .gain = 0.84 },
             // Bongos are small, high and quick - the hembra sits around E4
             // and the macho around B4, and neither rings anywhere near as
             // long as a conga.
-            .{ .name = "bongo-lo", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 330.0, .tone2_hz = 526.0, .body_decay = 26.0, .tone2_decay_mul = 2.4, .slap_mix = 0.4, .drive = 1.6, .dur_s = 0.24, .seed = 0x815 } }, .gain = 0.82 },
-            .{ .name = "bongo-hi", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 494.0, .tone2_hz = 787.0, .body_decay = 32.0, .tone2_decay_mul = 2.4, .slap_mix = 0.45, .drive = 1.6, .dur_s = 0.2, .seed = 0x816 } }, .gain = 0.80 },
+            .{ .name = "bongo-lo", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 330.0, .tone2_hz = 526.0, .body_decay = 26.0, .tone2_decay_mul = 2.4, .slap_mix = 0.4, .drive = 1.6, .dur_s = 0.24, .skin = 0.44, .seed = 0x815 } }, .gain = 0.82 },
+            .{ .name = "bongo-hi", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 494.0, .tone2_hz = 787.0, .body_decay = 32.0, .tone2_decay_mul = 2.4, .slap_mix = 0.45, .drive = 1.6, .dur_s = 0.2, .skin = 0.47, .seed = 0x816 } }, .gain = 0.80 },
             // Timbales are the odd pair here: a thin, high-tension head on a
             // metal shell, so the shell rings with the head instead of
             // swallowing it. They keep the fourth between them and hold their
             // upper partial far longer than a hide drum does.
-            .{ .name = "timbale-lo", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 300.0, .tone2_hz = 478.0, .body_decay = 14.0, .tone2_decay_mul = 1.5, .slap_mix = 0.45, .drive = 2.2, .dur_s = 0.45, .seed = 0x817 } }, .gain = 0.84 },
-            .{ .name = "timbale-hi", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 400.0, .tone2_hz = 637.0, .body_decay = 16.0, .tone2_decay_mul = 1.5, .slap_mix = 0.5, .drive = 2.2, .dur_s = 0.4, .seed = 0x818 } }, .gain = 0.82 },
+            .{ .name = "timbale-lo", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 300.0, .tone2_hz = 478.0, .body_decay = 14.0, .tone2_decay_mul = 1.5, .slap_mix = 0.45, .drive = 2.2, .dur_s = 0.45, .skin = 0.59, .seed = 0x817 } }, .gain = 0.84 },
+            .{ .name = "timbale-hi", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 400.0, .tone2_hz = 637.0, .body_decay = 16.0, .tone2_decay_mul = 1.5, .slap_mix = 0.5, .drive = 2.2, .dur_s = 0.4, .skin = 0.63, .seed = 0x818 } }, .gain = 0.82 },
             // Rosewood bars: a fundamental around 1.2 kHz with the bar's
             // second mode at 2.76x, and they ring - a quarter of a second,
             // not the 50 ms click the drum machines make of them.
