@@ -216,7 +216,7 @@ pub const Project = struct {
     /// point may legally sit past any tick the arrangement can address.
     pub fn tickAtBeat(beat: f64) u32 {
         const ticks = beat * @as(f64, @floatFromInt(time_grid.ticks_per_beat));
-        if (!std.math.isFinite(ticks) or ticks <= 0) return 0;
+        if (std.math.isNan(ticks) or ticks <= 0) return 0;
         if (ticks >= @as(f64, @floatFromInt(std.math.maxInt(u32)))) return std.math.maxInt(u32);
         return @intFromFloat(ticks);
     }
@@ -235,11 +235,14 @@ pub const Project = struct {
         var bar: u32 = 0;
         var meter = time_map.MeterPoint{ .beat = 0, .numerator = @max(self.beats_per_bar, 1), .denominator = @max(self.meter_denominator, 1) };
         for (self.meter_points.items) |point| {
+            // Saturation is useful for cursor placement, but a change
+            // beyond the timeline must not start a bar on its final tick.
+            if (point.beat > time_grid.tickToBeat(std.math.maxInt(u32))) break;
             const point_tick = tickAtBeat(point.beat);
             if (point_tick > tick) break;
             if (point_tick > segment_tick) {
                 const bar_ticks = meterBarTicks(meter);
-                bar +|= (point_tick - segment_tick + bar_ticks - 1) / bar_ticks;
+                bar +|= 1 + (point_tick - segment_tick - 1) / bar_ticks;
             }
             segment_tick = point_tick;
             meter = point;
@@ -529,7 +532,7 @@ test "bar lookup on the tick timeline agrees with the bar to beat conversion" {
     var p = Project.init(std.testing.allocator);
     defer p.deinit();
     try p.setMeterPoint(.{ .beat = 12, .numerator = 7, .denominator = 8 });
-    // Bars 0-2 are 4/4 (16 ticks/beat * 4), bar 3 onwards is 7/8 (3.5 beats).
+    // Bars 0-2 are 4/4 (32 ticks/beat * 4), bar 3 onwards is 7/8 (3.5 beats).
     for ([_]u32{ 0, 1, 2, 3, 4, 5 }) |bar| {
         const start = p.tickAtBar(bar);
         try std.testing.expectEqual(bar, p.barAtTick(start).bar);
@@ -556,4 +559,16 @@ test "far-future meter point does not overflow bar conversion" {
     defer p.deinit();
     try p.setMeterPoint(.{ .beat = std.math.floatMax(f64), .numerator = 3, .denominator = 4 });
     try std.testing.expectEqual(@as(f64, 4), p.beatAtBar(1));
+    try std.testing.expectEqual(std.math.maxInt(u32), Project.tickAtBeat(std.math.floatMax(f64)));
+    const bar_ticks = time_grid.barTicks(4, 4);
+    try std.testing.expectEqual(1, p.barAtTick(bar_ticks).bar);
+    try std.testing.expectEqual(std.math.maxInt(u32) / bar_ticks, p.barAtTick(std.math.maxInt(u32)).bar);
+}
+
+test "meter point on the last tick starts a bar without overflowing" {
+    var p = Project.init(std.testing.allocator);
+    defer p.deinit();
+    const last = std.math.maxInt(u32);
+    try p.setMeterPoint(.{ .beat = time_grid.tickToBeat(last), .numerator = 3, .denominator = 4 });
+    try std.testing.expectEqual(last, p.barAtTick(last).start_tick);
 }
