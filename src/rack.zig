@@ -525,6 +525,7 @@ pub const Fx = struct {
     pub fn attachTransport(self: *Fx, transport: *const Transport) void {
         for (self.units.items) |unit| switch (unit.payload) {
             .auto_pan => |*effect| effect.attachTransport(transport),
+            inline .clap, .vst3 => |plugin| if (plugin.transport != transport) plugin.attachTransport(transport),
             else => {},
         };
     }

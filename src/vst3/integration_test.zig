@@ -78,6 +78,8 @@ fn runScenario(gpa: std.mem.Allocator, io: std.Io, module_path: []const u8, bund
     var fx: ws.Fx = .{};
     defer fx.deinit(gpa);
     const automated = try fx.insertVst3(gpa, 0, bundle_path, "57535445464645435400000000000001", 48_000);
+    fx.attachTransport(&transport);
+    try std.testing.expect(automated.payload.vst3.transport == &transport);
     automated.device().sendEvent(.{ .automation_param = .{ .instance_id = automated.instance_id, .id = 0, .value = 0.75 } });
     var automated_audio = [_]f32{ 1, 1 };
     automated.device().process(&automated_audio);

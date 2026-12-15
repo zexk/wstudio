@@ -84,6 +84,9 @@ fn runScenario(gpa: std.mem.Allocator, io: std.Io, plugin_path: []const u8) !voi
         try std.testing.expectEqual(@as(u32, 1), hybrid.audio_inputs_count);
     }
     const automated = try fx.insertClap(gpa, 0, plugin_path, "studio.wstudio.test.double", 48_000);
+    const transport: ws.Transport = .{ .sample_rate = 48_000, .playing = true };
+    fx.attachTransport(&transport);
+    try std.testing.expect(automated.payload.clap.transport == &transport);
     automated.device().sendEvent(.{ .automation_param = .{ .instance_id = automated.instance_id, .id = 0, .value = 2 } });
     var automated_audio = [_]f32{ 1, 1 };
     automated.device().process(&automated_audio);
