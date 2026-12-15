@@ -1174,6 +1174,20 @@ test "clipFromSnap replaces duplicate synth automation lanes without leaking" {
     try std.testing.expectEqual(@as(f32, 2000.0), clip.automation.synth_params.items[0].points[0].value);
 }
 
+test "MIDI tempo points outside project range still load" {
+    const snap: Snapshot = .{
+        .tempo_bpm = 600,
+        .tempo_points = &.{ .{ .beat = 0, .bpm = 600 }, .{ .beat = 8, .bpm = 10 } },
+        .tracks = &.{.{ .name = "midi" }},
+        .racks = &.{.{ .label = "midi", .content = .empty }},
+    };
+    var session = try buildSession(std.testing.allocator, &snap);
+    defer session.deinit();
+    try std.testing.expectEqual(400, session.project.tempo_bpm);
+    try std.testing.expectEqual(400, session.project.tempo_points.items[0].bpm);
+    try std.testing.expectEqual(20, session.project.tempo_points.items[1].bpm);
+}
+
 test "load sanitizes non-finite project, automation, pad, and note fields" {
     const testing = std.testing;
     const nan32 = std.math.nan(f32);

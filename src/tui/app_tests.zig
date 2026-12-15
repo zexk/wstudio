@@ -641,6 +641,24 @@ test ":export-midi then :import-midi round-trips the cursor track's pattern" {
     try std.testing.expectApproxEqAbs(@as(f64, 1.5), pp.notes[1].start_beat, 0.01);
 }
 
+test "MIDI tempo points are capped on import before saving a project" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try redirectHome(&tmp);
+    var app = try App.init(std.testing.allocator, std.testing.io);
+    defer app.deinit();
+    try app.session.setInstrument(0, .poly_synth);
+    const bytes = try ws.midi_file.writeProject(std.testing.allocator, &.{}, &.{}, &.{.{ .beat = 8, .bpm = 10 }}, 600);
+    defer std.testing.allocator.free(bytes);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "tempo.mid", .data = bytes });
+    var buf: [128]u8 = undefined;
+    typeKeys(&app, try std.fmt.bufPrint(&buf, ":import-midi .zig-cache/tmp/{s}/tempo.mid", .{&tmp.sub_path}));
+    app.handleKey(.enter, 0);
+    try std.testing.expectEqual(400, app.session.project.tempo_bpm);
+    try std.testing.expectEqual(400, app.session.project.tempo_points.items[0].bpm);
+    try std.testing.expectEqual(20, app.session.project.tempo_points.items[1].bpm);
+}
+
 test ":import-midi undo restores notes events and tempo" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

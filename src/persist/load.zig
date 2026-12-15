@@ -348,8 +348,12 @@ pub fn buildSession(allocator: std.mem.Allocator, snap: *const Snapshot) !Sessio
     var project = Project.init(allocator);
     errdefer project.deinit();
     project.sample_rate = snap.sample_rate;
-    project.tempo_bpm = finiteClamp(f64, snap.tempo_bpm, 20.0, 400.0, 120.0);
-    for (snap.tempo_points) |point| project.setTempoPoint(point) catch return error.MalformedProject;
+    project.tempo_bpm = Project.clampTempo(snap.tempo_bpm);
+    for (snap.tempo_points) |source| {
+        var point = source;
+        point.bpm = Project.clampTempo(point.bpm);
+        project.setTempoPoint(point) catch return error.MalformedProject;
+    }
     project.scale = snap.scale;
     // A hand-edited cents value has to be finite or every note it touches
     // renders silence; ±1200 (an octave either way) is far past any real

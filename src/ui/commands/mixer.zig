@@ -584,7 +584,7 @@ pub fn cmdBpm(app: *App, args: []const u8) void {
         app.setStatus("bpm: expected a number, e.g. :bpm 140", .{});
         return;
     };
-    if (bpm < 20.0 or bpm > 400.0) {
+    if (bpm != ws.Project.clampTempo(bpm)) {
         app.setStatus("bpm: must be between 20 and 400", .{});
         return;
     }

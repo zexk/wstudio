@@ -246,8 +246,12 @@ pub const Project = struct {
         return tickAtBeat(self.beatAtBar(bar));
     }
 
+    pub fn clampTempo(bpm: f64) f64 {
+        return if (std.math.isFinite(bpm)) std.math.clamp(bpm, 20, 400) else 120;
+    }
+
     pub fn setTempoPoint(self: *Project, point: time_map.TempoPoint) !void {
-        if (!std.math.isFinite(point.beat) or point.beat < 0 or !std.math.isFinite(point.bpm) or point.bpm < 20 or point.bpm > 400) return error.InvalidTempoPoint;
+        if (!std.math.isFinite(point.beat) or point.beat < 0 or point.bpm != clampTempo(point.bpm)) return error.InvalidTempoPoint;
         for (self.tempo_points.items) |*existing| {
             if (existing.beat == point.beat) {
                 existing.* = point;

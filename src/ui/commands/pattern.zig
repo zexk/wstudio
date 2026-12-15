@@ -615,6 +615,13 @@ pub fn cmdImportMidi(app: *App, args: []const u8) void {
     };
     defer result.deinit(app.allocator);
 
+    // SMF allows a wider tempo range than a project can replay.
+    for (result.tempo_points) |*point| {
+        const bpm = ws.Project.clampTempo(point.bpm);
+        if (bpm != point.bpm) result.truncated = true;
+        point.bpm = bpm;
+    }
+    result.tempo_bpm = ws.Project.clampTempo(result.tempo_bpm);
     app.session.project.tempo_points.ensureTotalCapacity(app.allocator, result.tempo_points.len) catch {
         app.setStatus("import-midi: out of memory", .{});
         return;
@@ -630,7 +637,7 @@ pub fn cmdImportMidi(app: *App, args: []const u8) void {
         app.setStatus("imported {d} notes at {d:.0} BPM", .{ result.notes.len, result.tempo_bpm });
 }
 
-/// `:export-midi <file>` - write the piano-roll pattern as a format-0
+/// `:export-midi <file>` - write the piano-roll pattern as a format-1
 /// Standard MIDI File with project tempo changes and imported channel events.
 pub fn cmdExportMidi(app: *App, args: []const u8) void {
     const trimmed = std.mem.trim(u8, args, " ");
