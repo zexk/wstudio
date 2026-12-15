@@ -532,6 +532,7 @@ pub const Session = struct {
             const n = flattenDrumMidi(dm, &notes);
             const live_length = @as(f64, @floatFromInt(dm.step_count)) / @as(f64, @floatFromInt(dm.steps_per_beat));
             new_rack.pattern_player.?.setNotes(notes[0..n], live_length);
+            new_rack.pattern_player.?.setSwing(dm.swing.load(.monotonic));
 
             try self.convertLaneDrumToMelodic(track_idx);
             self.clearClipParamAutomation(track_idx);
@@ -740,6 +741,7 @@ pub const Session = struct {
             for (notes[0..note_count]) |*note| note.pitch = fresh.root_note;
             const live_length = @as(f64, @floatFromInt(dm.step_count)) / @as(f64, @floatFromInt(dm.steps_per_beat));
             pp.setNotes(notes[0..note_count], live_length);
+            pp.setSwing(dm.swing.load(.monotonic));
 
             const source_lane = self.arrangement.lane(track_idx).?;
             const out_lane = self.arrangement.lane(out_idx).?;
@@ -1981,6 +1983,7 @@ test "changeInstrumentKind flattens a drum machine's pads into one melodic patte
     const dm = &s.racks.items[0].instrument.drum_machine;
     dm.toggleStep(3, 0); // pad 3, step 0 - pitch defaults to the pad index
     dm.toggleStep(9, 4);
+    dm.adjustSwing(12);
     try s.stampClip(0, 0); // capture the live pattern as a clip at bar 0
 
     const preserved = try s.changeInstrumentKind(0, .poly_synth);
@@ -1988,6 +1991,7 @@ test "changeInstrumentKind flattens a drum machine's pads into one melodic patte
 
     var out: [4]Note = undefined;
     const n = s.racks.items[0].pattern_player.?.copyNotes(&out);
+    try std.testing.expectEqual(62, s.racks.items[0].pattern_player.?.swing.load(.monotonic));
     try std.testing.expectEqual(@as(u16, 2), n);
     try std.testing.expectEqual(@as(u7, 3), out[0].pitch);
     try std.testing.expectEqual(@as(u7, 9), out[1].pitch);
@@ -2492,6 +2496,7 @@ test "split drum track creates sampler MIDI tracks and arrangement clips" {
     try dm.loadKitVariant(drum_kit.byName("digital").?); // 16 pads to split
     dm.toggleStep(0, 1);
     dm.setStepVel(0, 1, 95);
+    dm.adjustSwing(12);
     try s.stampClip(0, 1);
 
     const lane = s.arrangement.lane(0).?;
@@ -2511,6 +2516,7 @@ test "split drum track creates sampler MIDI tracks and arrangement clips" {
     try std.testing.expect(s.racks.items[0].instrument == .sampler);
     const pp = &s.racks.items[0].pattern_player.?;
     const hit = pp.noteAt(pp.notes[0].pitch, 1.0 / @as(f64, @floatFromInt(DrumMachine.ticks_per_beat))).?;
+    try std.testing.expectEqual(62, s.racks.items[0].pattern_player.?.swing.load(.monotonic));
     try std.testing.expectApproxEqAbs(@as(f32, 95.0 / 127.0), hit.velocity, 1e-6);
     const clip = s.arrangement.lane(0).?.clips.items[0];
     try std.testing.expectEqual(@as(u32, 128), clip.start_tick);
