@@ -165,7 +165,11 @@ const EventList = struct {
 
     fn push(self: *EventList, event: StoredEvent) void {
         if (self.len == max_events) return;
-        self.events[self.len] = event;
+        // Automation lanes arrive separately and can precede time-zero MIDI.
+        var i = self.len;
+        while (i > 0 and self.events[i - 1].header().time > event.header().time) : (i -= 1)
+            self.events[i] = self.events[i - 1];
+        self.events[i] = event;
         self.len += 1;
     }
 };
@@ -1592,6 +1596,14 @@ test "CLAP event list preserves event order and ABI headers" {
     try std.testing.expectEqual(abi.event_midi, header.event_type);
     try std.testing.expectEqual(@as(u32, 4), header.time);
     try std.testing.expect(list.interface.get(&list.interface, 1) == null);
+    var earlier = list.events[0].midi;
+    earlier.header.time = 0;
+    list.push(.{ .midi = earlier });
+    earlier.data[2] = 100;
+    list.push(.{ .midi = earlier });
+    try std.testing.expectEqual(64, list.events[0].midi.data[2]);
+    try std.testing.expectEqual(100, list.events[1].midi.data[2]);
+    try std.testing.expectEqual(4, list.interface.get(&list.interface, 2).?.time);
 }
 
 test "CLAP host timer registration validates and reuses slots" {
