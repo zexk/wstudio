@@ -93,7 +93,8 @@ pub fn fromDeviceEvent(ev: device_mod.Event, self_ptr: *anyopaque) ?WireEvent {
             .bank_lsb = if (p.bank) |bank| bank.lsb else 0,
         },
         .midi2_per_note_pitch_bend => |b| .{ .kind = .midi2_per_note_pitch_bend, .note = b.note, .value = b.value },
-        .automation_param => |p| .{ .kind = .automation_param, .param_id = p.id, .sample_offset = p.sample_offset, .value = p.value },
+        // FxUnit resolves nonzero instance IDs to targeted plugin events.
+        .automation_param => |p| if (p.instance_id == 0) .{ .kind = .automation_param, .param_id = p.id, .sample_offset = p.sample_offset, .value = p.value } else null,
         .clap_param => |p| if (p.target == self_ptr) .{ .kind = .clap_param, .param_id = p.id, .cookie = p.cookie, .value = p.value, .sample_offset = p.sample_offset } else null,
         .vst3_param => |p| if (p.target == self_ptr) .{ .kind = .vst3_param, .param_id = p.id, .value = p.value, .sample_offset = p.sample_offset } else null,
         else => null,
@@ -338,6 +339,11 @@ test "WireEvent preserves high resolution controls, pressure and optional progra
         const wire = fromDeviceEvent(event, undefined).?;
         try std.testing.expectEqualDeep(event, toDeviceEvent(wire, undefined).?);
     }
+}
+
+test "WireEvent never redirects FX automation to a bridged instrument" {
+    const event: device_mod.Event = .{ .automation_param = .{ .id = 7, .instance_id = 42, .value = 0.5 } };
+    try std.testing.expect(fromDeviceEvent(event, undefined) == null);
 }
 
 test "WireEvent preserves parameter sample offset" {
