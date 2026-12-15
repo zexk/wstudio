@@ -1167,7 +1167,8 @@ const Direct = struct {
     output_channels: u8,
     buses: BusBuffers,
     events: HostEventList = .{},
-    active_notes: [128]bool = .{false} ** 128,
+    active_notes: [128]bool = @splat(false),
+    delivered_notes: [128]bool = @splat(false),
     transport: ?*const Transport = null,
     param_changes: ParamChanges = .{},
     restart_in_progress: std.atomic.Value(bool) = .init(false),
@@ -1250,7 +1251,11 @@ const Direct = struct {
         const result = self.processor.vtable.process(self.processor, &data);
         self.events.len = 0;
         self.param_changes.len = 0;
-        if (result != 0) return;
+        if (result != 0) {
+            self.active_notes = self.delivered_notes;
+            return;
+        }
+        self.delivered_notes = self.active_notes;
         const out_left = self.buses.channel_ptrs[self.buses.main_output_channel];
         const out_right = if (self.output_channels >= 2) self.buses.channel_ptrs[self.buses.main_output_channel + 1] else out_left;
         for (0..frames) |frame| {
@@ -1289,7 +1294,10 @@ const Direct = struct {
     }
 
     fn pushNote(self: *Direct, on: bool, note: u7, velocity: f32) void {
-        if (self.events.len == max_events) return;
+        if (self.events.len == max_events) {
+            if (!on) self.releaseDelivered();
+            return;
+        }
         var event: abi.Event = std.mem.zeroes(abi.Event);
         event.flags = 1;
         if (on) {
@@ -1440,7 +1448,21 @@ const Direct = struct {
         };
     }
 
-    fn reset(_: *Direct) void {}
+    fn releaseDelivered(self: *Direct) void {
+        // Only notes from a completed process call need a matching release.
+        // Dropping pending attacks leaves room for all 128 note-offs.
+        self.events.len = 0;
+        self.active_notes = self.delivered_notes;
+        for (self.delivered_notes, 0..) |active, note| {
+            if (active) self.pushNote(false, @intCast(note), 0);
+        }
+    }
+
+    fn reset(self: *Direct) void {
+        self.param_changes.len = 0;
+        self.releaseDelivered();
+    }
+
     fn latencySamples(self: *const Direct) u32 {
         return self.processor.vtable.get_latency_samples(self.processor);
     }

@@ -35,6 +35,16 @@ fn runScenario(gpa: std.mem.Allocator, io: std.Io, module_path: []const u8, bund
     @memset(&instrument_audio, 0);
     instrument.processBlock(&instrument_audio);
     try std.testing.expectApproxEqAbs(@as(f32, 0.1875), instrument_audio[0], 0.0001);
+    // The fixture emits a pulse for any event, including a release.
+    instrument.reset();
+    @memset(&instrument_audio, 0);
+    instrument.processBlock(&instrument_audio);
+    try std.testing.expect(instrument_audio[0] > 0);
+    instrument.handleEvent(.{ .note_on = .{ .note = 61, .velocity = 1 } });
+    instrument.reset();
+    @memset(&instrument_audio, 0);
+    instrument.processBlock(&instrument_audio);
+    try std.testing.expectEqual(0, instrument_audio[0]);
     try std.testing.expectEqual(@as(u32, 7), instrument.latencySamples());
     try std.testing.expectEqual(@as(u32, 7), instrument.device().latencyFrames());
 
