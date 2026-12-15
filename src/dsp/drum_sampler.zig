@@ -2282,6 +2282,25 @@ test "a hit just behind the playhead is clamped, one a whole block back is dropp
     try std.testing.expectEqual(@as(?DrumMachine.Roll, null), dm.rolls[0]);
 }
 
+test "drum grid schedules every attack in one block and spreads rolls over note length" {
+    var transport: Transport = .{ .sample_rate = 48_000, .tempo_bpm = 120.0 };
+    var dm = try testBlankMachine(&transport);
+    defer dm.deinit();
+    const samples = try std.testing.allocator.alloc(f32, 4800);
+    @memset(samples, 0.5);
+    dm.setPadSamples(0, samples, "kick");
+    pad_mod.setPlayMode(&dm.pads[0].?.pad, .one_shot);
+    dm.toggleStep(0, 0);
+    dm.toggleStep(0, 1);
+    dm.midi[0][1].?.duration_steps = 8;
+    dm.setStepRetrig(0, 1, 4);
+    step_grid_ops.scanBlock(&dm, &dm.pad_len, DrumMachine.max_pads, 1024);
+    try std.testing.expectEqual(2, ringing(&dm, 0));
+    try std.testing.expectEqual(3, dm.rolls[0].?.remaining);
+    try std.testing.expectEqual(1500.0, dm.rolls[0].?.hold);
+    try std.testing.expectEqual(2250.0, dm.rolls[0].?.next_pos);
+}
+
 test "a gated pad stops at its step; a live hit waits for the note-off" {
     var transport: Transport = .{ .sample_rate = 48_000, .tempo_bpm = 120.0 };
     var dm = try testBlankMachine(&transport);

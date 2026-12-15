@@ -43,6 +43,13 @@ test "long GUI step grids page around cursor" {
     try std.testing.expectEqualDeep(CellRange{ .first = 68, .count = 32 }, visibleCellRange(100, 99, 32));
 }
 
+fn recordEdit(comptime kind: Kind, app: anytype) void {
+    if (kind == .drum)
+        history.recordDrum(&app.core, app.core.drum_track)
+    else
+        history.recordSlicer(&app.core, app.core.slicer_track);
+}
+
 pub fn draw(
     comptime kind: Kind,
     app: anytype,
@@ -72,6 +79,10 @@ pub fn draw(
     const cursor_row = @min(@as(usize, cursor[0]), total_rows -| 1);
     const gutter_w: f32 = 132;
     const ruler_h: f32 = 27;
+    const snap = if (kind == .drum) app.core.drum_grid else app.core.slicer_grid;
+    widgets.noteGridControls(&app.core, snap.label(), false);
+    zgui.sameLine(.{ .spacing = 16 });
+    zgui.textDisabled("Drag to draw or move     Edge resize     Shift paint     Right erase", .{});
     const available = zgui.getContentRegionAvail();
     // Page in whole banks, like the TUI grids (see editors/step_grid.zig's
     // `bankWindow`): how many fit is a pixel budget here rather than a row
@@ -110,6 +121,7 @@ pub fn draw(
     const meter_denominator: usize = @max(app.core.session.project.meter_denominator, 1);
     const cursor_step = absolute_cursor_cell - first_cell;
     const accent = if (kind == .drum) theme.rhythm else theme.audio;
+    const tick_w = cell_w / @as(f32, @floatFromInt(stride));
     const vel_full = @TypeOf(instrument.*).vel_full;
 
     draw_list.addRectFilled(.{ .pmin = origin, .pmax = .{ origin[0] + canvas_w, origin[1] + canvas_h }, .col = color(theme.bg0) });
@@ -217,15 +229,19 @@ pub fn draw(
     }
 
     for (row_start..row_end, 0..) |row, display_row| {
-        for (first_tick..last_tick) |step| {
+        const notes = instrument.midi[row];
+        const from = shared_step_grid.covering(notes, first_tick) orelse first_tick;
+        for (from..last_tick) |step| {
             const tick: u16 = @intCast(step);
             if (!instrument.stepActive(@intCast(row), tick)) continue;
             const vel = instrument.stepVel(@intCast(row), tick);
             const velocity = @as(f32, @floatFromInt(vel)) / 127.0;
-            const tick_w = cell_w / @as(f32, @floatFromInt(stride));
-            const x = grid_x + @as(f32, @floatFromInt(step - first_tick)) * tick_w;
+            const left = @max(step, first_tick);
+            const end = @min(last_tick, step + notes[step].?.duration_steps);
+            const width = @as(f32, @floatFromInt(end - left)) * tick_w;
+            const x = grid_x + @as(f32, @floatFromInt(left - first_tick)) * tick_w;
             const y = grid_y + @as(f32, @floatFromInt(display_row)) * row_h;
-            const inset = @min(3, tick_w * 0.15);
+            const inset = @min(3, width * 0.15);
             const height = 8 + velocity * (row_h - 13);
             // Top of the same five bands the TUI grids print a glyph for,
             // so an "accented" hit means the same velocity in both.
@@ -241,10 +257,13 @@ pub fn draw(
             // half a cell either way, matching setStepMicro's own clamp.
             const micro_px: f32 = tick_w * @as(f32, @floatFromInt(instrument.stepMicro(@intCast(row), tick))) / 100.0;
             const pmin = [2]f32{ x + inset + micro_px, y + row_h - height - 3 };
-            const pmax = [2]f32{ x + tick_w - inset + micro_px, y + row_h - 3 };
-            draw_list.addRectFilled(.{ .pmin = pmin, .pmax = pmax, .col = color(.{ hit_color[0], hit_color[1], hit_color[2], 0.62 + velocity * 0.38 }), .rounding = @min(3, tick_w * 0.12) });
+            const pmax = [2]f32{ x + width - inset + micro_px, y + row_h - 3 };
+            draw_list.addRectFilled(.{ .pmin = pmin, .pmax = pmax, .col = color(.{ hit_color[0], hit_color[1], hit_color[2], 0.62 + velocity * 0.38 }), .rounding = @min(3, width * 0.12) });
             draw_list.addLine(.{ .p1 = .{ pmin[0] + 1, pmin[1] + 1 }, .p2 = .{ pmax[0] - 1, pmin[1] + 1 }, .col = color(.{ theme.fg0[0], theme.fg0[1], theme.fg0[2], 0.38 }), .thickness = 1 });
-            if (accented) {
+            if (width >= 14 and hovered and mouse[0] >= x and mouse[0] < x + width and mouse[1] >= y and mouse[1] < y + row_h) {
+                draw_list.addLine(.{ .p1 = .{ pmax[0] - 2, pmin[1] + 2 }, .p2 = .{ pmax[0] - 2, pmax[1] - 2 }, .col = color(theme.bg0), .thickness = 2 });
+            }
+            if (accented and width >= 14) {
                 draw_list.addTriangleFilled(.{
                     .p1 = .{ pmax[0] - 7, pmin[1] + 2 },
                     .p2 = .{ pmax[0] - 2, pmin[1] + 2 },
@@ -255,8 +274,8 @@ pub fn draw(
             // A conditional step (chance or a trig condition) gets a dot in
             // its top-left, opposite the accent triangle so a step can show
             // both. Which condition is on the status line.
-            if (instrument.stepProb(@intCast(row), tick) != 100 or
-                instrument.stepCond(@intCast(row), tick) != .always)
+            if (width >= 12 and (instrument.stepProb(@intCast(row), tick) != 100 or
+                instrument.stepCond(@intCast(row), tick) != .always))
             {
                 draw_list.addCircleFilled(.{
                     .p = .{ pmin[0] + 4, pmin[1] + 4 },
@@ -267,7 +286,7 @@ pub fn draw(
             // A roll draws its hits as ticks along the top edge, so the
             // count reads without selecting the step.
             const hits = instrument.stepRetrig(@intCast(row), tick);
-            if (hits >= 2) {
+            if (hits >= 2 and width >= 8) {
                 const span = pmax[0] - pmin[0];
                 for (0..@min(hits, 8)) |h| {
                     const tx = pmin[0] + span * (@as(f32, @floatFromInt(h)) + 0.5) / @as(f32, @floatFromInt(@min(hits, 8)));
@@ -352,22 +371,17 @@ pub fn draw(
             const x = grid_x + @as(f32, @floatFromInt(display_step)) * cell_w;
             const y = grid_y + @as(f32, @floatFromInt(display_row)) * row_h;
             draw_list.addRect(.{ .pmin = .{ x + 1, y + 1 }, .pmax = .{ x + cell_w - 1, y + row_h - 1 }, .col = color(theme.modulation), .thickness = 1.5 });
-            // Pre-cast to the u16 both machines' step API takes -
-            // shared_step_grid.setStep's `step` param is `anytype`, so it
-            // forwards whatever type it's given straight into
-            // `inst.stepActive`/`toggleStep` with no coercion of its own,
-            // unlike the `instrument.toggleStep(@intCast(step))` calls
-            // elsewhere in this file, which resolve their own target type
-            // directly from the concrete (non-generic) method.
             const step_t: u16 = @intCast(step * stride);
 
             const fine_step: u16 = @intCast(@min(
                 storage_step_count - 1,
                 first_tick + @as(usize, @intFromFloat((mouse[0] - grid_x) / (cell_w / @as(f32, @floatFromInt(stride))))),
             ));
-            if (style.wheel_delta != 0 and zgui.isKeyDown(.mod_alt) and instrument.stepActive(@intCast(row), fine_step)) {
+            const lane: u8 = @intCast(row);
+            const head = shared_step_grid.covering(instrument.midi[row], fine_step);
+            if (style.wheel_delta != 0 and zgui.isKeyDown(.mod_alt) and head != null) {
                 style.wheel_consumed = true;
-                cursor.* = .{ @intCast(row), fine_step };
+                cursor.* = .{ lane, head.? };
                 const up = style.wheel_delta > 0;
                 // Same three-way split the mouse wheel gets over a step in
                 // the TUI (drum.zig/slicer.zig's handleMouse): ctrl = tune,
@@ -381,31 +395,48 @@ pub fn draw(
                 app.core.handleKey(.{ .char = key }, std.Io.Timestamp.now(app.core.io, .awake).nanoseconds);
             }
 
-            // Press starts a paint session: left toggles (remembering the
-            // resulting state so a drag repeats it), right always forces the
-            // cell off - see editors/drum.zig's handleMouse doc comment for
-            // why a right-drag beats a left-drag for erasing a run of steps.
-            // Continuing to hold - press or drag - keeps applying that same
-            // state to whatever cell the mouse enters next.
             if (activated) {
-                cursor.* = .{ @intCast(row), step_t };
-                if (kind == .drum)
-                    history.recordDrum(&app.core, app.core.drum_track)
-                else
-                    history.recordSlicer(&app.core, app.core.slicer_track);
+                paint_state.* = null;
+                app.core.grid_note_drag = null;
+                cursor.* = .{ lane, step_t };
+                if (head == null or zgui.isMouseClicked(.right) or zgui.isKeyDown(.mod_shift)) recordEdit(kind, app);
                 if (zgui.isMouseClicked(.right)) {
-                    shared_step_grid.setStep(instrument, @intCast(row), step_t, false, vel_full);
+                    paint_state.* = false;
+                } else if (zgui.isKeyDown(.mod_shift)) {
+                    paint_state.* = true;
+                } else if (head) |h| {
+                    const len = instrument.midi[row][h].?.duration_steps;
+                    const edge = grid_x + @as(f32, @floatFromInt(@as(usize, h) + len - first_tick)) * tick_w;
+                    const resize = zgui.isKeyDown(.mod_ctrl) or mouse[0] >= edge - @min(7, tick_w * @as(f32, @floatFromInt(len)) * 0.3);
+                    cursor.* = .{ lane, h };
+                    app.core.grid_note_drag = .{ .lane = lane, .start = h, .undo_pending = true, .move_offset = if (resize) null else @as(i32, step_t) - h };
                 } else {
-                    instrument.toggleStep(@intCast(row), step_t);
+                    shared_step_grid.drawNote(instrument, lane, step_t, stride_raw, vel_full);
+                    app.core.grid_note_drag = .{ .lane = lane, .start = step_t };
                 }
-                paint_state.* = instrument.stepActive(@intCast(row), step_t);
-            } else if (active) {
-                if (paint_state.*) |state| {
-                    cursor.* = .{ @intCast(row), step_t };
-                    shared_step_grid.setStep(instrument, @intCast(row), step_t, state, vel_full);
+            }
+            if (active) {
+                if (paint_state.*) |on| {
+                    cursor.* = .{ lane, step_t };
+                    if (on) {
+                        shared_step_grid.drawNote(instrument, lane, step_t, stride_raw, vel_full);
+                    } else if (head) |h| instrument.toggleStep(lane, h);
+                } else if (app.core.grid_note_drag) |*drag| {
+                    const delta = zgui.getMouseDragDelta(.left, .{});
+                    if (delta[0] != 0 or delta[1] != 0) {
+                        if (drag.undo_pending) {
+                            recordEdit(kind, app);
+                            drag.undo_pending = false;
+                        }
+                        drag.update(instrument, lane, step_t, stride_raw);
+                        cursor.* = .{ drag.lane, drag.start };
+                    }
                 }
             }
         }
     }
-    if (!active) paint_state.* = null;
+    if (!active) {
+        paint_state.* = null;
+        app.core.grid_note_drag = null;
+    }
 }

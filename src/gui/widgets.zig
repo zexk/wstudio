@@ -8,6 +8,24 @@ const scroll = @import("scroll.zig");
 
 pub var hover_status: ?[]const u8 = null;
 
+pub fn noteGridControls(core: anytype, division: []const u8, comptime piano: bool) void {
+    gridButton(core, icons.minus ++ "##note-grid-down", "Coarser grid  ", "zG");
+    zgui.sameLine(.{ .spacing = 4 });
+    zgui.textColored(gui_style.palette.audio, "{s}", .{division});
+    zgui.sameLine(.{ .spacing = 4 });
+    gridButton(core, icons.plus ++ "##note-grid-up", "Finer grid  ", "zg");
+    zgui.sameLine(.{ .spacing = 12 });
+    gridButton(core, icons.left ++ "##note-len-down", "Shorter notes  ", if (piano) "[" else "g[");
+    zgui.sameLine(.{ .spacing = 4 });
+    gridButton(core, icons.right ++ "##note-len-up", "Longer notes  ", if (piano) "]" else "g]");
+}
+
+fn gridButton(core: anytype, comptime label: [:0]const u8, comptime hint: []const u8, comptime keys: []const u8) void {
+    if (!iconButton(label, hint ++ keys)) return;
+    const now_ns = std.Io.Timestamp.now(core.io, .awake).nanoseconds;
+    for (keys) |key| core.handleKey(.{ .char = key }, now_ns);
+}
+
 pub fn focusRing(draw_list: zgui.DrawList, center: [2]f32, radius: f32, accent: [4]f32) void {
     draw_list.addCircle(.{ .p = center, .r = radius + 3, .col = gui_style.color(accent), .thickness = 1.5 });
 }

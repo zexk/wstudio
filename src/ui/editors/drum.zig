@@ -104,6 +104,12 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
     // eats a key it doesn't own.
     if (app.takePrefix(key)) |p| switch (p) {
         'g' => switch (key.char) {
+            '[', ']' => {
+                const hit = activeStep(app) orelse return true;
+                const delta = @as(i32, @intCast(app.drum_grid.ticks())) * app.takeCount();
+                step_grid.nudgeLength(hit.drum.midi[hit.pad], hit.step, if (key.char == '[') -delta else delta);
+                return true;
+            },
             'g' => { app.drum_cursor[1] = 0; return true; },
             '0' => {
                 if (app.modal.count > 0) return false;
@@ -125,10 +131,7 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
         else => {},
     };
 
-    // Step-stamp mode: a HELD enter freshly activating a step live-shapes
-    // it for as long as the key stays down, mirroring the piano roll's own
-    // note-stamp - j/k nudge the just-placed step's velocity (a one-shot
-    // hit has no length to shape, so there's no h/l equivalent here).
+    // A held Enter shapes the new note like a piano-roll stamp.
     // Releasing enter drops it (`.enter_release`, from frontends that can
     // see key-up), so a quick tap is just a plain stamp with no lingering
     // mode; legacy terminals never send the release, so enter/esc still
@@ -140,6 +143,12 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
             .enter => { app.drum_stamp = false; app.setStatus("step dropped", .{}); return true; },
             .enter_release => { app.drum_stamp = false; app.setStatus("step dropped", .{}); return true; },
             .char => |c| switch (c) {
+                'h', 'l' => {
+                    const delta: i32 = @intCast(app.drum_grid.ticks());
+                    if (app.drumMachine().stepActive(@intCast(pad.*), step.*))
+                        step_grid.nudgeLength(app.drumMachine().midi[pad.*], step.*, if (c == 'h') -delta else delta);
+                    return true;
+                },
                 'j' => { stampNudgeVel(app, -1); return true; },
                 'k' => { stampNudgeVel(app, 1); return true; },
                 else => app.drum_stamp = false,
@@ -155,10 +164,13 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
         .enter => {
             history.recordDrum(app, app.drum_track);
             const dm = app.drumMachine();
-            dm.toggleStep(@intCast(pad.*), step.*);
+            if (dm.stepActive(@intCast(pad.*), step.*))
+                dm.toggleStep(@intCast(pad.*), step.*)
+            else
+                step_grid.drawNote(dm, @intCast(pad.*), step.*, app.drum_grid.ticks(), DrumMachine.vel_full);
             if (dm.stepActive(@intCast(pad.*), step.*)) {
                 app.drum_stamp = true;
-                app.setStatus("stamping - hold: j/k velocity; release/esc drops", .{});
+                app.setStatus("stamping - hold: h/l length, j/k velocity; release/esc drops", .{});
             }
             return true;
         },
@@ -227,31 +239,13 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
                     dm.setStepCount(step_grid.resizeByUnits(dm.step_count, step_grid.barSteps(app.session.project.quarterBeatsPerBar(), dm.steps_per_beat), app.takeCount(), true));
                 },
                 'E' => doublePattern(app),
-                'c' => {
-                    const dm = app.drumMachine();
-                    if (dm.stepActive(@intCast(pad.*), step.*)) {
-                        history.recordDrum(app, app.drum_track);
-                        dm.cycleStepVel(@intCast(pad.*), step.*);
-                        app.setStatus("vel {d}", .{dm.stepVel(@intCast(pad.*), step.*)});
-                    } else app.setStatus("no step here - enter places one", .{});
-                },
-                // {/}: fine velocity nudge (±1, count-scaled) over the full
-                // 1-127 range - 'c' above only cycles the named presets.
-                '{' => {
-                    const dm = app.drumMachine();
-                    if (dm.stepActive(@intCast(pad.*), step.*)) {
-                        history.recordDrum(app, app.drum_track);
-                        dm.nudgeStepVel(@intCast(pad.*), step.*, -app.takeCount());
-                        app.setStatus("vel {d}", .{dm.stepVel(@intCast(pad.*), step.*)});
-                    } else app.setStatus("no step here - enter places one", .{});
-                },
-                '}' => {
-                    const dm = app.drumMachine();
-                    if (dm.stepActive(@intCast(pad.*), step.*)) {
-                        history.recordDrum(app, app.drum_track);
-                        dm.nudgeStepVel(@intCast(pad.*), step.*, app.takeCount());
-                        app.setStatus("vel {d}", .{dm.stepVel(@intCast(pad.*), step.*)});
-                    } else app.setStatus("no step here - enter places one", .{});
+                'c', '{', '}' => {
+                    const hit = activeStep(app) orelse return true;
+                    if (c == 'c')
+                        hit.drum.cycleStepVel(hit.pad, hit.step)
+                    else
+                        hit.drum.nudgeStepVel(hit.pad, hit.step, if (c == '{') -app.takeCount() else app.takeCount());
+                    app.setStatus("vel {d}", .{hit.drum.stepVel(hit.pad, hit.step)});
                 },
                 // (/): per-step tune, the same fine-nudge shape {/} has for
                 // velocity - one hit detuned without touching the pad every
@@ -303,7 +297,7 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
                 },
                 'F' => {
                     history.recordDrum(app, app.drum_track);
-                    app.drumMachine().fillPad(@intCast(pad.*));
+                    step_grid.fillRow(app.drumMachine(), @intCast(pad.*), app.drum_grid.ticks());
                 },
                 'u' => history.doUndo(app),
                 'U' => history.doRedo(app),
@@ -388,7 +382,7 @@ pub fn recordNote(app: *App, pitch: u7, vel: u8) void {
     const step = dm.currentStep();
     if (dm.stepActive(pad, step)) return;
     history.recordDrum(app, app.drum_track);
-    step_grid.setStep(dm, pad, step, true, vel);
+    step_grid.drawNote(dm, pad, step, app.drum_grid.ticks(), vel);
     app.drum_cursor = .{ pad, step };
     app.setStatus("rec: pad {d} step {d}", .{ pad + 1, step + 1 });
 }
@@ -427,7 +421,7 @@ fn stepEnter(app: *App) void {
     const step = app.drum_cursor[1];
     if (!dm.stepActive(pad, step)) {
         history.recordDrum(app, app.drum_track);
-        step_grid.setStep(dm, pad, step, true, DrumMachine.vel_full);
+        step_grid.drawNote(dm, pad, step, app.drum_grid.ticks(), DrumMachine.vel_full);
     }
     moveStep(app, app.takeCount());
 }
@@ -486,11 +480,10 @@ const ActiveStep = struct { drum: *DrumMachine, pad: u8, step: u16 };
 fn activeStep(app: *App) ?ActiveStep {
     const drum = app.drumMachine();
     const pad: u8 = @intCast(app.drum_cursor[0]);
-    const step = app.drum_cursor[1];
-    if (!drum.stepActive(pad, step)) {
+    const step = step_grid.cellNote(drum.midi[pad], app.drum_cursor[1], app.drum_grid.ticks()) orelse {
         app.setStatus("no step here - enter places one", .{});
         return null;
-    }
+    };
     history.recordDrum(app, app.drum_track);
     return .{ .drum = drum, .pad = pad, .step = step };
 }
@@ -556,14 +549,8 @@ fn nudgePadLen(app: *App, delta: i32) void {
 /// `x`: vim's char-delete - clears just the (pad, step) under the cursor,
 /// instantly, no operator needed.
 fn clearCursorStep(app: *App) void {
-    const dm = app.drumMachine();
-    const pad: u8 = @intCast(app.drum_cursor[0]);
-    const step = app.drum_cursor[1];
-    // zig fmt: off
-    if (!dm.stepActive(pad, step)) { app.setStatus("no step here", .{}); return; }
-    // zig fmt: on
-    history.recordDrum(app, app.drum_track);
-    step_grid.setStep(dm, pad, step, false, 0);
+    const hit = activeStep(app) orelse return;
+    hit.drum.toggleStep(hit.pad, hit.step);
     app.setStatus("cleared step", .{});
 }
 
@@ -601,7 +588,7 @@ fn handleVisual(app: *App, key: modal_mod.Key) bool {
     switch (key) {
         // zig fmt: off
         .escape => { exitVisual(app); app.setStatus("selection cancelled", .{}); return true; },
-        .enter => { app.drum_visual_edit = true; app.setStatus("editing hits: hjkl/HJKL move, r reverse, i invert; {{}} velocity, () tune, ;' timing, R roll, % chance, T condition", .{}); return true; },
+        .enter => { app.drum_visual_edit = true; app.setStatus("editing hits: hjkl/HJKL move, [] length, r reverse, i invert; {{}} velocity, () tune, ;' timing, R roll, % chance, T condition", .{}); return true; },
         .char => |c| switch (c) {
             'h' => { moveStep(app, -app.takeCount()); return true; },
             'l' => { moveStep(app, app.takeCount()); return true; },
@@ -666,6 +653,8 @@ fn handleVisualEdit(app: *App, key: modal_mod.Key) bool {
             ')' => editSelection(app, .tune, app.takeCount()),
             ';' => editSelection(app, .micro, -app.takeCount()),
             '\'' => editSelection(app, .micro, app.takeCount()),
+            '[' => editSelection(app, .length, -@as(i32, @intCast(app.drum_grid.ticks())) * app.takeCount()),
+            ']' => editSelection(app, .length, @as(i32, @intCast(app.drum_grid.ticks())) * app.takeCount()),
             'r' => transformSelection(app, .reverse, 0, 0),
             'i' => transformSelection(app, .invert, 0, 0),
             'R' => editSelection(app, .retrig, 1),
@@ -886,6 +875,7 @@ pub fn handleMouse(app: *App, ev: modal_mod.MouseEvent, row: usize, view_rows: u
     // on the title, the ruler, or a between-bank rule still has to end it,
     // or the next press keeps painting the state this one left armed. Same
     // rule piano.zig's handleMouse spells out.
+    if (ev.kind == .release or ev.kind == .press) app.grid_note_drag = null;
     if (ev.kind == .release) {
         app.drum_paint_state = null;
         return;
@@ -908,9 +898,9 @@ pub fn handleMouse(app: *App, ev: modal_mod.MouseEvent, row: usize, view_rows: u
 
     if (ev.kind == .scroll_up or ev.kind == .scroll_down) {
         const dm = app.drumMachine();
-        const step = step_grid.stepAt(u16, gutter, app.drumCellWidth(), app.drum_step_scroll, dm.step_count, dm.steps_per_beat, app.drum_grid.ticks(), ev.x) orelse return;
+        const cell = step_grid.stepAt(u16, gutter, app.drumCellWidth(), app.drum_step_scroll, dm.step_count, dm.steps_per_beat, app.drum_grid.ticks(), ev.x) orelse return;
+        const step = step_grid.cellNote(dm.midi[pad], cell, app.drum_grid.ticks()) orelse return;
         app.drum_cursor = .{ @intCast(pad), step };
-        if (!dm.stepActive(@intCast(pad), step)) return;
         const delta: i32 = if (ev.kind == .scroll_up) 1 else -1;
         history.recordDrum(app, app.drum_track);
         if (ev.ctrl)
@@ -939,22 +929,15 @@ pub fn handleMouse(app: *App, ev: modal_mod.MouseEvent, row: usize, view_rows: u
             };
             app.drum_cursor[1] = step;
             history.recordDrum(app, app.drum_track);
-            if (ev.button == .right) {
-                step_grid.setStep(dm, @intCast(pad), step, false, DrumMachine.vel_full);
-            } else if (ev.shift) {
-                step_grid.setStep(dm, @intCast(pad), step, true, DrumMachine.vel_full);
-            } else {
-                dm.toggleStep(@intCast(pad), step);
-            }
-            app.drum_paint_state = dm.stepActive(@intCast(pad), step);
+            app.drum_paint_state = step_grid.beginStroke(app, dm, @intCast(pad), step, app.drum_grid.ticks(), ev);
         },
         .drag => {
-            const state = app.drum_paint_state orelse return;
             const dm = app.drumMachine();
             const step = step_grid.stepAt(u16, gutter, app.drumCellWidth(), app.drum_step_scroll, dm.step_count, dm.steps_per_beat, app.drum_grid.ticks(), ev.x) orelse return;
-            app.drum_cursor[0] = @intCast(pad);
-            app.drum_cursor[1] = step;
-            step_grid.setStep(dm, @intCast(pad), step, state, DrumMachine.vel_full);
+            if (app.grid_note_drag) |*drag| return drag.update(dm, @intCast(pad), step, app.drum_grid.ticks());
+            const state = app.drum_paint_state orelse return;
+            app.drum_cursor = .{ @intCast(pad), step };
+            step_grid.paint(dm, @intCast(pad), step, app.drum_grid.ticks(), state);
         },
         else => {},
     }

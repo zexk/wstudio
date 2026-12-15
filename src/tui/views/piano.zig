@@ -244,8 +244,17 @@ pub fn drawPianoRoll(app: anytype, w: *std.Io.Writer, rows: usize, cols: usize, 
             const is_cur = is_cur_row and (step == app.piano_cursor_step);
             const in_sel = visual_active and step >= sel_lo and step <= sel_hi and
                 pitch >= sel_pitch.lo and pitch <= sel_pitch.hi;
-            const starts = pp.noteStartsAt(pitch, beat_pos);
-            const covers = pp.noteCovers(pitch, beat_pos);
+            // A shorter note may lie entirely between two coarse snap lines.
+            var velocity: ?f32 = null;
+            var multiple = false;
+            const end = beat_pos + 1.0 / spbf;
+            for (pp.notes[0..pp.note_count]) |note| {
+                if (note.pitch != pitch or note.start_beat < beat_pos - 1e-9 or note.start_beat >= end - 1e-9) continue;
+                if (velocity != null) multiple = true;
+                velocity = note.velocity;
+            }
+            const starts = velocity != null;
+            const covers = !starts and pp.noteCovers(pitch, beat_pos);
             const downbeat = step % spb == 0;
 
             // The beat separator is purely decorative: at cw>1 it rides in
@@ -260,7 +269,7 @@ pub fn drawPianoRoll(app: anytype, w: *std.Io.Writer, rows: usize, cols: usize, 
             // zig fmt: off
             if (is_cur) {
                 try w.writeAll(sel);
-                if (starts) try w.writeAll("[")
+                if (starts) try w.writeAll(if (multiple) "+" else "[")
                 else if (covers) try w.writeAll("=")
                 else try w.writeAll("·");
                 try w.writeAll(rst);
@@ -270,12 +279,12 @@ pub fn drawPianoRoll(app: anytype, w: *std.Io.Writer, rows: usize, cols: usize, 
                 // Selected notes swap the accent for the selection colour.
                 // Compact (cw==1) has room for only the head glyph, dropping
                 // the "=" tail segment normal width shows alongside it.
-                const vel = pp.velocityAt(pitch, beat_pos) orelse 0.85;
+                const vel = velocity.?;
                 const head = if (vel >= 0.8) bold else if (vel < 0.45) dim else "";
                 const note_color = if (in_sel) sel_color else acc;
                 try w.writeAll(note_color);
                 try w.writeAll(head);
-                try w.writeAll("[" ++ rst);
+                try w.writeAll(if (multiple) "+" ++ rst else "[" ++ rst);
                 if (cw > 1) {
                     try w.writeAll(note_color);
                     try w.writeAll("=" ++ rst);

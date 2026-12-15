@@ -3,7 +3,6 @@
 
 const std = @import("std");
 const ws = @import("wstudio");
-const icons = @import("../../ui/icons.zig");
 const piano_ed = @import("../../ui/editors/piano.zig");
 const gui_style = @import("../style.zig");
 const history = @import("../../ui/history.zig");
@@ -25,6 +24,8 @@ pub const MouseEdit = struct {
     kind: enum { move, resize, resize_left },
     source_pitch: u7,
     source_step: u16,
+    source_beat: ?f64 = null,
+    dragged: bool = false,
     grab_step_offset: u16 = 0,
     target_pitch: u7,
     target_step: u16,
@@ -70,19 +71,22 @@ test "rowPitch stops at the bottom of the keyboard instead of wrapping" {
 
 fn previewNote(source: ws.dsp.pattern.Note, edit: ?MouseEdit, steps_per_beat: usize) ws.dsp.pattern.Note {
     const active = edit orelse return source;
-    const source_step: u16 = ws.dsp.pattern.clampStep(@round(source.start_beat * @as(f64, @floatFromInt(steps_per_beat))));
-    if (source.pitch != active.source_pitch or source_step != active.source_step) return source;
+    const spb: f64 = @floatFromInt(steps_per_beat);
+    const start = active.source_beat orelse @as(f64, @floatFromInt(active.source_step)) / spb;
+    if (source.pitch != active.source_pitch or @abs(source.start_beat - start) > 1e-9) return source;
+    if (active.source_beat != null and !active.dragged) return source;
     var note = source;
     switch (active.kind) {
         .move => {
             note.pitch = active.target_pitch;
-            note.start_beat = @as(f64, @floatFromInt(active.target_step)) / @as(f64, @floatFromInt(steps_per_beat));
+            note.start_beat += @as(f64, @floatFromInt(@as(i32, active.target_step) - active.source_step)) / spb;
         },
         .resize => note.duration_beat = @as(f64, @floatFromInt(active.duration_steps)) / @as(f64, @floatFromInt(steps_per_beat)),
         .resize_left => {
-            const end = @as(u32, active.source_step) + active.duration_steps;
+            const end = source.start_beat + source.duration_beat;
             note.start_beat = @as(f64, @floatFromInt(active.target_step)) / @as(f64, @floatFromInt(steps_per_beat));
-            note.duration_beat = @as(f64, @floatFromInt(end - active.target_step)) / @as(f64, @floatFromInt(steps_per_beat));
+            if (note.start_beat >= end) return source;
+            note.duration_beat = end - note.start_beat;
         },
     }
     return note;
@@ -233,28 +237,7 @@ fn drawToolbar(app: anytype) void {
     }
 
     zgui.sameLine(.{ .spacing = 8 });
-    if (widgets.iconButton(icons.minus ++ "##piano-grid-down", "Coarser grid  zG")) {
-        const now_ns = std.Io.Timestamp.now(app.core.io, .awake).nanoseconds;
-        app.core.handleKey(.{ .char = 'z' }, now_ns);
-        app.core.handleKey(.{ .char = 'G' }, now_ns);
-    }
-    zgui.sameLine(.{ .spacing = 4 });
-    zgui.textColored(theme.audio, "{s}", .{app.core.piano_division.label()});
-    zgui.sameLine(.{ .spacing = 4 });
-    if (widgets.iconButton(icons.plus ++ "##piano-grid-up", "Finer grid  zg")) {
-        const now_ns = std.Io.Timestamp.now(app.core.io, .awake).nanoseconds;
-        app.core.handleKey(.{ .char = 'z' }, now_ns);
-        app.core.handleKey(.{ .char = 'g' }, now_ns);
-    }
-
-    zgui.sameLine(.{ .spacing = 12 });
-    if (widgets.iconButton(icons.left ++ "##piano-len-down", "Shorter notes  [")) {
-        app.core.handleKey(.{ .char = '[' }, std.Io.Timestamp.now(app.core.io, .awake).nanoseconds);
-    }
-    zgui.sameLine(.{ .spacing = 4 });
-    if (widgets.iconButton(icons.right ++ "##piano-len-up", "Longer notes  ]")) {
-        app.core.handleKey(.{ .char = ']' }, std.Io.Timestamp.now(app.core.io, .awake).nanoseconds);
-    }
+    widgets.noteGridControls(&app.core, if (triplet) "1/16T" else app.core.piano_division.label(), true);
 }
 
 pub fn draw(app: anytype) void {
@@ -394,7 +377,7 @@ pub fn draw(app: anytype) void {
         const width = @max(3, @as(f32, @floatCast(note.duration_beat)) * beat_w - 2);
         const y = grid_y + @as(f32, @floatFromInt(top_pitch - note.pitch)) * row_h + 2;
         const right = @min(x + width, origin[0] + canvas_w - 1);
-        const start_step: u16 = ws.dsp.pattern.clampStep(@round(note.start_beat * @as(f64, @floatFromInt(steps_per_beat))));
+        const start_step: u16 = ws.dsp.pattern.clampStep(@floor(note.start_beat * @as(f64, @floatFromInt(steps_per_beat))));
         const selected = app.core.piano_cursor_pitch == note.pitch and app.core.piano_cursor_step == start_step;
         const note_alpha = 0.62 + std.math.clamp(note.velocity, 0, 1) * 0.38;
         draw_list.addRectFilled(.{ .pmin = .{ x + 1, y }, .pmax = .{ right, y + row_h - 4 }, .col = color(.{ theme.audio[0], theme.audio[1], theme.audio[2], note_alpha }), .rounding = 3 });
@@ -492,18 +475,17 @@ pub fn draw(app: anytype) void {
         const pointer_beat = @as(f64, @floatCast((mouse[0] - grid_x) / beat_w));
         if (zgui.isMouseClicked(.left)) {
             if (pp.noteCovering(pointer_pitch, pointer_beat)) |note| {
-                const source_step: u16 = ws.dsp.pattern.clampStep(@round(note.start_beat * @as(f64, @floatFromInt(steps_per_beat))));
+                const source_step: u16 = ws.dsp.pattern.clampStep(@floor(note.start_beat * @as(f64, @floatFromInt(steps_per_beat))));
                 const start_x = grid_x + @as(f32, @floatCast(note.start_beat)) * beat_w;
                 const end_x = grid_x + @as(f32, @floatCast(note.start_beat + note.duration_beat)) * beat_w;
                 app.core.piano_cursor_pitch = note.pitch;
                 app.core.piano_cursor_step = source_step;
+                const edge = @min(7, (end_x - start_x) * 0.25);
                 app.piano_mouse_edit = .{
-                    // Either edge resizes, the body moves. The right edge
-                    // wins a note too short for both grab zones, since
-                    // lengthening it is the way back out of that state.
-                    .kind = if (mouse[0] >= end_x - 7) .resize else if (mouse[0] <= start_x + 7) .resize_left else .move,
+                    .kind = if (mouse[0] >= end_x - edge) .resize else if (mouse[0] <= start_x + edge) .resize_left else .move,
                     .source_pitch = note.pitch,
                     .source_step = source_step,
+                    .source_beat = note.start_beat,
                     .grab_step_offset = @intCast(pointer_step -| source_step),
                     .target_pitch = note.pitch,
                     .target_step = source_step,
@@ -511,20 +493,23 @@ pub fn draw(app: anytype) void {
                     .clone = zgui.isKeyDown(.mod_shift),
                 };
             } else {
-                const draw_step = pointer_step / step_stride * step_stride;
-                if (piano_ed.insertNoteAt(&app.core, pointer_pitch, @intCast(draw_step), @intCast(step_stride))) {
+                // Thinning ruler lines must not silently change the snap.
+                // Fall back to visible cells only for subpixel divisions.
+                const draw_stride = if (cell_w < 1) step_stride else 1;
+                const draw_step = pointer_step / draw_stride * draw_stride;
+                if (piano_ed.insertNoteAt(&app.core, pointer_pitch, @intCast(draw_step), @intCast(draw_stride))) {
                     // FL's draw gesture: the note is placed on press and the
                     // drag that follows sizes it, so `resize` picks up where the
                     // insert left off (see `from_draw`).
                     app.piano_mouse_edit = .{
                         .kind = .resize,
                         .from_draw = true,
-                        .draw_stride = @intCast(step_stride),
+                        .draw_stride = @intCast(draw_stride),
                         .source_pitch = pointer_pitch,
                         .source_step = @intCast(draw_step),
                         .target_pitch = pointer_pitch,
                         .target_step = @intCast(draw_step),
-                        .duration_steps = @intCast(step_stride),
+                        .duration_steps = @intCast(draw_stride),
                     };
                 }
             }
@@ -544,6 +529,8 @@ pub fn draw(app: anytype) void {
 
     if (!app.piano_pitch_bend and zgui.isMouseDown(.left)) {
         if (app.piano_mouse_edit) |*edit| {
+            const delta = zgui.getMouseDragDelta(.left, .{});
+            if (delta[0] != 0 or delta[1] != 0) edit.dragged = true;
             const before = edit.target_pitch;
             updateMouseEdit(edit, pointer_pitch, pointer_step);
             // Dragging a note across rows previews each pitch it lands on,
@@ -558,22 +545,15 @@ pub fn draw(app: anytype) void {
         if (app.piano_mouse_edit) |*active| {
             updateMouseEdit(active, pointer_pitch, pointer_step);
             const edit = active.*;
-            switch (edit.kind) {
-                .move => {
-                    if (piano_ed.moveNoteTo(&app.core, edit.source_pitch, edit.source_step, edit.target_pitch, edit.target_step) and edit.clone) {
-                        _ = piano_ed.cloneNoteBack(&app.core, edit.source_pitch, edit.source_step, edit.target_pitch, edit.target_step);
-                    }
-                },
-                // A drawn note's length rides the insert's undo entry and
-                // becomes the new default; a grabbed edge is its own edit.
-                .resize => {
-                    if (edit.from_draw) {
-                        piano_ed.setDrawnLength(&app.core, edit.source_pitch, edit.source_step, edit.duration_steps);
-                    } else {
-                        _ = piano_ed.resizeNoteSteps(&app.core, edit.source_pitch, edit.source_step, edit.duration_steps);
-                    }
-                },
-                .resize_left => _ = piano_ed.resizeNoteFromLeft(&app.core, edit.source_pitch, edit.source_step, edit.target_step),
+            if (edit.from_draw) {
+                piano_ed.setDrawnLength(&app.core, edit.source_pitch, edit.source_step, edit.duration_steps);
+            } else if (edit.dragged) {
+                const beat = edit.source_beat.?;
+                switch (edit.kind) {
+                    .move => _ = piano_ed.moveNoteTo(&app.core, edit.source_pitch, beat, edit.target_pitch, edit.target_step, edit.clone),
+                    .resize => _ = piano_ed.resizeNoteSteps(&app.core, edit.source_pitch, beat, edit.duration_steps),
+                    .resize_left => _ = piano_ed.resizeNoteFromLeft(&app.core, edit.source_pitch, beat, edit.target_step),
+                }
             }
             app.piano_mouse_edit = null;
         }
@@ -668,7 +648,7 @@ fn drawVelocityLane(app: anytype, pp: *ws.dsp.PatternPlayer, width: f32, gutter_
         // Normalised through the field's own range, so a bipolar pan reads
         // as a half-height bar at centre instead of an empty one.
         const bar_height = @max(2.0, field.norm(field.get(note)) * (height - 16));
-        const start_step: u16 = ws.dsp.pattern.clampStep(@round(note.start_beat * @as(f64, @floatFromInt(steps_per_beat))));
+        const start_step: u16 = ws.dsp.pattern.clampStep(@floor(note.start_beat * @as(f64, @floatFromInt(steps_per_beat))));
         const selected = note.pitch == app.core.piano_cursor_pitch and start_step == app.core.piano_cursor_step;
         draw_list.addRectFilled(.{
             .pmin = .{ x + 1, origin[1] + height - bar_height },

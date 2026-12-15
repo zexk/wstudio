@@ -48,7 +48,8 @@ where that editor deviates.
   plain visual mode too. `enter` or escape returns to
   selection.
 
-  Drum and slicer step grids use the same `enter` edit layer. Their normal
+  Drum and slicer grids use the same `enter` edit layer. Use `[` and `]`
+  to shorten or extend selected notes by the current snap. Their normal
   per-hit velocity, tune, microtiming, retrigger, probability, and condition
   keys apply to every active hit in the selection (`R` handles retrigger in
   this layer). Like the piano roll, `h`/`l` move hits in time, `j`/`k` move
@@ -109,6 +110,14 @@ than one.
 - `z` is the grid prefix: `zg` = finer timing grid, `zG` = coarser, in the
   piano roll, drum grid, slicer grid, and arrangement. The synth editor's
   single `z` (section focus) and the tracks view's `z` (fold) are untouched.
+  On drums and slices, `n` and Enter place notes one snap cell long.
+  Change snap to mix lengths without moving existing notes. Use `g[` and
+  `g]` to resize one note. A new attack inside a held note splits it.
+  Gates follow note length, rolls divide it, and one-shots play through.
+  In the terminal, `=` marks a sustained note and `+` marks several attacks
+  in one cell. Ctrl-drag to size a note. In the GUI, drag empty space to
+  draw, a note body to move, or its right edge to resize. Shift-drag paints
+  notes. Right-drag erases in both frontends.
 - `c` is the chord prefix on the piano roll: `cc` stamps the current chord
   quality at the cursor, `co`/`cO` cycle the quality, `cr`/`cR` the voicing
   (all re-stamped in place). The single-key `C` still stamps an instant 7th

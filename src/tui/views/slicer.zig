@@ -67,6 +67,7 @@ pub fn drawSlicerGrid(app: anytype, w: *std.Io.Writer, rows: usize, cols: usize,
     const cur_step_u32: u32 = cur_step;
     if (cur_step_u32 < app.slicer_step_scroll) app.slicer_step_scroll = cur_step_u32;
     if (cur_step_u32 >= app.slicer_step_scroll + visible * stride) app.slicer_step_scroll = cur_step_u32 - (visible - 1) * stride;
+    app.slicer_step_scroll -= app.slicer_step_scroll % stride;
     const scroll = app.slicer_step_scroll;
 
     // MPC-style slice banking, same shape the drum grid uses for its pads.
@@ -142,19 +143,16 @@ pub fn drawSlicerGrid(app: anytype, w: *std.Io.Writer, rows: usize, cols: usize,
         try w.writeAll(rst);
         const slice_len = sl.sliceSteps(@intCast(sIdx), sl.step_count);
         col = 0;
+        const notes = sl.midi[sIdx];
+        var cell = step_grid.Cell{ .head = if (scroll > 0) step_grid.covering(notes, scroll - 1) else null };
         while (col < visible and scroll + col * stride < step_count_u32) : (col += 1) {
             const s = scroll + col * stride;
             if (s % spb == 0) try w.writeAll(dim ++ "│" ++ rst);
-            var note_step = s;
-            var active = false;
-            while (note_step < @min(s + stride, step_count_u32)) : (note_step += 1) {
-                if (sl.stepActive(@intCast(sIdx), @intCast(note_step))) {
-                    active = true;
-                    break;
-                }
-            }
-            const is_cursor = (sIdx == cur_slice and s == cur_step_u32);
-            const is_play = is_playing and (s == playing_step);
+            cell.advance(notes, s, stride);
+            const active = cell.head != null;
+            const note_step = cell.head orelse 0;
+            const is_cursor = (sIdx == cur_slice and s == cur_step_u32 / stride * stride);
+            const is_play = is_playing and (s == @as(u32, playing_step) / stride * stride);
             const in_sel = visual_active and s >= sel_lo and s <= sel_hi and sIdx >= sel_rows.lo and sIdx <= sel_rows.hi;
             // Past this slice's own loop length ($) the cells stay editable
             // but never fire, so they read as empty whatever they hold - the
@@ -164,7 +162,7 @@ pub fn drawSlicerGrid(app: anytype, w: *std.Io.Writer, rows: usize, cols: usize,
             // Glyph tracks the step's velocity, brackets the parameter locks -
             // same five bands and same bracket set as the drum grid
             // (editors/step_grid.zig).
-            const glyph: u8 = if (!active) ' ' else step_grid.velocityBand(sl.stepVel(@intCast(sIdx), @intCast(note_step))).glyph();
+            const glyph = cell.glyph(notes, s);
             const brackets = step_grid.stepBrackets(sl, @intCast(sIdx), @intCast(note_step), active and !out_of_loop);
             try w.print("{c}{c}{c}", .{ brackets[0], glyph, brackets[1] });
             try w.writeAll(rst);

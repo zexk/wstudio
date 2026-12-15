@@ -73,6 +73,7 @@ pub fn drawDrumGrid(app: anytype, w: *std.Io.Writer, rows: usize, cols: usize, s
     const cur_step_u32: u32 = cur_step;
     if (cur_step_u32 < app.drum_step_scroll) app.drum_step_scroll = cur_step_u32;
     if (cur_step_u32 >= app.drum_step_scroll + visible * stride) app.drum_step_scroll = cur_step_u32 - (visible - 1) * stride;
+    app.drum_step_scroll -= app.drum_step_scroll % stride;
     const scroll = app.drum_step_scroll;
 
     // Visual-mode selection: a step range, spanning either the anchored pad
@@ -134,21 +135,18 @@ pub fn drawDrumGrid(app: anytype, w: *std.Io.Writer, rows: usize, cols: usize, s
         try w.writeByte(' ');
         try w.writeAll(rst);
         col = 0;
+        const notes = dm.midi[p];
+        var cell = step_grid.Cell{ .head = if (scroll > 0) step_grid.covering(notes, scroll - 1) else null };
         while (col < visible and scroll + col * stride < step_count_u32) : (col += 1) {
             const s = scroll + col * stride;
             if (s % spb == 0) {
                 try w.writeAll(dim ++ "│" ++ rst);
             }
-            var note_step = s;
-            var active = false;
-            while (note_step < @min(s + stride, step_count_u32)) : (note_step += 1) {
-                if (dm.stepActive(@intCast(p), @intCast(note_step))) {
-                    active = true;
-                    break;
-                }
-            }
-            const is_cursor = (p == cur_pad and s == cur_step_u32);
-            const is_play = is_playing and (s == playing_step_u32);
+            cell.advance(notes, s, stride);
+            const active = cell.head != null;
+            const note_step = cell.head orelse 0;
+            const is_cursor = (p == cur_pad and s == cur_step_u32 / stride * stride);
+            const is_play = is_playing and (s == playing_step_u32 / stride * stride);
             const in_sel = visual_active and s >= sel_lo and s <= sel_hi and p >= sel_rows.lo and p <= sel_rows.hi;
             // Past this row's own loop length the cells are still editable
             // but never fire, so they read as empty regardless of content -
@@ -159,9 +157,7 @@ pub fn drawDrumGrid(app: anytype, w: *std.Io.Writer, rows: usize, cols: usize, s
             // Glyph tracks the step's velocity (0-127): full → quietest,
             // five bands shared with the slicer grid and the GUI's fill
             // shading (editors/step_grid.zig).
-            const glyph: u8 = if (!active) ' ' else step_grid.velocityBand(dm.stepVel(@intCast(p), @intCast(note_step))).glyph();
-            // ( ) matches the (/) tune keys; see step_grid.stepBrackets for
-            // the rest of the alphabet (the slicer grid prints the same set).
+            const glyph = cell.glyph(notes, s);
             const brackets = step_grid.stepBrackets(dm, @intCast(p), @intCast(note_step), active and !out_of_loop);
             if (cell_width < 3) {
                 // Too narrow for the bracket pair: the velocity glyph wins,

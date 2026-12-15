@@ -51,12 +51,12 @@ fn noteAtCursor(app: *App, pp: *pattern_mod.PatternPlayer) ?*pattern_mod.Note {
     const note = pp.noteCovering(app.piano_cursor_pitch, cursor_beat) orelse blk: {
         for (pp.notes[0..pp.note_count]) |*candidate| {
             if (candidate.pitch == app.piano_cursor_pitch and
-                pattern_mod.clampStep(@round(candidate.start_beat * stepsPerBeatF(app))) == app.piano_cursor_step)
+                pattern_mod.clampStep(@floor(candidate.start_beat * stepsPerBeatF(app))) == app.piano_cursor_step)
                 break :blk candidate.*;
         }
         return null;
     };
-    app.piano_cursor_step = pattern_mod.clampStep(@round(note.start_beat * stepsPerBeatF(app)));
+    app.piano_cursor_step = pattern_mod.clampStep(@floor(note.start_beat * stepsPerBeatF(app)));
     return pp.noteAt(note.pitch, note.start_beat);
 }
 
@@ -826,66 +826,57 @@ fn resizeOrLen(app: *App, delta: f64) void {
     }
 }
 
-/// GUI drag adapter: move one note through the same history, cursor, status,
-/// and linked-clip path as keyboard grab mode.
-pub fn moveNoteTo(app: *App, source_pitch: u7, source_step: u16, target_pitch: u7, target_step: u16) bool {
+/// The mouse identifies a note by its exact beat even after zooming out
+/// puts several starts on the same snap line.
+pub fn moveNoteTo(app: *App, source_pitch: u7, source_beat: f64, target_pitch: u7, target_step: u16, clone: bool) bool {
     const pp = currentPatternPlayer(app) orelse return false;
-    const max_step: u16 = pattern_mod.clampStep(pp.length_beats * stepsPerBeatF(app));
-    app.piano_cursor_pitch = source_pitch;
-    app.piano_cursor_step = source_step;
-    if (pp.noteAt(source_pitch, stepToBeat(app, source_step)) == null) return false;
-    const dstep = @as(i32, target_step) - @as(i32, source_step);
-    const dpitch = @as(i32, target_pitch) - @as(i32, source_pitch);
-    if (dstep == 0 and dpitch == 0) return false;
-    history.push(app, history.captureMelodic(app, app.piano_track));
-    app.piano_grab = true;
-    app.piano_grab_delta = .{};
-    dragNote(app, pp, max_step, dstep, dpitch);
-    dropGrab(app);
+    const source = pp.noteAt(source_pitch, source_beat) orelse return false;
+    const source_step = pattern_mod.clampStep(@floor(source_beat * stepsPerBeatF(app)));
+    const target_beat = source_beat + stepToBeat(app, target_step) - stepToBeat(app, source_step);
+    if (target_beat >= pp.length_beats or pp.noteStartsAt(target_pitch, target_beat)) return false;
+    if (clone and pp.note_count == pattern_mod.max_notes) return false;
+    var moved = source.*;
+    moved.pitch = target_pitch;
+    moved.start_beat = target_beat;
+    history.recordMelodic(app, app.piano_track);
+    if (!clone) pp.removeNote(source_pitch, source_beat);
+    pp.addNote(moved);
+    app.piano_cursor_pitch = target_pitch;
+    app.piano_cursor_step = target_step;
+    app.last_edit = .{ .piano_drag = .{
+        .dstep = @as(i32, target_step) - source_step,
+        .dpitch = @as(i32, target_pitch) - source_pitch,
+    } };
+    ensureVisible(app);
+    syncLinkedClip(app);
     return true;
 }
 
-/// GUI resize adapter: set a note's grid length with one undo entry and the
-/// same linked-clip writeback used by `[` and `]`.
-pub fn resizeNoteSteps(app: *App, pitch: u7, start_step: u16, duration_steps: u16) bool {
+pub fn resizeNoteSteps(app: *App, pitch: u7, start_beat: f64, duration_steps: u16) bool {
     const pp = currentPatternPlayer(app) orelse return false;
-    app.piano_cursor_pitch = pitch;
-    app.piano_cursor_step = start_step;
-    const note = pp.noteAt(pitch, stepToBeat(app, start_step)) orelse return false;
-    const wanted = @as(f64, @floatFromInt(@max(duration_steps, 1))) / stepsPerBeatF(app);
+    const note = pp.noteAt(pitch, start_beat) orelse return false;
+    const wanted = @min(pp.length_beats, stepToBeat(app, @max(duration_steps, 1)));
     const delta = wanted - note.duration_beat;
     if (@abs(delta) < 1e-9) return false;
-    resizeOrLen(app, delta);
+    history.recordMelodic(app, app.piano_track);
+    note.duration_beat = wanted;
+    app.last_edit = .{ .piano_resize = .{ .delta = delta } };
+    app.setStatus("note len: {d:.2} beats", .{wanted});
+    syncLinkedClip(app);
     return true;
 }
 
-/// GUI left-edge drag adapter: move a note's start while its end stays put,
-/// FL's resize-from-left. Goes through remove + re-add rather than writing
-/// `start_beat` in place, since moving a note's onset needs the pattern's
-/// full lock and the note_off its old position had queued (`removeNote`
-/// does both). Capacity can't bite: the slot freed by the remove is the one
-/// the re-add takes.
-pub fn resizeNoteFromLeft(app: *App, pitch: u7, start_step: u16, new_start_step: u16) bool {
+pub fn resizeNoteFromLeft(app: *App, pitch: u7, old_start: f64, new_start_step: u16) bool {
     const pp = currentPatternPlayer(app) orelse return false;
-    if (new_start_step == start_step) return false;
-    const old_start = stepToBeat(app, start_step);
-    const note = pp.noteAt(pitch, old_start) orelse return false;
+    var note = (pp.noteAt(pitch, old_start) orelse return false).*;
     const end = note.start_beat + note.duration_beat;
     const new_start = stepToBeat(app, new_start_step);
-    if (new_start >= end - 1e-9) return false;
-    const velocity = note.velocity;
-    const art = note.art;
-    const pitch_bend = note.pitch_bend;
+    if (new_start >= end - 1e-9 or pp.noteStartsAt(pitch, new_start)) return false;
+    note.start_beat = new_start;
+    note.duration_beat = end - new_start;
     history.recordMelodic(app, app.piano_track);
     pp.removeNote(pitch, old_start);
-    _ = pp.tryAddNote(.{
-        .pitch = pitch,
-        .start_beat = new_start,
-        .duration_beat = end - new_start,
-        .velocity = velocity,
-        .art = art,
-        .pitch_bend = pitch_bend,
-    });
+    pp.addNote(note);
     app.piano_cursor_pitch = pitch;
     app.piano_cursor_step = new_start_step;
     app.setStatus("note start: {d:.2}b, len {d:.2}b", .{ new_start, end - new_start });

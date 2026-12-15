@@ -398,21 +398,19 @@ pub fn shiftRange(midi: []const []?MidiNote, step_count: u16, row_lo: u8, row_hi
 pub fn reverseRange(midi: []const []?MidiNote, row_lo: u8, row_hi: u8, step_lo: u16, step_hi: u16) u32 {
     var moved: u32 = 0;
     for (row_lo..@as(usize, row_hi) + 1) |row| {
-        var lo = step_lo;
-        var hi = step_hi;
-        while (lo <= hi) : ({
-            lo += 1;
-            hi -|= 1;
-        }) {
-            std.mem.swap(?MidiNote, &midi[row][lo], &midi[row][hi]);
-            if (midi[row][lo]) |*note| {
-                note.step = lo;
-                moved += 1;
-            }
-            if (hi != lo) if (midi[row][hi]) |*note| {
-                note.step = hi;
-                moved += 1;
-            };
+        const cells = midi[row][step_lo .. @as(usize, step_hi) + 1];
+        std.mem.reverse(?MidiNote, cells);
+        // Heads now mark mirrored ends. Move each back to its start,
+        // keeping distinct attacks even when imported notes overlap.
+        var next: usize = 0;
+        for (cells, 0..) |*cell, i| {
+            var note = cell.* orelse continue;
+            const dst = @max(next, i + 1 -| @max(1, note.duration_steps));
+            note.step = @intCast(step_lo + dst);
+            cell.* = null;
+            cells[dst] = note;
+            next = dst + 1;
+            moved += 1;
         }
     }
     return moved;
@@ -509,6 +507,7 @@ pub fn scanBlock(self: anytype, lane_len: []const u16, lane_count: usize, frames
     // half a step ahead of its boundary, so a step whose boundary is still in
     // the future has to be considered early. The hits themselves are emitted
     // by `drainRolls` once their real positions land in a block.
+    self.drainRolls(pos_f, frames);
     const max_early = fps * 0.5;
     while (true) {
         var fire_pos = @as(f64, @floatFromInt(step_k)) * fps;
@@ -532,13 +531,13 @@ pub fn scanBlock(self: anytype, lane_len: []const u16, lane_count: usize, frames
             }
             self.current_step.store(@intCast(step_k % self.step_count), .monotonic);
         }
+        // Each lane has one pending roll. Emit due hits before another
+        // onset in this block can replace it.
+        self.drainRolls(pos_f, frames);
         step_k += 1;
     }
 
     self.next_step_k = step_k;
-    // After the step scan, so a roll started by a step in this very block
-    // still gets its tail hits considered here.
-    self.drainRolls(pos_f, frames);
 }
 
 fn swingDelay(step: u64, frames_per_tick: f64, steps_per_beat: u8, percent: f32) f64 {
@@ -588,7 +587,7 @@ fn fireSongStep(self: anytype, lane_len: []const u16, lane_count: usize, step_k:
 
 /// Schedule `note` on lane `l`. `step_pos` is its step's absolute transport
 /// position; `micro` shifts the hit off that, and a roll spreads further hits
-/// across the step's own `step_frames`. Nothing is emitted here - `drainRolls`
+/// across the full note duration. Nothing is emitted here - `drainRolls`
 /// does that once the hits' real positions land inside a block, which is what
 /// lets a hit sit before its own step boundary or after the block that
 /// scheduled it.
@@ -599,8 +598,9 @@ fn fireSongStep(self: anytype, lane_len: []const u16, lane_count: usize, step_k:
 pub fn scheduleNote(self: anytype, l: u8, note: MidiNote, step_pos: f64, step_frames: f64) void {
     const offset = step_frames * @as(f64, @floatFromInt(note.micro)) / 100.0;
     const hits: u8 = @max(note.retrig, 1);
-    const interval = if (hits > 1 and step_frames > 0.0)
-        step_frames / @as(f64, @floatFromInt(hits))
+    const duration = step_frames * @as(f64, @floatFromInt(@max(note.duration_steps, 1)));
+    const interval = if (hits > 1 and duration > 0.0)
+        duration / @as(f64, @floatFromInt(hits))
     else
         0.0;
     self.rolls[l] = .{
@@ -609,7 +609,7 @@ pub fn scheduleNote(self: anytype, l: u8, note: MidiNote, step_pos: f64, step_fr
         .interval = interval,
         .vel = DrumMachine.velGain(note.velocity),
         .tune = note.tune,
-        .hold = if (interval > 0.0) interval else step_frames * @as(f64, @floatFromInt(@max(note.duration_steps, 1))),
+        .hold = if (interval > 0.0) interval else duration,
     };
 }
 

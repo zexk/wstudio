@@ -1722,6 +1722,54 @@ test "z and Z select drum grid subdivisions" {
     try std.testing.expectEqual(ws.time_grid.Division.thirty_second, app.drum_grid);
 }
 
+test "drum grid keeps mixed lengths through zoom, resize, move and undo" {
+    var app = try drumGridApp();
+    defer app.deinit();
+    const dm = app.drumMachine();
+    dm.clearPad(0);
+    dm.clearPad(1);
+    typeKeys(&app, "nzgnnnzG");
+    try std.testing.expectEqual(8, dm.midi[0][0].?.duration_steps);
+    try std.testing.expectEqual(4, dm.midi[0][8].?.duration_steps);
+    try std.testing.expectEqual(4, dm.midi[0][12].?.duration_steps);
+    app.drum_cursor[1] = 16;
+    typeKeys(&app, "g]");
+    try std.testing.expectEqual(12, dm.midi[0][16].?.duration_steps);
+    history.doUndo(&app);
+    try std.testing.expectEqual(4, dm.midi[0][16].?.duration_steps);
+    var drag: step_grid.NoteDrag = .{ .lane = 0, .start = 16 };
+    drag.update(dm, 0, 32, 8);
+    dm.setStepTune(0, 16, -3);
+    drag.move_offset = 8;
+    drag.update(dm, 0, 8, 8);
+    try std.testing.expect(dm.stepActive(0, 16));
+    drag.update(dm, 1, 32, 8);
+    try std.testing.expect(!dm.stepActive(0, 16));
+    const moved = dm.midi[1][24].?;
+    try std.testing.expectEqual(1, moved.pitch);
+    try std.testing.expectEqual(24, moved.step);
+    try std.testing.expectEqual(24, moved.duration_steps);
+    try std.testing.expectEqual(-3, moved.tune);
+    _ = dm.reverseRange(1, 1, 0, 63);
+    try std.testing.expectEqual(24, dm.midi[1][16].?.duration_steps);
+    try std.testing.expectEqual(16, dm.midi[1][16].?.step);
+}
+
+test "slicer grid splits held notes and keeps fine attacks on coarse snap" {
+    var app = try slicerGridApp();
+    defer app.deinit();
+    const sl = app.slicerInst();
+    sl.sliceInto(2);
+    typeKeys(&app, "nzghn");
+    try std.testing.expectEqual(4, sl.midi[0][0].?.duration_steps);
+    try std.testing.expectEqual(4, sl.midi[0][4].?.duration_steps);
+    typeKeys(&app, "zG0g]");
+    try std.testing.expectEqual(4, sl.midi[0][0].?.duration_steps);
+    var cell: step_grid.Cell = .{};
+    cell.advance(sl.midi[0], 0, 8);
+    try std.testing.expectEqual(@as(u8, '+'), cell.glyph(sl.midi[0], 0));
+}
+
 test "drum grid +/- resize the loop by musical bars" {
     var app = try drumGridApp();
     defer app.deinit();
@@ -2206,7 +2254,7 @@ test "piano roll resizeNoteFromLeft moves the start and keeps the end" {
     pp.addNote(.{ .pitch = 60, .start_beat = 1.0, .duration_beat = 1.0, .velocity = 0.6 });
 
     // Step 2 (0.5b) with the end pinned at 2.0b: a 1.5-beat note.
-    try std.testing.expect(piano_ed.resizeNoteFromLeft(&app, 60, 4, 2));
+    try std.testing.expect(piano_ed.resizeNoteFromLeft(&app, 60, 1.0, 2));
     try std.testing.expectEqual(@as(u16, 1), pp.note_count);
     const note = pp.noteAt(60, 0.5) orelse return error.NoteMissing;
     try std.testing.expectApproxEqAbs(@as(f64, 1.5), note.duration_beat, 1e-9);
@@ -2215,8 +2263,8 @@ test "piano roll resizeNoteFromLeft moves the start and keeps the end" {
     try std.testing.expectEqual(@as(usize, 1), app.history.undo_stack.items.len);
 
     // A start at or past the end is refused, as is a no-op or a missing note.
-    try std.testing.expect(!piano_ed.resizeNoteFromLeft(&app, 60, 2, 8));
-    try std.testing.expect(!piano_ed.resizeNoteFromLeft(&app, 60, 2, 2));
+    try std.testing.expect(!piano_ed.resizeNoteFromLeft(&app, 60, 0.5, 8));
+    try std.testing.expect(!piano_ed.resizeNoteFromLeft(&app, 60, 0.5, 2));
     try std.testing.expect(!piano_ed.resizeNoteFromLeft(&app, 72, 2, 0));
     try std.testing.expectEqual(@as(usize, 1), app.history.undo_stack.items.len);
 
@@ -8033,17 +8081,31 @@ test "piano roll . repeats a count-scaled velocity nudge and a resize" {
     try std.testing.expectApproxEqAbs(@as(f64, 0.25 + 0.5), pp.noteAt(60, 1.0).?.duration_beat, 1e-9);
 }
 
+test "sampler grid edits only the chosen fine note after zooming out" {
+    var app = try pianoRollApp();
+    defer app.deinit();
+    try app.session.setInstrument(0, .sampler);
+    const pp = &app.session.racks.items[0].pattern_player.?;
+    pp.addNote(.{ .pitch = 60, .start_beat = 0, .duration_beat = 0.125 });
+    pp.addNote(.{ .pitch = 60, .start_beat = 0.125, .duration_beat = 0.0625 });
+    try std.testing.expect(piano_ed.moveNoteTo(&app, 60, 0.125, 62, 1, false));
+    try std.testing.expectEqual(0.0625, pp.noteAt(62, 0.375).?.duration_beat);
+    try std.testing.expect(piano_ed.resizeNoteSteps(&app, 62, 0.375, 2));
+    try std.testing.expectEqual(0.5, pp.noteAt(62, 0.375).?.duration_beat);
+    try std.testing.expectEqual(0.125, pp.noteAt(60, 0).?.duration_beat);
+}
+
 test "GUI piano adapters move and resize through editor history" {
     var app = try pianoRollApp();
     defer app.deinit();
     const pp = &app.session.racks.items[0].pattern_player.?;
     pp.addNote(.{ .pitch = 60, .start_beat = 0.0, .duration_beat = 0.25 });
 
-    try std.testing.expect(piano_ed.moveNoteTo(&app, 60, 0, 62, 2));
+    try std.testing.expect(piano_ed.moveNoteTo(&app, 60, 0, 62, 2, false));
     try std.testing.expect(pp.noteAt(60, 0.0) == null);
     try std.testing.expect(pp.noteAt(62, 0.5) != null);
 
-    try std.testing.expect(piano_ed.resizeNoteSteps(&app, 62, 2, 3));
+    try std.testing.expect(piano_ed.resizeNoteSteps(&app, 62, 0.5, 3));
     try std.testing.expectApproxEqAbs(@as(f64, 0.75), pp.noteAt(62, 0.5).?.duration_beat, 1e-9);
 
     history.doUndo(&app);
@@ -11444,7 +11506,7 @@ test "wstudio.api reads and replaces drum grid content" {
     try rt.loadString(
         \\wstudio.api.steps_set(3, {
         \\  { pad = 1, step = 1 },
-        \\  { pad = 2, step = 5, velocity = 0.5, prob = 70, micro = -12, retrig = 3, tune = -5, cond = 'a1b2' },
+        \\  { pad = 2, step = 5, duration_steps = 12, velocity = 0.5, prob = 70, micro = -12, retrig = 3, tune = -5, cond = 'a1b2' },
         \\})
     );
     try std.testing.expect(dm.stepActive(0, 0));
@@ -11459,6 +11521,7 @@ test "wstudio.api reads and replaces drum grid content" {
         \\s = wstudio.api.steps_get(3)
         \\assert(#s == 2)
         \\assert(s[1].pad == 1 and s[1].step == 1 and s[1].velocity == 1.0 and s[1].cond == 'always')
+        \\assert(s[1].duration_steps == 1 and s[2].duration_steps == 12)
         \\assert(s[2].pad == 2 and s[2].step == 5 and s[2].prob == 70 and s[2].retrig == 3 and s[2].cond == 'a1b2')
     );
 

@@ -1,7 +1,7 @@
 //! Shared step-grid math between editors/drum.zig and editors/slicer.zig:
 //! cursor clamping, w/b bar jumps, visual-range selection/yank/paste, and
 //! the mouse column lookup. Both editors edit an identical (row, step)
-//! bitmask-plus-velocity grid over an instrument that duck-types
+//! tick-indexed MIDI grid over an instrument that duck-types
 //! toggleStep/stepActive/stepVel/setStepVel (DrumMachine's pads, Slicer's
 //! slices) - this file holds the row-agnostic logic so a fix to the range
 //! math (the part most prone to off-by-one bugs) lands in both at once.
@@ -121,7 +121,143 @@ pub const RowRange = struct {
     }
 };
 
-pub const StepEdit = enum { velocity, tune, micro, retrig, probability, condition };
+/// Rows store only note heads. A later onset on the same lane takes priority.
+pub fn covering(row: anytype, tick: usize) ?u16 {
+    if (tick >= row.len) return null;
+    var start = tick;
+    while (true) : (start -= 1) {
+        if (row[start]) |note| return if (tick - start < note.duration_steps) @intCast(start) else null;
+        if (start == 0) return null;
+    }
+}
+
+/// A coarse cell can contain several finer onsets. Target its first head,
+/// falling back to the sustained note when the cell has no attack.
+pub fn cellNote(row: anytype, tick: u16, stride: u32) ?u16 {
+    if (tick >= row.len) return null;
+    const end = @min(row.len, tick + (stride - tick % stride));
+    for (tick..end) |i| if (row[i] != null) return @intCast(i);
+    return covering(row, tick);
+}
+
+pub fn resize(row: anytype, start: u16, length: i32) void {
+    if (start >= row.len or row[start] == null) return;
+    const end = @min(row.len, @as(usize, start) + @as(usize, @intCast(@max(length, 1))));
+    var i: usize = @as(usize, start) + 1;
+    while (i < end and row[i] == null) i += 1;
+    row[start].?.duration_steps = @intCast(i - start);
+}
+
+pub fn nudgeLength(row: anytype, start: u16, delta: i32) void {
+    resize(row, start, @as(i32, row[start].?.duration_steps) + delta);
+}
+
+/// A new attack splits a held note, without erasing any finer onsets.
+pub fn drawNote(inst: anytype, lane: u8, tick: u16, stride: u32, vel: u8) void {
+    if (lane >= inst.midi.len or tick >= inst.step_count) return;
+    const row = inst.midi[lane];
+    if (row[tick] != null) return;
+    if (covering(row, tick)) |prev| row[prev].?.duration_steps = tick - prev;
+    row[tick] = @TypeOf(inst.*).gridNote(lane, tick, vel);
+    resize(row, tick, @intCast(stride));
+}
+
+pub fn fillRow(inst: anytype, lane: u8, stride: u32) void {
+    const row = inst.midi[lane];
+    @memset(row, null);
+    var tick: u32 = 0;
+    while (tick < row.len) : (tick += stride) {
+        row[tick] = @TypeOf(inst.*).gridNote(lane, @intCast(tick), @TypeOf(inst.*).vel_full);
+        row[tick].?.duration_steps = @intCast(@min(stride, row.len - tick));
+    }
+}
+
+pub fn paint(inst: anytype, lane: u8, tick: u16, stride: u32, on: bool) void {
+    if (on) {
+        drawNote(inst, lane, tick, stride, @TypeOf(inst.*).vel_full);
+    } else if (cellNote(inst.midi[lane], tick, stride)) |head| {
+        inst.toggleStep(lane, head);
+    }
+}
+
+pub fn beginStroke(app: anytype, inst: anytype, lane: u8, tick: u16, stride: u32, ev: anytype) ?bool {
+    const head = cellNote(inst.midi[lane], tick, stride);
+    if (ev.ctrl and ev.button != .right) {
+        const start = head orelse tick;
+        drawNote(inst, lane, start, stride, @TypeOf(inst.*).vel_full);
+        app.grid_note_drag = .{ .lane = lane, .start = start };
+        return null;
+    }
+    const on = ev.button != .right and (ev.shift or head == null);
+    if (on and ev.shift and head != null)
+        inst.setStepVel(lane, head.?, @TypeOf(inst.*).vel_full)
+    else
+        paint(inst, lane, tick, stride, on);
+    return on;
+}
+
+/// Walk once across a visible row, carrying tails in from the left edge.
+pub const Cell = struct {
+    head: ?u16 = null,
+    multiple: bool = false,
+
+    pub fn advance(self: *Cell, row: anytype, start: u32, stride: u32) void {
+        if (self.head) |h| {
+            if (row[h] == null or @as(u32, h) + row[h].?.duration_steps <= start) self.head = null;
+        }
+        self.multiple = false;
+        for (start..@min(start + stride, row.len)) |i| {
+            if (row[i] == null) continue;
+            if (self.head != null and self.head.? >= start) self.multiple = true;
+            self.head = @intCast(i);
+        }
+    }
+
+    pub fn glyph(self: Cell, row: anytype, start: u32) u8 {
+        const head = self.head orelse return ' ';
+        if (self.multiple) return '+';
+        if (head < start) return '=';
+        return velocityBand(row[head].?.velocity).glyph();
+    }
+};
+
+pub const NoteDrag = struct {
+    lane: u8,
+    start: u16,
+    /// Null for a length drag. Otherwise retain the grab offset in cells.
+    move_offset: ?i32 = null,
+    undo_pending: bool = false,
+
+    pub fn update(self: *NoteDrag, inst: anytype, lane: u8, tick: u16, stride: u32) void {
+        if (!inst.stepActive(self.lane, self.start)) return;
+        const row = inst.midi[self.lane];
+        const offset = self.move_offset orelse {
+            resize(row, self.start, @as(i32, tick) + @as(i32, @intCast(stride)) - self.start);
+            return;
+        };
+        const target = std.math.cast(u16, @as(i32, tick) - offset) orelse return;
+        if (self.start == target and self.lane == lane) return;
+        var note = row[self.start].?;
+        const end = @as(usize, target) + note.duration_steps;
+        if (end > inst.step_count) return;
+        const dest = inst.midi[lane];
+        // Never overwrite another note or shorten it while dragging past.
+        if (covering(dest, target)) |head| {
+            if (lane != self.lane or head != self.start) return;
+        }
+        for (target..end) |i| {
+            if (dest[i] != null and (lane != self.lane or i != self.start)) return;
+        }
+        note.step = target;
+        note.pitch = @intCast(lane);
+        row[self.start] = null;
+        dest[target] = note;
+        self.lane = lane;
+        self.start = target;
+    }
+};
+
+pub const StepEdit = enum { length, velocity, tune, micro, retrig, probability, condition };
 
 /// Apply one per-hit edit across active cells in a visual selection.
 pub fn editRange(inst: anytype, rows: RowRange, range: anytype, edit: StepEdit, delta: i32) u32 {
@@ -134,6 +270,7 @@ pub fn editRange(inst: anytype, rows: RowRange, range: anytype, edit: StepEdit, 
             const s: u16 = @intCast(step);
             if (!inst.stepActive(r, s)) continue;
             switch (edit) {
+                .length => nudgeLength(inst.midi[r], s, delta),
                 .velocity => inst.nudgeStepVel(r, s, delta),
                 .tune => inst.nudgeStepTune(r, s, delta),
                 .micro => inst.nudgeStepMicro(r, s, delta),

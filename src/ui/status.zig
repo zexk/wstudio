@@ -13,6 +13,7 @@ const Sampler = ws.dsp.Sampler;
 const ansi = @import("ansi.zig");
 const format = @import("format.zig");
 const icons = @import("icons.zig");
+const step_grid = @import("editors/step_grid.zig");
 const spectrum_ed = @import("editors/fx_editor.zig");
 const sampler_ed = @import("editors/sampler.zig");
 const synth_ed = @import("editors/synth.zig");
@@ -108,10 +109,16 @@ pub fn drawAudioStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Writer) !
     try w.writeAll(dim ++ "  " ++ rst ++ "j/k regions  [/] take  s sampler  c slicer  n normalize  v reverse  x FX  -/+ gain  </> pan  r arm  a arrangement  i import");
 }
 
+fn writeNoteLength(w: *std.Io.Writer, ticks: u16) !void {
+    const divisor = std.math.gcd(@as(u16, 128), @max(ticks, 1));
+    try w.print(dim ++ "  len " ++ rst ++ "{d}/{d}", .{ ticks / divisor, 128 / divisor });
+}
+
 pub fn drawDrumStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Writer) !void {
     const p = app.drum_cursor[0];
-    const s = app.drum_cursor[1];
     const dm = app.drumMachine();
+    const tick = app.drum_cursor[1];
+    const s = step_grid.cellNote(dm.midi[p], tick, app.drum_grid.ticks()) orelse tick;
     try writeModeBadge(w, app);
     try right.print(bcyn ++ "{s}" ++ rst ++ "  ", .{app.drum_grid.label()});
     try writeViewBadge(right, "DRUM", app.modal.mode);
@@ -122,6 +129,7 @@ pub fn drawDrumStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Writer) !v
     try w.writeAll(dim ++ "  swing " ++ rst);
     try w.print("{d:.0}%", .{dm.swing.load(.monotonic)});
     if (dm.stepActive(@intCast(p), s)) {
+        try writeNoteLength(w, dm.midi[p][s].?.duration_steps);
         try w.writeAll(dim ++ "  vel " ++ rst);
         try w.print("{d}", .{dm.stepVel(@intCast(p), s)});
         // Only shown once tuned - an untuned step is the overwhelming case
@@ -180,8 +188,10 @@ pub fn drawDrumStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Writer) !v
 pub fn drawSlicerStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Writer) !void {
     const sl = app.slicerInst();
     const sIdx: u8 = @intCast(app.slicer_cursor[0]);
-    const s = app.slicer_cursor[1];
+    const tick = app.slicer_cursor[1];
+    const s = step_grid.cellNote(sl.midi[sIdx], tick, app.slicer_grid.ticks()) orelse tick;
     try writeModeBadge(w, app);
+    try right.print(bcyn ++ "{s}" ++ rst ++ "  ", .{app.slicer_grid.label()});
     try writeViewBadge(right, "SLICER", app.modal.mode);
     if (sl.slice_count == 0) {
         try w.writeAll(dim ++ "  no slices  " ++ rst);
@@ -202,6 +212,7 @@ pub fn drawSlicerStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Writer) 
     try w.writeAll(dim ++ "  bars " ++ rst);
     try w.print("{d:.2}", .{@as(f64, @floatFromInt(sl.step_count)) * @as(f64, @floatFromInt(@max(app.session.project.meter_denominator, 1))) / (@as(f64, @floatFromInt(@max(sl.steps_per_beat, 1))) * @as(f64, @floatFromInt(@max(app.session.project.beats_per_bar, 1))) * 4.0)});
     if (sl.stepActive(sIdx, s)) {
+        try writeNoteLength(w, sl.midi[sIdx][s].?.duration_steps);
         try w.writeAll(dim ++ "  vel " ++ rst);
         try w.print("{d}", .{sl.stepVel(sIdx, s)});
         // Each parameter lock only appears once set - same "an unset lock is

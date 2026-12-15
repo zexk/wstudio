@@ -35,9 +35,9 @@ pub const Section = enum {
 /// Collects pre-rendered help lines into a fixed buffer so the view can show
 /// an arbitrary scroll window instead of spilling off the bottom of the screen.
 pub const HelpText = struct {
-    buf: [54528]u8 = undefined,
+    buf: [56 * 1024]u8 = undefined,
     len: usize = 0,
-    ends: [640]usize = undefined,
+    ends: [672]usize = undefined,
     count: usize = 0,
     /// Set when a line didn't fit in `buf`/`ends` - from then on lines render
     /// blank, so the build test below asserts this never trips with the real
@@ -248,14 +248,17 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.key("J / K",        "jump a whole bank of 8 pads (64 pads total, paged 8 at a time)");
     t.key("0 / gg / gG",   "jump step cursor to start (0 or gg) / end (gG); counted 0 stays a digit");
     t.key("w / b",        "jump to the next / previous beat boundary");
-    t.key("zg / zG",       "finer / coarser timing grid (1/4 through 1/128)");
+    t.key("zg / zG",       "finer / coarser snap (1/4 to 1/128). Existing notes keep their timing");
+    t.key("g[ / g]",      "shorten / extend by snap. In visual edit use [ / ] for selected hits");
+    t.key("",             "  new notes last one cell. Gate follows length, one-shot plays through");
+    t.key("",             "  = held note, + multiple hits. Ctrl-drag to size, right-drag to erase");
     t.key("enter / n",    "toggle in place / place a hit and advance (count sets spacing)");
-    t.key("",             "  hold enter to shape the fresh hit (j/k velocity) until released");
+    t.key("",             "  hold enter to shape the fresh hit (h/l length, j/k velocity) until released");
     t.key("x",            "clear the step at cursor");
     t.key("c",            "cycle step velocity presets (127/95/63/31)");
     t.key("{ / }",        "nudge step velocity down / up by 1 (count-scaled, full 1-127 range)");
     t.key("( / )",        "tune the step under the cursor down / up a semitone (±24, count-scaled)");
-    t.key("r",            "cycle the step into a roll (off/2/3/4/6/8 hits packed into the step)");
+    t.key("r",            "cycle the step into a roll (off/2/3/4/6/8 hits across the note)");
     t.key("%",            "cycle the step's fire chance (100/75/50/25/10%)");
     t.key("T",            "cycle the step's trig condition (1ST, FILL, 1:2, 2:4 … - ANDed with the chance)");
     t.key("!",            "flip the FILL switch every FILL/!FILL step reads - instant variation, no editing");
@@ -315,9 +318,12 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.key("X / F",        "clear / fill the cursor slice's row");
     t.key("cv",           "cycle step velocity through presets (full/hard/mid/soft)");
     t.key("_ / =",        "step velocity down / up (fine, 1-127)");
-    t.key("zg / zG",       "finer / coarser timing grid (1/4 through 1/128)");
+    t.key("zg / zG",       "finer / coarser snap (1/4 to 1/128). Existing notes keep their timing");
+    t.key("g[ / g]",      "shorten / extend by snap. In visual edit use [ / ] for selected hits");
+    t.key("",             "  new notes last one cell. Gate follows length, one-shot plays through");
+    t.key("",             "  = held note, + multiple hits. Ctrl-drag to size, right-drag to erase");
     t.key("t / T",        "tune the step under the cursor down / up a semitone (±24, count-scaled)");
-    t.key("cr",           "cycle the step into a roll (off/2/3/4/6/8 hits packed into the step)");
+    t.key("cr",           "cycle the step into a roll (off/2/3/4/6/8 hits across the note)");
     t.key("%",            "cycle the step's fire chance (100/75/50/25/10%)");
     t.key("&",            "cycle the step's trig condition (1ST, FILL, 1:2, 2:4 … - ANDed with the chance)");
     t.key("!",            "flip the FILL switch every FILL/!FILL step reads - instant variation, no editing");
@@ -446,7 +452,7 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.key("co / cO",       "cycle chord quality (triad, 6th, 7th, 9th, 11th, 13th, sus2, sus4, add9, dim, aug), re-stamped in place");
     t.key("cr / cR",       "cycle chord voicing (closed, drop2, open), re-stamped in place");
     t.key("T",            "toggle grid: straight 1/16 <-> 1/16 triplet");
-    t.key("zg / zG",       "finer / coarser timing grid (1/4 through 1/128)");
+    t.key("zg / zG",       "finer / coarser snap (1/4 to 1/128). Existing notes keep their timing");
     t.key(":clear",       "erase all notes in the pattern");
     t.key(":scale",       "[<root> [<type>]|off]  scale highlight + chord-stamp key");
     t.key(":tuning",      "[<name> [<root>]]  temperament synths play in: equal, just_major, pythagorean, meantone_quarter, werckmeister3, kirnberger3");
@@ -486,7 +492,7 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.key("T",            "toggle song / pattern mode (manual override; view switches while the");
     t.key("",             "  transport is stopped set it for you: arrangement = song, tracks (or a");
     t.key("",             "  pattern editor from tracks) = pattern; playback is never interrupted)");
-    t.key("zg / zG",       "finer / coarser timing grid (1/4 through 1/128)");
+    t.key("zg / zG",       "finer / coarser snap (1/4 to 1/128). Existing notes keep their timing");
     t.key("a",            "open gain/pan automation editor for the clip at cursor");
     t.key("/",            "fuzzy-search lane (track) names, n / N repeat forward / backward");
     t.key("{ / }",        "jump to previous / next named section");

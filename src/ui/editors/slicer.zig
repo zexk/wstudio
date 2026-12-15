@@ -92,6 +92,12 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
             else => {},
         },
         'g' => switch (key.char) {
+            '[', ']' => {
+                const hit = cursorHit(app) orelse return true;
+                const delta = @as(i32, @intCast(app.slicer_grid.ticks())) * app.takeCount();
+                step_grid.nudgeLength(hit.sl.midi[hit.slice], hit.step, if (key.char == '[') -delta else delta);
+                return true;
+            },
             'g' => { step.* = 0; return true; },
             'G' => { step.* = @intCast(step_grid.lastGridStep(app.slicer_grid.ticks(), sl.step_count)); return true; },
             else => {},
@@ -114,7 +120,10 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
                 return true;
             }
             history.recordSlicer(app, app.slicer_track);
-            sl.toggleStep(@intCast(slice.*), step.*);
+            if (sl.stepActive(@intCast(slice.*), step.*))
+                sl.toggleStep(@intCast(slice.*), step.*)
+            else
+                step_grid.drawNote(sl, @intCast(slice.*), step.*, app.slicer_grid.ticks(), Slicer.vel_full);
             return true;
         },
         .ctrl_r => { history.doRedo(app); return true; },
@@ -272,7 +281,7 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
                 'F' => {
                     if (!hasCursorSlice(app)) return true;
                     history.recordSlicer(app, app.slicer_track);
-                    sl.fillSlice(@intCast(slice.*));
+                    step_grid.fillRow(sl, @intCast(slice.*), app.slicer_grid.ticks());
                 },
                 'u' => history.doUndo(app),
                 'U' => history.doRedo(app),
@@ -362,11 +371,10 @@ fn nudgeVel(app: *App, delta: i32) void {
 fn cursorHit(app: *App) ?struct { sl: *Slicer, slice: u8, step: u16 } {
     const sl = app.slicerInst();
     const slice: u8 = @intCast(app.slicer_cursor[0]);
-    const step = app.slicer_cursor[1];
-    if (!sl.stepActive(slice, step)) {
+    const step = step_grid.cellNote(sl.midi[slice], app.slicer_cursor[1], app.slicer_grid.ticks()) orelse {
         app.setStatus("no step here - enter places one", .{});
         return null;
-    }
+    };
     history.recordSlicer(app, app.slicer_track);
     return .{ .sl = sl, .slice = slice, .step = step };
 }
@@ -485,8 +493,7 @@ pub fn recordNote(app: *App, pitch: u7, vel: u8) void {
     const step = sl.currentStep();
     if (sl.stepActive(slice, step)) return;
     history.recordSlicer(app, app.slicer_track);
-    sl.toggleStep(slice, step);
-    sl.setStepVel(slice, step, vel);
+    step_grid.drawNote(sl, slice, step, app.slicer_grid.ticks(), vel);
     app.slicer_cursor = .{ slice, step };
     app.setStatus("rec: slice {d} step {d}", .{ slice + 1, step + 1 });
 }
@@ -510,7 +517,7 @@ fn stepEnter(app: *App) void {
     const step = app.slicer_cursor[1];
     if (!sl.stepActive(slice, step)) {
         history.recordSlicer(app, app.slicer_track);
-        step_grid.setStep(sl, slice, step, true, Slicer.vel_full);
+        step_grid.drawNote(sl, slice, step, app.slicer_grid.ticks(), Slicer.vel_full);
     }
     moveStep(app, app.takeCount());
 }
@@ -551,7 +558,7 @@ fn sequenceSourceOrder(app: *App) void {
     for (0..sl.slice_count) |idx| {
         const at = @as(u32, @intCast(idx)) * stride;
         if (at >= sl.step_count) break;
-        step_grid.setStep(sl, @intCast(idx), @as(u16, @intCast(at)), true, Slicer.vel_full);
+        step_grid.drawNote(sl, @intCast(idx), @intCast(at), stride, Slicer.vel_full);
     }
     app.slicer_cursor = .{ 0, 0 };
     app.setStatus("sequenced {d} slices in source order", .{sl.slice_count});
@@ -587,14 +594,8 @@ fn finishOperator(app: *App, op: u8) void {
 
 /// `x`: clears just the (slice, step) under the cursor.
 fn clearCursorStep(app: *App) void {
-    const sl = app.slicerInst();
-    const slice: u8 = @intCast(app.slicer_cursor[0]);
-    const step = app.slicer_cursor[1];
-    // zig fmt: off
-    if (!sl.stepActive(slice, step)) { app.setStatus("no step here", .{}); return; }
-    // zig fmt: on
-    history.recordSlicer(app, app.slicer_track);
-    step_grid.setStep(sl, slice, step, false, 0);
+    const hit = cursorHit(app) orelse return;
+    hit.sl.toggleStep(hit.slice, hit.step);
     app.setStatus("cleared step", .{});
 }
 
@@ -623,7 +624,7 @@ fn handleVisual(app: *App, key: modal_mod.Key) bool {
     switch (key) {
         // zig fmt: off
         .escape => { exitVisual(app); app.setStatus("selection cancelled", .{}); return true; },
-        .enter => { app.slicer_visual_edit = true; app.setStatus("editing hits: hjkl/HJKL move, r reverse, i invert; _= velocity, tT tune, ;' timing, R roll, % chance, & condition", .{}); return true; },
+        .enter => { app.slicer_visual_edit = true; app.setStatus("editing hits: hjkl/HJKL move, [] length, r reverse, i invert; _= velocity, tT tune, ;' timing, R roll, % chance, & condition", .{}); return true; },
         .char => |c| switch (c) {
             'h' => { moveStep(app, -app.takeCount()); return true; },
             'l' => { moveStep(app, app.takeCount()); return true; },
@@ -691,6 +692,8 @@ fn handleVisualEdit(app: *App, key: modal_mod.Key) bool {
             'T' => editSelection(app, .tune, app.takeCount()),
             ';' => editSelection(app, .micro, -app.takeCount()),
             '\'' => editSelection(app, .micro, app.takeCount()),
+            '[' => editSelection(app, .length, -@as(i32, @intCast(app.slicer_grid.ticks())) * app.takeCount()),
+            ']' => editSelection(app, .length, @as(i32, @intCast(app.slicer_grid.ticks())) * app.takeCount()),
             'r' => transformSelection(app, .reverse, 0, 0),
             'i' => transformSelection(app, .invert, 0, 0),
             'R' => editSelection(app, .retrig, 1),
@@ -856,6 +859,7 @@ pub fn handleMouse(app: *App, ev: modal_mod.MouseEvent, row: usize) void {
     // grid or past the last slice still has to end it, or the next press
     // keeps painting the state this one left armed. Same rule
     // piano.zig's handleMouse spells out.
+    if (ev.kind == .release or ev.kind == .press) app.grid_note_drag = null;
     if (ev.kind == .release) {
         app.slicer_paint_state = null;
         return;
@@ -867,9 +871,9 @@ pub fn handleMouse(app: *App, ev: modal_mod.MouseEvent, row: usize) void {
     if (slice >= sl.slice_count) return;
 
     if (ev.kind == .scroll_up or ev.kind == .scroll_down) {
-        const step = step_grid.stepAt(u16, gutter, 3, app.slicer_step_scroll, sl.step_count, sl.steps_per_beat, app.slicer_grid.ticks(), ev.x) orelse return;
+        const cell = step_grid.stepAt(u16, gutter, 3, app.slicer_step_scroll, sl.step_count, sl.steps_per_beat, app.slicer_grid.ticks(), ev.x) orelse return;
+        const step = step_grid.cellNote(sl.midi[slice], cell, app.slicer_grid.ticks()) orelse return;
         app.slicer_cursor = .{ @intCast(slice), step };
-        if (!sl.stepActive(@intCast(slice), step)) return;
         const delta: i32 = if (ev.kind == .scroll_up) 1 else -1;
         history.recordSlicer(app, app.slicer_track);
         if (ev.ctrl)
@@ -891,21 +895,14 @@ pub fn handleMouse(app: *App, ev: modal_mod.MouseEvent, row: usize) void {
             };
             app.slicer_cursor[1] = step;
             history.recordSlicer(app, app.slicer_track);
-            if (ev.button == .right) {
-                step_grid.setStep(sl, @intCast(slice), step, false, Slicer.vel_full);
-            } else if (ev.shift) {
-                step_grid.setStep(sl, @intCast(slice), step, true, Slicer.vel_full);
-            } else {
-                sl.toggleStep(@intCast(slice), step);
-            }
-            app.slicer_paint_state = sl.stepActive(@intCast(slice), step);
+            app.slicer_paint_state = step_grid.beginStroke(app, sl, @intCast(slice), step, app.slicer_grid.ticks(), ev);
         },
         .drag => {
-            const state = app.slicer_paint_state orelse return;
             const step = step_grid.stepAt(u16, gutter, 3, app.slicer_step_scroll, sl.step_count, sl.steps_per_beat, app.slicer_grid.ticks(), ev.x) orelse return;
-            app.slicer_cursor[0] = @intCast(slice);
-            app.slicer_cursor[1] = step;
-            step_grid.setStep(sl, @intCast(slice), step, state, Slicer.vel_full);
+            if (app.grid_note_drag) |*drag| return drag.update(sl, @intCast(slice), step, app.slicer_grid.ticks());
+            const state = app.slicer_paint_state orelse return;
+            app.slicer_cursor = .{ @intCast(slice), step };
+            step_grid.paint(sl, @intCast(slice), step, app.slicer_grid.ticks(), state);
         },
         else => {},
     }

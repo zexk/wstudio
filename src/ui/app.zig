@@ -918,6 +918,7 @@ pub const App = struct {
     /// (true = activating, false = clearing). Null when no drag is active.
     /// See editors/drum.zig's handleMouse.
     drum_paint_state: ?bool = null,
+    grid_note_drag: ?@import("editors/step_grid.zig").NoteDrag = null,
     /// In-progress slicer-grid mouse paint stroke - same convention as
     /// `drum_paint_state`. See editors/slicer.zig's handleMouse.
     slicer_paint_state: ?bool = null,
@@ -4973,6 +4974,7 @@ pub const App = struct {
         self.piano_clone_source = null;
         self.piano_mouse_grab_offset = 0;
         self.drum_paint_state = null;
+        self.grid_note_drag = null;
         self.slicer_paint_state = null;
         self.arr_drag_bar = null;
         self.arr_drag_resize = false;

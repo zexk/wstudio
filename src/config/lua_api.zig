@@ -912,11 +912,13 @@ pub fn apiStepsGet(state: ?*c.lua_State) callconv(.c) c_int {
             const s: u16 = @intCast(step);
             if (!dm.stepActive(p, s)) continue;
             count += 1;
-            c.lua_createtable(l, 0, 8);
+            c.lua_createtable(l, 0, 9);
             c.lua_pushinteger(l, @intCast(pad + 1));
             c.lua_setfield(l, -2, "pad");
             c.lua_pushinteger(l, @intCast(step + 1));
             c.lua_setfield(l, -2, "step");
+            c.lua_pushinteger(l, dm.midi[p][s].?.duration_steps);
+            c.lua_setfield(l, -2, "duration_steps");
             c.lua_pushnumber(l, DrumMachine.velGain(dm.stepVel(p, s)));
             c.lua_setfield(l, -2, "velocity");
             c.lua_pushinteger(l, dm.stepProb(p, s));
@@ -983,6 +985,7 @@ pub fn apiStepsSet(state: ?*c.lua_State) callconv(.c) c_int {
             const pad: u8 = @intCast(tableInteger(l, -1, "pad", 1, 1, DrumMachine.max_pads) - 1);
             const step: u16 = @intCast(tableInteger(l, -1, "step", 1, 1, step_count) - 1);
             const velocity = tableNumber(l, -1, "velocity", 1.0, 0, 1);
+            const duration = tableInteger(l, -1, "duration_steps", 1, 1, 65535);
             const prob = tableInteger(l, -1, "prob", 100, 0, 100);
             const micro = tableInteger(l, -1, "micro", 0, -50, 50);
             const retrig = tableInteger(l, -1, "retrig", 0, 0, 8);
@@ -990,6 +993,7 @@ pub fn apiStepsSet(state: ?*c.lua_State) callconv(.c) c_int {
             const cond = checkCond(l, -1);
             if (pass == 1) {
                 if (!dm.stepActive(pad, step)) dm.toggleStep(pad, step);
+                dm.midi[pad][step].?.duration_steps = @intCast(duration);
                 dm.setStepVel(pad, step, @intFromFloat(@round(velocity * 127.0)));
                 dm.setStepProb(pad, step, @intCast(prob));
                 dm.setStepMicro(pad, step, @intCast(micro));
