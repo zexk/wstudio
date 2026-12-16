@@ -355,29 +355,30 @@ pub const presets = [_]Preset{
     // dusty-pad - bit-crush dust + tape-wobble pitch drift from LFO 2,
     // HP'd so the haze sits above the bassline
     .{ .name = "dusty-pad", .category = "pad", .tags = &.{ "wstudio", "hip-hop" }, .patch = .{
-        .wt_table = .basic, .wt_pos = 0.6666667, .unison = 4, .unison_detune = 10.0, .unison_spread = 0.5,
+        .wt_table = .basic, .wt_pos = 0.6666667, .unison = 4, .unison_detune = 12.0, .unison_spread = 0.5,
         .osc_b_on = true, .osc_b_wt_table = .basic, .osc_b_wt_pos = 0.3333333, .osc_b_level = 0.5,
-        .noise_level = 0.08, .noise_color = 0.5,
+        .noise_level = 0.076, .noise_color = 0.38,
         .attack_s = 0.8, .decay_s = 0.8, .sustain = 0.6, .release_s = 1.6,
-        .filter_type = .lp, .filter_cutoff = 1100.0, .filter_res = 0.01,
+        .filter_type = .lp, .filter_cutoff = 850.0, .filter_res = 0.01,
         .filter2_on = true, .filter2_type = .hp, .filter2_cutoff = 100.0, .filter_routing = .series,
         .lfo_rate_hz = 0.2,
-        .lfo2_rate_hz = 0.7, .lfo2_phase_offset = 0.37, .lfo2_slew_ms = 45.0,
+        .lfo2_rate_hz = 0.53, .lfo2_phase_offset = 0.37, .lfo2_slew_ms = 45.0,
         .mod_matrix = mods(&.{
             .{ .source = .velocity, .dest = 21, .depth = 0.25 },
             .{ .source = .keytrack, .dest = 21,  .depth = 0.45 },
-            .{ .source = .lfo,  .dest = 21,  .depth = 0.04 },
-            .{ .source = .lfo2, .dest = dP,  .depth = 0.006 },
+            .{ .source = .lfo,  .dest = 21,  .depth = 0.091 },
+            .{ .source = .lfo2, .dest = dP, .depth = 0.009 },
             .{ .source = .mac1, .dest = 21,  .depth = 0.5 },
             .{ .source = .mac3, .dest = 2, .depth = 0.4, .fx_instance_id = 2 },
             .{ .source = .mac4, .dest = 2, .depth = 0.4, .fx_instance_id = 1 },
             .{ .source = .mac4, .dest = 0, .depth = -0.4, .fx_instance_id = 1 },
             .{ .source = .mac2, .dest = 4,   .depth = 0.35 },
+            .{ .source = .lfo2, .dest = 185, .depth = 0.053 },
         }),
         .macro_labels = macros(.{ "brightness", "detune", "space", "dust" }),
-        .gain = 0.25,
+        .gain = 0.242,
     }, .fx = &.{
-        .{ .kind = .crush, .params = &.{ .{ .idx = 0, .value = 12 }, .{ .idx = 1, .value = 2 }, .{ .idx = 2, .value = 0.25 } } },
+        .{ .kind = .crush, .params = &.{ .{ .idx = 0, .value = 10 }, .{ .idx = 1, .value = 2 }, .{ .idx = 2, .value = 0.31 } } },
         .{ .kind = .reverb, .params = &.{ .{ .idx = 0, .value = 0.65 }, .{ .idx = 1, .value = 0.55 }, .{ .idx = 2, .value = 0.2 } } },
     } },
 
@@ -780,20 +781,26 @@ pub const presets = [_]Preset{
 
     // glass-pad - velocity glints the FM depth, chorus + hall around it
     .{ .name = "glass-pad", .category = "pad", .tags = &.{ "wstudio", "ambient" }, .patch = .{
-        .wt_table = .basic, .wt_pos = 0.0, .osc_b_on = true, .osc_b_wt_table = .basic, .osc_b_wt_pos = 0.0, .osc_b_semi = 19.0, .osc_b_detune_cents = 4.0, .osc_b_level = 0.42,
-        .osc_b_warp_mode = .fm_b_to_a, .osc_b_warp_amount = 1.75,
-        .attack_s = 0.92, .decay_s = 1.5, .sustain = 0.6, .release_s = 2.5,
+        .wt_table = .basic, .wt_pos = 0.0, .osc_b_on = true, .osc_b_wt_table = .basic, .osc_b_wt_pos = 0.0, .osc_b_semi = 19.0, .osc_b_detune_cents = 11.0, .osc_b_level = 0.305,
+        .osc_b_warp_mode = .fm_b_to_a, .osc_b_warp_amount = 1.38,
+        .attack_s = 0.705, .decay_s = 1.5, .sustain = 0.6, .release_s = 2.27,
         .filter_type = .lp, .filter_cutoff = 6000.0, .filter_res = 0.0,
         .lfo_rate_hz = 0.3,
+        .osc_c_on = true, .osc_c_wt_table = .spectral, .osc_c_wt_pos = 0.18, .osc_c_level = 0.09, .osc_c_semi = 24.0, .osc_c_detune_cents = -12.0,
+        .fenv_attack_s = 1.12, .fenv_decay_s = 1.72, .fenv_sustain = 0.26, .fenv_release_s = 1.58,
+        .lfo2_rate_hz = 0.17,
         .mod_matrix = mods(&.{
             .{ .source = .lfo,      .dest = dA,  .depth = 0.05 },
             .{ .source = .velocity, .dest = 44,  .depth = 0.1 },
             .{ .source = .random,   .dest = 44,  .depth = 0.02 },
             .{ .source = .mac2,     .dest = 44,  .depth = 0.2 },
             .{ .source = .mac3, .dest = 2, .depth = 0.4, .fx_instance_id = 2 },
+            .{ .source = .fenv, .dest = 55, .depth = 0.135 },
+            .{ .source = .lfo2, .dest = 44, .depth = 0.088 },
+            .{ .source = .lfo, .dest = 55, .depth = 0.04 },
         }),
         .macro_labels = macros(.{ "", "glass", "space", "" }),
-        .gain = 0.26,
+        .gain = 0.229,
     }, .fx = &.{
         .{ .kind = .chorus, .params = &.{ .{ .idx = 0, .value = 0.4 }, .{ .idx = 1, .value = 5 }, .{ .idx = 2, .value = 0.3 } } },
         .{ .kind = .reverb, .params = &.{ .{ .idx = 0, .value = 0.85 }, .{ .idx = 1, .value = 0.3 }, .{ .idx = 2, .value = 0.4 } } },
@@ -1071,8 +1078,8 @@ pub const presets = [_]Preset{
     // pitch LFO, and two chorus stages standing in for the BBD bank.
     .{ .name = "disco-strings", .category = "pad", .tags = &.{ "wstudio", "disco" }, .patch = .{
         .wt_table = .basic, .wt_pos = 0.6666667,
-        .attack_s = 0.105, .decay_s = 0.5, .sustain = 0.85, .release_s = 0.94,
-        .filter_type = .lp, .filter_cutoff = 2280.0, .filter_res = 0.01,
+        .attack_s = 0.105, .decay_s = 0.5, .sustain = 0.85, .release_s = 0.83,
+        .filter_type = .lp, .filter_cutoff = 2110.0, .filter_res = 0.01,
         .filter2_on = true, .filter2_type = .hp, .filter2_cutoff = 200.0, .filter_routing = .series,
         .mod_matrix = mods(&.{
             .{ .source = .velocity, .dest = 21, .depth = 0.25 },
@@ -1083,7 +1090,7 @@ pub const presets = [_]Preset{
             .{ .source = .mac2, .dest = 1, .depth = 0.4, .fx_instance_id = 2 },
         }),
         .macro_labels = macros(.{ "brightness", "ensemble", "chorus", "" }),
-        .gain = 0.36,
+        .gain = 0.307,
     }, .fx = &.{
         .{ .kind = .chorus, .params = &.{ .{ .idx = 0, .value = 0.9 }, .{ .idx = 1, .value = 6 } } },
         // The fast line. The real one runs near 6 Hz; the FX clamps at 5.
@@ -1199,10 +1206,10 @@ pub const presets = [_]Preset{
     // macro 1 scans vowels here rather than opening a cutoff
     // Unison supplies the spread. Keep random tuning subtle across chords.
     .{ .name = "choir-pad", .category = "pad", .tags = &.{ "wstudio", "ambient" }, .patch = .{
-        .wt_table = .basic, .wt_pos = 0.6666667, .unison = 4, .unison_detune = 27.0, .unison_spread = 0.6,
-        .noise_level = 0.04, .noise_color = 0.6,
+        .wt_table = .basic, .wt_pos = 0.6666667, .unison = 4, .unison_detune = 22.0, .unison_spread = 0.6,
+        .noise_level = 0.028, .noise_color = 0.6,
         .attack_s = 0.76, .decay_s = 1.0, .sustain = 0.8, .release_s = 2.0, .env_curve = -0.35,
-        .filter_type = .formant, .filter_cutoff = 80.0, .filter_res = 0.14,
+        .filter_type = .formant, .filter_cutoff = 85.0, .filter_res = 0.14,
         .lfo_rate_hz = 0.2, .lfo_slew_ms = 45.0,
         .mod_matrix = mods(&.{
             .{ .source = .random, .dest = dP, .depth = 0.004 },
@@ -1212,7 +1219,7 @@ pub const presets = [_]Preset{
             .{ .source = .mac2, .dest = 4,   .depth = 0.35 },
         }),
         .macro_labels = macros(.{ "vowel", "detune", "space", "" }),
-        .gain = 0.124,
+        .gain = 0.113,
     }, .fx = &.{
         .{ .kind = .chorus, .params = &.{ .{ .idx = 0, .value = 0.5 }, .{ .idx = 1, .value = 5 }, .{ .idx = 2, .value = 0.3 } } },
         .{ .kind = .reverb, .params = &.{ .{ .idx = 0, .value = 0.88 }, .{ .idx = 1, .value = 0.35 }, .{ .idx = 2, .value = 0.4 } } },
@@ -1535,7 +1542,7 @@ pub const presets = [_]Preset{
     // g-funk - dark cinematic string layer, ensemble drift from LFO 2
     .{ .name = "westcoast-strings", .category = "pad", .tags = &.{ "wstudio", "hip-hop", "g-funk" }, .patch = .{
         .wt_table = .basic, .wt_pos = 0.6666667, .unison = 4, .unison_detune = 10.0, .unison_spread = 0.5,
-        .attack_s = 0.096, .decay_s = 0.4, .sustain = 0.6, .release_s = 0.58,
+        .attack_s = 0.096, .decay_s = 0.4, .sustain = 0.67, .release_s = 0.58,
         .filter_type = .lp, .filter_cutoff = 1910.0, .filter_res = 0.01,
         .filter2_on = true, .filter2_type = .hp, .filter2_cutoff = 150.0, .filter_routing = .series,
         .fenv_attack_s = 0.04, .fenv_decay_s = 0.5, .fenv_sustain = 0.4, .fenv_release_s = 0.3,
@@ -1544,13 +1551,13 @@ pub const presets = [_]Preset{
             .{ .source = .velocity, .dest = 21, .depth = 0.25 },
             .{ .source = .keytrack, .dest = 21,  .depth = 0.45 },
             .{ .source = .fenv, .dest = 21,  .depth = 0.2 },
-            .{ .source = .lfo2, .dest = dP,  .depth = 0.006 },
+            .{ .source = .lfo2, .dest = dP, .depth = 0.0045 },
             .{ .source = .mac1, .dest = 21,  .depth = 0.4 },
             .{ .source = .mac3, .dest = 2, .depth = 0.4, .fx_instance_id = 2 },
             .{ .source = .mac2, .dest = 4,   .depth = 0.35 },
         }),
         .macro_labels = macros(.{ "brightness", "detune", "space", "" }),
-        .gain = 0.26,
+        .gain = 0.299,
     }, .fx = &.{
         .{ .kind = .chorus, .params = &.{ .{ .idx = 0, .value = 0.6 }, .{ .idx = 1, .value = 5 }, .{ .idx = 2, .value = 0.4 } } },
         .{ .kind = .reverb, .params = &.{ .{ .idx = 0, .value = 0.7 }, .{ .idx = 1, .value = 0.5 } } },
@@ -1820,20 +1827,24 @@ pub const presets = [_]Preset{
 
     // dnb: airy sampled-choir color for breakdowns and liquid intros
     .{ .name = "jungle-atmos", .category = "pad", .tags = &.{ "wstudio", "drum-and-bass", "jungle" }, .patch = .{
-        .wt_table = .analog, .wt_pos = 0.7, .unison = 4, .unison_detune = 9.0, .unison_spread = 0.75,
-        .noise_level = 0.052, .noise_color = 0.65,
-        .attack_s = 0.77, .decay_s = 0.8, .sustain = 0.75, .release_s = 2.2,
-        .filter_type = .formant, .filter_cutoff = 520.0, .filter_res = 0.08,
+        .wt_table = .analog, .wt_pos = 0.54, .unison = 4, .unison_detune = 9.0, .unison_spread = 0.75,
+        .noise_level = 0.043, .noise_color = 0.65,
+        .attack_s = 0.665, .decay_s = 0.8, .sustain = 0.75, .release_s = 2.42,
+        .filter_type = .formant, .filter_cutoff = 1850.0, .filter_res = 0.0,
         .filter2_on = true, .filter2_type = .hp, .filter2_cutoff = 170.0, .filter_routing = .series,
         .lfo_rate_hz = 0.17, .lfo_slew_ms = 65.0,
+        .osc_b_on = true, .osc_b_wt_table = .basic, .osc_b_wt_pos = 0.27, .osc_b_semi = 12.0, .osc_b_level = 0.18, .osc_b_detune_cents = -8.0,
+        .lfo2_rate_hz = 0.086,
         .mod_matrix = mods(&.{
             .{ .source = .lfo,  .dest = 185, .depth = 0.12 },
             .{ .source = .mac1, .dest = 21,  .depth = 0.35 },
             .{ .source = .mac2, .dest = 185, .depth = 0.3 },
             .{ .source = .mac3, .dest = 2, .depth = 0.45, .fx_instance_id = 2 },
+            .{ .source = .lfo2, .dest = 21, .depth = 0.23 },
+            .{ .source = .lfo, .dest = 11, .depth = 0.14 },
         }),
         .macro_labels = macros(.{ "vowel", "wave", "space", "" }),
-        .gain = 0.14,
+        .gain = 0.1,
     }, .fx = &.{
         .{ .kind = .chorus, .params = &.{ .{ .idx = 0, .value = 0.35 }, .{ .idx = 1, .value = 5 }, .{ .idx = 2, .value = 0.3 } } },
         .{ .kind = .reverb, .params = &.{ .{ .idx = 0, .value = 0.9 }, .{ .idx = 1, .value = 0.45 }, .{ .idx = 2, .value = 0.4 } } },
@@ -1926,18 +1937,23 @@ pub const presets = [_]Preset{
     // future bass: breathy vocal bed for wide chords and breakdowns
     .{ .name = "future-vox", .category = "pad", .tags = &.{ "wstudio", "future-bass" }, .patch = .{
         .wt_table = .formant, .wt_pos = 0.62, .unison = 6, .unison_detune = 12.0, .unison_spread = 0.9,
-        .attack_s = 0.29, .decay_s = 0.5, .sustain = 0.8, .release_s = 1.4,
-        .filter_type = .formant, .filter_cutoff = 650.0, .filter_res = 0.15,
+        .attack_s = 0.192, .decay_s = 0.5, .sustain = 0.8, .release_s = 1.4,
+        .filter_type = .formant, .filter_cutoff = 305.0, .filter_res = 0.15,
         .lfo_rate_hz = 0.3, .lfo_sync = .n2_1, .lfo_slew_ms = 35.0,
+        .fenv_attack_s = 0.36, .fenv_decay_s = 0.81, .fenv_sustain = 0.19, .fenv_release_s = 0.63,
+        .noise_level = 0.024, .noise_color = 0.53,
         .mod_matrix = mods(&.{
-            .{ .source = .lfo,  .dest = 21,  .depth = 0.16 },
+            .{ .source = .lfo,  .dest = 21,  .depth = 0.21 },
             .{ .source = .mac1, .dest = 21,  .depth = 0.45 },
             .{ .source = .mac2, .dest = 185, .depth = 0.4 },
             .{ .source = .mac3, .dest = 2, .depth = 0.45, .fx_instance_id = 3 },
             .{ .source = .mac4, .dest = 2, .depth = 0.2, .fx_instance_id = 1 },
+            .{ .source = .fenv, .dest = 21, .depth = 0.43 },
+            .{ .source = .lfo, .dest = 185, .depth = 0.13 },
+            .{ .source = .velocity, .dest = 21, .depth = -0.087 },
         }),
         .macro_labels = macros(.{ "vowel", "wave", "space", "drive" }),
-        .gain = 0.13,
+        .gain = 0.124,
     }, .fx = &.{
         .{ .kind = .sat, .params = &.{ .{ .idx = 0, .value = 5 }, .{ .idx = 2, .value = 0.08 } } },
         .{ .kind = .chorus, .params = &.{ .{ .idx = 0, .value = 0.5 }, .{ .idx = 1, .value = 5.5 }, .{ .idx = 2, .value = 0.42 } } },
@@ -2651,12 +2667,13 @@ pub const presets = [_]Preset{
             .{ .source = .mac1, .dest = 21,  .depth = 0.5 },
             .{ .source = .mac2, .dest = 185, .depth = 0.35 },
             .{ .source = .mac3, .dest = 2, .depth = 0.4, .fx_instance_id = 2 },
+            .{ .source = .lfo, .dest = 21, .depth = 0.088 },
         }),
         .macro_labels = macros(.{ "brightness", "wave", "space", "" }),
-        .gain = 0.28,
+        .gain = 0.319,
     }, .fx = &.{
-        .{ .kind = .ott, .params = &.{ .{ .idx = 0, .value = 0.45 }, .{ .idx = 3, .value = -6 } } },
-        .{ .kind = .reverb, .params = &.{ .{ .idx = 0, .value = 0.7 }, .{ .idx = 1, .value = 0.4 }, .{ .idx = 2, .value = 0.28 } } },
+        .{ .kind = .ott, .params = &.{ .{ .idx = 0, .value = 0.45 }, .{ .idx = 3, .value = -3 } } },
+        .{ .kind = .reverb, .params = &.{ .{ .idx = 0, .value = 0.7 }, .{ .idx = 1, .value = 0.4 }, .{ .idx = 2, .value = 0.223 } } },
     } },
 
     // hyperpop - the chord stab, which is a mixing decision more than a
