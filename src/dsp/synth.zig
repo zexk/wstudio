@@ -1447,9 +1447,10 @@ pub const PolySynth = struct {
             .mono   => { self.pushHeld(note, safe_velocity, safe_art); self.noteOnMono(note, safe_velocity, safe_art, true); },
             // zig fmt: on
             .legato => {
-                const was_active = self.voices[0].active;
+                // A release tail stays active after the last key is up.
+                const first_key = self.held_count == 0;
                 self.pushHeld(note, safe_velocity, safe_art);
-                self.noteOnMono(note, safe_velocity, safe_art, !was_active);
+                self.noteOnMono(note, safe_velocity, safe_art, first_key);
             },
         }
     }
@@ -4532,6 +4533,27 @@ test "legato mode: no envelope retrigger on second note" {
     try std.testing.expectEqual(@as(u7, 64), synth.voices[0].note);
     try std.testing.expect(synth.voices[0].stage != .attack); // still in sustain
     try std.testing.expectApproxEqAbs(env_before, synth.voices[0].env, 0.01);
+}
+
+test "legato starts a fresh note over the previous release tail" {
+    var synth = try testSynth();
+    defer synth.deinit();
+    synth.voice_mode = .legato;
+    synth.glide_s = 0.055;
+    synth.release_s = 0.2;
+    synth.noteOn(60, 0.5);
+    try expectStaysFinite(&synth, 32);
+    synth.noteOff(60);
+    try expectStaysFinite(&synth, 4);
+    try std.testing.expect(synth.voices[0].active);
+    try std.testing.expectEqual(.release, synth.voices[0].stage);
+
+    synth.noteOn(67, 0.9);
+    const voice = &synth.voices[0];
+    try std.testing.expectEqual(.attack, voice.stage);
+    try std.testing.expectEqual(@as(f32, 0.9), voice.velocity);
+    try expectStaysFinite(&synth, 64);
+    try std.testing.expect(voice.active and voice.env > 0.1);
 }
 
 test "LFO: all shapes stay finite under filter modulation" {
