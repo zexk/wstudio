@@ -270,3 +270,33 @@ test "bundled looping banks kept their loop points" {
         }
     }
 }
+
+test "bundled orchestral velocity fades cover every key without gain holes or hard switches" {
+    for (std.enums.values(Id)) |id| {
+        if (id.pack() != .vsco2) continue;
+        var bank = try load(std.testing.allocator, std.testing.io, id, 48_000);
+        defer bank.deinit();
+        const regions = bank.presets[0].regions;
+        var lo: u8 = 127;
+        var hi: u8 = 0;
+        for (regions) |r| {
+            lo = @min(lo, r.key_lo);
+            hi = @max(hi, r.key_hi);
+        }
+        for (lo..@as(usize, hi) + 1) |key| {
+            var power = [_]f32{0} ** 128;
+            for (regions) |r| {
+                if (key < r.key_lo or key > r.key_hi) continue;
+                var prev: f32 = 0;
+                for (&power, 0..) |*sum, v| {
+                    // Hold strike gain at unity to isolate the layer weights.
+                    const g = if (v >= r.vel_lo and v <= r.vel_hi) r.velocity.gain(@intCast(v), 1) else 0;
+                    if (v != 0) try std.testing.expect(@abs(g - prev) < 0.25);
+                    sum.* += g * g;
+                    prev = g;
+                }
+            }
+            for (power) |sum| try std.testing.expectApproxEqAbs(@as(f32, 1), sum, 1e-5);
+        }
+    }
+}

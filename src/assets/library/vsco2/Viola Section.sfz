@@ -7,10 +7,10 @@
 
 
 
-ampeg_attack=0.001
+ampeg_attack=0.006
 
 
-ampeg_release=1
+ampeg_release=0.38
 
 
 ampeg_dynamic=1
@@ -33,9 +33,10 @@ sample=Viola Section/ViolaEns_susvib_A3_v1_1.flac
 lokey=67
 hikey=70
 pitch_keycenter=69
-lovel=0
-hivel=62
-volume=28
+xfout_lovel=43
+xfout_hivel=90
+offset=3352
+volume=22
 
 
 <region>
@@ -43,8 +44,9 @@ sample=Viola Section/ViolaEns_susvib_B2_v1_1.flac
 lokey=57
 hikey=60
 pitch_keycenter=59
-lovel=0
-hivel=62
+xfout_lovel=43
+xfout_hivel=90
+offset=485
 volume=28
 
 
@@ -53,9 +55,10 @@ sample=Viola Section/ViolaEns_susvib_B4_v1_1.flac
 lokey=81
 hikey=84
 pitch_keycenter=83
-lovel=0
-hivel=62
-volume=28
+xfout_lovel=43
+xfout_hivel=90
+offset=1235
+volume=29
 
 
 <region>
@@ -63,9 +66,10 @@ sample=Viola Section/ViolaEns_susvib_C2_v1_1.flac
 lokey=48
 hikey=48
 pitch_keycenter=48
-lovel=0
-hivel=62
-volume=28
+xfout_lovel=43
+xfout_hivel=90
+offset=750
+volume=25
 
 
 <region>
@@ -73,9 +77,9 @@ sample=Viola Section/ViolaEns_susvib_C4_v1_1.flac
 lokey=71
 hikey=73
 pitch_keycenter=72
-lovel=0
-hivel=62
-volume=28
+xfout_lovel=43
+xfout_hivel=90
+volume=26
 
 
 <region>
@@ -83,9 +87,9 @@ sample=Viola Section/ViolaEns_susvib_D2_v1_1.flac
 lokey=49
 hikey=50
 pitch_keycenter=50
-lovel=0
-hivel=62
-volume=28
+xfout_lovel=43
+xfout_hivel=90
+volume=26
 
 
 <region>
@@ -93,9 +97,10 @@ sample=Viola Section/ViolaEns_susvib_D3_v1_1.flac
 lokey=61
 hikey=63
 pitch_keycenter=62
-lovel=0
-hivel=62
-volume=28
+xfout_lovel=43
+xfout_hivel=90
+offset=794
+volume=32
 
 
 <region>
@@ -103,9 +108,10 @@ sample=Viola Section/ViolaEns_susvib_D5_v1_1.flac
 lokey=85
 hikey=86
 pitch_keycenter=86
-lovel=0
-hivel=62
-volume=28
+xfout_lovel=43
+xfout_hivel=90
+offset=2999
+volume=25
 
 
 <region>
@@ -113,9 +119,10 @@ sample=Viola Section/ViolaEns_susvib_E2_v1_1.flac
 lokey=51
 hikey=53
 pitch_keycenter=52
-lovel=0
-hivel=62
-volume=28
+xfout_lovel=43
+xfout_hivel=90
+offset=1940
+volume=31
 
 
 <region>
@@ -123,9 +130,10 @@ sample=Viola Section/ViolaEns_susvib_E4_v1_1.flac
 lokey=74
 hikey=77
 pitch_keycenter=76
-lovel=0
-hivel=62
-volume=28
+xfout_lovel=43
+xfout_hivel=90
+offset=1455
+volume=29
 
 
 <region>
@@ -133,8 +141,9 @@ sample=Viola Section/ViolaEns_susvib_F3_v1_1.flac
 lokey=64
 hikey=66
 pitch_keycenter=65
-lovel=0
-hivel=62
+xfout_lovel=43
+xfout_hivel=90
+offset=970
 volume=28
 
 
@@ -143,9 +152,10 @@ sample=Viola Section/ViolaEns_susvib_G2_v1_1.flac
 lokey=54
 hikey=56
 pitch_keycenter=55
-lovel=0
-hivel=62
-volume=28
+xfout_lovel=43
+xfout_hivel=90
+offset=706
+volume=30
 
 
 <region>
@@ -153,9 +163,10 @@ sample=Viola Section/ViolaEns_susvib_G4_v1_1.flac
 lokey=78
 hikey=80
 pitch_keycenter=79
-lovel=0
-hivel=62
-volume=28
+xfout_lovel=43
+xfout_hivel=90
+offset=882
+volume=29
 
 
 <region>
@@ -163,9 +174,9 @@ sample=Viola Section/ViolaEns_susvib_A3_v2_1.flac
 lokey=67
 hikey=70
 pitch_keycenter=69
-lovel=63
-hivel=127
-volume=7
+xfin_lovel=43
+xfin_hivel=90
+volume=1
 
 
 <region>
@@ -173,9 +184,9 @@ sample=Viola Section/ViolaEns_susvib_B2_v2_1.flac
 lokey=57
 hikey=60
 pitch_keycenter=59
-lovel=63
-hivel=127
-volume=7
+xfin_lovel=43
+xfin_hivel=90
+volume=5
 
 
 <region>
@@ -183,8 +194,9 @@ sample=Viola Section/ViolaEns_susvib_B4_v2_1.flac
 lokey=81
 hikey=84
 pitch_keycenter=83
-lovel=63
-hivel=127
+xfin_lovel=43
+xfin_hivel=90
+offset=1676
 volume=7
 
 
@@ -193,9 +205,9 @@ sample=Viola Section/ViolaEns_susvib_C2_v2_1.flac
 lokey=48
 hikey=48
 pitch_keycenter=48
-lovel=63
-hivel=127
-volume=7
+xfin_lovel=43
+xfin_hivel=90
+volume=9
 
 
 <region>
@@ -203,9 +215,9 @@ sample=Viola Section/ViolaEns_susvib_C4_v2_1.flac
 lokey=71
 hikey=73
 pitch_keycenter=72
-lovel=63
-hivel=127
-volume=7
+xfin_lovel=43
+xfin_hivel=90
+volume=5
 
 
 <region>
@@ -213,8 +225,8 @@ sample=Viola Section/ViolaEns_susvib_D2_v2_1.flac
 lokey=49
 hikey=50
 pitch_keycenter=50
-lovel=63
-hivel=127
+xfin_lovel=43
+xfin_hivel=90
 volume=7
 
 
@@ -223,8 +235,8 @@ sample=Viola Section/ViolaEns_susvib_D3_v2_1.flac
 lokey=61
 hikey=63
 pitch_keycenter=62
-lovel=63
-hivel=127
+xfin_lovel=43
+xfin_hivel=90
 volume=7
 
 
@@ -233,9 +245,10 @@ sample=Viola Section/ViolaEns_susvib_D5_v2_1.flac
 lokey=85
 hikey=86
 pitch_keycenter=86
-lovel=63
-hivel=127
-volume=7
+xfin_lovel=43
+xfin_hivel=90
+offset=2470
+volume=8
 
 
 <region>
@@ -243,9 +256,9 @@ sample=Viola Section/ViolaEns_susvib_E2_v2_1.flac
 lokey=51
 hikey=53
 pitch_keycenter=52
-lovel=63
-hivel=127
-volume=7
+xfin_lovel=43
+xfin_hivel=90
+volume=8
 
 
 <region>
@@ -253,9 +266,9 @@ sample=Viola Section/ViolaEns_susvib_E4_v2_1.flac
 lokey=74
 hikey=77
 pitch_keycenter=76
-lovel=63
-hivel=127
-volume=7
+xfin_lovel=43
+xfin_hivel=90
+volume=6
 
 
 <region>
@@ -263,9 +276,9 @@ sample=Viola Section/ViolaEns_susvib_F3_v2_1.flac
 lokey=64
 hikey=66
 pitch_keycenter=65
-lovel=63
-hivel=127
-volume=7
+xfin_lovel=43
+xfin_hivel=90
+volume=6
 
 
 <region>
@@ -273,9 +286,9 @@ sample=Viola Section/ViolaEns_susvib_G2_v2_1.flac
 lokey=54
 hikey=56
 pitch_keycenter=55
-lovel=63
-hivel=127
-volume=7
+xfin_lovel=43
+xfin_hivel=90
+volume=5
 
 
 <region>
@@ -283,8 +296,8 @@ sample=Viola Section/ViolaEns_susvib_G4_v2_1.flac
 lokey=78
 hikey=80
 pitch_keycenter=79
-lovel=63
-hivel=127
-volume=7
+xfin_lovel=43
+xfin_hivel=90
+volume=4
 
 

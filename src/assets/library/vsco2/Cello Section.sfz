@@ -7,10 +7,10 @@
 
 
 
-ampeg_attack=0.001
+ampeg_attack=0.007
 
 
-ampeg_release=0.8
+ampeg_release=0.35
 
 
 ampeg_dynamic=1
@@ -33,9 +33,10 @@ sample=Cello Section/susvib_A2_v1_1.flac
 lokey=55
 hikey=58
 pitch_keycenter=57
-lovel=0
-hivel=62
-volume=16
+xfout_lovel=48
+xfout_hivel=92
+offset=529
+volume=18
 
 
 <region>
@@ -43,9 +44,10 @@ sample=Cello Section/susvib_B1_v1_1.flac
 lokey=45
 hikey=48
 pitch_keycenter=47
-lovel=0
-hivel=62
-volume=16
+xfout_lovel=48
+xfout_hivel=92
+offset=3087
+volume=17
 
 
 <region>
@@ -53,9 +55,9 @@ sample=Cello Section/susvib_B3_v1_1.flac
 lokey=69
 hikey=72
 pitch_keycenter=71
-lovel=0
-hivel=62
-volume=16
+xfout_lovel=48
+xfout_hivel=92
+volume=20
 
 
 <region>
@@ -63,9 +65,10 @@ sample=Cello Section/susvib_C1_v1_1.flac
 lokey=36
 hikey=37
 pitch_keycenter=36
-lovel=0
-hivel=62
-volume=16
+xfout_lovel=48
+xfout_hivel=92
+offset=2426
+volume=20
 
 
 <region>
@@ -73,9 +76,10 @@ sample=Cello Section/susvib_C3_v1_1.flac
 lokey=59
 hikey=61
 pitch_keycenter=60
-lovel=0
-hivel=62
-volume=16
+xfout_lovel=48
+xfout_hivel=92
+offset=662
+volume=18
 
 
 <region>
@@ -83,9 +87,10 @@ sample=Cello Section/susvib_D2_v1_1.flac
 lokey=49
 hikey=51
 pitch_keycenter=50
-lovel=0
-hivel=62
-volume=16
+xfout_lovel=48
+xfout_hivel=92
+offset=617
+volume=19
 
 
 <region>
@@ -93,9 +98,10 @@ sample=Cello Section/susvib_D4_v1_1.flac
 lokey=73
 hikey=75
 pitch_keycenter=74
-lovel=0
-hivel=62
-volume=16
+xfout_lovel=48
+xfout_hivel=92
+offset=5645
+volume=21
 
 
 <region>
@@ -103,9 +109,10 @@ sample=Cello Section/susvib_E1_v1_1.flac
 lokey=38
 hikey=41
 pitch_keycenter=40
-lovel=0
-hivel=41
-volume=16
+xfout_lovel=28
+xfout_hivel=47
+offset=529
+volume=21
 
 
 <region>
@@ -113,9 +120,11 @@ sample=Cello Section/susvib_E1_v1_2.flac
 lokey=38
 hikey=41
 pitch_keycenter=40
-lovel=42
-hivel=62
-volume=16
+xfin_lovel=28
+xfin_hivel=47
+xfout_lovel=48
+xfout_hivel=92
+volume=22
 
 
 <region>
@@ -123,9 +132,10 @@ sample=Cello Section/susvib_E3_v1_1.flac
 lokey=62
 hikey=65
 pitch_keycenter=64
-lovel=0
-hivel=62
-volume=16
+xfout_lovel=48
+xfout_hivel=92
+offset=441
+volume=17
 
 
 <region>
@@ -133,9 +143,10 @@ sample=Cello Section/susvib_F2_v1_1.flac
 lokey=52
 hikey=54
 pitch_keycenter=53
-lovel=0
-hivel=62
-volume=16
+xfout_lovel=48
+xfout_hivel=92
+offset=353
+volume=19
 
 
 <region>
@@ -143,9 +154,10 @@ sample=Cello Section/susvib_F4_v1_1.flac
 lokey=76
 hikey=77
 pitch_keycenter=77
-lovel=0
-hivel=62
-volume=16
+xfout_lovel=48
+xfout_hivel=92
+offset=926
+volume=21
 
 
 <region>
@@ -153,9 +165,10 @@ sample=Cello Section/susvib_G1_v1_1.flac
 lokey=42
 hikey=44
 pitch_keycenter=43
-lovel=0
-hivel=62
-volume=16
+xfout_lovel=48
+xfout_hivel=92
+offset=4322
+volume=17
 
 
 <region>
@@ -163,9 +176,9 @@ sample=Cello Section/susvib_G3_v1_1.flac
 lokey=66
 hikey=68
 pitch_keycenter=67
-lovel=0
-hivel=62
-volume=16
+xfout_lovel=48
+xfout_hivel=92
+volume=19
 
 
 <region>
@@ -173,8 +186,8 @@ sample=Cello Section/susvib_A2_v3_1.flac
 lokey=55
 hikey=58
 pitch_keycenter=57
-lovel=63
-hivel=127
+xfin_lovel=48
+xfin_hivel=92
 volume=4
 
 
@@ -183,9 +196,9 @@ sample=Cello Section/susvib_B1_v3_1.flac
 lokey=45
 hikey=48
 pitch_keycenter=47
-lovel=63
-hivel=127
-volume=4
+xfin_lovel=48
+xfin_hivel=92
+volume=1
 
 
 <region>
@@ -193,9 +206,9 @@ sample=Cello Section/susvib_B3_v3_1.flac
 lokey=69
 hikey=72
 pitch_keycenter=71
-lovel=63
-hivel=127
-volume=4
+xfin_lovel=48
+xfin_hivel=92
+volume=7
 
 
 <region>
@@ -203,8 +216,8 @@ sample=Cello Section/susvib_C1_v3_1.flac
 lokey=36
 hikey=37
 pitch_keycenter=36
-lovel=63
-hivel=127
+xfin_lovel=48
+xfin_hivel=92
 volume=4
 
 
@@ -213,9 +226,9 @@ sample=Cello Section/susvib_C3_v3_1.flac
 lokey=59
 hikey=61
 pitch_keycenter=60
-lovel=63
-hivel=127
-volume=4
+xfin_lovel=48
+xfin_hivel=92
+volume=3
 
 
 <region>
@@ -223,9 +236,9 @@ sample=Cello Section/susvib_D2_v3_1.flac
 lokey=49
 hikey=51
 pitch_keycenter=50
-lovel=63
-hivel=127
-volume=4
+xfin_lovel=48
+xfin_hivel=92
+volume=0
 
 
 <region>
@@ -233,9 +246,9 @@ sample=Cello Section/susvib_D4_v3_1.flac
 lokey=73
 hikey=75
 pitch_keycenter=74
-lovel=63
-hivel=127
-volume=4
+xfin_lovel=48
+xfin_hivel=92
+volume=6
 
 
 <region>
@@ -243,9 +256,9 @@ sample=Cello Section/susvib_E1_v3_1.flac
 lokey=38
 hikey=41
 pitch_keycenter=40
-lovel=63
-hivel=127
-volume=3
+xfin_lovel=48
+xfin_hivel=92
+volume=4
 
 
 <region>
@@ -253,9 +266,9 @@ sample=Cello Section/susvib_E3_v3_1.flac
 lokey=62
 hikey=65
 pitch_keycenter=64
-lovel=63
-hivel=127
-volume=4
+xfin_lovel=48
+xfin_hivel=92
+volume=3
 
 
 <region>
@@ -263,9 +276,9 @@ sample=Cello Section/susvib_F2_v3_1.flac
 lokey=52
 hikey=54
 pitch_keycenter=53
-lovel=63
-hivel=127
-volume=4
+xfin_lovel=48
+xfin_hivel=92
+volume=6
 
 
 <region>
@@ -273,9 +286,9 @@ sample=Cello Section/susvib_F4_v3_1.flac
 lokey=76
 hikey=77
 pitch_keycenter=77
-lovel=63
-hivel=127
-volume=4
+xfin_lovel=48
+xfin_hivel=92
+volume=6
 
 
 <region>
@@ -283,9 +296,9 @@ sample=Cello Section/susvib_G1_v3_1.flac
 lokey=42
 hikey=44
 pitch_keycenter=43
-lovel=63
-hivel=127
-volume=4
+xfin_lovel=48
+xfin_hivel=92
+volume=1
 
 
 <region>
@@ -293,8 +306,8 @@ sample=Cello Section/susvib_G3_v3_1.flac
 lokey=66
 hikey=68
 pitch_keycenter=67
-lovel=63
-hivel=127
-volume=4
+xfin_lovel=48
+xfin_hivel=92
+volume=3
 
 

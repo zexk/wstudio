@@ -7,10 +7,10 @@
 
 
 
-ampeg_attack=0.001
+ampeg_attack=0.006
 
 
-ampeg_release=0.7
+ampeg_release=0.29
 
 
 ampeg_dynamic=1
@@ -35,7 +35,7 @@ hikey=70
 pitch_keycenter=69
 lovel=0
 hivel=127
-volume=8
+volume=9
 
 
 <region>
@@ -45,7 +45,7 @@ hikey=82
 pitch_keycenter=81
 lovel=0
 hivel=127
-volume=8
+volume=4
 
 
 <region>
@@ -55,7 +55,8 @@ hikey=94
 pitch_keycenter=93
 lovel=0
 hivel=127
-volume=8
+offset=441
+volume=-1
 
 
 <region>
@@ -65,7 +66,8 @@ hikey=61
 pitch_keycenter=60
 lovel=0
 hivel=127
-volume=8
+offset=2911
+volume=13
 
 
 <region>
@@ -73,9 +75,9 @@ sample=Flute/LDFlute_susvib_C4_v1_1.flac
 lokey=71
 hikey=73
 pitch_keycenter=72
-lovel=0
-hivel=62
-volume=12
+xfout_lovel=40
+xfout_hivel=88
+volume=6
 
 
 <region>
@@ -83,9 +85,9 @@ sample=Flute/LDFlute_susvib_C4_v1_2.flac
 lokey=71
 hikey=73
 pitch_keycenter=72
-lovel=63
-hivel=127
-volume=4
+xfin_lovel=40
+xfin_hivel=88
+volume=9
 
 
 <region>
@@ -95,7 +97,8 @@ hikey=85
 pitch_keycenter=84
 lovel=0
 hivel=127
-volume=8
+offset=926
+volume=-1
 
 
 <region>
@@ -105,7 +108,8 @@ hikey=96
 pitch_keycenter=96
 lovel=0
 hivel=127
-volume=2
+offset=1588
+volume=-10
 
 
 <region>
@@ -115,7 +119,7 @@ hikey=66
 pitch_keycenter=64
 lovel=0
 hivel=127
-volume=8
+volume=11
 
 
 <region>
@@ -123,9 +127,9 @@ sample=Flute/LDFlute_susvib_E4_v1_1.flac
 lokey=74
 hikey=78
 pitch_keycenter=76
-lovel=0
-hivel=62
-volume=12
+xfout_lovel=40
+xfout_hivel=88
+volume=4
 
 
 <region>
@@ -133,9 +137,10 @@ sample=Flute/LDFlute_susvib_E4_v1_2.flac
 lokey=74
 hikey=78
 pitch_keycenter=76
-lovel=63
-hivel=127
-volume=4
+xfin_lovel=40
+xfin_hivel=88
+offset=662
+volume=6
 
 
 <region>
@@ -143,9 +148,9 @@ sample=Flute/LDFlute_susvib_E5_v1_1.flac
 lokey=86
 hikey=90
 pitch_keycenter=88
-lovel=0
-hivel=62
-volume=4
+xfout_lovel=40
+xfout_hivel=88
+volume=-3
 
 
 <region>
@@ -153,8 +158,9 @@ sample=Flute/LDFlute_susvib_E5_v1_2.flac
 lokey=86
 hikey=90
 pitch_keycenter=88
-lovel=63
-hivel=127
-volume=4
+xfin_lovel=40
+xfin_hivel=88
+offset=794
+volume=-3
 
 

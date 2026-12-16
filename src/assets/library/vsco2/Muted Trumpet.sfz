@@ -7,10 +7,10 @@
 
 
 
-ampeg_attack=0.001
+ampeg_attack=0.004
 
 
-ampeg_release=0.6
+ampeg_release=0.22
 
 
 ampeg_dynamic=1
@@ -46,9 +46,9 @@ sample=Muted Trumpet/Sum_SHTrumpet_harmonM-sus_A#2_v1_rr1.flac
 lokey=58
 hikey=58
 pitch_keycenter=58
-lovel=0
-hivel=62
-volume=23
+xfout_lovel=46
+xfout_hivel=92
+volume=22
 
 
 <region>
@@ -56,9 +56,9 @@ sample=Muted Trumpet/Sum_SHTrumpet_harmonM-sus_A#3_v1_rr1.flac
 lokey=69
 hikey=71
 pitch_keycenter=70
-lovel=0
-hivel=62
-volume=23
+xfout_lovel=46
+xfout_hivel=92
+volume=22
 
 
 <region>
@@ -66,9 +66,9 @@ sample=Muted Trumpet/Sum_SHTrumpet_harmonM-sus_A4_v1_rr1.flac
 lokey=79
 hikey=84
 pitch_keycenter=81
-lovel=0
-hivel=62
-volume=23
+xfout_lovel=46
+xfout_hivel=92
+volume=13
 
 
 <region>
@@ -76,9 +76,9 @@ sample=Muted Trumpet/Sum_SHTrumpet_harmonM-sus_C3_v1_rr1.flac
 lokey=59
 hikey=61
 pitch_keycenter=60
-lovel=0
-hivel=62
-volume=23
+xfout_lovel=46
+xfout_hivel=92
+volume=21
 
 
 <region>
@@ -86,9 +86,9 @@ sample=Muted Trumpet/Sum_SHTrumpet_harmonM-sus_D#3_v1_rr1.flac
 lokey=62
 hikey=65
 pitch_keycenter=63
-lovel=0
-hivel=62
-volume=23
+xfout_lovel=46
+xfout_hivel=92
+volume=22
 
 
 <region>
@@ -96,9 +96,9 @@ sample=Muted Trumpet/Sum_SHTrumpet_harmonM-sus_D4_v1_rr1.flac
 lokey=72
 hikey=75
 pitch_keycenter=74
-lovel=0
-hivel=62
-volume=23
+xfout_lovel=46
+xfout_hivel=92
+volume=18
 
 
 <region>
@@ -106,9 +106,9 @@ sample=Muted Trumpet/Sum_SHTrumpet_harmonM-sus_F4_v1_rr1.flac
 lokey=76
 hikey=78
 pitch_keycenter=77
-lovel=0
-hivel=62
-volume=23
+xfout_lovel=46
+xfout_hivel=92
+volume=15
 
 
 <region>
@@ -116,9 +116,9 @@ sample=Muted Trumpet/Sum_SHTrumpet_harmonM-sus_G#3_v1_rr1.flac
 lokey=66
 hikey=68
 pitch_keycenter=68
-lovel=0
-hivel=62
-volume=23
+xfout_lovel=46
+xfout_hivel=92
+volume=22
 
 
 <region>
@@ -126,9 +126,9 @@ sample=Muted Trumpet/Sum_SHTrumpet_harmonM-sus_A#2_v3_rr1.flac
 lokey=58
 hikey=58
 pitch_keycenter=58
-lovel=63
-hivel=127
-volume=8
+xfin_lovel=46
+xfin_hivel=92
+volume=12
 
 
 <region>
@@ -136,9 +136,9 @@ sample=Muted Trumpet/Sum_SHTrumpet_harmonM-sus_A#3_v3_rr1.flac
 lokey=69
 hikey=71
 pitch_keycenter=70
-lovel=63
-hivel=127
-volume=8
+xfin_lovel=46
+xfin_hivel=92
+volume=4
 
 
 <region>
@@ -146,9 +146,9 @@ sample=Muted Trumpet/Sum_SHTrumpet_harmonM-sus_A4_v3_rr1.flac
 lokey=79
 hikey=84
 pitch_keycenter=81
-lovel=63
-hivel=127
-volume=8
+xfin_lovel=46
+xfin_hivel=92
+volume=0
 
 
 <region>
@@ -156,9 +156,9 @@ sample=Muted Trumpet/Sum_SHTrumpet_harmonM-sus_C3_v3_rr1.flac
 lokey=59
 hikey=61
 pitch_keycenter=60
-lovel=63
-hivel=127
-volume=8
+xfin_lovel=46
+xfin_hivel=92
+volume=11
 
 
 <region>
@@ -166,9 +166,9 @@ sample=Muted Trumpet/Sum_SHTrumpet_harmonM-sus_D#3_v3_rr1.flac
 lokey=62
 hikey=65
 pitch_keycenter=63
-lovel=63
-hivel=127
-volume=8
+xfin_lovel=46
+xfin_hivel=92
+volume=12
 
 
 <region>
@@ -176,9 +176,9 @@ sample=Muted Trumpet/Sum_SHTrumpet_harmonM-sus_D4_v3_rr1.flac
 lokey=72
 hikey=75
 pitch_keycenter=74
-lovel=63
-hivel=127
-volume=8
+xfin_lovel=46
+xfin_hivel=92
+volume=3
 
 
 <region>
@@ -186,9 +186,9 @@ sample=Muted Trumpet/Sum_SHTrumpet_harmonM-sus_F4_v3_rr1.flac
 lokey=76
 hikey=78
 pitch_keycenter=77
-lovel=63
-hivel=127
-volume=8
+xfin_lovel=46
+xfin_hivel=92
+volume=-3
 
 
 <region>
@@ -196,8 +196,8 @@ sample=Muted Trumpet/Sum_SHTrumpet_harmonM-sus_G#3_v3_rr1.flac
 lokey=66
 hikey=68
 pitch_keycenter=68
-lovel=63
-hivel=127
-volume=8
+xfin_lovel=46
+xfin_hivel=92
+volume=10
 
 

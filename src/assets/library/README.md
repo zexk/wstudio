@@ -44,7 +44,11 @@ exact licence text is in `vsco2/LICENSE`.
 - Sample paths in each SFZ were rewritten to sit next to the SFZ under a
   directory named after the bank. For VSCO 2 that also means folding its
   `<control> default_path=` prefix into each `sample=`, which drops the only
-  Windows-style backslash paths in the set. Mappings are otherwise unchanged.
+  Windows-style backslash paths in the set.
+- The VSCO 2 mappings blend neighboring velocity layers and balance individual
+  takes across the keyboard. Shorter releases keep successive lines distinct.
+  Offsets trim the lead-in on late bow and breath attacks. The FLAC recordings
+  are unchanged.
 - Where a pack ships several articulations, only one is bundled, and
   round-robin variants that need `lorand`/`hirand` are left out: the reader
   has no random-round-robin support, so it would layer them instead.
