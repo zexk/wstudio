@@ -181,7 +181,7 @@ pub const presets = [_]Preset{
             .{ .source = .mac2, .dest = 34,  .depth = 0.3 },
         }),
         .macro_labels = macros(.{ "brightness", "sub", "", "drive" }),
-        .gain = 0.39,
+        .gain = 0.34,
     }, .fx = &.{
         .{ .kind = .sat, .params = &.{ .{ .idx = 0, .value = 6 }, .{ .idx = 2, .value = 0.15 } } },
     } },
@@ -297,10 +297,10 @@ pub const presets = [_]Preset{
     // wobble-bass - wavetable osc so the LFO scans timbre in step with the
     // filter wobble; ladder filter + drive for the low-end snarl
     .{ .name = "wobble-bass", .category = "bass", .tags = &.{ "wstudio", "dubstep" }, .patch = .{
-        .wt_table = .spectral, .wt_pos = 0.55, .voice_mode = .mono, .glide_s = 0.02,
-        .sub_level = 0.36,
+        .wt_table = .analog, .wt_pos = 0.55, .voice_mode = .mono, .glide_s = 0.02,
+        .sub_level = 0.45,
         .attack_s = 0.005, .decay_s = 0.1, .sustain = 1.0, .release_s = 0.15,
-        .filter_type = .ladder, .filter_cutoff = 530.0, .filter_res = 0.3,
+        .filter_type = .ladder, .filter_cutoff = 820.0, .filter_res = 0.39,
         // .custom, not .triangle: the genre-defining wobble is asymmetric -
         // a fast bite open then a slower, curved close - not a symmetric
         // rise/fall. Fast attack to the peak (10% of the cycle), then a
@@ -320,15 +320,17 @@ pub const presets = [_]Preset{
             lfoPoints(&.{}),
         },
         .lfo_custom_count = .{ 6, 0, 0 },
+        .filter_drive = 2.2,
+        .osc_b_on = true, .osc_b_wt_table = .basic, .osc_b_wt_pos = 0.6666667, .osc_b_semi = 12.0, .osc_b_level = 0.43,
         .mod_matrix = mods(&.{
-            .{ .source = .lfo,  .dest = 21,  .depth = 0.45 },
-            .{ .source = .lfo,  .dest = 185, .depth = 0.3 },
+            .{ .source = .lfo,  .dest = 21,  .depth = 0.65 },
+            .{ .source = .lfo,  .dest = 185, .depth = 0.34 },
             .{ .source = .mac1, .dest = 21,  .depth = 0.5 },
             .{ .source = .mac2, .dest = 185, .depth = 0.4 },
             .{ .source = .mac4, .dest = 2, .depth = 0.4, .fx_instance_id = 1 },
         }),
         .macro_labels = macros(.{ "brightness", "wobble", "", "drive" }),
-        .gain = 0.55,
+        .gain = 0.36,
     }, .fx = &.{
         .{ .kind = .sat, .params = &.{ .{ .idx = 2, .value = 0.4 } } },
     } },
@@ -402,38 +404,39 @@ pub const presets = [_]Preset{
             .{ .source = .mac2, .dest = 4,  .depth = 0.3 },
         }),
         .macro_labels = macros(.{ "brightness", "growl", "", "" }),
-        .gain = 0.78,
+        .gain = 0.54,
     }, .fx = &.{
         .{ .kind = .utility, .params = &.{ .{ .idx = 11, .value = 120 } } },
     } },
 
-    // neuro-bass - wavetable osc with sample&hold timbre flicker, formant
-    // filter 2 doing the vowel talk, OTT + drive on top
+    // The moving notch leaves the low-pass branch free to carry a stable fundamental.
     .{ .name = "neuro-bass", .category = "bass", .tags = &.{ "wstudio", "neurofunk" }, .patch = .{
-        .wt_table = .formant, .wt_pos = 0.65, .voice_mode = .mono, .glide_s = 0.01,
-        .osc_b_on = true, .osc_b_wt_table = .basic, .osc_b_wt_pos = 0.0, .osc_b_semi = 0.0, .osc_b_detune_cents = 6.0, .osc_b_level = 0.88,
-        .osc_b_warp_mode = .fm_b_to_a, .osc_b_warp_amount = 2.3,
+        .wt_table = .formant, .wt_pos = 0.41, .voice_mode = .mono, .glide_s = 0.01,
+        .osc_b_on = true, .osc_b_wt_table = .basic, .osc_b_wt_pos = 0.0, .osc_b_semi = 12.0, .osc_b_detune_cents = 6.0, .osc_b_level = 0.49,
+        .osc_b_warp_mode = .fm_b_to_a, .osc_b_warp_amount = 1.28,
         .attack_s = 0.004, .decay_s = 0.18, .sustain = 0.9, .release_s = 0.12,
-        .filter_type = .ladder, .filter_cutoff = 305.0, .filter_res = 0.14, .filter_drive = 4.0,
-        .filter2_on = true, .filter2_type = .formant, .filter2_cutoff = 400.0, .filter2_res = 0.22, .filter2_drive = 1.15, .filter_routing = .parallel,
-        .sub_level = 0.62, .sub_shape = .sine,
+        .filter_type = .lp, .filter_cutoff = 170.0, .filter_res = 0.05, .filter_drive = 2.3,
+        .filter2_on = true, .filter2_type = .notch, .filter2_cutoff = 590.0, .filter2_res = 0.21, .filter2_drive = 1.3, .filter_routing = .parallel,
+        .sub_level = 0.96, .sub_shape = .sine,
         .fenv_attack_s = 0.001, .fenv_decay_s = 0.16, .fenv_sustain = 0.2, .fenv_release_s = 0.1,
         .lfo_rate_hz = 5.5, .lfo_sync = .n1_4, .lfo_retrig = .key,
         .lfo_custom = waves(.{ .triangle, .sine, .sine }), .lfo_custom_count = waveCounts(.{ .triangle, .sine, .sine }),
         .lfo2_shape = .sh, .lfo2_rate_hz = 3.0, .lfo2_sync = .n1_16, .lfo2_retrig = .key, .lfo2_slew_ms = 18.0,
         .mod_matrix = mods(&.{
             .{ .source = .fenv, .dest = 21,  .depth = 0.5 },
-            .{ .source = .lfo,  .dest = 47,  .depth = 0.35 },
+            .{ .source = .lfo,  .dest = 47,  .depth = 0.51 },
             .{ .source = .lfo2, .dest = 185, .depth = 0.2 },
             .{ .source = .mac1, .dest = 21,  .depth = 0.5 },
             .{ .source = .mac2, .dest = 47,  .depth = 0.4 },
             .{ .source = .mac4, .dest = 2, .depth = 0.3, .fx_instance_id = 2 },
+            .{ .source = .lfo2, .dest = 44, .depth = 0.14 },
+            .{ .source = .lfo, .dest = 44, .depth = 0.12 },
         }),
-        .macro_labels = macros(.{ "brightness", "formant", "", "drive" }),
-        .gain = 0.215,
+        .macro_labels = macros(.{ "brightness", "notch", "", "drive" }),
+        .gain = 0.36,
     }, .fx = &.{
-        .{ .kind = .ott, .params = &.{ .{ .idx = 0, .value = 0.6 }, .{ .idx = 3, .value = -8 } } },
-        .{ .kind = .sat, .params = &.{ .{ .idx = 0, .value = 14 }, .{ .idx = 2, .value = 0.5 } } },
+        .{ .kind = .ott, .params = &.{ .{ .idx = 0, .value = 0.41 }, .{ .idx = 3, .value = -5 } } },
+        .{ .kind = .sat, .params = &.{ .{ .idx = 0, .value = 11 }, .{ .idx = 2, .value = 0.5 } } },
     } },
 
     // --- Psytrance / Goa ---
@@ -516,12 +519,13 @@ pub const presets = [_]Preset{
     // --- House / disco / funk ---
     // Organ bass keeps the octave and twelfth clear above a rounded root.
     .{ .name = "organ-bass", .category = "bass", .tags = &.{ "wstudio", "deep-house" }, .patch = .{
-        .wt_table = .basic, .wt_pos = 0.15, .voice_mode = .mono, .glide_s = 0.0,
-        .osc_b_on = true, .osc_b_wt_table = .basic, .osc_b_wt_pos = 0.0, .osc_b_semi = 12.0, .osc_b_level = 0.69,
-        .osc_c_on = true, .osc_c_wt_table = .basic, .osc_c_wt_pos = 0.0, .osc_c_semi = 19.0, .osc_c_level = 0.48,
-        .attack_s = 0.004, .decay_s = 0.1, .sustain = 0.72, .release_s = 0.1,
-        .filter_type = .lp, .filter_cutoff = 1250.0, .filter_res = 0.05, .filter_drive = 2.0,
+        .wt_table = .basic, .wt_pos = 0.08, .voice_mode = .mono, .glide_s = 0.0,
+        .osc_b_on = true, .osc_b_wt_table = .basic, .osc_b_wt_pos = 0.0, .osc_b_semi = 12.0, .osc_b_level = 0.62,
+        .osc_c_on = true, .osc_c_wt_table = .basic, .osc_c_wt_pos = 0.28, .osc_c_semi = 19.0, .osc_c_level = 0.35,
+        .attack_s = 0.004, .decay_s = 0.1, .sustain = 0.72, .release_s = 0.07,
+        .filter_type = .lp, .filter_cutoff = 1550.0, .filter_res = 0.05, .filter_drive = 2.0,
         .sub_level = 0.24, .sub_shape = .sine,
+        .fenv_attack_s = 0.001, .fenv_decay_s = 0.075, .fenv_curve = -0.3,
         .mod_matrix = mods(&.{
             // Unlike the jazz organ, this one is not a tonewheel instrument
             // with switch keys - it is the workstation organ deep house took
@@ -533,9 +537,11 @@ pub const presets = [_]Preset{
             .{ .source = .mac2,     .dest = 55, .depth = 0.4 },
             .{ .source = .mac3, .dest = 2, .depth = 0.3, .fx_instance_id = 2 },
             .{ .source = .mac4, .dest = 2, .depth = 0.3, .fx_instance_id = 1 },
+            .{ .source = .fenv, .dest = 55, .depth = 0.6 },
+            .{ .source = .fenv, .dest = 36, .depth = 0.045 },
         }),
         .macro_labels = macros(.{ "brightness", "drawbar", "width", "drive" }),
-        .gain = 0.38,
+        .gain = 0.36,
     }, .fx = &.{
         .{ .kind = .sat, .params = &.{ .{ .idx = 0, .value = 4 }, .{ .idx = 2, .value = 0.12 } } },
         .{ .kind = .chorus, .params = &.{ .{ .idx = 0, .value = 0.65 }, .{ .idx = 1, .value = 3 }, .{ .idx = 2, .value = 0.18 } } },
@@ -800,25 +806,25 @@ pub const presets = [_]Preset{
     // trap-808 - ENV 3 gives the 808 pitch knock (starts an octave
     // sharp and drops in), drive adds the speaker-rattle harmonics
     .{ .name = "trap-808", .category = "bass", .tags = &.{ "wstudio", "trap" }, .patch = .{
-        .wt_table = .basic, .wt_pos = 0.09, .voice_mode = .mono, .glide_s = 0.08,
-        .attack_s = 0.002, .decay_s = 0.8, .sustain = 0.48, .release_s = 0.31,
-        .filter_type = .lp, .filter_cutoff = 400.0, .filter_res = 0.0,
-        .sub_level = 0.44, .sub_shape = .sine,
-        .env3_attack_s = 0.001, .env3_decay_s = 0.05, .env3_sustain = 0.0, .env3_release_s = 0.05, .env3_curve = -0.65,
+        .wt_table = .basic, .wt_pos = 0.18, .voice_mode = .mono, .glide_s = 0.08,
+        .attack_s = 0.002, .decay_s = 0.92, .sustain = 0.4, .release_s = 0.31,
+        .filter_type = .lp, .filter_cutoff = 680.0, .filter_res = 0.0,
+        .sub_level = 0.32, .sub_shape = .sine,
+        .env3_attack_s = 0.001, .env3_decay_s = 0.042, .env3_sustain = 0.0, .env3_release_s = 0.05, .env3_curve = -0.26,
         .mod_matrix = mods(&.{
-            // The knock at the front of an 808 is a pitch drop, and the amount
-            // usually quoted for it is an octave or more inside 40-60 ms.
-            // This was two thirds of an octave over 70 ms, which is a slide
-            // into the note rather than a hit on it.
+            // Tie the overtones and level accent to the pitch drop so the tail stays clean.
             .{ .source = .env3, .dest = dP, .depth = 1.0 },
             .{ .source = .mac1, .dest = 21, .depth = 0.3 },
             .{ .source = .mac4, .dest = 2, .depth = 0.4, .fx_instance_id = 1 },
             .{ .source = .mac2, .dest = 34,  .depth = 0.3 },
+            .{ .source = .env3, .dest = 185, .depth = 0.43 },
+            .{ .source = .env3, .dest = 21, .depth = 0.58 },
+            .{ .source = .env3, .dest = dA, .depth = 0.36 },
         }),
         .macro_labels = macros(.{ "brightness", "sub", "", "drive" }),
-        .gain = 0.45,
+        .gain = 0.3,
     }, .fx = &.{
-        .{ .kind = .sat, .params = &.{ .{ .idx = 0, .value = 8 }, .{ .idx = 2, .value = 0.2 } } },
+        .{ .kind = .sat, .params = &.{ .{ .idx = 0, .value = 14 }, .{ .idx = 2, .value = 0.31 } } },
     } },
 
     // --- Acid (open lead voicing) ---
@@ -865,7 +871,7 @@ pub const presets = [_]Preset{
             .{ .source = .mac3, .dest = 2, .depth = 0.4, .fx_instance_id = 2 },
         }),
         .macro_labels = macros(.{ "brightness", "detune", "chorus", "drive" }),
-        .gain = 0.26,
+        .gain = 0.23,
     }, .fx = &.{
         .{ .kind = .sat, .params = &.{ .{ .idx = 0, .value = 10 }, .{ .idx = 2, .value = 0.45 } } },
         .{ .kind = .chorus, .params = &.{ .{ .idx = 0, .value = 0.6 }, .{ .idx = 1, .value = 3 }, .{ .idx = 2, .value = 0.25 } } },
@@ -915,17 +921,17 @@ pub const presets = [_]Preset{
     // is the vowel, not a plain cutoff, on this one
     .{ .name = "growl-bass", .category = "bass", .tags = &.{ "wstudio", "dubstep" }, .patch = .{
         .wt_table = .basic, .wt_pos = 0.6666667, .voice_mode = .mono, .glide_s = 0.01,
-        .osc_b_on = true, .osc_b_wt_table = .basic, .osc_b_wt_pos = 1.0, .osc_b_semi = 0.0, .osc_b_detune_cents = 8.0, .osc_b_level = 0.53,
-        .osc_b_warp_mode = .fm_b_to_a, .osc_b_warp_amount = 1.85,
+        .osc_b_on = true, .osc_b_wt_table = .basic, .osc_b_wt_pos = 0.3333333, .osc_b_semi = 0.0, .osc_b_detune_cents = 8.0, .osc_b_level = 0.4,
+        .osc_b_warp_mode = .fm_b_to_a, .osc_b_warp_amount = 1.48,
         .sub_level = 0.94, .sub_shape = .sine,
         .attack_s = 0.004, .decay_s = 0.15, .sustain = 1.0, .release_s = 0.12,
-        .filter_type = .formant, .filter_cutoff = 300.0, .filter_res = 0.22,
-        .filter2_on = true, .filter2_type = .lp, .filter2_cutoff = 236.0, .filter2_res = 0.01, .filter2_drive = 3.4, .filter_routing = .parallel,
+        .filter_type = .formant, .filter_cutoff = 640.0, .filter_res = 0.3,
+        .filter2_on = true, .filter2_type = .lp, .filter2_cutoff = 140.0, .filter2_res = 0.08, .filter2_drive = 2.6, .filter_routing = .parallel,
         // .custom, not .square: a square just flips between two vowel
         // extremes on/off, it doesn't "talk". Dwelling briefly at each
         // vowel with a quick transition between (not an instant flip)
         // reads as actual formant speech instead of a switch.
-        .lfo_shape = .drawn, .lfo_rate_hz = 6.0, .lfo_sync = .n1_8, .lfo_retrig = .key,
+        .lfo_shape = .drawn, .lfo_rate_hz = 3.5, .lfo_sync = .n1_4, .lfo_retrig = .key,
         .lfo_custom = .{
             lfoPoints(&.{
                 .{ .phase = 0.0,  .value = -1.0 },
@@ -940,15 +946,16 @@ pub const presets = [_]Preset{
         },
         .lfo_custom_count = .{ 6, 0, 0 },
         .mod_matrix = mods(&.{
-            .{ .source = .lfo,  .dest = 21, .depth = 0.4 },
+            .{ .source = .lfo,  .dest = 21, .depth = 0.59 },
             .{ .source = .mac1, .dest = 21, .depth = 0.5 },
             .{ .source = .mac4, .dest = 2, .depth = 0.3, .fx_instance_id = 2 },
             .{ .source = .mac2, .dest = 44,  .depth = 0.3 },
+            .{ .source = .lfo, .dest = 44, .depth = 0.08 },
         }),
         .macro_labels = macros(.{ "vowel", "fm depth", "", "drive" }),
-        .gain = 0.15,
+        .gain = 0.24,
     }, .fx = &.{
-        .{ .kind = .ott, .params = &.{ .{ .idx = 0, .value = 0.5 }, .{ .idx = 3, .value = -8 } } },
+        .{ .kind = .ott, .params = &.{ .{ .idx = 0, .value = 0.28 }, .{ .idx = 3, .value = -8 } } },
         .{ .kind = .sat, .params = &.{ .{ .idx = 2, .value = 0.5 } } },
         // Level pass: 5.1 dB under the bass category mean. Both inserts are
         // nonlinear (OTT compresses, sat clips), so the trim goes here
@@ -1154,7 +1161,7 @@ pub const presets = [_]Preset{
         .gain = 0.27,
     }, .fx = &.{
         .{ .kind = .chorus, .params = &.{ .{ .idx = 0, .value = 0.7 }, .{ .idx = 1, .value = 3 }, .{ .idx = 2, .value = 0.3 } } },
-        .{ .kind = .utility, .params = &.{ .{ .idx = 0, .value = 4 }, .{ .idx = 11, .value = 120 } } },
+        .{ .kind = .utility, .params = &.{ .{ .idx = 0, .value = 2.8 }, .{ .idx = 11, .value = 120 } } },
     } },
 
     // chiptune - square pad with basic-waveform motion and light crush
@@ -1344,16 +1351,16 @@ pub const presets = [_]Preset{
     // city-pop - round funky FM knock bass, velocity-aware like a slapped
     // string, compressed tight
     .{ .name = "citypop-bass", .category = "bass", .tags = &.{ "wstudio", "city-pop" }, .patch = .{
-        .wt_table = .basic, .wt_pos = 0.135, .voice_mode = .mono, .glide_s = 0.0,
-        .osc_b_on = true, .osc_b_wt_table = .basic, .osc_b_wt_pos = 0.0, .osc_b_semi = 12.0, .osc_b_level = 0.23,
+        .wt_table = .basic, .wt_pos = 0.22, .voice_mode = .mono, .glide_s = 0.0,
+        .osc_b_on = true, .osc_b_wt_table = .basic, .osc_b_wt_pos = 0.0, .osc_b_semi = 19.0, .osc_b_level = 0.15,
         .osc_b_warp_mode = .fm_b_to_a, .osc_b_warp_amount = 0.42,
-        .attack_s = 0.002, .decay_s = 0.39, .sustain = 0.35, .release_s = 0.1, .env_curve = -0.32,
-        .filter_type = .lp, .filter_cutoff = 1100.0, .filter_res = 0.1,
-        .fenv_attack_s = 0.001, .fenv_decay_s = 0.12, .fenv_sustain = 0.0, .fenv_release_s = 0.06, .fenv_curve = -0.5,
+        .attack_s = 0.002, .decay_s = 0.44, .sustain = 0.35, .release_s = 0.1, .env_curve = -0.32,
+        .filter_type = .lp, .filter_cutoff = 1570.0, .filter_res = 0.1,
+        .fenv_attack_s = 0.001, .fenv_decay_s = 0.073, .fenv_sustain = 0.0, .fenv_release_s = 0.06, .fenv_curve = -0.5,
         .sub_level = 0.3, .sub_shape = .sine,
         .mod_matrix = mods(&.{
-            .{ .source = .fenv, .dest = 11, .depth = 0.51 },
-            .{ .source = .fenv, .dest = 44, .depth = 0.42 },
+            .{ .source = .fenv, .dest = 11, .depth = 0.59 },
+            .{ .source = .fenv, .dest = 44, .depth = 0.53 },
             .{ .source = .fenv,     .dest = 21, .depth = 0.3 },
             .{ .source = .velocity, .dest = 44, .depth = 0.12 },
             .{ .source = .velocity, .dest = 21, .depth = 0.25 },
@@ -1361,7 +1368,7 @@ pub const presets = [_]Preset{
             .{ .source = .mac2,     .dest = 44, .depth = 0.2 },
         }),
         .macro_labels = macros(.{ "brightness", "tine", "", "" }),
-        .gain = 0.43,
+        .gain = 0.55,
     }, .fx = &.{
         .{ .kind = .comp, .params = &.{ .{ .idx = 2, .value = 8 }, .{ .idx = 3, .value = 90 } } },
     } },
@@ -1740,7 +1747,7 @@ pub const presets = [_]Preset{
         // Level pass: this patch measured far off its category's median
         // momentary loudness, and its own chain is nonlinear, so the trim
         // goes after it rather than into the voice gain ahead of it.
-        .{ .kind = .utility, .params = &.{ .{ .idx = 0, .value = -7 } } },
+        .{ .kind = .utility, .params = &.{ .{ .idx = 0, .value = -8.5 } } },
     } },
 
     // happy hardcore/j-core - bright FM bell-piano stab for euphoric build
@@ -1882,20 +1889,22 @@ pub const presets = [_]Preset{
 
     // future bass: elastic mono low end with a bright wavetable snap
     .{ .name = "future-bassline", .category = "bass", .tags = &.{ "wstudio", "future-bass" }, .patch = .{
-        .wt_table = .spectral, .wt_pos = 0.42, .voice_mode = .mono, .glide_s = 0.025,
-        .sub_level = 0.55, .sub_shape = .sine,
+        .wt_table = .analog, .wt_pos = 0.61, .voice_mode = .mono, .glide_s = 0.025,
+        .sub_level = 0.47, .sub_shape = .sine,
         .attack_s = 0.003, .decay_s = 0.16, .sustain = 0.6, .release_s = 0.14,
-        .filter_type = .ladder, .filter_cutoff = 550.0, .filter_res = 0.18, .filter_drive = 2.8,
-        .fenv_attack_s = 0.001, .fenv_decay_s = 0.13, .fenv_sustain = 0.2, .fenv_release_s = 0.08,
+        .filter_type = .diode, .filter_cutoff = 760.0, .filter_res = 0.32, .filter_drive = 2.0,
+        .fenv_attack_s = 0.001, .fenv_decay_s = 0.21, .fenv_sustain = 0.2, .fenv_release_s = 0.08,
+        .fenv_curve = -0.25,
         .mod_matrix = mods(&.{
-            .{ .source = .fenv,     .dest = 21,  .depth = 0.35 },
+            .{ .source = .fenv,     .dest = 21,  .depth = 0.63 },
             .{ .source = .velocity, .dest = 185, .depth = 0.2 },
             .{ .source = .mac1,     .dest = 21,  .depth = 0.45 },
             .{ .source = .mac2,     .dest = 185, .depth = 0.4 },
             .{ .source = .mac4, .dest = 2, .depth = 0.3, .fx_instance_id = 2 },
+            .{ .source = .fenv, .dest = 185, .depth = -0.36 },
         }),
         .macro_labels = macros(.{ "brightness", "wave", "", "drive" }),
-        .gain = 1.0,
+        .gain = 0.92,
     }, .fx = &.{
         .{ .kind = .comp, .params = &.{ .{ .idx = 2, .value = 6 } } },
         .{ .kind = .sat, .params = &.{ .{ .idx = 0, .value = 8 }, .{ .idx = 2, .value = 0.18 } } },
@@ -2526,7 +2535,7 @@ pub const presets = [_]Preset{
             .{ .source = .mac3, .dest = 2, .depth = 0.4, .fx_instance_id = 3 },
         }),
         .macro_labels = macros(.{ "brightness", "sub", "space", "rumble" }),
-        .gain = 0.19,
+        .gain = 0.16,
     }, .fx = &.{
         .{ .kind = .eq, .params = &.{ .{ .idx = 0, .value = 3 }, .{ .idx = 1, .value = 150 }, .{ .idx = 10, .value = 1000 }, .{ .idx = 18, .value = 4 }, .{ .idx = 21, .value = -10 } } },
         .{ .kind = .sat, .params = &.{ .{ .idx = 0, .value = 15 }, .{ .idx = 2, .value = 0.5 } } },
@@ -2795,25 +2804,26 @@ pub const presets = [_]Preset{
 
     // soul: rounded finger bass with a small upper-harmonic layer
     .{ .name = "soul-bass", .category = "bass", .tags = &.{ "wstudio", "soul", "neo-soul" }, .patch = .{
-        .wt_table = .basic, .wt_pos = 0.3333333, .voice_mode = .mono, .glide_s = 0.012,
-        .osc_b_on = true, .osc_b_wt_table = .basic, .osc_b_wt_pos = 0.0, .osc_b_semi = 12.0, .osc_b_level = 0.2,
-        .sub_level = 0.22, .sub_shape = .sine,
-        .attack_s = 0.006, .decay_s = 0.69, .sustain = 0.36, .release_s = 0.11,
-        .filter_type = .ladder, .filter_cutoff = 545.0, .filter_res = 0.08, .filter_drive = 2.0,
-        .fenv_attack_s = 0.002, .fenv_decay_s = 0.16, .fenv_sustain = 0.0, .fenv_release_s = 0.1,
+        .wt_table = .basic, .wt_pos = 0.48, .voice_mode = .mono, .glide_s = 0.012,
+        .osc_b_on = true, .osc_b_wt_table = .basic, .osc_b_wt_pos = 0.0, .osc_b_semi = 19.0, .osc_b_level = 0.11,
+        .sub_level = 0.2, .sub_shape = .sine,
+        .attack_s = 0.003, .decay_s = 0.69, .sustain = 0.36, .release_s = 0.085,
+        .filter_type = .ladder, .filter_cutoff = 480.0, .filter_res = 0.08, .filter_drive = 2.0,
+        .fenv_attack_s = 0.002, .fenv_decay_s = 0.104, .fenv_sustain = 0.0, .fenv_release_s = 0.1,
         .env_curve = -0.5,
         .fenv_curve = -0.6,
         .mod_matrix = mods(&.{
             .{ .source = .fenv, .dest = 11, .depth = 0.42 },
-            .{ .source = .fenv, .dest = 36, .depth = 0.042 },
-            .{ .source = .fenv,     .dest = 21, .depth = 0.22 },
-            .{ .source = .velocity, .dest = 21, .depth = 0.25 },
+            .{ .source = .fenv, .dest = 36, .depth = 0.065 },
+            .{ .source = .fenv,     .dest = 21, .depth = 0.55 },
+            .{ .source = .velocity, .dest = 21, .depth = 0.21 },
             .{ .source = .mac1,     .dest = 21, .depth = 0.4 },
             .{ .source = .mac2,     .dest = 11, .depth = 0.55 },
             .{ .source = .mac4, .dest = 2, .depth = 0.2, .fx_instance_id = 2 },
+            .{ .source = .fenv, .dest = dP, .depth = 0.024 },
         }),
         .macro_labels = macros(.{ "brightness", "layer", "", "drive" }),
-        .gain = 0.89,
+        .gain = 0.82,
     }, .fx = &.{
         .{ .kind = .comp, .params = &.{ .{ .idx = 0, .value = -20 }, .{ .idx = 1, .value = 3 }, .{ .idx = 2, .value = 14 }, .{ .idx = 3, .value = 120 } } },
         .{ .kind = .sat, .params = &.{ .{ .idx = 0, .value = 5 }, .{ .idx = 2, .value = 0.1 } } },
