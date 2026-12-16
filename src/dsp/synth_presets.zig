@@ -215,11 +215,11 @@ pub const presets = [_]Preset{
     // brass-stab - third osc a sub octave down for weight, velocity opens
     // the filter for played dynamics
     .{ .name = "brass-stab", .category = "stab", .tags = &.{ "wstudio", "house" }, .patch = .{
-        .wt_table = .basic, .wt_pos = 0.6666667, .unison = 2, .unison_detune = 8.0,
+        .wt_table = .basic, .wt_pos = 0.6666667, .unison = 2, .unison_detune = 8.0, .unison_spread = 0.26,
         .osc_b_on = true, .osc_b_wt_table = .basic, .osc_b_wt_pos = 1.0, .osc_b_semi = 0.0, .osc_b_detune_cents = 9.0, .osc_b_level = 0.6,
-        .osc_c_on = true, .osc_c_wt_table = .basic, .osc_c_wt_pos = 0.6666667, .osc_c_semi = -12.0, .osc_c_level = 0.4,
-        .attack_s = 0.02, .decay_s = 0.39, .sustain = 0.32, .release_s = 0.2, .env_curve = -0.18,
-        .filter_type = .lp, .filter_cutoff = 540.0, .filter_res = 0.1,
+        .osc_c_on = true, .osc_c_wt_table = .basic, .osc_c_wt_pos = 0.6666667, .osc_c_semi = -12.0, .osc_c_level = 0.31,
+        .attack_s = 0.016, .decay_s = 0.39, .sustain = 0.32, .release_s = 0.2, .env_curve = -0.18,
+        .filter_type = .lp, .filter_cutoff = 540.0, .filter_res = 0.085,
         // Filter opening after the level, as on retro-brass.
         .fenv_attack_s = 0.035, .fenv_decay_s = 0.35, .fenv_sustain = 0.3, .fenv_release_s = 0.2, .fenv_curve = 0.4,
         .mod_matrix = mods(&.{
@@ -230,7 +230,7 @@ pub const presets = [_]Preset{
             .{ .source = .mac2, .dest = 4,   .depth = 0.35 },
         }),
         .macro_labels = macros(.{ "brightness", "detune", "space", "" }),
-        .gain = 0.32,
+        .gain = 0.16,
     }, .fx = &.{
         .{ .kind = .reverb, .params = &.{ .{ .idx = 0, .value = 0.55 }, .{ .idx = 1, .value = 0.45 }, .{ .idx = 2, .value = 0.12 } } },
     } },
@@ -466,13 +466,13 @@ pub const presets = [_]Preset{
     // --- Techno / Detroit ---
     // detroit-stab - velocity-sensitive filter hit, short room tail
     .{ .name = "detroit-stab", .category = "stab", .tags = &.{ "wstudio", "techno" }, .patch = .{
-        .wt_table = .basic, .wt_pos = 0.6666667, .unison = 2, .unison_detune = 10.0,
-        .osc_b_on = true, .osc_b_wt_table = .basic, .osc_b_wt_pos = 0.6666667, .osc_b_semi = 7.0, .osc_b_detune_cents = 6.0, .osc_b_level = 0.7,
-        .attack_s = 0.008, .decay_s = 0.43, .sustain = 0.0, .release_s = 0.25, .env_curve = -0.31,
-        .filter_type = .lp, .filter_cutoff = 1250.0, .filter_res = 0.2,
-        .fenv_attack_s = 0.005, .fenv_decay_s = 0.35, .fenv_sustain = 0.0, .fenv_release_s = 0.2, .fenv_curve = -0.36,
+        .wt_table = .basic, .wt_pos = 0.6666667, .unison = 2, .unison_detune = 10.0, .unison_spread = 0.35,
+        .osc_b_on = true, .osc_b_wt_table = .basic, .osc_b_wt_pos = 0.6666667, .osc_b_semi = 7.0, .osc_b_detune_cents = 6.0, .osc_b_level = 0.56,
+        .attack_s = 0.008, .decay_s = 0.49, .sustain = 0.0, .release_s = 0.24, .env_curve = -0.31,
+        .filter_type = .lp, .filter_cutoff = 965.0, .filter_res = 0.28,
+        .fenv_attack_s = 0.005, .fenv_decay_s = 0.22, .fenv_sustain = 0.0, .fenv_release_s = 0.2, .fenv_curve = -0.36,
         .mod_matrix = mods(&.{
-            .{ .source = .fenv,     .dest = 21,  .depth = 0.45 },
+            .{ .source = .fenv,     .dest = 21,  .depth = 0.56 },
             .{ .source = .velocity, .dest = 21,  .depth = 0.35 },
             .{ .source = .mac1,     .dest = 21,  .depth = 0.5 },
             .{ .source = .mac3, .dest = 2, .depth = 0.4, .fx_instance_id = 2 },
@@ -480,14 +480,14 @@ pub const presets = [_]Preset{
             .{ .source = .mac2, .dest = 4,   .depth = 0.35 },
         }),
         .macro_labels = macros(.{ "brightness", "detune", "space", "grit" }),
-        .gain = 0.3,
+        .gain = 0.19,
     }, .fx = &.{
         // The chord stab this genre is named for came off an 8-bit sampler,
         // and that machine's quantisation is part of the sound - a clean saw
         // stab into a room is only half of it. Crush before the reverb, so
         // the room sits around the grit rather than under it.
         .{ .kind = .crush, .params = &.{ .{ .idx = 0, .value = 8 }, .{ .idx = 1, .value = 2 }, .{ .idx = 2, .value = 0.3 } } },
-        .{ .kind = .reverb, .params = &.{ .{ .idx = 0, .value = 0.5 }, .{ .idx = 1, .value = 0.5 }, .{ .idx = 2, .value = 0.18 } } },
+        .{ .kind = .reverb, .params = &.{ .{ .idx = 0, .value = 0.5 }, .{ .idx = 1, .value = 0.5 }, .{ .idx = 2, .value = 0.24 } } },
     } },
 
     // techno-bass - ladder filter + drive for the warehouse thump
@@ -651,7 +651,7 @@ pub const presets = [_]Preset{
             .{ .source = .mac2, .dest = 4,   .depth = 0.35 },
         }),
         .macro_labels = macros(.{ "brightness", "detune", "chorus", "" }),
-        .gain = 0.28,
+        .gain = 0.202,
     }, .fx = &.{
         .{ .kind = .chorus, .params = &.{ .{ .idx = 1, .value = 5 }, .{ .idx = 2, .value = 0.35 } } },
     } },
@@ -669,20 +669,20 @@ pub const presets = [_]Preset{
     .{ .name = "eurobeat-brass", .category = "brass", .tags = &.{ "wstudio", "eurobeat", "j-pop" }, .patch = .{
         .wt_table = .basic, .wt_pos = 0.95, .warp_mode = .bend, .warp_amount = 0.15,
         .unison = 2, .unison_detune = 8.0, .unison_spread = 0.4,
-        .attack_s = 0.008, .decay_s = 0.25, .sustain = 0.39, .release_s = 0.15, .env_curve = -0.12,
-        .filter_type = .lp, .filter_cutoff = 1120.0, .filter_res = 0.3,
+        .attack_s = 0.011, .decay_s = 0.335, .sustain = 0.485, .release_s = 0.15, .env_curve = -0.12,
+        .filter_type = .lp, .filter_cutoff = 1190.0, .filter_res = 0.18,
         .fenv_attack_s = 0.05, .fenv_decay_s = 0.3, .fenv_sustain = 0.4, .fenv_release_s = 0.2,
         .env3_attack_s = 0.001, .env3_decay_s = 0.03, .env3_sustain = 0.0, .env3_release_s = 0.02, .env3_curve = 0.6,
         .mod_matrix = mods(&.{
             .{ .source = .velocity, .dest = 21,  .depth = 0.3 },
             .{ .source = .fenv,     .dest = 21,  .depth = 0.45 },
-            .{ .source = .env3,     .dest = dP,  .depth = 0.025 },
+            .{ .source = .env3, .dest = dP, .depth = 0.016 },
             .{ .source = .mac1,     .dest = 21,  .depth = 0.45 },
             .{ .source = .mac2, .dest = 4,   .depth = 0.35 },
             .{ .source = .mac3, .dest = 2, .depth = 0.35, .fx_instance_id = 1 },
         }),
         .macro_labels = macros(.{ "brightness", "detune", "space", "" }),
-        .gain = 0.31,
+        .gain = 0.164,
     }, .fx = &.{
         .{ .kind = .chorus, .params = &.{ .{ .idx = 0, .value = 0.5 }, .{ .idx = 1, .value = 4 }, .{ .idx = 2, .value = 0.35 } } },
     } },
@@ -1248,7 +1248,7 @@ pub const presets = [_]Preset{
             .{ .source = .mac2, .dest = 4,   .depth = 0.35 },
         }),
         .macro_labels = macros(.{ "brightness", "detune", "chorus", "drive" }),
-        .gain = 0.26,
+        .gain = 0.22,
     }, .fx = &.{
         .{ .kind = .sat, .params = &.{ .{ .idx = 0, .value = 9 }, .{ .idx = 2, .value = 0.35 } } },
         .{ .kind = .chorus, .params = &.{ .{ .idx = 0, .value = 1.1 }, .{ .idx = 1, .value = 5.5 }, .{ .idx = 2, .value = 0.45 } } },
@@ -1624,10 +1624,11 @@ pub const presets = [_]Preset{
     // of a brass attack.
     .{ .name = "boom-bap-horn", .category = "brass", .tags = &.{ "wstudio", "hip-hop", "boom-bap" }, .patch = .{
         .wt_table = .basic, .wt_pos = 0.6666667, .unison = 3, .unison_detune = 10.0, .unison_spread = 0.4,
-        .osc_b_on = true, .osc_b_wt_table = .basic, .osc_b_wt_pos = 0.6666667, .osc_b_semi = 7.0, .osc_b_detune_cents = 6.0, .osc_b_level = 0.5,
-        .attack_s = 0.006, .decay_s = 0.31, .sustain = 0.0, .release_s = 0.12, .env_curve = -0.34,
-        .filter_type = .lp, .filter_cutoff = 1350.0, .filter_res = 0.1,
-        .fenv_attack_s = 0.03, .fenv_decay_s = 0.25, .fenv_sustain = 0.15, .fenv_release_s = 0.15,
+        .osc_b_on = true, .osc_b_wt_table = .basic, .osc_b_wt_pos = 0.85, .osc_b_semi = 7.0, .osc_b_detune_cents = 6.0, .osc_b_level = 0.4,
+        .attack_s = 0.013, .decay_s = 0.405, .sustain = 0.0, .release_s = 0.12, .env_curve = -0.19,
+        .filter_type = .lp, .filter_cutoff = 850.0, .filter_res = 0.1, .filter_drive = 1.6,
+        .fenv_attack_s = 0.043, .fenv_decay_s = 0.22, .fenv_sustain = 0.15, .fenv_release_s = 0.15,
+        .env3_attack_s = 0.001, .env3_decay_s = 0.08, .env3_sustain = 0.0, .env3_curve = -0.28,
         .mod_matrix = mods(&.{
             .{ .source = .keytrack, .dest = 21,  .depth = 0.35 },
             .{ .source = .fenv,     .dest = 21,  .depth = 0.4 },
@@ -1637,12 +1638,14 @@ pub const presets = [_]Preset{
             .{ .source = .mac3, .dest = 2, .depth = 0.35, .fx_instance_id = 2 },
             .{ .source = .mac4, .dest = 2, .depth = 0.3, .fx_instance_id = 1 },
             .{ .source = .mac4, .dest = 0, .depth = -0.4, .fx_instance_id = 1 },
+            .{ .source = .env3, .dest = dP, .depth = -0.043 },
+            .{ .source = .env3, .dest = 36, .depth = 0.07 },
         }),
         .macro_labels = macros(.{ "brightness", "detune", "space", "dust" }),
-        .gain = 0.27,
+        .gain = 0.192,
     }, .fx = &.{
-        .{ .kind = .crush, .params = &.{ .{ .idx = 0, .value = 12 }, .{ .idx = 1, .value = 2 }, .{ .idx = 2, .value = 0.32 } } },
-        .{ .kind = .reverb, .params = &.{ .{ .idx = 0, .value = 0.55 }, .{ .idx = 1, .value = 0.5 }, .{ .idx = 2, .value = 0.2 } } },
+        .{ .kind = .crush, .params = &.{ .{ .idx = 0, .value = 12 }, .{ .idx = 1, .value = 2 }, .{ .idx = 2, .value = 0.41 } } },
+        .{ .kind = .reverb, .params = &.{ .{ .idx = 0, .value = 0.55 }, .{ .idx = 1, .value = 0.5 }, .{ .idx = 2, .value = 0.16 } } },
     } },
 
     // hip-hop - creepy detuned horror-movie organ (late-90s shock-rap
@@ -1791,9 +1794,9 @@ pub const presets = [_]Preset{
     .{ .name = "dnb-stab", .category = "stab", .tags = &.{ "wstudio", "drum-and-bass", "jungle" }, .patch = .{
         .wt_table = .basic, .wt_pos = 0.6666667, .unison = 3, .unison_detune = 12.0, .unison_spread = 0.55,
         .osc_b_on = true, .osc_b_wt_table = .basic, .osc_b_wt_pos = 1.0, .osc_b_semi = 3.0, .osc_b_level = 0.55,
-        .osc_c_on = true, .osc_c_wt_table = .basic, .osc_c_wt_pos = 0.6666667, .osc_c_semi = 7.0, .osc_c_level = 0.45,
-        .attack_s = 0.003, .decay_s = 0.26, .sustain = 0.05, .release_s = 0.18, .env_curve = -0.2,
-        .filter_type = .lp, .filter_cutoff = 1580.0, .filter_res = 0.18,
+        .osc_c_on = true, .osc_c_wt_table = .basic, .osc_c_wt_pos = 0.6666667, .osc_c_semi = 7.0, .osc_c_level = 0.53,
+        .attack_s = 0.0025, .decay_s = 0.216, .sustain = 0.05, .release_s = 0.136, .env_curve = -0.2,
+        .filter_type = .lp, .filter_cutoff = 1870.0, .filter_res = 0.18,
         .fenv_attack_s = 0.001, .fenv_decay_s = 0.18, .fenv_sustain = 0.0, .fenv_release_s = 0.12, .fenv_curve = -0.27,
         .mod_matrix = mods(&.{
             .{ .source = .fenv,     .dest = 21,  .depth = 0.45 },
@@ -1804,9 +1807,9 @@ pub const presets = [_]Preset{
             .{ .source = .mac2, .dest = 4,   .depth = 0.35 },
         }),
         .macro_labels = macros(.{ "brightness", "detune", "space", "drive" }),
-        .gain = 0.28,
+        .gain = 0.22,
     }, .fx = &.{
-        .{ .kind = .sat, .params = &.{ .{ .idx = 0, .value = 7 }, .{ .idx = 2, .value = 0.12 } } },
+        .{ .kind = .sat, .params = &.{ .{ .idx = 0, .value = 7 }, .{ .idx = 2, .value = 0.18 } } },
         .{ .kind = .reverb, .params = &.{ .{ .idx = 0, .value = 0.55 }, .{ .idx = 1, .value = 0.5 }, .{ .idx = 2, .value = 0.16 } } },
     } },
 
@@ -2333,11 +2336,12 @@ pub const presets = [_]Preset{
     // section, at full it is the whole brass line leaning in.
     .{ .name = "afro-brass", .category = "brass", .tags = &.{ "wstudio", "afro-house", "afrobeats" }, .patch = .{
         .wt_table = .basic, .wt_pos = 0.6666667, .unison = 3, .unison_detune = 12.0, .unison_spread = 0.45,
-        .osc_b_on = true, .osc_b_wt_table = .basic, .osc_b_wt_pos = 0.6666667, .osc_b_semi = 12.0, .osc_b_detune_cents = 8.0, .osc_b_level = 0.35,
-        .attack_s = 0.012, .decay_s = 0.22, .sustain = 0.31, .release_s = 0.18, .env_curve = -0.16,
+        .osc_b_on = true, .osc_b_wt_table = .basic, .osc_b_wt_pos = 0.6666667, .osc_b_semi = 12.0, .osc_b_detune_cents = 8.0, .osc_b_level = 0.27,
+        .attack_s = 0.014, .decay_s = 0.22, .sustain = 0.31, .release_s = 0.18, .env_curve = -0.16,
         .filter_type = .lp, .filter_cutoff = 1220.0, .filter_res = 0.15, .filter_drive = 1.8,
         // Filter opening after the level, as on retro-brass.
         .fenv_attack_s = 0.02, .fenv_decay_s = 0.2, .fenv_sustain = 0.2, .fenv_release_s = 0.15, .fenv_curve = -0.22,
+        .env3_attack_s = 0.001, .env3_decay_s = 0.045, .env3_sustain = 0.0,
         .mod_matrix = mods(&.{
             .{ .source = .keytrack, .dest = 21,  .depth = 0.45 },
             .{ .source = .fenv,     .dest = 21,  .depth = 0.5 },
@@ -2345,9 +2349,11 @@ pub const presets = [_]Preset{
             .{ .source = .mac1,     .dest = 21,  .depth = 0.45 },
             .{ .source = .mac3, .dest = 2, .depth = 0.35, .fx_instance_id = 2 },
             .{ .source = .mac2, .dest = 4,   .depth = 0.35 },
+            .{ .source = .env3, .dest = dP, .depth = -0.019 },
+            .{ .source = .fenv, .dest = 11, .depth = 0.26 },
         }),
         .macro_labels = macros(.{ "brightness", "detune", "space", "" }),
-        .gain = 0.3,
+        .gain = 0.271,
     }, .fx = &.{
         .{ .kind = .comp, .params = &.{ .{ .idx = 0, .value = -16 }, .{ .idx = 1, .value = 3 }, .{ .idx = 2, .value = 6 }, .{ .idx = 3, .value = 70 } } },
         .{ .kind = .reverb, .params = &.{ .{ .idx = 0, .value = 0.55 }, .{ .idx = 1, .value = 0.5 }, .{ .idx = 2, .value = 0.18 } } },
@@ -2418,8 +2424,8 @@ pub const presets = [_]Preset{
         .wt_table = .basic, .wt_pos = 0.6666667, .unison = 4, .unison_detune = 16.0, .unison_spread = 0.6,
         .osc_b_on = true, .osc_b_wt_table = .basic, .osc_b_wt_pos = 0.6666667, .osc_b_semi = 3.0, .osc_b_detune_cents = -7.0, .osc_b_level = 0.4,
         .osc_c_on = true, .osc_c_wt_table = .basic, .osc_c_wt_pos = 0.0, .osc_c_semi = -12.0, .osc_c_level = 0.5,
-        .attack_s = 0.245, .decay_s = 0.8, .sustain = 0.7, .release_s = 0.99, .env_curve = -0.2,
-        .filter_type = .lp, .filter_cutoff = 660.0, .filter_res = 0.1, .filter_drive = 2.2,
+        .attack_s = 0.245, .decay_s = 0.8, .sustain = 0.7, .release_s = 0.82, .env_curve = -0.2,
+        .filter_type = .lp, .filter_cutoff = 590.0, .filter_res = 0.1, .filter_drive = 1.8,
         .fenv_attack_s = 0.9, .fenv_decay_s = 1.2, .fenv_sustain = 0.5, .fenv_release_s = 0.6, .fenv_curve = -0.3,
         .mod_matrix = mods(&.{
             .{ .source = .fenv,     .dest = 21,  .depth = 0.55 },
@@ -2429,7 +2435,7 @@ pub const presets = [_]Preset{
             .{ .source = .mac2, .dest = 4,   .depth = 0.35 },
         }),
         .macro_labels = macros(.{ "brightness", "detune", "space", "" }),
-        .gain = 0.26,
+        .gain = 0.18,
     }, .fx = &.{
         .{ .kind = .eq, .params = &.{ .{ .idx = 0, .value = 3 }, .{ .idx = 1, .value = 120 }, .{ .idx = 3, .value = 3 }, .{ .idx = 10, .value = 1000 }, .{ .idx = 18, .value = 4 }, .{ .idx = 19, .value = 5000 }, .{ .idx = 21, .value = -4 } } },
         .{ .kind = .reverb, .params = &.{ .{ .idx = 0, .value = 0.8 }, .{ .idx = 1, .value = 0.55 } } },
@@ -2505,20 +2511,23 @@ pub const presets = [_]Preset{
     // is what keeps it cutting through a busy shuffle.
     .{ .name = "garage-organ", .category = "stab", .tags = &.{ "wstudio", "uk-garage", "house" }, .patch = .{
         .wt_table = .basic, .wt_pos = 0.29,
-        .osc_b_on = true, .osc_b_wt_table = .basic, .osc_b_wt_pos = 0.18, .osc_b_semi = 12.0, .osc_b_level = 0.55,
-        .osc_c_on = true, .osc_c_wt_table = .basic, .osc_c_wt_pos = 0.0, .osc_c_semi = 19.0, .osc_c_level = 0.35,
-        .attack_s = 0.004, .decay_s = 0.235, .sustain = 0.0, .release_s = 0.08, .env_curve = -0.39,
+        .osc_b_on = true, .osc_b_wt_table = .basic, .osc_b_wt_pos = 0.25, .osc_b_semi = 12.0, .osc_b_level = 0.55,
+        .osc_c_on = true, .osc_c_wt_table = .basic, .osc_c_wt_pos = 0.0, .osc_c_semi = 19.0, .osc_c_level = 0.27,
+        .attack_s = 0.004, .decay_s = 0.235, .sustain = 0.0, .release_s = 0.08, .env_curve = -0.11,
         .filter_type = .lp, .filter_cutoff = 2200.0, .filter_res = 0.1,
-        .filter2_on = true, .filter2_type = .hp, .filter2_cutoff = 220.0, .filter_routing = .series,
+        .filter2_on = true, .filter2_type = .hp, .filter2_cutoff = 155.0, .filter_routing = .series,
+        .fenv_attack_s = 0.001, .fenv_decay_s = 0.11, .fenv_sustain = 0.0,
         .mod_matrix = mods(&.{
             .{ .source = .velocity, .dest = 21,  .depth = 0.35 },
             .{ .source = .keytrack, .dest = 21,  .depth = 0.25 },
             .{ .source = .mac1,     .dest = 21,  .depth = 0.45 },
             .{ .source = .mac3, .dest = 2, .depth = 0.4, .fx_instance_id = 1 },
             .{ .source = .mac2, .dest = 185, .depth = -0.35 },
+            .{ .source = .fenv, .dest = 55, .depth = 0.45 },
+            .{ .source = .fenv, .dest = 36, .depth = 0.03 },
         }),
         .macro_labels = macros(.{ "bite", "wave", "space", "" }),
-        .gain = 0.3,
+        .gain = 0.295,
     }, .fx = &.{
         .{ .kind = .reverb, .params = &.{ .{ .idx = 0, .value = 0.45 }, .{ .idx = 1, .value = 0.5 }, .{ .idx = 2, .value = 0.22 } } },
     } },
@@ -2710,8 +2719,8 @@ pub const presets = [_]Preset{
     .{ .name = "dembow-stab", .category = "stab", .tags = &.{ "wstudio", "reggaeton", "trap" }, .patch = .{
         .wt_table = .basic, .wt_pos = 0.6666667, .voice_mode = .mono, .glide_s = 0.008,
         .osc_b_on = true, .osc_b_wt_table = .basic, .osc_b_wt_pos = 1.0, .osc_b_semi = 0.0, .osc_b_detune_cents = 11.0, .osc_b_level = 0.6,
-        .attack_s = 0.002, .decay_s = 0.295, .sustain = 0.0, .release_s = 0.14, .env_curve = -0.32,
-        .filter_type = .bp, .filter_cutoff = 745.0, .filter_res = 0.18, .filter_drive = 2.0,
+        .attack_s = 0.003, .decay_s = 0.295, .sustain = 0.0, .release_s = 0.095, .env_curve = -0.32,
+        .filter_type = .bp, .filter_cutoff = 660.0, .filter_res = 0.22, .filter_drive = 2.0,
         .fenv_attack_s = 0.001, .fenv_decay_s = 0.16, .fenv_sustain = 0.0, .fenv_release_s = 0.1, .fenv_curve = -0.38,
         .mod_matrix = mods(&.{
             .{ .source = .fenv,     .dest = 21,  .depth = 0.29 },
@@ -2721,7 +2730,7 @@ pub const presets = [_]Preset{
             .{ .source = .mac2, .dest = 22,  .depth = 0.25 },
         }),
         .macro_labels = macros(.{ "bite", "resonance", "echo", "" }),
-        .gain = 0.3,
+        .gain = 0.423,
     }, .fx = &.{
         .{ .kind = .delay, .params = &.{ .{ .idx = 0, .value = 0.21 }, .{ .idx = 1, .value = 0.28 }, .{ .idx = 2, .value = 0.2 } } },
         .{ .kind = .reverb, .params = &.{ .{ .idx = 0, .value = 0.5 }, .{ .idx = 1, .value = 0.55 }, .{ .idx = 2, .value = 0.16 } } },
@@ -3123,6 +3132,10 @@ test "factory preset peaks stay below full scale through the insert chain" {
         .{ .name = "jazz-organ", .notes = &.{ 60, 64, 67, 72 }, .velocity = 1 },
         .{ .name = "ama-keys", .notes = &.{ 62, 69, 72, 77 }, .velocity = 1 },
         .{ .name = "house-piano", .notes = &.{ 72, 79, 82, 87 }, .velocity = 1 },
+        .{ .name = "brass-stab", .notes = &.{ 62, 69, 72, 77 }, .velocity = 1 },
+        .{ .name = "eurobeat-brass", .notes = &.{ 72, 79, 82, 87 }, .velocity = 1 },
+        .{ .name = "noir-brass", .notes = &.{ 68, 72, 75, 80 }, .velocity = 1 },
+        .{ .name = "detroit-stab", .notes = &.{ 50, 57, 60, 65 }, .velocity = 1 },
     }) |phrase| {
         var track = rack.Rack{
             .instrument = .{ .poly_synth = try PolySynth.init(allocator, 48_000) },
