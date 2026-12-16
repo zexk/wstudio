@@ -269,7 +269,7 @@ pub const presets = [_]Preset{
     .{ .name = "bell-fm", .category = "keys", .tags = &.{ "wstudio", "trance" }, .patch = .{
         .wt_table = .basic, .wt_pos = 0.0, .osc_b_on = true, .osc_b_wt_table = .basic, .osc_b_wt_pos = 0.0, .osc_b_semi = 16.0, .osc_b_detune_cents = 63.0,
         .osc_b_warp_mode = .fm_b_to_a, .osc_b_warp_amount = 0.12,
-        .attack_s = 0.002, .decay_s = 2.65, .sustain = 0.0, .release_s = 1.35, .env_curve = -0.48,
+        .attack_s = 0.002, .decay_s = 2.65, .sustain = 0.0, .release_s = 0.96, .env_curve = -0.48,
         .filter_type = .lp, .filter_cutoff = 12_000.0, .filter_res = 0.0,
         .env3_attack_s = 0.001, .env3_decay_s = 0.64, .env3_sustain = 0.0, .env3_release_s = 0.4,
         .osc_b_level = 0.075,
@@ -283,9 +283,10 @@ pub const presets = [_]Preset{
             .{ .source = .mac2,     .dest = 44,  .depth = 0.25 },
             .{ .source = .mac3, .dest = 2, .depth = 0.4, .fx_instance_id = 1 },
             .{ .source = .env3, .dest = 55, .depth = 0.23 },
+            .{ .source = .keytrack, .dest = dA, .depth = -0.32 },
         }),
         .macro_labels = macros(.{ "", "bell", "space", "" }),
-        .gain = 0.218,
+        .gain = 0.198,
     }, .fx = &.{
         .{ .kind = .reverb, .params = &.{ .{ .idx = 0, .value = 0.8 }, .{ .idx = 1, .value = 0.3 } } },
     } },
@@ -653,7 +654,7 @@ pub const presets = [_]Preset{
             .{ .source = .mac2, .dest = 4,   .depth = 0.35 },
         }),
         .macro_labels = macros(.{ "brightness", "detune", "chorus", "" }),
-        .gain = 0.202,
+        .gain = 0.193,
     }, .fx = &.{
         .{ .kind = .chorus, .params = &.{ .{ .idx = 1, .value = 5 }, .{ .idx = 2, .value = 0.35 } } },
     } },
@@ -1208,7 +1209,7 @@ pub const presets = [_]Preset{
     .{ .name = "choir-pad", .category = "pad", .tags = &.{ "wstudio", "ambient" }, .patch = .{
         .wt_table = .basic, .wt_pos = 0.6666667, .unison = 4, .unison_detune = 22.0, .unison_spread = 0.6,
         .noise_level = 0.028, .noise_color = 0.6,
-        .attack_s = 0.76, .decay_s = 1.0, .sustain = 0.8, .release_s = 2.0, .env_curve = -0.35,
+        .attack_s = 0.76, .decay_s = 1.0, .sustain = 0.8, .release_s = 1.64, .env_curve = -0.35,
         .filter_type = .formant, .filter_cutoff = 85.0, .filter_res = 0.14,
         .lfo_rate_hz = 0.2, .lfo_slew_ms = 45.0,
         .mod_matrix = mods(&.{
@@ -1217,9 +1218,10 @@ pub const presets = [_]Preset{
             .{ .source = .mac1, .dest = 21,  .depth = 0.3 },
             .{ .source = .mac3, .dest = 2, .depth = 0.4, .fx_instance_id = 2 },
             .{ .source = .mac2, .dest = 4,   .depth = 0.35 },
+            .{ .source = .keytrack, .dest = dA, .depth = -0.36 },
         }),
         .macro_labels = macros(.{ "vowel", "detune", "space", "" }),
-        .gain = 0.113,
+        .gain = 0.098,
     }, .fx = &.{
         .{ .kind = .chorus, .params = &.{ .{ .idx = 0, .value = 0.5 }, .{ .idx = 1, .value = 5 }, .{ .idx = 2, .value = 0.3 } } },
         .{ .kind = .reverb, .params = &.{ .{ .idx = 0, .value = 0.88 }, .{ .idx = 1, .value = 0.35 }, .{ .idx = 2, .value = 0.4 } } },
@@ -1608,7 +1610,7 @@ pub const presets = [_]Preset{
         .wt_table = .basic, .wt_pos = 0.0, .osc_b_on = true, .osc_b_wt_table = .basic, .osc_b_wt_pos = 0.0, .osc_b_semi = 21.0, .osc_b_detune_cents = 69.0, .osc_b_level = 0.16,
         .osc_b_warp_mode = .fm_b_to_a, .osc_b_warp_amount = 0.46,
         .osc_c_on = true, .osc_c_wt_table = .basic, .osc_c_wt_pos = 0.0, .osc_c_semi = 3.0, .osc_c_level = 0.08,
-        .attack_s = 0.002, .decay_s = 2.37, .sustain = 0.0, .release_s = 1.38, .env_curve = -0.52,
+        .attack_s = 0.002, .decay_s = 2.37, .sustain = 0.0, .release_s = 1.1, .env_curve = -0.52,
         .filter_type = .lp, .filter_cutoff = 5450.0, .filter_res = 0.0,
         .fenv_attack_s = 0.001, .fenv_decay_s = 0.51, .fenv_sustain = 0.0, .fenv_release_s = 0.1, .fenv_curve = -0.41,
         .mod_matrix = mods(&.{
@@ -1622,9 +1624,10 @@ pub const presets = [_]Preset{
             .{ .source = .mac3, .dest = 2, .depth = 0.4, .fx_instance_id = 2 },
             .{ .source = .fenv, .dest = 55, .depth = 0.24 },
             .{ .source = .fenv, .dest = dP, .depth = 0.017 },
+            .{ .source = .keytrack, .dest = dA, .depth = -0.19 },
         }),
         .macro_labels = macros(.{ "", "bell", "space", "crush" }),
-        .gain = 0.223,
+        .gain = 0.204,
     }, .fx = &.{
         .{ .kind = .crush, .params = &.{ .{ .idx = 0, .value = 12 }, .{ .idx = 1, .value = 2 }, .{ .idx = 2, .value = 0.31 } } },
         .{ .kind = .reverb, .params = &.{ .{ .idx = 0, .value = 0.7 }, .{ .idx = 1, .value = 0.6 } } },
@@ -1680,6 +1683,7 @@ pub const presets = [_]Preset{
             .{ .source = .mac1, .dest = 21,  .depth = 0.4 },
             .{ .source = .mac3, .dest = 2, .depth = 0.4, .fx_instance_id = 1 },
             .{ .source = .mac2, .dest = 185, .depth = -0.35 },
+            .{ .source = .keytrack, .dest = dA, .depth = -0.41 },
         }),
         .macro_labels = macros(.{ "brightness", "wave", "space", "" }),
         .gain = 0.235,
@@ -2038,6 +2042,7 @@ pub const presets = [_]Preset{
             .{ .source = .mac3, .dest = 2, .depth = 0.35, .fx_instance_id = 2 },
             .{ .source = .fenv, .dest = 55, .depth = 0.41 },
             .{ .source = .fenv, .dest = 36, .depth = 0.028 },
+            .{ .source = .keytrack, .dest = dA, .depth = -0.27 },
         }),
         .macro_labels = macros(.{ "brightness", "bubble", "space", "" }),
         .gain = 0.258,
@@ -2055,7 +2060,7 @@ pub const presets = [_]Preset{
         .wt_table = .basic, .wt_pos = 0.076,
         .osc_b_on = true, .osc_b_wt_table = .basic, .osc_b_wt_pos = 0.0, .osc_b_semi = 12.0, .osc_b_level = 0.06,
         .osc_b_warp_mode = .fm_b_to_a, .osc_b_warp_amount = 0.14,
-        .attack_s = 0.003, .decay_s = 3.1, .sustain = 0.12, .release_s = 0.57, .env_curve = -0.48,
+        .attack_s = 0.003, .decay_s = 3.1, .sustain = 0.12, .release_s = 0.48, .env_curve = -0.48,
         .filter_type = .lp, .filter_cutoff = 4200.0, .filter_res = 0.04,
         .fenv_attack_s = 0.001, .fenv_decay_s = 0.255, .fenv_sustain = 0.0, .fenv_release_s = 0.1,
         .fenv_curve = -0.65,
@@ -2068,9 +2073,10 @@ pub const presets = [_]Preset{
             .{ .source = .mac2,     .dest = 44,  .depth = 0.25 },
             .{ .source = .mac3, .dest = 2, .depth = 0.35, .fx_instance_id = 1 },
             .{ .source = .mac4, .dest = 3, .depth = 0.5, .fx_instance_id = 2 },
+            .{ .source = .keytrack, .dest = dA, .depth = -0.23 },
         }),
         .macro_labels = macros(.{ "brightness", "tine", "chorus", "tremolo" }),
-        .gain = 0.274,
+        .gain = 0.254,
     }, .fx = &.{
         .{ .kind = .chorus, .params = &.{ .{ .idx = 0, .value = 0.7 }, .{ .idx = 1, .value = 3.5 }, .{ .idx = 2, .value = 0.24 } } },
         // The suitcase Rhodes has a stereo tremolo in its own amplifier, and
@@ -2275,7 +2281,7 @@ pub const presets = [_]Preset{
     .{ .name = "ama-keys", .category = "keys", .tags = &.{ "wstudio", "amapiano", "afro-house" }, .patch = .{
         .wt_table = .basic, .wt_pos = 0.3333333, .detune_cents = -3.0,
         .osc_b_on = true, .osc_b_wt_table = .basic, .osc_b_wt_pos = 0.0, .osc_b_semi = 12.0, .osc_b_detune_cents = 5.0, .osc_b_level = 0.4,
-        .attack_s = 0.014, .decay_s = 2.25, .sustain = 0.14, .release_s = 0.76, .env_curve = -0.44,
+        .attack_s = 0.014, .decay_s = 2.25, .sustain = 0.14, .release_s = 0.59, .env_curve = -0.44,
         .filter_type = .lp, .filter_cutoff = 1780.0, .filter_res = 0.07,
         .filter2_on = true, .filter2_type = .hp, .filter2_cutoff = 160.0, .filter_routing = .series,
         .fenv_attack_s = 0.02, .fenv_decay_s = 0.6, .fenv_sustain = 0.15, .fenv_release_s = 0.4,
@@ -2286,9 +2292,10 @@ pub const presets = [_]Preset{
             .{ .source = .mac1, .dest = 185, .depth = 0.3 },
             .{ .source = .mac3, .dest = 2, .depth = 0.4, .fx_instance_id = 1 },
             .{ .source = .mac2, .dest = 185, .depth = 0.35 },
+            .{ .source = .keytrack, .dest = dA, .depth = -0.4 },
         }),
         .macro_labels = macros(.{ "brightness", "wave", "chorus", "" }),
-        .gain = 0.375,
+        .gain = 0.354,
     }, .fx = &.{
         .{ .kind = .chorus, .params = &.{ .{ .idx = 0, .value = 0.4 }, .{ .idx = 1, .value = 6 }, .{ .idx = 2, .value = 0.35 } } },
         .{ .kind = .reverb, .params = &.{ .{ .idx = 0, .value = 0.7 }, .{ .idx = 1, .value = 0.5 }, .{ .idx = 2, .value = 0.25 } } },
@@ -2417,7 +2424,7 @@ pub const presets = [_]Preset{
         .wt_table = .basic, .wt_pos = 0.0,
         .osc_b_on = true, .osc_b_wt_table = .basic, .osc_b_wt_pos = 0.0, .osc_b_semi = 20.0, .osc_b_detune_cents = 37.0, .osc_b_level = 0.035,
         .osc_b_warp_mode = .fm_b_to_a, .osc_b_warp_amount = 0.56,
-        .attack_s = 0.002, .decay_s = 2.1, .sustain = 0.0, .release_s = 0.92, .env_curve = -0.54,
+        .attack_s = 0.002, .decay_s = 2.1, .sustain = 0.0, .release_s = 0.76, .env_curve = -0.54,
         .filter_type = .lp, .filter_cutoff = 1570.0, .filter_res = 0.05,
         .fenv_attack_s = 0.001, .fenv_decay_s = 0.225, .fenv_sustain = 0.0, .fenv_release_s = 0.3, .fenv_curve = -0.65,
         .mod_matrix = mods(&.{
@@ -2427,9 +2434,10 @@ pub const presets = [_]Preset{
             .{ .source = .mac2,     .dest = 44,  .depth = 0.3 },
             .{ .source = .mac3, .dest = 2, .depth = 0.45, .fx_instance_id = 2 },
             .{ .source = .fenv, .dest = 21, .depth = 0.29 },
+            .{ .source = .keytrack, .dest = dA, .depth = -0.34 },
         }),
         .macro_labels = macros(.{ "", "bell", "space", "" }),
-        .gain = 0.24,
+        .gain = 0.228,
     }, .fx = &.{
         .{ .kind = .delay, .params = &.{ .{ .idx = 0, .value = 0.333 }, .{ .idx = 1, .value = 0.32 }, .{ .idx = 2, .value = 0.16 } } },
         .{ .kind = .reverb, .params = &.{ .{ .idx = 0, .value = 0.88 }, .{ .idx = 1, .value = 0.4 }, .{ .idx = 2, .value = 0.38 } } },
@@ -2600,7 +2608,7 @@ pub const presets = [_]Preset{
         // Level pass: this measured 13 dB under the median pluck, which is
         // the widest gap in the library. Its chain is a delay into a hall, both
         // linear, so the voice gain is the right place to fix it.
-        .gain = 1,
+        .gain = 0.935,
     }, .fx = &.{
         .{ .kind = .delay, .params = &.{ .{ .idx = 0, .value = 0.281 }, .{ .idx = 1, .value = 0.43 }, .{ .idx = 2, .value = 0.31 } } },
         .{ .kind = .reverb, .params = &.{ .{ .idx = 0, .value = 0.92 }, .{ .idx = 1, .value = 0.35 }, .{ .idx = 2, .value = 0.32 } } },
@@ -3143,12 +3151,27 @@ test "struck FM voices shed the modulator and its sidebands before the body" {
 
 test "factory preset peaks stay below full scale through the insert chain" {
     const allocator = std.testing.allocator;
-    for ([_]struct { name: []const u8, notes: []const u7, velocity: f32 }{
+    for ([_]struct { name: []const u8, notes: []const u7, velocity: f32, repeat: bool = false }{
         .{ .name = "eurobeat-lead", .notes = &.{61}, .velocity = 1 },
         .{ .name = "screech-lead", .notes = &.{66}, .velocity = 1 },
         .{ .name = "talkbox-lead", .notes = &.{67}, .velocity = 0.83 },
         .{ .name = "choir-pad", .notes = &.{ 60, 63, 67 }, .velocity = 0.78 },
         .{ .name = "plugg-bell", .notes = &.{75}, .velocity = 1 },
+        .{ .name = "fm-epiano", .notes = &.{ 50, 57, 60, 65 }, .velocity = 1 },
+        .{ .name = "jazz-organ", .notes = &.{ 60, 64, 67, 72 }, .velocity = 1 },
+        .{ .name = "ama-keys", .notes = &.{ 62, 69, 72, 77 }, .velocity = 1 },
+        .{ .name = "house-piano", .notes = &.{ 72, 79, 82, 87 }, .velocity = 1 },
+        .{ .name = "brass-stab", .notes = &.{ 62, 69, 72, 77 }, .velocity = 1 },
+        .{ .name = "eurobeat-brass", .notes = &.{ 72, 79, 82, 87 }, .velocity = 1 },
+        .{ .name = "noir-brass", .notes = &.{ 68, 72, 75, 80 }, .velocity = 1 },
+        .{ .name = "detroit-stab", .notes = &.{ 50, 57, 60, 65 }, .velocity = 1 },
+        .{ .name = "koto-pluck", .notes = &.{ 72, 79, 82, 87 }, .velocity = 1 },
+        .{ .name = "marimba-pluck", .notes = &.{ 72, 79, 82, 87 }, .velocity = 1 },
+        .{ .name = "bell-fm", .notes = &.{ 73, 76, 80 }, .velocity = 1, .repeat = true },
+        .{ .name = "shaolin-bell", .notes = &.{ 73, 76, 80 }, .velocity = 1, .repeat = true },
+        .{ .name = "ama-keys", .notes = &.{ 66, 69, 73 }, .velocity = 1, .repeat = true },
+        .{ .name = "soul-epiano", .notes = &.{ 73, 76, 80 }, .velocity = 1, .repeat = true },
+        .{ .name = "drill-bell", .notes = &.{ 66, 69, 73 }, .velocity = 1, .repeat = true },
     }) |phrase| {
         var track = rack.Rack{
             .instrument = .{ .poly_synth = try PolySynth.init(allocator, 48_000) },
@@ -3160,12 +3183,21 @@ test "factory preset peaks stay below full scale through the insert chain" {
         const instrument = &track.instrument.poly_synth;
         var devices: [rack.Rack.chain_cap]@import("device.zig").Device = undefined;
         const chain = track.chain(&devices);
-        for (phrase.notes) |note| instrument.noteOn(note, phrase.velocity);
         var peak: f32 = 0;
-        for (0..300) |_| {
+        for (0..300) |block| {
+            // Strike every 128 ms, while previous releases and echoes are still sounding.
+            if (block == 0 or (phrase.repeat and block % 24 == 0)) {
+                for (phrase.notes) |note| instrument.noteOn(note, phrase.velocity);
+            }
+            if (phrase.repeat and block % 24 == 21) {
+                for (phrase.notes) |note| instrument.noteOff(note);
+            }
             var buf = [_]f32{0} ** 512;
             for (chain) |device| device.process(&buf);
-            for (buf) |x| peak = @max(peak, @abs(x));
+            for (buf) |x| {
+                try std.testing.expect(std.math.isFinite(x));
+                peak = @max(peak, @abs(x));
+            }
         }
         errdefer std.debug.print("{s} peak {d}\n", .{ phrase.name, peak });
         try std.testing.expect(peak > 0.01 and peak < 1);

@@ -148,7 +148,7 @@ pub fn load(allocator: std.mem.Allocator, io: std.Io, id: Id, sample_rate: u32) 
         .grand => 0.82,
         .concert_harp => 0.69,
         .kalimba => 1,
-        .upright => 0.59,
+        .upright => 0.54,
         .harpsichord => 1.15,
         .pipe_organ => 0.4,
         .glockenspiel, .marimba, .xylophone => 0.72,
@@ -254,8 +254,8 @@ test "bundled chord instruments leave headroom at full velocity" {
         for ([_][4]u7{
             .{ 43, 50, 53, 58 }, .{ 46, 50, 53, 58 }, .{ 47, 54, 57, 62 },
             .{ 50, 57, 60, 65 }, .{ 54, 61, 64, 69 }, .{ 60, 67, 70, 75 },
-            .{ 62, 69, 72, 77 }, .{ 64, 68, 71, 76 }, .{ 68, 75, 78, 83 },
-            .{ 69, 76, 79, 84 }, .{ 77, 84, 87, 92 },
+            .{ 61, 64, 68, 71 }, .{ 62, 69, 72, 77 }, .{ 64, 68, 71, 76 },
+            .{ 68, 75, 78, 83 }, .{ 69, 76, 79, 84 }, .{ 77, 84, 87, 92 },
         }) |notes| {
             if (notes[0] < low or notes[3] > range.hi) continue;
             player.resetAll();
