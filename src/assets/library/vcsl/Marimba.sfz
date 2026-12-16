@@ -2,7 +2,7 @@
 
 <group>
 ampeg_attack=0.004000
-ampeg_release=15.000000
+ampeg_release=1.500000
 
 <region>
 xfout_lovel=0
@@ -12,7 +12,7 @@ pitch_keycenter=41
 lokey=41
 hikey=44
 offset=22
-volume=34.436551
+volume=39.936551
 
 <region>
 xfin_lovel=0
@@ -23,7 +23,8 @@ sample=Marimba/Marimba_hit_Outrigger_F1_med_01.flac
 pitch_keycenter=41
 lokey=41
 hikey=44
-volume=23.636466
+volume=28.336466
+offset=98
 
 <region>
 xfin_lovel=84
@@ -32,7 +33,7 @@ sample=Marimba/Marimba_hit_Outrigger_F1_loud_01.flac
 pitch_keycenter=41
 lokey=41
 hikey=44
-volume=19.570500
+volume=22.6705
 
 <region>
 xfout_lovel=0
@@ -42,7 +43,7 @@ pitch_keycenter=48
 lokey=45
 hikey=51
 offset=57
-volume=37.213197
+volume=39.213197
 
 <region>
 xfin_lovel=0
@@ -53,8 +54,8 @@ sample=Marimba/Marimba_hit_Outrigger_C2_med_01.flac
 pitch_keycenter=48
 lokey=45
 hikey=51
-offset=43
-volume=25.935313
+offset=132
+volume=26.935313
 
 <region>
 xfin_lovel=84
@@ -63,7 +64,7 @@ sample=Marimba/Marimba_hit_Outrigger_C2_loud_01.flac
 pitch_keycenter=48
 lokey=45
 hikey=51
-offset=2
+offset=13
 volume=14.443122
 
 <region>
@@ -74,7 +75,7 @@ pitch_keycenter=55
 lokey=52
 hikey=57
 offset=121
-volume=39.603034
+volume=41.403034
 
 <region>
 xfin_lovel=0
@@ -85,8 +86,8 @@ sample=Marimba/Marimba_hit_Outrigger_G2_med_01.flac
 pitch_keycenter=55
 lokey=52
 hikey=57
-offset=59
-volume=27.614759
+offset=121
+volume=29.614759
 
 <region>
 xfin_lovel=84
@@ -96,7 +97,7 @@ pitch_keycenter=55
 lokey=52
 hikey=57
 offset=34
-volume=17.435073
+volume=18.435073
 
 <region>
 xfout_lovel=0
@@ -106,7 +107,7 @@ pitch_keycenter=59
 lokey=58
 hikey=62
 offset=151
-volume=39.271583
+volume=39.871583
 
 <region>
 xfin_lovel=0
@@ -117,8 +118,8 @@ sample=Marimba/Marimba_hit_Outrigger_B2_med_01.flac
 pitch_keycenter=59
 lokey=58
 hikey=62
-offset=113
-volume=27.827660
+offset=153
+volume=28.42766
 
 <region>
 xfin_lovel=84
@@ -127,8 +128,8 @@ sample=Marimba/Marimba_hit_Outrigger_B2_loud_01.flac
 pitch_keycenter=59
 lokey=58
 hikey=62
-offset=58
-volume=19.247664
+offset=75
+volume=19.847664
 
 <region>
 xfout_lovel=0
@@ -138,7 +139,7 @@ pitch_keycenter=65
 lokey=63
 hikey=68
 offset=112
-volume=31.390224
+volume=30.390224
 
 <region>
 xfin_lovel=0
@@ -149,8 +150,8 @@ sample=Marimba/Marimba_hit_Outrigger_F3_med_01.flac
 pitch_keycenter=65
 lokey=63
 hikey=68
-offset=184
-volume=25.917888
+offset=209
+volume=24.917888
 
 <region>
 xfin_lovel=84
@@ -159,8 +160,8 @@ sample=Marimba/Marimba_hit_Outrigger_F3_loud_01.flac
 pitch_keycenter=65
 lokey=63
 hikey=68
-offset=73
-volume=14.853747
+offset=82
+volume=13.853747
 
 <region>
 xfout_lovel=0
@@ -170,7 +171,7 @@ pitch_keycenter=72
 lokey=69
 hikey=75
 offset=119
-volume=36.835571
+volume=38.635571
 
 <region>
 xfin_lovel=0
@@ -181,8 +182,8 @@ sample=Marimba/Marimba_hit_Outrigger_C4_med_01.flac
 pitch_keycenter=72
 lokey=69
 hikey=75
-offset=87
-volume=24.361622
+offset=105
+volume=26.161622
 
 <region>
 xfin_lovel=84
@@ -191,8 +192,8 @@ sample=Marimba/Marimba_hit_Outrigger_C4_loud_01.flac
 pitch_keycenter=72
 lokey=69
 hikey=75
-offset=58
-volume=14.991565
+offset=71
+volume=15.991565
 
 <region>
 xfout_lovel=0
@@ -202,7 +203,7 @@ pitch_keycenter=79
 lokey=76
 hikey=81
 offset=69
-volume=37.623671
+volume=36.623671
 
 <region>
 xfin_lovel=0
@@ -213,8 +214,8 @@ sample=Marimba/Marimba_hit_Outrigger_G4_med_01.flac
 pitch_keycenter=79
 lokey=76
 hikey=81
-offset=48
-volume=28.135008
+offset=56
+volume=27.135008
 
 <region>
 xfin_lovel=84
@@ -223,8 +224,8 @@ sample=Marimba/Marimba_hit_Outrigger_G4_loud_01.flac
 pitch_keycenter=79
 lokey=76
 hikey=81
-offset=30
-volume=18.093528
+offset=38
+volume=17.093528
 
 <region>
 xfout_lovel=0
@@ -234,7 +235,7 @@ pitch_keycenter=83
 lokey=82
 hikey=86
 offset=58
-volume=39.827554
+volume=45.527554
 
 <region>
 xfin_lovel=0
@@ -245,8 +246,8 @@ sample=Marimba/Marimba_hit_Outrigger_B4_med_01.flac
 pitch_keycenter=83
 lokey=82
 hikey=86
-offset=31
-volume=23.379722
+offset=39
+volume=29.079722
 
 <region>
 xfin_lovel=84
@@ -255,8 +256,8 @@ sample=Marimba/Marimba_hit_Outrigger_B4_loud_01.flac
 pitch_keycenter=83
 lokey=82
 hikey=86
-offset=13
-volume=10.981782
+offset=18
+volume=16.681782
 
 <region>
 xfout_lovel=0
@@ -265,7 +266,7 @@ sample=Marimba/Marimba_hit_Outrigger_F5_soft_01.flac
 pitch_keycenter=89
 lokey=87
 hikey=92
-volume=56.766884
+volume=62.766884
 
 <region>
 xfin_lovel=0
@@ -276,7 +277,8 @@ sample=Marimba/Marimba_hit_Outrigger_F5_med_01.flac
 pitch_keycenter=89
 lokey=87
 hikey=92
-volume=37.067757
+volume=36.367757
+offset=16
 
 <region>
 xfin_lovel=84
@@ -285,7 +287,8 @@ sample=Marimba/Marimba_hit_Outrigger_F5_loud_01.flac
 pitch_keycenter=89
 lokey=87
 hikey=92
-volume=20.664081
+volume=20.264081
+offset=4
 
 <region>
 xfout_lovel=0
@@ -294,7 +297,7 @@ sample=Marimba/Marimba_hit_Outrigger_C6_soft_01.flac
 pitch_keycenter=96
 lokey=93
 hikey=97
-volume=49.199775
+volume=57.199775
 
 <region>
 xfin_lovel=0
@@ -305,7 +308,8 @@ sample=Marimba/Marimba_hit_Outrigger_C6_med_01.flac
 pitch_keycenter=96
 lokey=93
 hikey=97
-volume=39.395381
+volume=34.395381
+offset=7
 
 <region>
 xfin_lovel=84
@@ -314,5 +318,6 @@ sample=Marimba/Marimba_hit_Outrigger_C6_loud_01.flac
 pitch_keycenter=96
 lokey=93
 hikey=97
-volume=18.808448
+volume=17.108448
+offset=13
 

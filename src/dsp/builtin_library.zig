@@ -146,12 +146,13 @@ pub fn load(allocator: std.mem.Allocator, io: std.Io, id: Id, sample_rate: u32) 
     // while the orchestral takes leave considerable room for ensemble playing.
     const trim: f32 = switch (id) {
         .grand => 0.82,
-        .concert_harp, .kalimba => 1,
+        .concert_harp => 0.69,
+        .kalimba => 1,
         .upright => 0.59,
         .harpsichord => 1.15,
         .pipe_organ => 0.4,
         .glockenspiel, .marimba, .xylophone => 0.72,
-        .vibraphone => 0.92,
+        .vibraphone => 0.76,
         .harmonica => 0.88,
         .nylon_guitar, .electric_guitar => 0.48,
         .honky_tonk => 0.37,
@@ -298,9 +299,9 @@ test "bundled looping banks kept their loop points" {
     }
 }
 
-test "bundled orchestral velocity fades cover every key without gain holes or hard switches" {
+test "bundled velocity fades cover every key without gain holes or hard switches" {
     for (std.enums.values(Id)) |id| {
-        if (id.pack() != .vsco2) continue;
+        if (id.pack() != .vsco2 and id != .concert_harp and id != .glockenspiel and id != .marimba) continue;
         var bank = try load(std.testing.allocator, std.testing.io, id, 48_000);
         defer bank.deinit();
         const regions = bank.presets[0].regions;

@@ -52,6 +52,10 @@ exact licence text is in `vsco2/LICENSE`.
 - Piano mappings keep the individual hammer strikes and balance neighboring
   notes and alternate takes. The organ keeps a fixed response to key velocity,
   with individual pipe levels and lead-ins adjusted for chord playing.
+- Harp, glockenspiel and marimba offsets keep overlapping takes from cancelling
+  during velocity fades. Mallet and kalimba mappings adjust tuning and strike
+  levels. Vibraphone dampers engage on note-off, while harp and glockenspiel
+  retain longer ringing tails.
 - Where a pack ships several articulations, only one is bundled, and
   round-robin variants that need `lorand`/`hirand` are left out: the reader
   has no random-round-robin support, so it would layer them instead.

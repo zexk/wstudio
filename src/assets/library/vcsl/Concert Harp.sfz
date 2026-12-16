@@ -2,7 +2,7 @@
 
 <group>
 ampeg_attack=0.004000
-ampeg_release=30.000000
+ampeg_release=3.200000
 
 <region>
 sample=Concert Harp/KSHarp_E1_f1.flac
@@ -11,7 +11,7 @@ lokey=28
 hikey=29
 offset=453
 tune=22
-volume=11.205517
+volume=17.705517
 
 <region>
 xfout_lovel=70
@@ -21,7 +21,7 @@ pitch_keycenter=31
 lokey=30
 hikey=33
 tune=22
-volume=33.799319
+volume=38.799319
 
 <region>
 xfin_lovel=70
@@ -30,9 +30,9 @@ sample=Concert Harp/KSHarp_G1_f1.flac
 pitch_keycenter=31
 lokey=30
 hikey=33
-offset=148
+offset=178
 tune=20
-volume=13.816520
+volume=18.81652
 
 <region>
 xfout_lovel=70
@@ -43,7 +43,7 @@ lokey=34
 hikey=36
 offset=420
 tune=14
-volume=21.199185
+volume=26.199185
 
 <region>
 xfin_lovel=70
@@ -52,9 +52,9 @@ sample=Concert Harp/KSHarp_B1_f1.flac
 pitch_keycenter=35
 lokey=34
 hikey=36
-offset=909
+offset=966
 tune=10
-volume=8.877014
+volume=13.877014
 
 <region>
 xfout_lovel=70
@@ -65,7 +65,7 @@ lokey=37
 hikey=39
 offset=1241
 tune=5
-volume=18.750459
+volume=21.750459
 
 <region>
 xfin_lovel=70
@@ -74,9 +74,9 @@ sample=Concert Harp/KSHarp_D2_f1.flac
 pitch_keycenter=38
 lokey=37
 hikey=39
-offset=1978
+offset=2055
 tune=2
-volume=3.889638
+volume=6.889638
 
 <region>
 xfout_lovel=70
@@ -87,7 +87,7 @@ lokey=40
 hikey=43
 offset=529
 tune=7
-volume=24.846014
+volume=27.246014
 
 <region>
 xfin_lovel=70
@@ -98,7 +98,7 @@ lokey=40
 hikey=43
 offset=1959
 tune=4
-volume=12.582499
+volume=14.982499
 
 <region>
 xfout_lovel=70
@@ -108,7 +108,7 @@ pitch_keycenter=45
 lokey=44
 hikey=46
 tune=2
-volume=16.505365
+volume=18.505365
 
 <region>
 xfin_lovel=70
@@ -119,7 +119,7 @@ lokey=44
 hikey=46
 offset=2228
 tune=-1
-volume=6.113995
+volume=8.113995
 
 <region>
 xfout_lovel=70
@@ -129,7 +129,7 @@ pitch_keycenter=48
 lokey=47
 hikey=50
 tune=1
-volume=19.639021
+volume=21.239021
 
 <region>
 xfin_lovel=70
@@ -138,8 +138,8 @@ sample=Concert Harp/KSHarp_C3_f2.flac
 pitch_keycenter=48
 lokey=47
 hikey=50
-offset=2298
-volume=6.523776
+offset=2339
+volume=8.123776
 
 <region>
 xfout_lovel=70
@@ -150,7 +150,7 @@ lokey=51
 hikey=53
 offset=2011
 tune=2
-volume=19.761176
+volume=20.461176
 
 <region>
 xfin_lovel=70
@@ -161,7 +161,7 @@ lokey=51
 hikey=53
 offset=2221
 tune=-3
-volume=13.379737
+volume=14.079737
 
 <region>
 xfout_lovel=70
@@ -172,7 +172,7 @@ lokey=54
 hikey=57
 offset=2805
 tune=1
-volume=14.065751
+volume=13.465751
 
 <region>
 xfin_lovel=70
@@ -181,9 +181,9 @@ sample=Concert Harp/KSHarp_G3_f1.flac
 pitch_keycenter=55
 lokey=54
 hikey=57
-offset=2625
+offset=2650
 tune=-3
-volume=8.294032
+volume=6.994032
 
 <region>
 xfout_lovel=70
@@ -194,7 +194,7 @@ lokey=58
 hikey=60
 offset=1341
 tune=8
-volume=13.853713
+volume=13.453713
 
 <region>
 xfin_lovel=70
@@ -202,34 +202,32 @@ xfin_hivel=100
 sample=Concert Harp/KSHarp_B3_f1.flac
 pitch_keycenter=59
 lokey=58
-hikey=61
-offset=856
+hikey=60
+offset=927
 tune=1
-volume=10.783168
+volume=10.383168
 
 <region>
-//xfout_lovel=70
-//xfout_hivel=100
-hivel=100
+xfout_lovel=70
+xfout_hivel=100
 sample=Concert Harp/KSHarp_D4_mf1.flac
 pitch_keycenter=62
 lokey=61
 hikey=63
 offset=957
-tune=7
-volume=15.002996
+tune=12
+volume=13.302996
 
 <region>
-//xfin_lovel=70
-//xfin_hivel=100
-lovel=101
+xfin_lovel=70
+xfin_hivel=100
 sample=Concert Harp/KSHarp_D4_f1.flac
 pitch_keycenter=62
-lokey=62
-hikey=62
+lokey=61
+hikey=63
 offset=3744
-tune=-4
-volume=9.539855
+tune=14
+volume=11.139855
 
 <region>
 xfout_lovel=70
@@ -240,17 +238,17 @@ lokey=64
 hikey=67
 offset=453
 tune=1
-volume=14.545013
+volume=9.845013
 
 <region>
 xfin_lovel=70
 xfin_hivel=100
 sample=Concert Harp/KSHarp_F4_f1.flac
 pitch_keycenter=65
-lokey=63
+lokey=64
 hikey=67
-offset=676
-volume=10.425879
+offset=702
+volume=5.725879
 
 <region>
 xfout_lovel=70
@@ -261,7 +259,7 @@ lokey=68
 hikey=70
 offset=748
 tune=19
-volume=15.932846
+volume=12.032846
 
 <region>
 xfin_lovel=70
@@ -270,9 +268,9 @@ sample=Concert Harp/KSHarp_A4_f1.flac
 pitch_keycenter=69
 lokey=68
 hikey=70
-offset=755
+offset=783
 tune=10
-volume=11.111107
+volume=6.311107
 
 <region>
 xfout_lovel=70
@@ -283,7 +281,7 @@ lokey=71
 hikey=74
 offset=953
 tune=12
-volume=13.282487
+volume=12.982487
 
 <region>
 xfin_lovel=70
@@ -292,9 +290,9 @@ sample=Concert Harp/KSHarp_C5_f1.flac
 pitch_keycenter=72
 lokey=71
 hikey=74
-offset=1003
+offset=1023
 tune=3
-volume=8.665383
+volume=6.565383
 
 <region>
 xfout_lovel=70
@@ -305,7 +303,7 @@ lokey=75
 hikey=77
 offset=921
 tune=11
-volume=9.562105
+volume=8.862105
 
 <region>
 xfin_lovel=70
@@ -314,9 +312,9 @@ sample=Concert Harp/KSHarp_E5_f1.flac
 pitch_keycenter=76
 lokey=75
 hikey=77
-offset=1445
+offset=1470
 tune=6
-volume=6.291639
+volume=5.591639
 
 <region>
 xfout_lovel=70
@@ -327,7 +325,7 @@ lokey=78
 hikey=81
 offset=769
 tune=10
-volume=13.809883
+volume=16.709883
 
 <region>
 xfin_lovel=70
@@ -338,7 +336,7 @@ lokey=78
 hikey=81
 offset=549
 tune=6
-volume=12.597898
+volume=11.997898
 
 <region>
 xfout_lovel=70
@@ -349,7 +347,7 @@ lokey=82
 hikey=84
 offset=788
 tune=5
-volume=10.839091
+volume=13.339091
 
 <region>
 xfin_lovel=70
@@ -358,9 +356,9 @@ sample=Concert Harp/KSHarp_B5_f1.flac
 pitch_keycenter=83
 lokey=82
 hikey=84
-offset=727
+offset=734
 tune=3
-volume=15.437033
+volume=13.737033
 
 <region>
 xfout_lovel=70
@@ -371,7 +369,7 @@ lokey=85
 hikey=87
 offset=740
 tune=5
-volume=14.784993
+volume=13.784993
 
 <region>
 xfin_lovel=70
@@ -380,9 +378,9 @@ sample=Concert Harp/KSHarp_D6_f1.flac
 pitch_keycenter=86
 lokey=85
 hikey=87
-offset=1774
+offset=1807
 tune=8
-volume=9.053670
+volume=8.05367
 
 <region>
 xfout_lovel=70
@@ -393,7 +391,7 @@ lokey=88
 hikey=91
 offset=272
 tune=11
-volume=16.406056
+volume=18.406056
 
 <region>
 xfin_lovel=70
@@ -402,7 +400,7 @@ sample=Concert Harp/KSHarp_F6_f1.flac
 pitch_keycenter=89
 lokey=88
 hikey=91
-offset=1059
+offset=1076
 volume=7.864209
 
 <region>
@@ -414,7 +412,7 @@ lokey=92
 hikey=94
 offset=1180
 tune=17
-volume=16.756118
+volume=17.756118
 
 <region>
 xfin_lovel=70
@@ -423,9 +421,9 @@ sample=Concert Harp/KSHarp_A6_f1.flac
 pitch_keycenter=93
 lokey=92
 hikey=94
-offset=696
+offset=707
 tune=8
-volume=11.901874
+volume=12.901874
 
 <region>
 xfout_lovel=70
@@ -435,7 +433,7 @@ pitch_keycenter=95
 lokey=95
 hikey=96
 offset=659
-volume=17.981156
+volume=19.781156
 
 <region>
 xfin_lovel=70
@@ -444,7 +442,7 @@ sample=Concert Harp/KSHarp_B6_f1.flac
 pitch_keycenter=95
 lokey=95
 hikey=96
-offset=1008
+offset=1024
 tune=8
 volume=7.044163
 
@@ -457,7 +455,7 @@ lokey=97
 hikey=99
 offset=174
 tune=-4
-volume=33.261830
+volume=35.86183
 
 <region>
 xfin_lovel=70
@@ -468,7 +466,7 @@ lokey=97
 hikey=99
 offset=510
 tune=9
-volume=7.624314
+volume=10.224314
 
 <region>
 xfout_lovel=70
@@ -479,7 +477,7 @@ lokey=100
 hikey=102
 offset=359
 tune=3
-volume=29.414672
+volume=30.614672
 
 <region>
 xfin_lovel=70
@@ -490,5 +488,5 @@ lokey=100
 hikey=102
 offset=1426
 tune=22
-volume=12.165235
+volume=9.165235
 

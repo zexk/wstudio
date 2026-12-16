@@ -2,7 +2,7 @@
 
 <group>
 ampeg_attack=0.004000
-ampeg_release=15.000000
+ampeg_release=0.680000
 
 <region>
 lovel=0
@@ -12,7 +12,7 @@ pitch_keycenter=53
 lokey=53
 hikey=55
 offset=90
-volume=31.081910
+volume=33.58191
 
 <region>
 lovel=84
@@ -22,7 +22,7 @@ pitch_keycenter=53
 lokey=53
 hikey=55
 offset=113
-volume=3.401338
+volume=5.901338
 
 <region>
 lovel=0
@@ -31,7 +31,7 @@ sample=Vibraphone/Soft Mallets/Vibes_soft_A2_v1_rr1_Main.flac
 pitch_keycenter=57
 lokey=56
 hikey=58
-volume=25.227232
+volume=28.427232
 
 <region>
 lovel=84
@@ -41,7 +41,7 @@ pitch_keycenter=57
 lokey=56
 hikey=58
 offset=113
-volume=7.995510
+volume=5.19551
 
 <region>
 lovel=0
@@ -51,7 +51,7 @@ pitch_keycenter=60
 lokey=59
 hikey=62
 offset=135
-volume=15.293248
+volume=17.493248
 
 <region>
 lovel=84
@@ -61,7 +61,7 @@ pitch_keycenter=60
 lokey=59
 hikey=62
 offset=127
-volume=11.563195
+volume=12.313195
 
 <region>
 lovel=0
@@ -71,7 +71,7 @@ pitch_keycenter=64
 lokey=63
 hikey=65
 offset=152
-volume=14.311331
+volume=15.311331
 
 <region>
 lovel=84
@@ -81,7 +81,7 @@ pitch_keycenter=64
 lokey=63
 hikey=65
 offset=119
-volume=2.890651
+volume=3.890651
 
 <region>
 lovel=0
@@ -131,7 +131,7 @@ pitch_keycenter=74
 lokey=73
 hikey=75
 offset=100
-volume=20.815002
+volume=19.815002
 
 <region>
 lovel=84
@@ -141,7 +141,7 @@ pitch_keycenter=74
 lokey=73
 hikey=75
 offset=117
-volume=2.605836
+volume=1.605836
 
 <region>
 lovel=0
@@ -151,7 +151,7 @@ pitch_keycenter=77
 lokey=76
 hikey=79
 offset=55
-volume=22.600575
+volume=20.600575
 
 <region>
 lovel=84
@@ -161,7 +161,7 @@ pitch_keycenter=77
 lokey=76
 hikey=79
 offset=120
-volume=6.427426
+volume=4.427426
 
 <region>
 lovel=0
@@ -170,7 +170,7 @@ sample=Vibraphone/Soft Mallets/Vibes_soft_A4_v1_rr1_Main.flac
 pitch_keycenter=81
 lokey=80
 hikey=82
-volume=29.510803
+volume=26.710803
 
 <region>
 lovel=84
@@ -180,7 +180,7 @@ pitch_keycenter=81
 lokey=80
 hikey=82
 offset=106
-volume=5.145228
+volume=2.345228
 
 <region>
 lovel=0
@@ -190,7 +190,7 @@ pitch_keycenter=84
 lokey=83
 hikey=86
 offset=115
-volume=22.966545
+volume=19.966545
 
 <region>
 lovel=84
@@ -200,7 +200,7 @@ pitch_keycenter=84
 lokey=83
 hikey=86
 offset=103
-volume=3.511844
+volume=0.511844
 
 <region>
 lovel=0
@@ -210,7 +210,7 @@ pitch_keycenter=88
 lokey=87
 hikey=89
 offset=90
-volume=28.592920
+volume=25.59292
 
 <region>
 lovel=84
@@ -220,5 +220,5 @@ pitch_keycenter=88
 lokey=87
 hikey=89
 offset=90
-volume=4.531124
+volume=1.531124
 

@@ -2,7 +2,7 @@
 
 <group>
 ampeg_attack=0.004000
-ampeg_release=15.000000
+ampeg_release=1.200000
 
 <region>
 lovel=0
@@ -11,7 +11,8 @@ sample=Xylophone/Medium Mallets/Xylo_Medium_G3_pp_01_far.flac
 pitch_keycenter=55
 lokey=55
 hikey=57
-volume=22.810545
+volume=19.710545
+tune=-11
 
 <region>
 lovel=84
@@ -21,6 +22,7 @@ pitch_keycenter=55
 lokey=55
 hikey=57
 volume=1.425835
+tune=-11
 
 <region>
 lovel=0
@@ -29,7 +31,8 @@ sample=Xylophone/Medium Mallets/Xylo_Medium_C4_pp_01_far.flac
 pitch_keycenter=60
 lokey=58
 hikey=63
-volume=12.381368
+volume=13.081368
+tune=-10
 
 <region>
 lovel=84
@@ -38,7 +41,8 @@ sample=Xylophone/Medium Mallets/Xylo_Medium_C4_ff_01_far.flac
 pitch_keycenter=60
 lokey=58
 hikey=63
-volume=1.863334
+volume=1.163334
+tune=-10
 
 <region>
 lovel=0
@@ -47,7 +51,8 @@ sample=Xylophone/Medium Mallets/Xylo_Medium_G4_pp_01_far.flac
 pitch_keycenter=67
 lokey=64
 hikey=69
-volume=10.140772
+volume=14.140772
+tune=-12
 
 <region>
 lovel=84
@@ -56,7 +61,8 @@ sample=Xylophone/Medium Mallets/Xylo_Medium_G4_ff_01_far.flac
 pitch_keycenter=67
 lokey=64
 hikey=69
-volume=-1.767685
+volume=0.232315
+tune=-12
 
 <region>
 lovel=0
@@ -65,7 +71,8 @@ sample=Xylophone/Medium Mallets/Xylo_Medium_C5_pp_01_far.flac
 pitch_keycenter=72
 lokey=70
 hikey=75
-volume=13.198534
+volume=14.298534
+tune=-14
 
 <region>
 lovel=84
@@ -74,7 +81,8 @@ sample=Xylophone/Medium Mallets/Xylo_Medium_C5_ff_01_far.flac
 pitch_keycenter=72
 lokey=70
 hikey=75
-volume=2
+volume=0.9
+tune=-14
 
 <region>
 lovel=0
@@ -84,6 +92,7 @@ pitch_keycenter=79
 lokey=76
 hikey=81
 volume=15.197086
+tune=-15
 
 <region>
 lovel=84
@@ -93,6 +102,7 @@ pitch_keycenter=79
 lokey=76
 hikey=81
 volume=1.039045
+tune=-15
 
 <region>
 lovel=0
@@ -101,7 +111,8 @@ sample=Xylophone/Medium Mallets/Xylo_Medium_C6_pp_01_far.flac
 pitch_keycenter=84
 lokey=82
 hikey=87
-volume=15.817703
+volume=17.317703
+tune=-15
 
 <region>
 lovel=84
@@ -111,6 +122,7 @@ pitch_keycenter=84
 lokey=82
 hikey=87
 volume=3.136201
+tune=-15
 
 <region>
 lovel=0
@@ -119,7 +131,8 @@ sample=Xylophone/Medium Mallets/Xylo_Medium_G6_pp_01_far.flac
 pitch_keycenter=91
 lokey=88
 hikey=93
-volume=21.807102
+volume=19.707102
+tune=-17
 
 <region>
 lovel=84
@@ -128,7 +141,8 @@ sample=Xylophone/Medium Mallets/Xylo_Medium_G6_ff_01_far.flac
 pitch_keycenter=91
 lokey=88
 hikey=93
-volume=2.679822
+volume=5.479822
+tune=-17
 
 <region>
 lovel=0
@@ -137,7 +151,8 @@ sample=Xylophone/Medium Mallets/Xylo_Medium_C7_pp_01_far.flac
 pitch_keycenter=96
 lokey=94
 hikey=97
-volume=16.578977
+volume=19.178977
+tune=-15
 
 <region>
 lovel=84
@@ -146,6 +161,7 @@ sample=Xylophone/Medium Mallets/Xylo_Medium_C7_ff_01_far.flac
 pitch_keycenter=96
 lokey=94
 hikey=97
-volume=4.621578
+volume=2.721578
+tune=-15
 
 

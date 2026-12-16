@@ -2,22 +2,22 @@
 
 <group>
 ampeg_attack=0.004000
-ampeg_release=15.000000
+ampeg_release=1.600000
 
 <region>
 sample=Kalimba, Kenya/Mbira6_Normal_MainSpirit_B2_k8_vl3_rr2.flac
 pitch_keycenter=59
 lokey=59
 hikey=60
-volume=8.057059
+volume=11.057059
 
 <region>
 sample=Kalimba, Kenya/Mbira6_Normal_MainSpirit_C#3_k7_vl3_rr2.flac
 pitch_keycenter=61
 lokey=61
 hikey=62
-tune=-30
-volume=4.773361
+tune=-21
+volume=8.973361
 
 <region>
 seq_length=2
@@ -27,7 +27,7 @@ pitch_keycenter=63
 lokey=63
 hikey=64
 tune=7
-volume=9.083731
+volume=9.383731
 
 <region>
 seq_length=2
@@ -37,7 +37,7 @@ pitch_keycenter=63
 lokey=63
 hikey=64
 tune=5
-volume=0.989334
+volume=3.589334
 
 <region>
 seq_length=2
@@ -46,7 +46,7 @@ sample=Kalimba, Kenya/Mbira6_Normal_MainSpirit_F#3_k10_vl3_rr2.flac
 pitch_keycenter=66
 lokey=65
 hikey=67
-volume=10.554622
+volume=6.654622
 
 <region>
 seq_length=2
@@ -55,8 +55,8 @@ sample=Kalimba, Kenya/Mbira6_Normal_MainSpirit_F#3_k5_vl3_rr2.flac
 pitch_keycenter=66
 lokey=65
 hikey=67
-tune=-38
-volume=8.274535
+tune=-10
+volume=9.074535
 
 <region>
 seq_length=2
@@ -66,7 +66,7 @@ pitch_keycenter=68
 lokey=68
 hikey=69
 tune=-38
-volume=-1.418293
+volume=1.081707
 
 <region>
 seq_length=2
@@ -76,7 +76,7 @@ pitch_keycenter=68
 lokey=68
 hikey=69
 tune=-41
-volume=5.528248
+volume=5.328248
 
 <region>
 seq_length=2
@@ -85,8 +85,8 @@ sample=Kalimba, Kenya/Mbira6_Normal_MainSpirit_B3_k3_vl3_rr2.flac
 pitch_keycenter=71
 lokey=70
 hikey=72
-tune=-21
-volume=3.556468
+tune=-6
+volume=5.656468
 
 <region>
 seq_length=2
@@ -95,23 +95,24 @@ sample=Kalimba, Kenya/Mbira6_Normal_MainSpirit_B3_k12_vl3_rr2.flac
 pitch_keycenter=71
 lokey=70
 hikey=72
-tune=-8
-volume=6.591513
+tune=-18
+volume=7.591513
 
 <region>
 sample=Kalimba, Kenya/Mbira6_Normal_MainSpirit_C#4_k2_vl3_rr2.flac
 pitch_keycenter=73
 lokey=73
 hikey=74
-tune=-1
-volume=2.967380
+tune=-18
+volume=5.76738
 
 <region>
 sample=Kalimba, Kenya/Mbira6_Normal_MainSpirit_D#4_k13_vl3_rr2.flac
 pitch_keycenter=75
 lokey=75
 hikey=76
-volume=12.403903
+volume=7.903903
+tune=-25
 
 <region>
 sample=Kalimba, Kenya/Mbira6_Normal_MainSpirit_F#4_k14_vl3_rr2.flac
@@ -119,7 +120,7 @@ pitch_keycenter=78
 lokey=77
 hikey=79
 tune=-43
-volume=2.831477
+volume=6.031477
 
 <region>
 sample=Kalimba, Kenya/Mbira6_Normal_MainSpirit_A4_k1_vl3_rr2.flac
@@ -127,12 +128,13 @@ pitch_keycenter=81
 lokey=80
 hikey=82
 tune=44
-volume=4.280300
+volume=9.6803
 
 <region>
 sample=Kalimba, Kenya/Mbira6_Normal_MainSpirit_B4_k15_vl3_rr2.flac
 pitch_keycenter=83
 lokey=83
 hikey=84
-volume=10
+volume=7.7
+tune=-38
 
