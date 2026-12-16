@@ -2635,33 +2635,50 @@ test "every automatable pad parameter actually moves the audio" {
     }
 }
 
+fn expectFactoryHit(dm: *DrumMachine, pads: []const u7) !void {
+    dm.resetAll();
+    const dev = dm.device();
+    for (pads) |index| dev.sendEvent(.{ .note_on = .{ .note = index, .velocity = 1 } });
+    var peak: f32 = 0;
+    errdefer std.debug.print("kit '{s}' at {d} Hz, pads {any}, peak {d:.4}\n", .{ dm.kit, dm.sample_rate, pads, peak });
+    for (0..std.math.divCeil(usize, dm.sample_rate / 5, 512) catch unreachable) |_| {
+        var buf = [_]f32{0} ** 1024;
+        dev.process(&buf);
+        for (buf) |s| {
+            try std.testing.expect(std.math.isFinite(s));
+            peak = @max(peak, @abs(s));
+        }
+    }
+    try std.testing.expect(peak > 0.05 and peak < 1);
+}
+
 test "every factory kit pad renders audible and below clipping" {
-    // The drum counterpart of synth_presets' render test. The kits are
-    // deliberately peak-matched per role across kits - a kick lands near
-    // 0.97 in all of them - so a new kit that clips, or one whose pad never
-    // sounds, is a mistake rather than a choice.
     var transport: Transport = .{ .sample_rate = 48_000 };
+    var dm = try testBlankMachine(&transport);
+    defer dm.deinit();
     for (drum_kit.variants) |variant| {
+        try dm.loadKitVariant(&variant);
         for (variant.pads, 0..) |slot, pad| {
-            if (slot.kind == null) continue;
-            var dm = try testBlankMachine(&transport);
-            defer dm.deinit();
+            if (slot.kind != null) try expectFactoryHit(&dm, &.{@intCast(pad)});
+        }
+    }
+}
+
+test "layered factory drum hits leave headroom at full velocity" {
+    // Include both backbeat articulations, fills and a clap doubled with a snare.
+    const stacks = [_][]const u7{
+        &.{ 0, 2, 4 },  &.{ 0, 2, 6 },  &.{ 0, 2, 7 },   &.{ 0, 2, 8 },
+        &.{ 0, 8, 4 },  &.{ 0, 8, 7 },  &.{ 1, 3, 5 },   &.{ 1, 3, 6 },
+        &.{ 0, 11, 7 }, &.{ 1, 12, 7 }, &.{ 1, 12, 13 }, &.{ 0, 2, 4, 8 },
+    };
+    for ([_]u32{ 44_100, 48_000, 96_000 }) |sr| {
+        var transport: Transport = .{ .sample_rate = sr };
+        var dm = try DrumMachine.init(std.testing.allocator, sr, &transport);
+        defer dm.deinit();
+        for (drum_kit.variants) |variant| {
+            if (variant.pads[0].kind == null) continue;
             try dm.loadKitVariant(&variant);
-            const dev = dm.device();
-            dev.sendEvent(.{ .note_on = .{ .note = @intCast(pad), .velocity = 1.0 } });
-            var peak: f32 = 0;
-            var buf: [1024]f32 = undefined;
-            for (0..14) |_| {
-                @memset(&buf, 0);
-                dev.process(&buf);
-                for (buf) |s| {
-                    try std.testing.expect(std.math.isFinite(s));
-                    peak = @max(peak, @abs(s));
-                }
-            }
-            errdefer std.debug.print("kit '{s}' pad {d} '{s}' peak {d:.4}\n", .{ variant.name, pad, slot.name, peak });
-            try std.testing.expect(peak > 0.05);
-            try std.testing.expect(peak <= 1.0);
+            for (stacks) |pads| try expectFactoryHit(&dm, pads);
         }
     }
 }
