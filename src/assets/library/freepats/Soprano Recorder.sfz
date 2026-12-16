@@ -1,7 +1,7 @@
 <global>
  //+ Instrument: Recorder N1
  //+ Program: 2
- ampeg_release=0.4
+ ampeg_release=0.16
  loop_mode=loop_continuous
 
 <group>
@@ -48,10 +48,12 @@
  key=83
  loop_start=20457 loop_end=117157
  sample=Soprano Recorder/B5_01.flac
+ volume=-0.7
 <region>
  key=84
  loop_start=12267 loop_end=113870
  sample=Soprano Recorder/C6_01.flac
+ volume=-0.7
 <region>
  key=85
  loop_start=13723 loop_end=135413
@@ -60,11 +62,13 @@
  key=86
  loop_start=10780 loop_end=86505
  sample=Soprano Recorder/D6_01.flac
+ volume=-1.4
 <region>
  lokey=87 hikey=88
  pitch_keycenter=88
  loop_start=20628 loop_end=120520
  sample=Soprano Recorder/E6_01.flac
+ volume=-0.9
 <region>
  key=89
  loop_start=21686 loop_end=136315
@@ -74,8 +78,10 @@
  pitch_keycenter=91
  loop_start=15640 loop_end=128476
  sample=Soprano Recorder/G6_01.flac
+ volume=-1.6
 <region>
  lokey=92 hikey=100
  pitch_keycenter=93
  loop_start=17245 loop_end=107521
  sample=Soprano Recorder/A6_01.flac
+ volume=-1.8

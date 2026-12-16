@@ -4,7 +4,7 @@
 
 <group>
 ampeg_decay=0.5
-ampeg_release=0.3
+ampeg_release=0.16
 
 <region>
  lokey=26 hikey=28

@@ -4,7 +4,9 @@
 
 <global>
  //+ Instrument: Classical guitar
- ampeg_release=1.5
+ ampeg_attack=0.0015
+ ampeg_release=0.46
+ amp_veltrack=94
 
 <group>
  loop_mode=no_loop
@@ -12,51 +14,62 @@
  lokey=29 hikey=31
  pitch_keycenter=31
  sample=Nylon String Guitar/G1.flac
+ offset=660
 <region>
  key=32
  sample=Nylon String Guitar/G#1.flac
 <region>
  key=33
  sample=Nylon String Guitar/A1.flac
+ volume=-2
 <region>
  key=34
  sample=Nylon String Guitar/A#1.flac
 <region>
  key=35
  sample=Nylon String Guitar/B1.flac
+ offset=955
 <region>
  key=36
  sample=Nylon String Guitar/C2.flac
+ volume=1
 <region>
  key=37
  sample=Nylon String Guitar/C#2.flac
 <region>
  key=38
  sample=Nylon String Guitar/D2.flac
+ offset=1290
 <region>
  key=39
  sample=Nylon String Guitar/D#2.flac
+ offset=450
 <region>
  key=40
  sample=Nylon String Guitar/E2.flac
+ offset=630
 <region>
  key=41
  sample=Nylon String Guitar/F2.flac
+ offset=300
 <region>
  lokey=42
  hikey=43
  pitch_keycenter=43
  sample=Nylon String Guitar/G2.flac
+ offset=1250
 <region>
  lokey=44
  hikey=45
  pitch_keycenter=45
  sample=Nylon String Guitar/A2.flac
+ offset=760
 <region>
  lokey=46
  hikey=47
  pitch_keycenter=47
  sample=Nylon String Guitar/B2.flac
+ offset=530
 <region>
  key=48
  sample=Nylon String Guitar/C3.flac
@@ -73,27 +86,38 @@
 <region>
  key=53
  sample=Nylon String Guitar/F3.flac
+ volume=-1.6
 <region>
  key=54
  sample=Nylon String Guitar/F#3.flac
+ volume=-2
+ offset=462
 <region>
  key=55
  sample=Nylon String Guitar/G3.flac
+ offset=480
 <region>
  key=56
  sample=Nylon String Guitar/G#3.flac
+ volume=-2.1
 <region>
  key=57
  sample=Nylon String Guitar/A3.flac
+ volume=-1
 <region>
  key=58
  sample=Nylon String Guitar/A#3.flac
+ volume=-2.4
 <region>
  key=59
  sample=Nylon String Guitar/B3.flac
+ volume=-1.8
+ offset=398
 <region>
  key=60
  sample=Nylon String Guitar/C4.flac
+ volume=1
+ offset=565
 <region>
  key=61
  sample=Nylon String Guitar/C#4.flac
@@ -103,6 +127,7 @@
 <region>
  key=63
  sample=Nylon String Guitar/D#4.flac
+ volume=-2
 <region>
  key=64
  sample=Nylon String Guitar/E4.flac
@@ -115,50 +140,66 @@
 <region>
  key=67
  sample=Nylon String Guitar/G4.flac
+ offset=1180
 <region>
  lokey=68
  hikey=69
  pitch_keycenter=69
  sample=Nylon String Guitar/A4.flac
+ volume=-3.9
 <region>
  key=70
  sample=Nylon String Guitar/A#4.flac
+ volume=2.9
 <region>
  key=71
  sample=Nylon String Guitar/B4.flac
 <region>
  key=72
  sample=Nylon String Guitar/C5.flac
+ volume=2.5
 <region>
  key=73
  sample=Nylon String Guitar/C#5.flac
+ volume=-1.8
+ offset=385
 <region>
  key=74
  sample=Nylon String Guitar/D5.flac
+ offset=607
 <region>
  key=75
  sample=Nylon String Guitar/D#5.flac
+ volume=1.75
 <region>
  key=76
  sample=Nylon String Guitar/E5.flac
+ volume=2
+ offset=525
 <region>
  key=77
  sample=Nylon String Guitar/F5.flac
 <region>
  key=78
  sample=Nylon String Guitar/F#5.flac
+ offset=522
 <region>
  key=79
  sample=Nylon String Guitar/G5.flac
+ volume=-2
 <region>
  key=80
  sample=Nylon String Guitar/G#5.flac
+ volume=-1.8
 <region>
  key=81
  sample=Nylon String Guitar/A5.flac
+ volume=-1.6
+ offset=381
 <region>
  key=82
  sample=Nylon String Guitar/A#5.flac
+ offset=1120
 <region>
  key=83
  sample=Nylon String Guitar/B5.flac
@@ -166,3 +207,4 @@
  lokey=84 hikey=88
  pitch_keycenter=84
  sample=Nylon String Guitar/C6.flac
+ volume=1.3

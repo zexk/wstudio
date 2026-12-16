@@ -3,7 +3,9 @@
 //+ URL: http://freepats.zenvoid.org/
 
 <global>
- ampeg_release=0.35
+ ampeg_attack=0.005
+ ampeg_release=0.27
+ amp_veltrack=90
 
 <group>
  loop_mode=no_loop
@@ -56,6 +58,7 @@
  pitch_keycenter=75
  tune=3
  sample=Tenor Ukulele/D#5.flac
+ volume=-1.5
 <region>
  lokey=76
  hikey=77
@@ -68,6 +71,7 @@
  pitch_keycenter=79
  tune=6
  sample=Tenor Ukulele/G5.flac
+ volume=-0.75
 <region>
  lokey=80
  hikey=82

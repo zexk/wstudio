@@ -154,13 +154,14 @@ pub fn load(allocator: std.mem.Allocator, io: std.Io, id: Id, sample_rate: u32) 
         .glockenspiel, .marimba, .xylophone => 0.72,
         .vibraphone => 0.76,
         .harmonica => 0.88,
-        .nylon_guitar, .electric_guitar => 0.48,
+        .nylon_guitar, .electric_guitar => 0.3,
         .honky_tonk => 0.37,
-        .ukulele => 0.85,
-        .finger_bass => 0.52,
+        .ukulele => 0.6,
+        .finger_bass => 0.47,
         .picked_bass => 0.58,
-        .tenor_sax => 0.32,
-        .clarinet, .recorder => 0.22,
+        .tenor_sax => 0.29,
+        .clarinet => 0.22,
+        .recorder => 0.18,
         .violin_section => 1.8,
         .viola_section, .cello_section => 0.58,
         .contrabass_pizz => 2,
@@ -238,16 +239,27 @@ test "bundled catalog loads every patch" {
     }
 }
 
-test "bundled keyboards leave room for both hands at full velocity" {
+test "bundled chord instruments leave headroom at full velocity" {
     const Player = @import("soundfont_player.zig").SoundfontPlayer;
-    for ([_]Id{ .grand, .upright, .honky_tonk, .harpsichord, .pipe_organ }) |id| {
+    for ([_]Id{
+        .grand,        .upright,    .honky_tonk,   .harpsichord,     .pipe_organ,
+        .concert_harp, .vibraphone, .nylon_guitar, .electric_guitar, .ukulele,
+    }) |id| {
         var player = Player.init(std.testing.allocator, 48_000);
         defer player.deinit();
         try player.loadBuiltin(std.testing.io, id);
-        for ([_]u7{ 43, 47, 50, 54, 60, 62, 69, 77 }) |root| {
-            if (root + 15 > player.presetKeyRange().?.hi) continue;
+        const range = player.presetKeyRange().?;
+        // Ukulele has two isolated percussion keys below its pitched range.
+        const low = if (id == .ukulele) 58 else range.lo;
+        for ([_][4]u7{
+            .{ 43, 50, 53, 58 }, .{ 46, 50, 53, 58 }, .{ 47, 54, 57, 62 },
+            .{ 50, 57, 60, 65 }, .{ 54, 61, 64, 69 }, .{ 60, 67, 70, 75 },
+            .{ 62, 69, 72, 77 }, .{ 64, 68, 71, 76 }, .{ 68, 75, 78, 83 },
+            .{ 69, 76, 79, 84 }, .{ 77, 84, 87, 92 },
+        }) |notes| {
+            if (notes[0] < low or notes[3] > range.hi) continue;
             player.resetAll();
-            for ([_]u7{ 0, 7, 10, 15 }) |interval| player.trigger(root + interval, 1, 0);
+            for (notes) |note| player.trigger(note, 1, 0);
             var peak: f32 = 0;
             // Hold through the slowest pipes speaking together.
             for (0..100) |_| {
@@ -256,7 +268,7 @@ test "bundled keyboards leave room for both hands at full velocity" {
                 for (block) |s| peak = @max(peak, @abs(s));
             }
             if (peak < 0.05 or peak >= 1) {
-                std.debug.print("{s} at MIDI {d} peaked at {d}\n", .{ id.label(), root, peak });
+                std.debug.print("{s} at MIDI {any} peaked at {d}\n", .{ id.label(), notes, peak });
                 return error.UnbalancedChord;
             }
         }
@@ -301,7 +313,10 @@ test "bundled looping banks kept their loop points" {
 
 test "bundled velocity fades cover every key without gain holes or hard switches" {
     for (std.enums.values(Id)) |id| {
-        if (id.pack() != .vsco2 and id != .concert_harp and id != .glockenspiel and id != .marimba) continue;
+        switch (id) {
+            .concert_harp, .glockenspiel, .marimba, .tenor_sax => {},
+            else => if (id.pack() != .vsco2) continue,
+        }
         var bank = try load(std.testing.allocator, std.testing.io, id, 48_000);
         defer bank.deinit();
         const regions = bank.presets[0].regions;

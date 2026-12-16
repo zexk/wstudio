@@ -3,14 +3,15 @@
 <group>
 trigger=attack
 ampeg_attack=0.004000
-ampeg_release=0.100000
+ampeg_release=0.165000
 
 <region>
 sample=Harmonica/Hohner-Special20-F_Normal_F3.flac
 pitch_keycenter=65
 lokey=65
 hikey=67
-volume=8.065204
+volume=9.265204
+offset=2340
 
 <region>
 sample=Harmonica/Hohner-Special20-F_Normal_A3.flac
@@ -18,6 +19,7 @@ pitch_keycenter=69
 lokey=68
 hikey=70
 volume=11.586160
+offset=1720
 
 <region>
 sample=Harmonica/Hohner-Special20-F_Normal_C4.flac
@@ -25,6 +27,7 @@ pitch_keycenter=72
 lokey=71
 hikey=74
 volume=10.920034
+offset=1110
 
 <region>
 sample=Harmonica/Hohner-Special20-F_Normal_F4.flac
@@ -33,6 +36,7 @@ lokey=75
 hikey=79
 tune=-1
 volume=8.521141
+offset=604
 
 <region>
 sample=Harmonica/Hohner-Special20-F_Normal_A4.flac
@@ -40,20 +44,23 @@ pitch_keycenter=81
 lokey=80
 hikey=82
 volume=11.753415
+offset=355
 
 <region>
 sample=Harmonica/Hohner-Special20-F_Normal_C5.flac
 pitch_keycenter=84
 lokey=83
 hikey=86
-volume=14.824080
+volume=12.62408
+offset=240
 
 <region>
 sample=Harmonica/Hohner-Special20-F_Normal_F5.flac
 pitch_keycenter=89
 lokey=87
 hikey=92
-volume=9.437299
+volume=7.837299
+offset=1810
 
 <region>
 sample=Harmonica/Hohner-Special20-F_Normal_C6.flac
@@ -61,4 +68,5 @@ pitch_keycenter=96
 lokey=93
 hikey=97
 tune=-1
-volume=5.892811
+volume=2.692811
+offset=1580

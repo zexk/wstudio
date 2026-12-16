@@ -3,7 +3,7 @@
 //+ URL: http://freepats.zenvoid.org/ElectricGuitar/clean-electric-bass.html#BassYR
 
 <group>
- ampeg_release=0.5
+ ampeg_release=0.23
 
 <region>
  lokey=26 hikey=28

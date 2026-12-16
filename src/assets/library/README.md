@@ -56,6 +56,9 @@ exact licence text is in `vsco2/LICENSE`.
   during velocity fades. Mallet and kalimba mappings adjust tuning and strike
   levels. Vibraphone dampers engage on note-off, while harp and glockenspiel
   retain longer ringing tails.
+- Guitars and harmonica trim late attacks. Shorter releases on the FreePats
+  strings and winds let the player mute notes between phrases. Tenor sax
+  blends its two takes over velocities 74 to 104.
 - Where a pack ships several articulations, only one is bundled, and
   round-robin variants that need `lorand`/`hirand` are left out: the reader
   has no random-round-robin support, so it would layer them instead.
