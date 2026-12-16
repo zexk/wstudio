@@ -4,7 +4,7 @@
 
 <global>
  //+ Instrument: Piano FB
- ampeg_release=0.9
+ ampeg_release=0.48
 
 <group>
  loop_mode=no_loop

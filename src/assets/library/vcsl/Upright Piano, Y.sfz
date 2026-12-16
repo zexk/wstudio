@@ -1,12 +1,12 @@
 // Generation Options: --volume 5 --releasevolume 30
 <global>
 global_volume=2
-amp_veltrack=88
+amp_veltrack=91
 
 <group>
 trigger=attack
 ampeg_attack=0.004000
-ampeg_release=0.500000
+ampeg_release=0.370000
 
 <region>
 seq_length=2
@@ -17,7 +17,7 @@ sample=Upright Piano, Y/Sustains/Upright1_Sus_C0_vl1_rr1.flac
 pitch_keycenter=24
 lokey=21
 hikey=27
-volume=29.651838
+volume=31.851838
 
 <region>
 seq_length=2
@@ -28,7 +28,7 @@ sample=Upright Piano, Y/Sustains/Upright1_Sus_C0_vl1_rr2.flac
 pitch_keycenter=24
 lokey=21
 hikey=27
-volume=23.303640
+volume=25.50364
 
 <region>
 lovel=66
@@ -37,7 +37,7 @@ sample=Upright Piano, Y/Sustains/Upright1_Sus_C0_vl2_rr1.flac
 pitch_keycenter=24
 lokey=21
 hikey=27
-volume=8.641084
+volume=10.841084
 
 <region>
 //seq_length=2
@@ -48,7 +48,7 @@ sample=Upright Piano, Y/Sustains/Upright1_Sus_C0_vl3_rr1.flac
 pitch_keycenter=24
 lokey=21
 hikey=27
-volume=6.807817
+volume=9.007817
 
 //<region>
 //seq_length=2
@@ -157,7 +157,7 @@ sample=Upright Piano, Y/Sustains/Upright1_Sus_G1_vl1_rr1.flac
 pitch_keycenter=43
 lokey=40
 hikey=45
-volume=21.925918
+volume=21.025918
 
 <region>
 seq_length=2
@@ -169,7 +169,7 @@ pitch_keycenter=43
 lokey=40
 hikey=45
 tune=-3
-volume=12.989024
+volume=12.089024
 
 <region>
 seq_length=2
@@ -181,7 +181,7 @@ pitch_keycenter=43
 lokey=40
 hikey=45
 tune=-6
-volume=6.741346
+volume=5.841346
 
 <region>
 seq_length=2
@@ -193,7 +193,7 @@ pitch_keycenter=43
 lokey=40
 hikey=45
 tune=-9
-volume=-1.607382
+volume=-2.507382
 
 <region>
 seq_length=2
@@ -205,7 +205,7 @@ pitch_keycenter=43
 lokey=40
 hikey=45
 tune=-9
-volume=-3.019660
+volume=-3.91966
 
 <region>
 seq_length=2
@@ -217,7 +217,7 @@ pitch_keycenter=48
 lokey=46
 hikey=51
 tune=1
-volume=39.028239
+volume=36.628239
 
 <region>
 seq_length=2
@@ -229,7 +229,7 @@ pitch_keycenter=48
 lokey=46
 hikey=51
 tune=1
-volume=30.033653
+volume=29.533653
 
 <region>
 seq_length=2
@@ -288,7 +288,7 @@ sample=Upright Piano, Y/Sustains/Upright1_Sus_G2_vl1_rr1.flac
 pitch_keycenter=55
 lokey=52
 hikey=57
-volume=20.013207
+volume=19.113207
 
 <region>
 seq_length=2
@@ -299,7 +299,7 @@ sample=Upright Piano, Y/Sustains/Upright1_Sus_G2_vl1_rr2.flac
 pitch_keycenter=55
 lokey=52
 hikey=57
-volume=14.920328
+volume=14.020328
 
 <region>
 seq_length=2
@@ -311,7 +311,7 @@ pitch_keycenter=55
 lokey=52
 hikey=57
 tune=-5
-volume=5.476154
+volume=4.576154
 
 <region>
 seq_length=2
@@ -323,7 +323,7 @@ pitch_keycenter=55
 lokey=52
 hikey=57
 tune=-6
-volume=5.332269
+volume=4.432269
 
 <region>
 seq_length=2
@@ -335,7 +335,7 @@ pitch_keycenter=55
 lokey=52
 hikey=57
 tune=-8
-volume=-4.224868
+volume=-5.124868
 
 <region>
 seq_length=2
@@ -347,7 +347,7 @@ pitch_keycenter=55
 lokey=52
 hikey=57
 tune=-8
-volume=-2.251521
+volume=-3.151521
 
 <region>
 seq_length=2
@@ -358,7 +358,7 @@ sample=Upright Piano, Y/Sustains/Upright1_Sus_C3_vl1_rr1.flac
 pitch_keycenter=60
 lokey=58
 hikey=63
-volume=20.955601
+volume=19.155601
 
 <region>
 seq_length=2
@@ -369,7 +369,7 @@ sample=Upright Piano, Y/Sustains/Upright1_Sus_C3_vl1_rr2.flac
 pitch_keycenter=60
 lokey=58
 hikey=63
-volume=37.618421
+volume=35.818421
 
 <region>
 seq_length=2
@@ -381,7 +381,7 @@ pitch_keycenter=60
 lokey=58
 hikey=63
 tune=-2
-volume=9.158663
+volume=7.358663
 
 <region>
 seq_length=2
@@ -393,7 +393,7 @@ pitch_keycenter=60
 lokey=58
 hikey=63
 tune=-2
-volume=5.926395
+volume=4.126395
 
 <region>
 seq_length=2
@@ -405,7 +405,7 @@ pitch_keycenter=60
 lokey=58
 hikey=63
 tune=-5
-volume=-1.940383
+volume=-3.740383
 
 <region>
 seq_length=2
@@ -417,7 +417,7 @@ pitch_keycenter=60
 lokey=58
 hikey=63
 tune=-4
-volume=-1.136041
+volume=-2.936041
 
 <region>
 seq_length=2
@@ -429,7 +429,7 @@ pitch_keycenter=67
 lokey=64
 hikey=69
 tune=-2
-volume=22.189059
+volume=26.889059
 
 <region>
 seq_length=2
@@ -441,7 +441,7 @@ pitch_keycenter=67
 lokey=64
 hikey=69
 tune=-1
-volume=26.144332
+volume=32.144332
 
 <region>
 seq_length=2
@@ -453,7 +453,7 @@ pitch_keycenter=67
 lokey=64
 hikey=69
 tune=-4
-volume=13.526520
+volume=16.82652
 
 <region>
 seq_length=2
@@ -465,7 +465,7 @@ pitch_keycenter=67
 lokey=64
 hikey=69
 tune=-6
-volume=6.343567
+volume=8.843567
 
 <region>
 seq_length=2
@@ -477,7 +477,7 @@ pitch_keycenter=67
 lokey=64
 hikey=69
 tune=-7
-volume=0.118514
+volume=2.718514
 
 <region>
 seq_length=2
@@ -489,7 +489,7 @@ pitch_keycenter=67
 lokey=64
 hikey=69
 tune=-8
-volume=-0.323157
+volume=2.276843
 
 <region>
 seq_length=2
@@ -501,7 +501,7 @@ pitch_keycenter=72
 lokey=70
 hikey=75
 tune=-2
-volume=17.450003
+volume=23.250003
 
 <region>
 seq_length=2
@@ -513,7 +513,7 @@ pitch_keycenter=72
 lokey=70
 hikey=75
 tune=-1
-volume=17.283262
+volume=25.083262
 
 <region>
 seq_length=2
@@ -525,7 +525,7 @@ pitch_keycenter=72
 lokey=70
 hikey=75
 tune=-3
-volume=6.952150
+volume=10.95215
 
 <region>
 seq_length=2
@@ -537,7 +537,7 @@ pitch_keycenter=72
 lokey=70
 hikey=75
 tune=-4
-volume=3.559239
+volume=7.559239
 
 <region>
 seq_length=2
@@ -549,7 +549,7 @@ pitch_keycenter=72
 lokey=70
 hikey=75
 tune=-6
-volume=-3.856524
+volume=-0.756524
 
 <region>
 seq_length=2
@@ -561,7 +561,7 @@ pitch_keycenter=72
 lokey=70
 hikey=75
 tune=-6
-volume=-3.246340
+volume=-0.14634
 
 <region>
 seq_length=2
@@ -573,7 +573,7 @@ pitch_keycenter=79
 lokey=76
 hikey=81
 tune=3
-volume=19.718828
+volume=24.418828
 
 <region>
 seq_length=2
@@ -585,7 +585,7 @@ pitch_keycenter=79
 lokey=76
 hikey=81
 tune=3
-volume=21.397055
+volume=27.097055
 
 <region>
 seq_length=2
@@ -596,7 +596,7 @@ sample=Upright Piano, Y/Sustains/Upright1_Sus_G4_vl2_rr1.flac
 pitch_keycenter=79
 lokey=76
 hikey=81
-volume=4.016730
+volume=8.71673
 
 <region>
 seq_length=2
@@ -607,7 +607,7 @@ sample=Upright Piano, Y/Sustains/Upright1_Sus_G4_vl2_rr2.flac
 pitch_keycenter=79
 lokey=76
 hikey=81
-volume=4.155063
+volume=8.855063
 
 <region>
 seq_length=2
@@ -619,7 +619,7 @@ pitch_keycenter=79
 lokey=76
 hikey=81
 tune=-1
-volume=-2.290823
+volume=2.409177
 
 <region>
 seq_length=2
@@ -631,7 +631,7 @@ pitch_keycenter=79
 lokey=76
 hikey=81
 tune=-1
-volume=-1.398889
+volume=3.301111
 
 <region>
 seq_length=2
@@ -642,7 +642,7 @@ sample=Upright Piano, Y/Sustains/Upright1_Sus_C5_vl1_rr1.flac
 pitch_keycenter=84
 lokey=82
 hikey=87
-volume=40.339234
+volume=40.939234
 
 <region>
 seq_length=2
@@ -654,7 +654,7 @@ pitch_keycenter=84
 lokey=82
 hikey=87
 tune=1
-volume=26.711033
+volume=27.311033
 
 <region>
 seq_length=2
@@ -666,7 +666,7 @@ pitch_keycenter=84
 lokey=82
 hikey=87
 tune=1
-volume=10.431828
+volume=11.031828
 
 <region>
 seq_length=2
@@ -678,7 +678,7 @@ pitch_keycenter=84
 lokey=82
 hikey=87
 tune=2
-volume=10.187154
+volume=10.787154
 
 <region>
 seq_length=2
@@ -709,7 +709,7 @@ sample=Upright Piano, Y/Sustains/Upright1_Sus_G5_vl1_rr1.flac
 pitch_keycenter=91
 lokey=88
 hikey=93
-volume=32
+volume=24.9
 
 <region>
 seq_length=2
@@ -721,7 +721,7 @@ pitch_keycenter=91
 lokey=88
 hikey=93
 tune=1
-volume=12.090187
+volume=9.390187
 
 <region>
 seq_length=2
@@ -733,7 +733,7 @@ pitch_keycenter=91
 lokey=88
 hikey=93
 tune=1
-volume=10.771573
+volume=6.571573
 
 <region>
 seq_length=2
@@ -745,7 +745,7 @@ pitch_keycenter=91
 lokey=88
 hikey=93
 tune=-5
-volume=2.494364
+volume=-1.605636
 
 <region>
 seq_length=2
@@ -757,7 +757,7 @@ pitch_keycenter=91
 lokey=88
 hikey=93
 tune=-2
-volume=3.096803
+volume=-1.003197
 
 <region>
 seq_length=2
@@ -768,7 +768,7 @@ sample=Upright Piano, Y/Sustains/Upright1_Sus_C6_vl2_rr1.flac
 pitch_keycenter=96
 lokey=94
 hikey=100
-volume=7.532214
+volume=9.032214
 
 <region>
 seq_length=2
@@ -779,7 +779,7 @@ sample=Upright Piano, Y/Sustains/Upright1_Sus_C6_vl2_rr2.flac
 pitch_keycenter=96
 lokey=94
 hikey=100
-volume=13.610472
+volume=16.610472
 
 <region>
 seq_length=2
@@ -790,7 +790,7 @@ sample=Upright Piano, Y/Sustains/Upright1_Sus_C6_vl3_rr1.flac
 pitch_keycenter=96
 lokey=94
 hikey=100
-volume=1.788612
+volume=3.288612
 
 <region>
 seq_length=2
@@ -801,7 +801,7 @@ sample=Upright Piano, Y/Sustains/Upright1_Sus_C6_vl3_rr2.flac
 pitch_keycenter=96
 lokey=94
 hikey=100
-volume=2.004837
+volume=3.504837
 
 <region>
 lovel=0
@@ -810,7 +810,7 @@ sample=Upright Piano, Y/Sustains/Upright1_Sus_G6_vl1_rr1.flac
 pitch_keycenter=103
 lokey=101
 hikey=108
-volume=26
+volume=31.4
 
 <region>
 lovel=64
@@ -819,7 +819,7 @@ sample=Upright Piano, Y/Sustains/Upright1_Sus_G6_vl3_rr2.flac
 pitch_keycenter=103
 lokey=101
 hikey=108
-volume=3
+volume=4.2
 
 <group>
 trigger=release

@@ -49,6 +49,9 @@ exact licence text is in `vsco2/LICENSE`.
   takes across the keyboard. Shorter releases keep successive lines distinct.
   Offsets trim the lead-in on late bow and breath attacks. The FLAC recordings
   are unchanged.
+- Piano mappings keep the individual hammer strikes and balance neighboring
+  notes and alternate takes. The organ keeps a fixed response to key velocity,
+  with individual pipe levels and lead-ins adjusted for chord playing.
 - Where a pack ships several articulations, only one is bundled, and
   round-robin variants that need `lorand`/`hirand` are left out: the reader
   has no random-round-robin support, so it would layer them instead.

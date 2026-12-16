@@ -145,14 +145,16 @@ pub fn load(allocator: std.mem.Allocator, io: std.Io, id: Id, sample_rate: u32) 
     // Keep dynamics within each bank. FreePats winds arrive near full scale,
     // while the orchestral takes leave considerable room for ensemble playing.
     const trim: f32 = switch (id) {
-        .grand, .concert_harp, .kalimba => 1,
-        .upright => 0.68,
+        .grand => 0.82,
+        .concert_harp, .kalimba => 1,
+        .upright => 0.59,
         .harpsichord => 1.15,
-        .pipe_organ => 0.84,
+        .pipe_organ => 0.4,
         .glockenspiel, .marimba, .xylophone => 0.72,
         .vibraphone => 0.92,
         .harmonica => 0.88,
-        .nylon_guitar, .electric_guitar, .honky_tonk => 0.48,
+        .nylon_guitar, .electric_guitar => 0.48,
+        .honky_tonk => 0.37,
         .ukulele => 0.85,
         .finger_bass => 0.52,
         .picked_bass => 0.58,
@@ -232,6 +234,31 @@ test "bundled catalog loads every patch" {
             peak = @max(peak, @abs(sample));
         }
         try std.testing.expect(peak > 0.01);
+    }
+}
+
+test "bundled keyboards leave room for both hands at full velocity" {
+    const Player = @import("soundfont_player.zig").SoundfontPlayer;
+    for ([_]Id{ .grand, .upright, .honky_tonk, .harpsichord, .pipe_organ }) |id| {
+        var player = Player.init(std.testing.allocator, 48_000);
+        defer player.deinit();
+        try player.loadBuiltin(std.testing.io, id);
+        for ([_]u7{ 43, 47, 50, 54, 60, 62, 69, 77 }) |root| {
+            if (root + 15 > player.presetKeyRange().?.hi) continue;
+            player.resetAll();
+            for ([_]u7{ 0, 7, 10, 15 }) |interval| player.trigger(root + interval, 1, 0);
+            var peak: f32 = 0;
+            // Hold through the slowest pipes speaking together.
+            for (0..100) |_| {
+                var block = [_]f32{0} ** (240 * 2);
+                player.processBlock(&block);
+                for (block) |s| peak = @max(peak, @abs(s));
+            }
+            if (peak < 0.05 or peak >= 1) {
+                std.debug.print("{s} at MIDI {d} peaked at {d}\n", .{ id.label(), root, peak });
+                return error.UnbalancedChord;
+            }
+        }
     }
 }
 

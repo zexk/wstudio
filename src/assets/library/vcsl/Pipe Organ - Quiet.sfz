@@ -2,7 +2,7 @@
 
 <group>
 ampeg_attack=0.004000
-ampeg_release=0.500000
+ampeg_release=0.360000
 amp_veltrack=0
 
 <region>
@@ -10,9 +10,9 @@ sample=Pipe Organ/Quiet/NT5_Man3Quiet_C1_rr1.flac
 pitch_keycenter=36
 lokey=36
 hikey=37
-offset=1365
+offset=3200
 tune=6
-volume=27
+volume=37
 
 <region>
 sample=Pipe Organ/Quiet/NT5_Man3Quiet_D#1_rr1.flac
@@ -21,6 +21,7 @@ lokey=38
 hikey=40
 tune=-1
 volume=25.169845
+offset=1250
 
 <region>
 sample=Pipe Organ/Quiet/NT5_Man3Quiet_F#1_rr1.flac
@@ -28,24 +29,24 @@ pitch_keycenter=42
 lokey=41
 hikey=43
 offset=1538
-tune=-15
-volume=27
+tune=5
+volume=29
 
 <region>
 sample=Pipe Organ/Quiet/NT5_Man3Quiet_A1_rr1.flac
 pitch_keycenter=45
 lokey=44
 hikey=46
-offset=3434
-volume=21
+offset=5320
+volume=16.6
 
 <region>
 sample=Pipe Organ/Quiet/NT5_Man3Quiet_C2_rr1.flac
 pitch_keycenter=48
 lokey=47
 hikey=49
-offset=2095
-volume=18.449313
+offset=2860
+volume=15.549313
 
 <region>
 sample=Pipe Organ/Quiet/NT5_Man3Quiet_D#2_rr1.flac
@@ -54,7 +55,7 @@ lokey=50
 hikey=52
 offset=3710
 tune=-2
-volume=23
+volume=21
 
 <region>
 sample=Pipe Organ/Quiet/NT5_Man3Quiet_F#2_rr1.flac
@@ -63,7 +64,7 @@ lokey=53
 hikey=55
 offset=2217
 tune=-5
-volume=19
+volume=11.9
 
 <region>
 sample=Pipe Organ/Quiet/NT5_Man3Quiet_A2_rr1.flac
@@ -72,7 +73,7 @@ lokey=56
 hikey=58
 offset=1751
 tune=-3
-volume=24
+volume=25
 
 <region>
 sample=Pipe Organ/Quiet/NT5_Man3Quiet_C3_rr1.flac
@@ -81,7 +82,7 @@ lokey=59
 hikey=61
 offset=1876
 tune=-2
-volume=22
+volume=25.3
 
 <region>
 sample=Pipe Organ/Quiet/NT5_Man3Quiet_D#3_rr1.flac
@@ -89,7 +90,7 @@ pitch_keycenter=63
 lokey=62
 hikey=64
 offset=3062
-volume=19
+volume=17.7
 
 <region>
 sample=Pipe Organ/Quiet/NT5_Man3Quiet_F#3_rr1.flac
@@ -97,7 +98,7 @@ pitch_keycenter=66
 lokey=65
 hikey=67
 offset=1042
-volume=19
+volume=16.9
 
 <region>
 sample=Pipe Organ/Quiet/NT5_Man3Quiet_A3_rr1.flac
@@ -106,7 +107,7 @@ lokey=68
 hikey=70
 offset=1917
 tune=2
-volume=21.640202
+volume=24.640202
 
 <region>
 sample=Pipe Organ/Quiet/NT5_Man3Quiet_C4_rr1.flac
@@ -124,7 +125,7 @@ lokey=74
 hikey=76
 offset=2384
 tune=2
-volume=19.446667
+volume=19.046667
 
 <region>
 sample=Pipe Organ/Quiet/NT5_Man3Quiet_F#4_rr1.flac
@@ -133,7 +134,7 @@ lokey=77
 hikey=79
 offset=1629
 tune=1
-volume=20.875902
+volume=18.575902
 
 <region>
 sample=Pipe Organ/Quiet/NT5_Man3Quiet_A4_rr1.flac
@@ -141,7 +142,7 @@ pitch_keycenter=81
 lokey=80
 hikey=82
 offset=1871
-volume=19.130972
+volume=21.030972
 
 <region>
 sample=Pipe Organ/Quiet/NT5_Man3Quiet_C5_rr1.flac
@@ -158,7 +159,7 @@ lokey=86
 hikey=88
 offset=1653
 tune=8
-volume=22.843969
+volume=20.743969
 
 <region>
 sample=Pipe Organ/Quiet/NT5_Man3Quiet_F#5_rr1.flac
@@ -167,7 +168,7 @@ lokey=89
 hikey=91
 offset=1896
 tune=3
-volume=18.999193
+volume=17.499193
 
 <region>
 sample=Pipe Organ/Quiet/NT5_Man3Quiet_A5_rr1.flac
@@ -176,7 +177,7 @@ lokey=92
 hikey=94
 offset=2103
 tune=2
-volume=20.194444
+volume=18.994444
 
 <region>
 sample=Pipe Organ/Quiet/NT5_Man3Quiet_C6_rr1.flac
@@ -185,5 +186,5 @@ lokey=95
 hikey=97
 offset=1785
 tune=1
-volume=24.385810
+volume=23.68581
 

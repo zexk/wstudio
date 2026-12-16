@@ -1,7 +1,7 @@
 // Generation Options: --volume 10
 <global>
 global_volume=2
-amp_veltrack=88
+amp_veltrack=94
 
 <group>
 trigger=attack
@@ -16,7 +16,7 @@ pitch_keycenter=22
 lokey=21
 hikey=23
 tune=81
-volume=21.839387
+volume=20.339387
 
 <region>
 lovel=66
@@ -25,7 +25,7 @@ sample=Grand Piano, K/Sustains/GPiano_sus_A#-1_v3_rr1_Player.flac
 pitch_keycenter=22
 lokey=21
 hikey=23
-volume=10.368743
+volume=8.868743
 
 <region>
 lovel=100
@@ -34,7 +34,7 @@ sample=Grand Piano, K/Sustains/GPiano_sus_A#-1_v4_rr1_Player.flac
 pitch_keycenter=22
 lokey=21
 hikey=23
-volume=1.525999
+volume=0.025999
 
 <region>
 lovel=0
@@ -248,7 +248,7 @@ pitch_keycenter=39
 lokey=38
 hikey=40
 tune=8
-volume=32.042952
+volume=30.242952
 
 <region>
 lovel=55
@@ -259,7 +259,7 @@ lokey=38
 hikey=40
 offset=29
 tune=6
-volume=23.740415
+volume=21.940415
 
 <region>
 lovel=84
@@ -269,7 +269,7 @@ pitch_keycenter=39
 lokey=38
 hikey=40
 tune=2
-volume=9.676535
+volume=7.876535
 
 <region>
 lovel=107
@@ -279,7 +279,7 @@ pitch_keycenter=39
 lokey=38
 hikey=40
 tune=1
-volume=4.667401
+volume=2.867401
 
 <region>
 lovel=0
@@ -368,7 +368,7 @@ lokey=47
 hikey=49
 offset=13
 tune=8
-volume=30.304520
+volume=28.90452
 
 <region>
 lovel=55
@@ -378,7 +378,7 @@ pitch_keycenter=48
 lokey=47
 hikey=49
 tune=1
-volume=19.134561
+volume=17.734561
 
 <region>
 lovel=84
@@ -388,7 +388,7 @@ pitch_keycenter=48
 lokey=47
 hikey=49
 tune=-12
-volume=7.765060
+volume=6.36506
 
 <region>
 lovel=107
@@ -398,7 +398,7 @@ pitch_keycenter=48
 lokey=47
 hikey=49
 tune=-10
-volume=6.263698
+volume=4.863698
 
 <region>
 lovel=0
@@ -408,7 +408,7 @@ pitch_keycenter=50
 lokey=50
 hikey=51
 tune=5
-volume=34.680802
+volume=33.380802
 
 <region>
 lovel=55
@@ -418,7 +418,7 @@ pitch_keycenter=50
 lokey=50
 hikey=51
 tune=3
-volume=19.862661
+volume=18.562661
 
 <region>
 lovel=84
@@ -428,7 +428,7 @@ pitch_keycenter=50
 lokey=50
 hikey=51
 tune=-3
-volume=6.842527
+volume=5.542527
 
 <region>
 lovel=107
@@ -438,7 +438,7 @@ pitch_keycenter=50
 lokey=50
 hikey=51
 tune=-4
-volume=3.361686
+volume=2.061686
 
 <region>
 lovel=0
@@ -487,7 +487,7 @@ pitch_keycenter=54
 lokey=54
 hikey=55
 tune=1
-volume=35.038937
+volume=36.038937
 
 <region>
 lovel=55
@@ -497,7 +497,7 @@ pitch_keycenter=54
 lokey=54
 hikey=55
 tune=2
-volume=27.445576
+volume=28.445576
 
 <region>
 lovel=84
@@ -507,7 +507,7 @@ pitch_keycenter=54
 lokey=54
 hikey=55
 tune=-4
-volume=5.651899
+volume=6.651899
 
 <region>
 lovel=107
@@ -517,7 +517,7 @@ pitch_keycenter=54
 lokey=54
 hikey=55
 tune=-5
-volume=3.184964
+volume=4.184964
 
 <region>
 lovel=0
@@ -526,7 +526,7 @@ sample=Grand Piano, K/Sustains/GPiano_sus_G#2_v1_rr1_Player.flac
 pitch_keycenter=56
 lokey=56
 hikey=57
-volume=41.453473
+volume=42.453473
 ampeg_decay=5
 ampeg_sustain=0
 
@@ -538,7 +538,7 @@ pitch_keycenter=56
 lokey=56
 hikey=57
 tune=3
-volume=29.339402
+volume=30.339402
 
 <region>
 lovel=84
@@ -548,7 +548,7 @@ pitch_keycenter=56
 lokey=56
 hikey=57
 tune=-4
-volume=8.925344
+volume=9.925344
 
 <region>
 lovel=107
@@ -558,7 +558,7 @@ pitch_keycenter=56
 lokey=56
 hikey=57
 tune=-5
-volume=5.684761
+volume=6.684761
 
 <region>
 lovel=0
@@ -568,7 +568,7 @@ pitch_keycenter=58
 lokey=58
 hikey=59
 tune=4
-volume=29.621039
+volume=31.621039
 
 <region>
 lovel=55
@@ -579,7 +579,7 @@ lokey=58
 hikey=59
 offset=9
 tune=5
-volume=19.402015
+volume=21.402015
 
 <region>
 lovel=84
@@ -589,7 +589,7 @@ pitch_keycenter=58
 lokey=58
 hikey=59
 tune=-1
-volume=5.817463
+volume=7.817463
 
 <region>
 lovel=107
@@ -599,7 +599,7 @@ pitch_keycenter=58
 lokey=58
 hikey=59
 tune=-7
-volume=2.571727
+volume=4.571727
 
 <region>
 lovel=0
@@ -609,7 +609,7 @@ pitch_keycenter=60
 lokey=60
 hikey=61
 tune=4
-volume=33.589727
+volume=34.189727
 
 <region>
 lovel=55
@@ -619,7 +619,7 @@ pitch_keycenter=60
 lokey=60
 hikey=61
 tune=4
-volume=19.087673
+volume=19.687673
 
 <region>
 lovel=84
@@ -629,7 +629,7 @@ pitch_keycenter=60
 lokey=60
 hikey=61
 offset=500
-volume=7.169652
+volume=7.769652
 
 <region>
 lovel=107
@@ -640,7 +640,7 @@ lokey=60
 hikey=61
 tune=-3
 offset=500
-volume=2.633245
+volume=3.233245
 
 <region>
 lovel=0
@@ -651,7 +651,7 @@ lokey=62
 hikey=63
 offset=31
 tune=7
-volume=43.216074
+volume=42.616074
 ampeg_decay=5
 ampeg_sustain=0
 
@@ -663,7 +663,7 @@ pitch_keycenter=62
 lokey=62
 hikey=63
 tune=7
-volume=27.301090
+volume=26.70109
 
 <region>
 lovel=84
@@ -672,7 +672,7 @@ sample=Grand Piano, K/Sustains/GPiano_sus_D3_v3_rr1_Player.flac
 pitch_keycenter=62
 lokey=62
 hikey=63
-volume=11.104181
+volume=10.504181
 
 <region>
 lovel=107
@@ -682,7 +682,7 @@ pitch_keycenter=62
 lokey=62
 hikey=63
 tune=-2
-volume=7.795120
+volume=7.19512
 
 <region>
 lovel=0
@@ -775,7 +775,7 @@ lokey=68
 hikey=69
 offset=21
 tune=3
-volume=33.830173
+volume=32.430173
 
 <region>
 lovel=55
@@ -785,7 +785,7 @@ pitch_keycenter=68
 lokey=68
 hikey=69
 tune=3
-volume=23.402498
+volume=22.002498
 
 <region>
 lovel=84
@@ -795,7 +795,7 @@ pitch_keycenter=68
 lokey=68
 hikey=69
 tune=-2
-volume=7.708984
+volume=6.308984
 
 <region>
 lovel=107
@@ -805,7 +805,7 @@ pitch_keycenter=68
 lokey=68
 hikey=69
 tune=-5
-volume=2.494582
+volume=1.094582
 
 <region>
 lovel=0
@@ -815,7 +815,7 @@ pitch_keycenter=70
 lokey=70
 hikey=71
 tune=18
-volume=41.172068
+volume=38.472068
 
 <region>
 lovel=55
@@ -825,7 +825,7 @@ pitch_keycenter=70
 lokey=70
 hikey=71
 tune=8
-volume=30.115845
+volume=26.715845
 
 <region>
 lovel=84
@@ -836,7 +836,7 @@ lokey=70
 hikey=71                                                
 tune=-8
 offset=500
-volume=11.869994
+volume=9.369994
 
 <region>
 lovel=107
@@ -847,7 +847,7 @@ lokey=70
 hikey=71
 tune=-13
 offset=500
-volume=6.610338
+volume=4.410338
 
 <region>
 lovel=0
@@ -857,7 +857,7 @@ pitch_keycenter=72
 lokey=72
 hikey=73
 tune=4
-volume=36.000888
+volume=32.100888
 
 <region>
 lovel=55
@@ -867,7 +867,7 @@ pitch_keycenter=72
 lokey=72
 hikey=73
 tune=4
-volume=19.829627
+volume=15.929627
 
 <region>
 lovel=84
@@ -877,7 +877,7 @@ pitch_keycenter=72
 lokey=72
 hikey=73
 tune=1
-volume=8.582979
+volume=4.182979
 
 <region>
 lovel=107
@@ -887,7 +887,7 @@ pitch_keycenter=72
 lokey=72
 hikey=73
 tune=-2
-volume=1.525515
+volume=-3.474485
 
 <region>
 lovel=0
@@ -939,7 +939,7 @@ pitch_keycenter=76
 lokey=76
 hikey=77
 tune=3
-volume=39.034138
+volume=36.734138
 ampeg_decay=5
 ampeg_sustain=0
 
@@ -951,7 +951,7 @@ pitch_keycenter=76
 lokey=76
 hikey=77
 tune=3
-volume=25.411220
+volume=23.11122
 
 <region>
 lovel=84
@@ -961,7 +961,7 @@ pitch_keycenter=76
 lokey=76
 hikey=77
 tune=-1
-volume=8.725338
+volume=6.425338
 
 <region>
 lovel=107
@@ -971,7 +971,7 @@ pitch_keycenter=76
 lokey=76
 hikey=77
 tune=-6
-volume=2.667019
+volume=0.367019
 
 <region>
 lovel=0
@@ -982,7 +982,7 @@ lokey=78
 hikey=79
 offset=15
 tune=13
-volume=41.583157
+volume=40.683157
 ampeg_decay=5
 ampeg_sustain=0
 
@@ -994,7 +994,7 @@ pitch_keycenter=78
 lokey=78
 hikey=79
 tune=12
-volume=30.756354
+volume=29.856354
 ampeg_decay=5
 ampeg_sustain=0
 
@@ -1006,7 +1006,7 @@ pitch_keycenter=78
 lokey=78
 hikey=79
 tune=-2
-volume=8.227426
+volume=7.327426
 
 <region>
 lovel=107
@@ -1016,7 +1016,7 @@ pitch_keycenter=78
 lokey=78
 hikey=79
 tune=-5
-volume=1.664776
+volume=0.764776
 
 <region>
 lovel=0
@@ -1026,7 +1026,7 @@ pitch_keycenter=80
 lokey=80
 hikey=81
 tune=0
-volume=45.801755
+volume=43.801755
 ampeg_decay=5
 ampeg_sustain=0
 
@@ -1038,7 +1038,7 @@ pitch_keycenter=80
 lokey=80
 hikey=81
 tune=-1
-volume=37.365578
+volume=36.665578
 ampeg_decay=5
 ampeg_sustain=0
 
@@ -1050,7 +1050,7 @@ pitch_keycenter=80
 lokey=80
 hikey=81
 tune=-13
-volume=13.501400
+volume=10.7014
 
 <region>
 lovel=107
@@ -1060,7 +1060,7 @@ pitch_keycenter=80
 lokey=80
 hikey=81
 tune=-18
-volume=3.982820
+volume=3.68282
 
 <region>
 lovel=0
@@ -1100,7 +1100,7 @@ pitch_keycenter=83
 lokey=83
 hikey=83
 tune=-10
-volume=11.281442
+volume=9.081442
 
 //<region>
 //lovel=84
@@ -1119,7 +1119,7 @@ sample=Grand Piano, K/Sustains/GPiano_sus_C5_v1_rr1_Player.flac
 pitch_keycenter=84
 lokey=84
 hikey=85
-volume=31.884073
+volume=33.684073
 
 <region>
 lovel=55
@@ -1129,7 +1129,7 @@ pitch_keycenter=84
 lokey=84
 hikey=85
 tune=1
-volume=15.687743
+volume=17.487743
 
 <region>
 lovel=84
@@ -1139,7 +1139,7 @@ pitch_keycenter=84
 lokey=84
 hikey=85
 tune=-1
-volume=2.862177
+volume=4.662177
 
 <region>
 lovel=107
@@ -1149,7 +1149,7 @@ pitch_keycenter=84
 lokey=84
 hikey=85
 tune=-2
-volume=-0.173042
+volume=1.626958
 
 //<region>
 //lovel=0
@@ -1169,7 +1169,7 @@ pitch_keycenter=87
 lokey=86
 hikey=88
 tune=-9
-volume=23.993893
+volume=21.793893
 
 <region>
 lovel=84
@@ -1179,7 +1179,7 @@ pitch_keycenter=87
 lokey=86
 hikey=88
 tune=-12
-volume=12.184266
+volume=9.984266
 
 <region>
 lovel=107
@@ -1189,7 +1189,7 @@ pitch_keycenter=87
 lokey=86
 hikey=88
 tune=-19
-volume=6.222417
+volume=4.022417
 
 //<region>
 //lovel=0
@@ -1208,7 +1208,7 @@ sample=Grand Piano, K/Sustains/GPiano_sus_F#5_v2_rr1_Player.flac
 pitch_keycenter=90
 lokey=89
 hikey=91
-volume=23.015977
+volume=23.215977
 
 <region>
 lovel=84
@@ -1218,7 +1218,7 @@ pitch_keycenter=90
 lokey=89
 hikey=91
 tune=-4
-volume=7.068024
+volume=7.268024
 
 <region>
 lovel=107
@@ -1228,7 +1228,7 @@ pitch_keycenter=90
 lokey=89
 hikey=91
 tune=-7
-volume=1.142036
+volume=1.342036
 
 //<region>
 //lovel=0
@@ -1247,7 +1247,7 @@ pitch_keycenter=93
 lokey=92
 hikey=94
 tune=3
-volume=22.561737
+volume=19.261737
 
 <region>
 lovel=84
@@ -1257,7 +1257,7 @@ pitch_keycenter=93
 lokey=92
 hikey=94
 tune=2
-volume=9.216527
+volume=4.416527
 
 <region>
 lovel=107
@@ -1267,7 +1267,7 @@ pitch_keycenter=93
 lokey=92
 hikey=94
 tune=-1
-volume=5.809594
+volume=0.309594
 
 <region>
 lovel=0
@@ -1276,7 +1276,7 @@ sample=Grand Piano, K/Sustains/GPiano_sus_C6_v1_rr1_Player.flac
 pitch_keycenter=96
 lokey=95
 hikey=97
-volume=36.458918
+volume=35.758918
 
 <region>
 lovel=55
@@ -1286,7 +1286,7 @@ pitch_keycenter=96
 lokey=95
 hikey=97
 tune=1
-volume=14.403192
+volume=13.703192
 
 <region>
 lovel=84
@@ -1296,7 +1296,7 @@ pitch_keycenter=96
 lokey=95
 hikey=97
 tune=1
-volume=2.975836
+volume=2.275836
 
 <region>
 lovel=107
@@ -1305,7 +1305,7 @@ sample=Grand Piano, K/Sustains/GPiano_sus_C6_v4_rr1_Player.flac
 pitch_keycenter=96
 lokey=95
 hikey=97
-volume=1.656427
+volume=-1.843573
 
 //<region>
 //lovel=0
@@ -1324,7 +1324,7 @@ pitch_keycenter=99
 lokey=98
 hikey=100
 tune=-3
-volume=20.127586
+volume=17.327586
 
 <region>
 lovel=84
@@ -1334,7 +1334,7 @@ pitch_keycenter=99
 lokey=98
 hikey=100
 tune=2
-volume=9.129479
+volume=6.329479
 
 <region>
 lovel=107
@@ -1344,7 +1344,7 @@ pitch_keycenter=99
 lokey=98
 hikey=100
 tune=2
-volume=5.090563
+volume=2.290563
 
 <group>
 trigger=attack
@@ -1359,7 +1359,7 @@ pitch_keycenter=102
 lokey=101
 hikey=102
 tune=1
-volume=10.074102
+volume=7.674102
 
 <region>
 lovel=84
@@ -1368,7 +1368,7 @@ sample=Grand Piano, K/Sustains/GPiano_sus_F#6_v4_rr1_Player.flac
 pitch_keycenter=102
 lokey=101
 hikey=102
-volume=6.443251
+volume=2.443251
 
 //<region>
 //lovel=0
@@ -1386,7 +1386,7 @@ sample=Grand Piano, K/Sustains/GPiano_sus_G6_v2_rr1_Player.flac
 pitch_keycenter=103
 lokey=103
 hikey=104
-volume=18.516852
+volume=21.316852
 
 <region>
 lovel=0
@@ -1395,7 +1395,7 @@ sample=Grand Piano, K/Sustains/GPiano_sus_A6_v1_rr1_Player.flac
 pitch_keycenter=105
 lokey=105
 hikey=106
-volume=40.569762
+volume=39.569762
 
 <region>
 lovel=55
@@ -1404,7 +1404,7 @@ sample=Grand Piano, K/Sustains/GPiano_sus_A6_v2_rr1_Player.flac
 pitch_keycenter=105
 lokey=105
 hikey=106
-volume=17.243853
+volume=18.443853
 
 <region>
 lovel=84
@@ -1432,7 +1432,7 @@ sample=Grand Piano, K/Sustains/GPiano_sus_C7_v1_rr1_Player.flac
 pitch_keycenter=108
 lokey=107
 hikey=109
-volume=28.696639
+volume=30.296639
 
 <region>
 lovel=55
@@ -1441,7 +1441,7 @@ sample=Grand Piano, K/Sustains/GPiano_sus_C7_v2_rr1_Player.flac
 pitch_keycenter=108
 lokey=107
 hikey=109
-volume=21.385058
+volume=22.985058
 
 <region>
 lovel=84
@@ -1450,7 +1450,7 @@ sample=Grand Piano, K/Sustains/GPiano_sus_C7_v3_rr1_Player.flac
 pitch_keycenter=108
 lokey=107
 hikey=109
-volume=5.324970
+volume=6.92497
 
 <region>
 lovel=107
@@ -1460,7 +1460,7 @@ pitch_keycenter=108
 lokey=107
 hikey=109
 tune=6
-volume=1.917036
+volume=3.517036
 
 <group>
 trigger=release
