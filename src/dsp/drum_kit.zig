@@ -103,6 +103,8 @@ pub const KickParams = struct {
     freq_end: f32 = 58.0,
     shell: f32 = 0,
     grit: f32 = 0,
+    /// Center of the resonant band feeding the distortion stage.
+    grit_hz: f32 = 0,
     freq_start_add: f32 = 130.0,
     pitch_decay: f32 = 55.0,
     body_decay: f32 = 14.0,
@@ -121,21 +123,22 @@ fn kickGen(allocator: std.mem.Allocator, sr: u32, p: KickParams) std.mem.Allocat
     var prng = std.Random.DefaultPrng.init(0x4b1c);
     const rand = prng.random();
     var phase: f32 = 0;
+    var edge_hp: OnePole = .{};
+    const edge_a = cutoffAlpha(520, srf);
+    var bite = Resonator.init(p.grit_hz, 415, srf);
     var grit_hp: OnePole = .{};
-    const grit_a = cutoffAlpha(520, srf);
+    const grit_hp_a = cutoffAlpha(240, srf);
     var click_hp: OnePole = .{};
     const click_a = cutoffAlpha(1200.0, srf);
     var beater = Resonator.init(p.click_freq * 0.49, 470, srf);
     for (buf, 0..) |*s, i| {
         const t = @as(f32, @floatFromInt(i)) / srf;
-        // Body: fast, deep pitch drop - punch, not a held sub tone.
         const freq = p.freq_end + p.freq_start_add * expEnv(t, p.pitch_decay);
-        // Punchy amp env: sharp transient, quick decay (snappy, no ring-out).
         // The shell outlasts the beater but dies before the fundamental.
         const shell = if (p.shell > 0) p.shell * (@sin(tau * 2.37 * p.freq_end * t) + 0.6 * @sin(tau * 4.12 * p.freq_end * t)) * expEnv(t, p.body_decay * 1.8) else 0;
-        const body = @sin(tau * phase) * expEnv(t, p.body_decay) + shell;
-        phase += freq / srf;
-        if (phase >= 1.0) phase -= 1.0;
+        const sine = @sin(tau * phase);
+        const body_env = expEnv(t, p.body_decay);
+        const body = sine * body_env + shell;
         // Click: highpassed noise + bright sine, gone in a few ms.
         const click_env = expEnv(t, p.click_decay);
         const n = rand.float(f32) * 2 - 1;
@@ -143,9 +146,21 @@ fn kickGen(allocator: std.mem.Allocator, sr: u32, p: KickParams) std.mem.Allocat
         const click = click_hp.hp(click_raw, click_a) * click_env * p.click_mix;
         const punch = saturate(body, p.drive);
         // Drive the clipped edges separately so the sub stays solid.
-        const grit = if (p.grit > 0) saturate(grit_hp.hp(punch, grit_a), 5) * expEnv(t, p.body_decay * 0.45) else 0;
+        const grit = if (p.grit > 0) blk: {
+            const edge = edge_hp.hp(punch, edge_a);
+            const mids = bite.tick(edge);
+            // Keep the fold locked to the kick after the short pitch fall.
+            const fold = @sin(tau * phase * 2 + (p.drive + 3.2 * expEnv(t, 120)) * sine + 0.67 * mids);
+            const rasp = n * (0.041 + 0.32 * @abs(edge));
+            const bite_mix = 0.37 * edge + 0.24 * mids + 0.38 * fold + rasp;
+            const growl = saturate(bite_mix, 5.2);
+            const tail = @min(1, 0.5 * p.drive * body_env);
+            break :blk grit_hp.hp(growl, grit_hp_a) * (1 - 0.75 * expEnv(t, 57)) * tail;
+        } else 0;
         const knock = if (p.shell > 0) p.shell * (0.32 * beater.tick(n) + 0.43 * n) * expEnv(t, p.click_decay * 0.36) else 0;
         s.* = 0.9 * punch + p.grit * grit + click + knock;
+        phase += freq / srf;
+        if (phase >= 1.0) phase -= 1.0;
     }
     normalize(buf, 0.97);
     return buf;
@@ -1148,53 +1163,60 @@ pub const variants = [_]KitVariant{
             .{ .name = "ride", .kind = .hat, .params = .{ .hat = .{ .plate_hz = 2060.0, .bell_hz = 2620, .dur_s = 3.0, .decay = 1.4, .body_hz = 4200.0, .air_hz = 7800.0, .air_mix = 0.28, .attack_decay = 190.0, .attack_mix = 0.6 } }, .gain = 0.62 },
         },
     },
-    .{ .name = "industrial", .category = "industrial", .tags = &.{ "wstudio", "techno" }, .room = 0.24, .pads = .{
+    .{ .name = "industrial", .category = "industrial", .tags = &.{ "wstudio", "techno" }, .room = 0.22, .pads = .{
         .{ .name = "kick", .kind = .kick, .params = .{ .kick = .{
-            .grit = 0.28,
+            .grit_hz = 1055,
+            .grit = 0.51,
             .freq_end = 50.0,
-            .freq_start_add = 110.0,
-            .pitch_decay = 40.0,
-            .body_decay = 9.0,
-            .click_decay = 250.0,
-            .click_freq = 900.0,
-            .click_mix = 0.9,
-            .drive = 4.5,
-            .dur_s = 0.5,
+            .freq_start_add = 128.0,
+            .pitch_decay = 63.0,
+            .body_decay = 9.6,
+            .click_decay = 205.0,
+            .click_freq = 1170.0,
+            .click_mix = 0.74,
+            .drive = 5.1,
+            .dur_s = 0.61,
         } }, .gain = 1.00 },
         .{ .name = "kick-2", .kind = .kick, .params = .{ .kick = .{
-            .grit = 0.28,
-            .freq_end = 50.0,
-            .freq_start_add = 110.0,
-            .pitch_decay = 40.0,
-            .body_decay = 9.0,
-            .click_decay = 250.0,
-            .click_freq = 900.0,
-            .click_mix = 0.9,
-            .drive = 4.5,
-            .dur_s = 0.5,
+            .grit_hz = 1530,
+            .grit = 0.57,
+            .freq_end = 48.0,
+            .freq_start_add = 111.0,
+            .pitch_decay = 59.0,
+            .body_decay = 11.4,
+            .click_decay = 154.0,
+            .click_freq = 2070.0,
+            .click_mix = 0.87,
+            .drive = 4.8,
+            .dur_s = 0.53,
         } }, .gain = 0.92, .tune = alt_kick },
         .{ .name = "snare", .kind = .snare, .params = .{ .snare = .{
-            .snap = 0.34,
-            .tone1_hz = 140.0,
-            .tone2_hz = 260.0,
-            .tone_decay = 15.0,
-            .noise_decay = 26.0,
-            .drive = 2.4,
-            .dur_s = 0.32,
+            .hp_hz = 1350.0,
+            .seed = 0x7355,
+            .snap = 0.56,
+            .tone1_hz = 151.0,
+            .tone2_hz = 364.0,
+            .tone_decay = 16.5,
+            .noise_decay = 17.0,
+            .drive = 2.95,
+            .dur_s = 0.41,
         } }, .gain = 0.85 },
         .{ .name = "snare-2", .kind = .snare, .params = .{ .snare = .{
-            .snap = 0.34,
-            .tone1_hz = 140.0,
-            .tone2_hz = 260.0,
-            .tone_decay = 15.0,
-            .noise_decay = 26.0,
-            .drive = 2.4,
-            .dur_s = 0.32,
+            .lp_hz = 5500,
+            .seed = 0x7356,
+            .wire_hz = 950,
+            .snap = 0.58,
+            .tone1_hz = 175.0,
+            .tone2_hz = 411.0,
+            .tone_decay = 16.0,
+            .noise_decay = 20.0,
+            .drive = 2.7,
+            .dur_s = 0.47,
         } }, .gain = 0.78, .tune = alt_snare },
-        .{ .name = "hihat", .kind = .hat, .params = .{ .hat = .{ .dur_s = 0.12, .decay = 45.0, .body_hz = 5500.0, .air_hz = 8500.0, .air_mix = 0.5 } }, .gain = 0.50 },
-        .{ .name = "hat-2", .kind = .hat, .params = .{ .hat = .{ .dur_s = 0.12, .decay = 45.0, .body_hz = 5500.0, .air_hz = 8500.0, .air_mix = 0.5 } }, .gain = 0.45, .tune = alt_hat },
-        .{ .name = "open", .kind = .hat, .params = .{ .hat = .{ .dur_s = 0.6, .decay = 5.0, .body_hz = 5500.0, .air_hz = 8500.0, .air_mix = 0.5 } }, .gain = 0.50 },
-        .{ .name = "crash", .kind = .hat, .params = .{ .hat = .{ .dur_s = 1.32, .decay = 2.3, .body_hz = 5500.0, .air_hz = 8500.0, .air_mix = 0.6, .metal_scale = 0.72, .air_bloom_hz = 22.0, .attack_mix = 0.7 } }, .gain = 0.58, .tune = alt_crash },
+        .{ .name = "hihat", .kind = .hat, .params = .{ .hat = .{ .attack_mix = 0.24, .metal_scale = 0.77, .plate_hz = 2450, .dur_s = 0.12, .decay = 45.0, .body_hz = 5500.0, .air_hz = 8500.0, .air_mix = 0.37 } }, .gain = 0.50 },
+        .{ .name = "hat-2", .kind = .hat, .params = .{ .hat = .{ .attack_mix = 0.28, .metal_scale = 0.83, .plate_hz = 2850, .dur_s = 0.12, .decay = 45.0, .body_hz = 5500.0, .air_hz = 8500.0, .air_mix = 0.27 } }, .gain = 0.45, .tune = alt_hat },
+        .{ .name = "open", .kind = .hat, .params = .{ .hat = .{ .attack_mix = 0.25, .metal_scale = 0.77, .plate_hz = 2450, .dur_s = 0.6, .decay = 5.0, .body_hz = 5500.0, .air_hz = 8500.0, .air_mix = 0.44 } }, .gain = 0.50 },
+        .{ .name = "crash", .kind = .hat, .params = .{ .hat = .{ .plate_hz = 1290, .dur_s = 1.32, .decay = 2.3, .body_hz = 5500.0, .air_hz = 8500.0, .air_mix = 0.36, .metal_scale = 0.72, .air_bloom_hz = 22.0, .attack_mix = 0.82 } }, .gain = 0.58, .tune = alt_crash },
         .{ .name = "clap", .kind = .clap, .params = .{ .clap = .{
             .lp_hz = 2800.0,
             .hp_hz = 900.0,
@@ -2003,54 +2025,58 @@ pub const variants = [_]KitVariant{
     },
     .{ .name = "hardcore", .category = "distorted", .lowpass_hz = 9800, .tags = &.{ "wstudio", "j-core", "hardcore" }, .pads = .{
         .{ .name = "kick", .kind = .kick, .params = .{ .kick = .{
-            .grit = 0.86,
-            .freq_end = 58.0,
-            .freq_start_add = 220.0,
-            .pitch_decay = 95.0,
+            .grit_hz = 570,
+            .grit = 0.82,
+            .freq_end = 56.0,
+            .freq_start_add = 285.0,
+            .pitch_decay = 122.0,
             .body_decay = 11.6,
-            .click_decay = 180.0,
-            .click_freq = 2400.0,
-            .click_mix = 0.85,
-            .drive = 7.5,
-            .dur_s = 0.44,
+            .click_decay = 171.0,
+            .click_freq = 2970.0,
+            .click_mix = 1.27,
+            .drive = 11.3,
+            .dur_s = 0.56,
         } }, .gain = 1.00 },
         .{ .name = "kick-2", .kind = .kick, .params = .{ .kick = .{
-            .grit = 0.86,
+            .grit_hz = 940,
+            .grit = 0.83,
             .freq_end = 58.0,
-            .freq_start_add = 220.0,
-            .pitch_decay = 95.0,
-            .body_decay = 11.6,
-            .click_decay = 180.0,
-            .click_freq = 2400.0,
-            .click_mix = 0.85,
-            .drive = 7.5,
-            .dur_s = 0.44,
+            .freq_start_add = 200.0,
+            .pitch_decay = 92.0,
+            .body_decay = 13.0,
+            .click_decay = 160.0,
+            .click_freq = 2520.0,
+            .click_mix = 1.14,
+            .drive = 9.6,
+            .dur_s = 0.5,
         } }, .gain = 0.92, .tune = alt_kick },
         .{ .name = "snare", .kind = .snare, .params = .{ .snare = .{
-            .snap = 0.48,
-            .tone1_hz = 215.0,
-            .tone2_hz = 320.0,
-            .tone_decay = 22.0,
-            .noise_decay = 22.0,
-            .drive = 3.4,
-            .dur_s = 0.2,
+            .seed = 0x7c5,
+            .snap = 0.57,
+            .tone1_hz = 218.0,
+            .tone2_hz = 373.0,
+            .tone_decay = 23.0,
+            .noise_decay = 23.0,
+            .drive = 3.55,
+            .dur_s = 0.25,
             .lp_hz = 10_000.0,
             .hp_hz = 1300.0,
         } }, .gain = 0.85 },
         .{ .name = "snare-2", .kind = .snare, .params = .{ .snare = .{
-            .snap = 0.48,
-            .tone1_hz = 215.0,
-            .tone2_hz = 320.0,
-            .tone_decay = 22.0,
-            .noise_decay = 22.0,
-            .drive = 3.4,
-            .dur_s = 0.2,
+            .seed = 0x7c6,
+            .snap = 0.38,
+            .tone1_hz = 213.0,
+            .tone2_hz = 324.0,
+            .tone_decay = 24.0,
+            .noise_decay = 23.0,
+            .drive = 3.15,
+            .dur_s = 0.32,
             .lp_hz = 10_000.0,
-            .hp_hz = 1300.0,
+            .hp_hz = 1120.0,
         } }, .gain = 0.78, .tune = alt_snare },
-        .{ .name = "hihat", .kind = .hat, .params = .{ .hat = .{ .dur_s = 0.032, .decay = 170.0, .body_hz = 8200.0, .air_hz = 11_500.0, .air_mix = 0.4 } }, .gain = 0.45 },
-        .{ .name = "hat-2", .kind = .hat, .params = .{ .hat = .{ .dur_s = 0.032, .decay = 170.0, .body_hz = 8200.0, .air_hz = 11_500.0, .air_mix = 0.4 } }, .gain = 0.40, .tune = alt_hat },
-        .{ .name = "open", .kind = .hat, .params = .{ .hat = .{ .dur_s = 0.13, .decay = 32.0, .body_hz = 8200.0, .air_hz = 11_500.0, .air_mix = 0.4 } }, .gain = 0.45 },
+        .{ .name = "hihat", .kind = .hat, .params = .{ .hat = .{ .metal_scale = 1.36, .dur_s = 0.043, .decay = 140.0, .body_hz = 8200.0, .air_hz = 11_500.0, .air_mix = 0.52 } }, .gain = 0.45 },
+        .{ .name = "hat-2", .kind = .hat, .params = .{ .hat = .{ .metal_scale = 1.23, .dur_s = 0.045, .decay = 155.0, .body_hz = 8200.0, .air_hz = 11_500.0, .air_mix = 0.43 } }, .gain = 0.40, .tune = alt_hat },
+        .{ .name = "open", .kind = .hat, .params = .{ .hat = .{ .metal_scale = 1.36, .dur_s = 0.17, .decay = 26.0, .body_hz = 8200.0, .air_hz = 11_500.0, .air_mix = 0.55 } }, .gain = 0.45 },
         .{ .name = "crash", .kind = .hat, .params = .{ .hat = .{ .dur_s = 0.44, .decay = 7.3, .body_hz = 8200.0, .air_hz = 11_500.0, .air_mix = 0.55, .metal_scale = 1.42, .air_bloom_hz = 40.0, .attack_mix = 0.8 } }, .gain = 0.50, .tune = alt_crash },
         .{ .name = "clap", .kind = .clap, .params = .{ .clap = .{
             .lp_hz = 3600.0,
@@ -2214,6 +2240,25 @@ test "drum resonances keep similar energy across sample rates and drop out above
                 try std.testing.expectApproxEqAbs(@as(f32, 1), energy, 0.08);
             }
         }
+    }
+}
+
+test "hardcore drum kicks retain upper harmonics after the click and pitch drop" {
+    const kit = byName("hardcore").?;
+    for (kit.pads[0..2]) |pad| {
+        const samples = try kit.render(.kick, pad.params, std.testing.allocator, 48_000);
+        defer std.testing.allocator.free(samples);
+        var highpass: OnePole = .{};
+        const alpha = cutoffAlpha(650, 48_000);
+        var highs: f32 = 0;
+        var total: f32 = 0;
+        for (samples[0..7200], 0..) |sample, i| {
+            const high = highpass.hp(sample, alpha);
+            if (i < 4800) continue;
+            highs += high * high;
+            total += sample * sample;
+        }
+        try std.testing.expect(highs > 0.04 * total);
     }
 }
 
