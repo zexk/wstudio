@@ -186,9 +186,6 @@ pub fn main(init: std.process.Init) !void {
     for ([_]u16{ 0, 1, 2, 3 }) |beat| dm.toggleStep(pad_kick, beat * beat_steps);
     for ([_]u16{ 1, 3 }) |beat| dm.toggleStep(pad_snare, beat * beat_steps);
     for ([_]u16{ 0, 1, 2, 3 }) |beat| dm.toggleStep(pad_hat, beat * beat_steps + beat_steps / 2);
-    // A factory kit normalises every pad to nearly full scale, so four-on-the-
-    // floor at unity would sit about 10 dB over the rest of the mix.
-    session.project.tracks.items[drums].gain_db = -6.0;
 
     // ── Arrange the loops into a 16-bar song ─────────────────────────────────
     // Melodic clips are stamped on the even downbeats their two-bar loops fill.
