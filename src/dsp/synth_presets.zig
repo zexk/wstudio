@@ -2878,7 +2878,7 @@ pub const presets = [_]Preset{
     .{ .name = "vapor-keys", .category = "keys", .tags = &.{ "wstudio", "vaporwave" }, .patch = .{
         .wt_table = .basic, .wt_pos = 0.3333333, .detune_cents = -5.0,
         .osc_b_on = true, .osc_b_wt_table = .basic, .osc_b_wt_pos = 0.0, .osc_b_semi = 12.0, .osc_b_detune_cents = 7.0, .osc_b_level = 0.42,
-        .attack_s = 0.008, .decay_s = 1.65, .sustain = 0.18, .release_s = 0.8, .env_curve = -0.37,
+        .attack_s = 0.008, .decay_s = 1.65, .sustain = 0.18, .release_s = 0.69, .env_curve = -0.37,
         .filter_type = .lp, .filter_cutoff = 1450.0, .filter_res = 0.06,
         .mod_matrix = mods(&.{
             .{ .source = .velocity, .dest = 21,  .depth = 0.2 },
@@ -2888,9 +2888,10 @@ pub const presets = [_]Preset{
             .{ .source = .mac3, .dest = 2, .depth = 0.45, .fx_instance_id = 3 },
             .{ .source = .mac4, .dest = 2, .depth = 0.28, .fx_instance_id = 1 },
             .{ .source = .mac4, .dest = 0, .depth = -0.4, .fx_instance_id = 1 },
+            .{ .source = .keytrack, .dest = dA, .depth = -0.15 },
         }),
         .macro_labels = macros(.{ "brightness", "layer", "space", "age" }),
-        .gain = 0.26,
+        .gain = 0.235,
     }, .fx = &.{
         .{ .kind = .crush, .params = &.{ .{ .idx = 0, .value = 12 }, .{ .idx = 1, .value = 2 }, .{ .idx = 2, .value = 0.14 } } },
         .{ .kind = .tape, .params = &.{ .{ .idx = 0, .value = 0.45 }, .{ .idx = 1, .value = 0.28 }, .{ .idx = 2, .value = 6 }, .{ .idx = 3, .value = 0.14 } } },
@@ -3171,6 +3172,7 @@ test "factory preset peaks stay below full scale through the insert chain" {
         .{ .name = "shaolin-bell", .notes = &.{ 73, 76, 80 }, .velocity = 1, .repeat = true },
         .{ .name = "ama-keys", .notes = &.{ 66, 69, 73 }, .velocity = 1, .repeat = true },
         .{ .name = "soul-epiano", .notes = &.{ 73, 76, 80 }, .velocity = 1, .repeat = true },
+        .{ .name = "vapor-keys", .notes = &.{ 66, 69, 73 }, .velocity = 1, .repeat = true },
         .{ .name = "drill-bell", .notes = &.{ 66, 69, 73 }, .velocity = 1, .repeat = true },
     }) |phrase| {
         var track = rack.Rack{
