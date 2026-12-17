@@ -39,19 +39,26 @@ pub fn main(init: std.process.Init) !void {
     try testSpawnTimeout(init.gpa, plugin_path);
 }
 
-/// The handshake read blocks on the pipe with no deadline of its own, so
-/// `spawn_timeout_ns` is only real because a watchdog enforces it. With the
-/// deadline already passed, the watchdog kills the child within microseconds
-/// while loading a CLAP plugin takes milliseconds, so `spawn` must come back
-/// with an error instead of blocking on a pipe nobody will ever write to.
+/// A fast plugin can finish its handshake before the watchdog even starts.
+/// Delay startup so only the watchdog closing the pipe can unblock the read
+/// within the bound. A normal plugin load failure must not pass this test.
 fn testSpawnTimeout(gpa: std.mem.Allocator, plugin_path: []const u8) !void {
+    const saved_timeout = bridge_mod.spawn_timeout_ns;
     bridge_mod.spawn_timeout_ns = 0;
-    defer bridge_mod.spawn_timeout_ns = 10 * std.time.ns_per_s;
+    defer bridge_mod.spawn_timeout_ns = saved_timeout;
 
     const before = transport.monotonicNs();
-    try std.testing.expect(std.meta.isError(
-        bridge_mod.Bridge.spawn(gpa, .{ .kind = .clap, .path = plugin_path, .plugin_id = "", .sample_rate = 48_000 }),
-    ));
+    if (bridge_mod.Bridge.spawn(gpa, .{
+        .kind = .clap,
+        .path = plugin_path,
+        .plugin_id = "studio.wstudio.test.slow-load",
+        .sample_rate = 48_000,
+    })) |bridge| {
+        bridge.deinit();
+        return error.WatchdogDidNotFire;
+    } else |err| {
+        try std.testing.expectEqual(error.RpcClosed, err);
+    }
     try std.testing.expect(transport.monotonicNs() - before < assert_bound_ns);
 }
 

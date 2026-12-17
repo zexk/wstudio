@@ -34,6 +34,13 @@ const descriptor: abi.PluginDescriptor = .{
     .features = &features,
 };
 
+const slow_descriptor = blk: {
+    var slow = descriptor;
+    slow.id = "studio.wstudio.test.slow-load";
+    slow.name = "wstudio CLAP slow startup test";
+    break :blk slow;
+};
+
 const instrument_features = [_:null]?[*:0]const u8{
     "instrument",
     "synthesizer",
@@ -441,9 +448,10 @@ const plugin = makePlugin(&descriptor);
 const instrument_plugin = makePlugin(&instrument_descriptor);
 const hybrid_plugin = makePlugin(&hybrid_descriptor);
 const mono_plugin = makePlugin(&mono_descriptor);
+const slow_plugin = makePlugin(&slow_descriptor);
 
 fn pluginCount(_: *const abi.PluginFactory) callconv(.c) u32 {
-    return 4;
+    return 5;
 }
 
 fn pluginDescriptor(_: *const abi.PluginFactory, index: u32) callconv(.c) ?*const abi.PluginDescriptor {
@@ -452,6 +460,7 @@ fn pluginDescriptor(_: *const abi.PluginFactory, index: u32) callconv(.c) ?*cons
         1 => &instrument_descriptor,
         2 => &mono_descriptor,
         3 => &hybrid_descriptor,
+        4 => &slow_descriptor,
         else => null,
     };
 }
@@ -467,6 +476,12 @@ fn createPlugin(
     if (@import("std").mem.eql(u8, requested, @import("std").mem.span(instrument_descriptor.id))) return &instrument_plugin;
     if (@import("std").mem.eql(u8, requested, @import("std").mem.span(mono_descriptor.id))) return &mono_plugin;
     if (@import("std").mem.eql(u8, requested, @import("std").mem.span(hybrid_descriptor.id))) return &hybrid_plugin;
+    if (@import("std").mem.eql(u8, requested, @import("std").mem.span(slow_descriptor.id))) {
+        // Outlast the Linux watchdog test's two-second bound, even on a warm cache.
+        if (@import("builtin").os.tag == .linux)
+            _ = @import("std").os.linux.nanosleep(&.{ .sec = 3, .nsec = 0 }, null);
+        return &slow_plugin;
+    }
     return null;
 }
 
