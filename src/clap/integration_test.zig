@@ -19,6 +19,9 @@ fn runScenario(gpa: std.mem.Allocator, io: std.Io, plugin_path: []const u8) !voi
     _ = plugin.serviceMainThread();
     plugin.device().process(&samples);
     try std.testing.expectEqualSlices(f32, &.{ 3, 6, 9, 12 }, &samples);
+    var full_block = [_]f32{ 0.25, -0.5 } ** ws.types.max_block_frames;
+    plugin.device().process(&full_block);
+    try std.testing.expectEqualSlices(f32, &.{ 0.75, -1.5 }, full_block[full_block.len - 2 ..]);
     try std.testing.expectEqual(@as(u32, 1), plugin.parameterCount());
     const param = plugin.parameterInfo(0).?;
     try std.testing.expectEqual(@as(u32, 7), param.id);

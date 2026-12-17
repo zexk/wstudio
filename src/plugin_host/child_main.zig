@@ -127,7 +127,8 @@ fn audioLoop(shared: *Shared) void {
         // mapped writable in this process and the plugin loaded here is
         // third-party code that can scribble anywhere in it. Clamping again
         // keeps a stray write inside the buffers rather than out of them.
-        const frames = @min(block.frames, transport.max_frames);
+        // @min infers u13 for 4096 frames, too narrow for 8192 stereo samples.
+        const frames: usize = @min(block.frames, transport.max_frames);
         const event_count = @min(block.event_count, transport.max_events);
         const self_ptr = shared.plugin.ptr();
         // The parent's `xport` never crosses as a pointer (it wouldn't be

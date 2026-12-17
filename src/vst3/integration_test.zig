@@ -84,6 +84,9 @@ fn runScenario(gpa: std.mem.Allocator, io: std.Io, module_path: []const u8, bund
     effect.handleEvent(.{ .cc = .{ .cc = 1, .value = 127 } });
     effect.processBlock(&effect_audio);
     try std.testing.expectApproxEqAbs(@as(f32, 0.2), effect_audio[0], 0.0001);
+    var full_block = [_]f32{ 0.25, -0.5 } ** ws.types.max_block_frames;
+    effect.processBlock(&full_block);
+    try std.testing.expectEqualSlices(f32, &.{ 0.5, -1 }, full_block[full_block.len - 2 ..]);
 
     // A hosted plugin's output is untrusted: non-finite samples never leave
     // the wrapper, or one of them sticks in the next effect's feedback ring
