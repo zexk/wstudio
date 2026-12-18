@@ -210,6 +210,11 @@ const X11Window = struct {
         const id = functions.create_simple_window(display, root, 0, 0, @intCast(width), @intCast(height), 0, 0, 0);
         if (id == 0) return error.X11WindowFailed;
         _ = functions.store_name(display, id, title);
+        // Tiling window managers decide placement when they first map the editor.
+        const window_type = functions.intern_atom(display, "_NET_WM_WINDOW_TYPE", 0);
+        const dialog = functions.intern_atom(display, "_NET_WM_WINDOW_TYPE_DIALOG", 0);
+        if (window_type != 0 and dialog != 0)
+            _ = functions.change_property(display, id, window_type, xa_atom, 32, prop_mode_replace, @ptrCast(&dialog), 1);
         // Without this the server sends no ConfigureNotify, so `takeResize`
         // never reports anything and a window the user drags never reaches
         // the plugin. ClientMessage (the close button) arrives either way,
@@ -303,6 +308,7 @@ const X11Window = struct {
         root_window: *const fn (*anyopaque, c_int) callconv(.c) usize,
         create_simple_window: *const fn (*anyopaque, usize, c_int, c_int, c_uint, c_uint, c_uint, usize, usize) callconv(.c) usize,
         store_name: *const fn (*anyopaque, usize, [*:0]const u8) callconv(.c) c_int,
+        change_property: *const fn (*anyopaque, usize, usize, usize, c_int, c_int, [*]const u8, c_int) callconv(.c) c_int,
         map_window: *const fn (*anyopaque, usize) callconv(.c) c_int,
         unmap_window: *const fn (*anyopaque, usize) callconv(.c) c_int,
         resize_window: *const fn (*anyopaque, usize, c_uint, c_uint) callconv(.c) c_int,
@@ -325,6 +331,7 @@ const X11Window = struct {
                 .root_window = lib.lookup(@FieldType(Functions, "root_window"), "XRootWindow") orelse return error.X11SymbolMissing,
                 .create_simple_window = lib.lookup(@FieldType(Functions, "create_simple_window"), "XCreateSimpleWindow") orelse return error.X11SymbolMissing,
                 .store_name = lib.lookup(@FieldType(Functions, "store_name"), "XStoreName") orelse return error.X11SymbolMissing,
+                .change_property = lib.lookup(@FieldType(Functions, "change_property"), "XChangeProperty") orelse return error.X11SymbolMissing,
                 .map_window = lib.lookup(@FieldType(Functions, "map_window"), "XMapWindow") orelse return error.X11SymbolMissing,
                 .unmap_window = lib.lookup(@FieldType(Functions, "unmap_window"), "XUnmapWindow") orelse return error.X11SymbolMissing,
                 .resize_window = lib.lookup(@FieldType(Functions, "resize_window"), "XResizeWindow") orelse return error.X11SymbolMissing,
@@ -387,6 +394,8 @@ const X11Window = struct {
         base_height: c_int = 0,
         win_gravity: c_int = 0,
     };
+    const xa_atom = 4;
+    const prop_mode_replace = 0;
     const structure_notify_mask: c_long = 1 << 17;
     const p_min_size: c_long = 1 << 4;
     const p_max_size: c_long = 1 << 5;
