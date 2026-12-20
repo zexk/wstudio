@@ -37,7 +37,7 @@ pub fn draw(app: anytype) void {
 
     drawTargetStrip(app, live_clip);
     zgui.spacing();
-    widgets.sectionTitle(icons.envelope ++ "  ENVELOPE", theme.modulation);
+    widgets.sectionTitle("ENVELOPE", theme.modulation);
     drawCurve(app, points, @max(0.25, length_beats), value_range, playhead);
     const below_top = zgui.getCursorPosY();
     drawEditor(points.*);
@@ -55,7 +55,7 @@ fn drawEmptyState() void {
 }
 
 fn drawTargetStrip(app: anytype, clip: *ws.Clip) void {
-    widgets.sectionTitle(icons.param ++ "  CURVE", theme.focus);
+    widgets.sectionTitle("CURVE", theme.focus);
     if (zgui.beginChild("automation-targets", .{ .w = 0, .h = 52, .window_flags = .{ .no_scrollbar = true } })) {
         drawTargetButton(app, "GAIN", .gain, 0);
         zgui.sameLine(.{ .spacing = 6 });

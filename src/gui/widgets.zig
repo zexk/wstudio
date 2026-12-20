@@ -131,9 +131,11 @@ pub fn copyContext(text: []const u8) void {
     zgui.endPopup();
 }
 
-/// A section header used inside a bordered/tinted card column: a small
-/// accent chip (matching the header overview panels' accent bars) plus the
-/// label, then a separator and a bit of breathing room before the params.
+/// A section header used inside a bordered/tinted card column: the label in
+/// quiet ink, then a separator and a bit of breathing room before the
+/// params. Headers stay uncolored and without icons: an accent bar, glyph
+/// and colored title on every panel turned each editor into a row of
+/// competing labels. `accent` still colors the section's gate switch.
 pub fn sectionTitle(label: []const u8, accent: [4]f32) void {
     _ = sectionTitleGate(label, accent, null);
 }
@@ -153,16 +155,10 @@ pub const SectionGate = struct {
 /// switch was clicked.
 pub fn sectionTitleGate(label: []const u8, accent: [4]f32, gate: ?SectionGate) bool {
     const theme = &gui_style.palette;
-    const draw_list = zgui.getWindowDrawList();
     const pos = zgui.getCursorScreenPos();
     const start_x = zgui.getCursorPos()[0];
     const avail = zgui.getContentRegionAvail()[0];
-    draw_list.addRectFilled(.{ .pmin = .{ pos[0], pos[1] + 1 }, .pmax = .{ pos[0] + 3, pos[1] + 15 }, .col = gui_style.color(accent), .rounding = gui_style.item_rounding });
-    zgui.indent(.{ .indent_w = 10 });
-    gui_style.pushFont(.heading);
-    zgui.textColored(accent, "{s}", .{label});
-    gui_style.popFont();
-    zgui.unindent(.{ .indent_w = 10 });
+    zgui.textColored(theme.fg2, "{s}", .{label});
 
     var clicked = false;
     if (gate) |g| {
