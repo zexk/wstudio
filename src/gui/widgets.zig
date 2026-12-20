@@ -378,6 +378,36 @@ fn stripNegativeZero(s: []const u8, digits: u2) []const u8 {
     return s[1..];
 }
 
+/// A value as the GUI shows it: a true minus sign and a thin space before
+/// the unit (`-18.0dB` becomes `−18.0 dB`). The shared formatters stay ASCII
+/// for the terminal and the clipboard; this is only the on-screen form.
+pub fn setNumber(buf: []u8, text: []const u8) []const u8 {
+    const units = [_][]const u8{ "dB", "ms", "s", "Hz", "kHz", "%", "st", "ct", "bpm" };
+    var w: std.Io.Writer = .fixed(buf);
+    for (text, 0..) |c, i| {
+        const next_digit = i + 1 < text.len and std.ascii.isDigit(text[i + 1]);
+        if (c == '-' and (i == 0 or text[i - 1] == ' ') and next_digit) {
+            w.writeAll("\u{2212}") catch return text;
+            continue;
+        }
+        if (i > 0 and std.ascii.isDigit(text[i - 1])) {
+            for (units) |unit| {
+                if (std.mem.eql(u8, text[i..], unit)) {
+                    w.writeAll("\u{2009}") catch return text;
+                    break;
+                }
+            }
+        }
+        w.writeByte(c) catch return text;
+    }
+    return w.buffered();
+}
+
+fn knobText(buf: []u8, args: Knob) []const u8 {
+    var raw_buf: [32]u8 = undefined;
+    return setNumber(buf, args.display orelse knobFormatValue(&raw_buf, args.cfmt, args.v.*));
+}
+
 fn knobFormatValue(buf: []u8, cfmt: [:0]const u8, value: f32) []const u8 {
     if (std.mem.eql(u8, cfmt, format.pan_cfmt)) return format.panLabel(buf, value);
     if (std.mem.eql(u8, cfmt, format.filter_cfmt)) return format.filterLabel(buf, value);
@@ -518,9 +548,9 @@ pub fn knob(label: [:0]const u8, args: Knob) KnobResult {
     });
 
     if (args.tooltip and (active or zgui.isItemHovered(.{ .for_tooltip = true }))) {
-        var value_buf: [32]u8 = undefined;
+        var value_buf: [48]u8 = undefined;
         _ = zgui.beginTooltip();
-        zgui.textUnformatted(args.display orelse knobFormatValue(&value_buf, args.cfmt, args.v.*));
+        zgui.textUnformatted(knobText(&value_buf, args));
         if (args.modifier_v) |v| zgui.textDisabled("Mod+scroll: curve {d:.2}", .{v.*});
         zgui.endTooltip();
     }
@@ -536,8 +566,8 @@ pub fn paramKnob(label_text: []const u8, id: [:0]const u8, args: Knob) KnobResul
     zgui.sameLine(.{ .spacing = 8 });
     zgui.beginGroup();
     zgui.textColored(if (args.focused) args.accent else theme.fg1, "{s}", .{label_text});
-    var value_buf: [32]u8 = undefined;
-    zgui.textDisabled("{s}", .{args.display orelse knobFormatValue(&value_buf, args.cfmt, args.v.*)});
+    var value_buf: [48]u8 = undefined;
+    zgui.textDisabled("{s}", .{knobText(&value_buf, args)});
     zgui.endGroup();
     return result;
 }
@@ -550,8 +580,8 @@ pub fn stackedKnob(label_text: []const u8, id: [:0]const u8, args: Knob, cell_w:
     zgui.beginGroup();
     zgui.setCursorPosX(zgui.getCursorPosX() + @max(0, (cell_w - args.diameter) * 0.5));
     const result = knob(id, args);
-    var value_buf: [32]u8 = undefined;
-    cellText(args.display orelse knobFormatValue(&value_buf, args.cfmt, args.v.*), theme.fg1, cell_w);
+    var value_buf: [48]u8 = undefined;
+    cellText(knobText(&value_buf, args), theme.fg1, cell_w);
     cellText(label_text, name_ink, cell_w);
     zgui.dummy(.{ .w = cell_w, .h = 0 });
     zgui.endGroup();
@@ -611,8 +641,9 @@ pub fn knobCell(label_text: []const u8, id: [:0]const u8, value_text: []const u8
         std.fmt.bufPrint(&curve_buf, "curve {d:.2}", .{args.modifier_v.?.*}) catch value_text
     else
         value_text;
+    var typeset_buf: [48]u8 = undefined;
     cellText(
-        if (show_value) shown else label_text,
+        if (show_value) setNumber(&typeset_buf, shown) else label_text,
         if (show_value) args.accent else theme.fg1,
         cell_w,
     );
@@ -1237,6 +1268,16 @@ pub fn curveEditor(label: [:0]const u8, args: Curve) CurveResult {
     if (!args.transparent) draw_list.addRect(.{ .pmin = origin, .pmax = .{ origin[0] + width, origin[1] + height }, .col = gui_style.color(theme.bg4), .rounding = gui_style.panel_rounding, .thickness = 1 });
     zgui.setCursorScreenPos(.{ origin[0], origin[1] + height });
     return result;
+}
+
+test "setNumber typesets the minus and the unit gap only" {
+    var buf: [48]u8 = undefined;
+    try std.testing.expectEqualStrings("\u{2212}18.0\u{2009}dB", setNumber(&buf, "-18.0dB"));
+    try std.testing.expectEqualStrings("100\u{2009}%", setNumber(&buf, "100%"));
+    try std.testing.expectEqualStrings("4.0:1", setNumber(&buf, "4.0:1"));
+    try std.testing.expectEqualStrings("-inf", setNumber(&buf, "-inf"));
+    try std.testing.expectEqualStrings("off", setNumber(&buf, "off"));
+    try std.testing.expectEqualStrings("2x", setNumber(&buf, "2x"));
 }
 
 test "curve beat snapping preserves ordering and bounds" {
