@@ -1092,10 +1092,7 @@ pub const DrumMachine = struct {
             // Both closed articulations stop the open hat. Percussion uses
             // the same indices for bongos and timbales.
             self.choke_group[i] = if (i >= 4 and i <= 6 and (kind == .hat or kind == .chip)) 1 else 0;
-            // Slots that share a generator with their neighbour (kick-2, crash,
-            // stick, ...) are told apart here rather than by duplicating the
-            // generator; a slot with no tuning of its own resets these to the
-            // untouched defaults the previous kit may have moved.
+            // Neutral settings must also clear the previous kit's tuning.
             p.pitch_semitones = slot.tune.pitch;
             p.end_norm = slot.tune.end;
             p.stretch_ratio = slot.tune.stretch;
@@ -1405,9 +1402,7 @@ test "a fresh machine is blank; a kit flavour fills pads 0-15, init empties them
     // Hihat ships quieter than the kick by default.
     try std.testing.expect(dm.pads[4].?.pad.gain < dm.pads[0].?.pad.gain);
     try std.testing.expectEqualSlices(u8, &.{ 1, 1, 1, 0 }, dm.choke_group[4..8]);
-    // The second kick is its own drum (the folded-in eurobeat one), so it
-    // differs in the audio rather than in the pad tuning that used to
-    // separate it. "stick" is still the rim retuned - that pairing stands.
+    // Digital's kicks have distinct sources at the same pitch setting.
     try std.testing.expect(!std.mem.eql(f32, dm.pads[0].?.pad.samples, dm.pads[1].?.pad.samples));
     try std.testing.expectEqual(@as(f32, 0), dm.pads[0].?.pad.pitch_semitones);
     try std.testing.expectEqual(@as(f32, 0), dm.pads[1].?.pad.pitch_semitones);
@@ -2689,13 +2684,15 @@ test "every factory kit pad renders audible and below clipping" {
 }
 
 test "layered factory drum hits leave headroom at full velocity" {
-    // Include both backbeat articulations, fills and a clap doubled with a snare.
+    // Fills, doubled kicks and snares layered with a clap can sum in phase.
     const stacks = [_][]const u7{
-        &.{ 0, 2, 4 },  &.{ 0, 2, 6 },  &.{ 0, 2, 7 },   &.{ 0, 2, 8 },
-        &.{ 0, 8, 4 },  &.{ 0, 8, 7 },  &.{ 1, 3, 5 },   &.{ 1, 3, 6 },
-        &.{ 0, 11, 7 }, &.{ 1, 12, 7 }, &.{ 1, 12, 13 }, &.{ 0, 2, 4, 8 },
+        &.{ 0, 2, 4 },    &.{ 0, 2, 6 },    &.{ 0, 2, 7 },    &.{ 0, 2, 8 },
+        &.{ 0, 8, 4 },    &.{ 0, 8, 7 },    &.{ 1, 3, 5 },    &.{ 1, 3, 6 },
+        &.{ 0, 11, 7 },   &.{ 1, 12, 7 },   &.{ 1, 12, 13 },  &.{ 0, 1, 2 },
+        &.{ 0, 1, 3 },    &.{ 0, 1, 8 },    &.{ 0, 2, 4, 8 }, &.{ 1, 3, 5, 8 },
+        &.{ 0, 2, 7, 8 }, &.{ 0, 2, 6, 8 },
     };
-    for ([_]u32{ 44_100, 48_000, 96_000 }) |sr| {
+    for ([_]u32{ 32_000, 44_100, 48_000, 88_200, 96_000 }) |sr| {
         var transport: Transport = .{ .sample_rate = sr };
         var dm = try DrumMachine.init(std.testing.allocator, sr, &transport);
         defer dm.deinit();
