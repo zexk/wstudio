@@ -381,7 +381,11 @@ fn configureFonts(size: f32) void {
     icon_config.pixel_snap_h = true;
     icon_config.pixel_snap_v = true;
     icon_config.glyph_min_advance_x = size;
-    _ = zgui.io.addFontFromMemoryWithConfig(ws.icon_font_ttf, size, icon_config, null);
+    // Nerd Font glyphs fill the whole em box, so at text size an icon sat
+    // edge to edge in its button. A merged source's size scales relative to
+    // the text font's (ImGui 1.92).
+    const icon_scale: f32 = 0.8;
+    _ = zgui.io.addFontFromMemoryWithConfig(ws.icon_font_ttf, size * icon_scale, icon_config, null);
     zgui.io.setDefaultFont(text_font);
 }
 

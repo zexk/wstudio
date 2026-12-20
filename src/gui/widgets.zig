@@ -46,13 +46,13 @@ pub fn accentMark(draw_list: zgui.DrawList, pmin: [2]f32, pmax: [2]f32, accent: 
 /// two toolbars anywhere lined up. Pinning the width to one em box and
 /// centring the glyph in it (`button_text_align`, which ImGui otherwise
 /// leaves left-aligned) makes any mix of the two fonts read as one strip of
-/// controls. `frame_padding.y = 0` keeps the height `smallButton` had.
+/// controls. The box is a full frame tall with `space_sm` either side of the
+/// glyph; at one em with no vertical padding the icon touched the edges.
 pub fn iconButton(label: [:0]const u8, tooltip: []const u8) bool {
-    const pad_x = zgui.getStyle().frame_padding[0];
-    zgui.pushStyleVar2f(.{ .idx = .frame_padding, .v = .{ pad_x, 0 } });
+    const h = zgui.getFrameHeight();
     zgui.pushStyleVar2f(.{ .idx = .button_text_align, .v = .{ 0.5, 0.5 } });
-    const clicked = zgui.button(label, .{ .w = zgui.getFontSize() + pad_x * 2, .h = 0 });
-    zgui.popStyleVar(.{ .count = 2 });
+    const clicked = zgui.button(label, .{ .w = h + 2 * gui_style.space_sm, .h = h });
+    zgui.popStyleVar(.{ .count = 1 });
     if (zgui.isItemHovered(.{})) {
         zgui.setMouseCursor(.hand);
         hover_status = tooltip;
