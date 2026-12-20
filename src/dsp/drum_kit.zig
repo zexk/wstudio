@@ -269,8 +269,7 @@ pub const HatParams = struct {
     damping: f32 = 255,
     /// Let the wash build after the stick strike. Zero gives an immediate attack.
     air_bloom_hz: f32 = 0.0,
-    /// Random bead impacts per second. 0 leaves a continuous metal wash;
-    /// positive values remove the oscillator bank and gate noise into hits.
+    /// Bead or jingle impacts per second. Zero leaves a continuous wash.
     collision_hz: f32 = 0.0,
     /// Which cluster of squares the metal is built from - see `MetalSet`.
     partials: MetalSet = .generic,
@@ -318,14 +317,14 @@ fn metalHat(allocator: std.mem.Allocator, sr: u32, p: HatParams) std.mem.Allocat
     const air_a = cutoffAlpha(p.air_hz, srf);
     // Smear the square harmonics into bands on sampled-style cymbals.
     // Phase variance per second stays constant across sample rates.
-    const gourd = p.ratchet_hz > 0 or p.collision_hz > 0;
-    const diffuse = p.partials == .generic and !gourd;
+    const intermittent = p.ratchet_hz > 0 or p.collision_hz > 0;
+    const diffuse = p.partials == .generic and !intermittent;
     const spread = 0.009 * @sqrt(48000.0 / srf);
     const hit_a = cutoffAlpha(1500.0, srf);
     for (buf, 0..) |*s, i| {
         const t = @as(f32, @floatFromInt(i)) / srf;
         var cluster: f32 = 0;
-        if (!gourd) {
+        if (!intermittent) {
             inline for (0..6) |k| {
                 cluster += square(ph[k]);
                 ph[k] += freqs[k] * p.metal_scale / srf;
@@ -463,11 +462,7 @@ fn tomGen(allocator: std.mem.Allocator, sr: u32, p: TomParams) std.mem.Allocator
     return buf;
 }
 
-/// Tunable knobs behind the perc-hi/perc-lo voices - see `percGen`. Unlike
-/// `TomParams`, pitch is fixed rather than swept: a tom is defined by its
-/// downward glide, a hand-perc hit (conga/timbale) is defined by NOT having
-/// one, so this is what actually makes perc-hi/perc-lo read as a different
-/// instrument instead of a retuned tom.
+/// Tuned hand drums, bells and blocks on the percussion pads.
 pub const PercParams = struct {
     tone1_hz: f32,
     tone2_hz: f32,
@@ -475,6 +470,8 @@ pub const PercParams = struct {
     slap_decay: f32 = 220.0,
     slap_mix: f32 = 0.4,
     skin: f32 = 0,
+    /// A ringing shell under a stretched head, as on a timbale.
+    metal: f32 = 0,
     /// The upper partial's decay as a multiple of `body_decay`. A struck
     /// membrane's (1,1) mode is damped harder than its fundamental and dies
     /// first; 1.0 is the old behaviour, where both rang equally.
@@ -484,9 +481,7 @@ pub const PercParams = struct {
     seed: u64,
 };
 
-/// Fixed-pitch two-tone struck body (see `twoToneBody`, shared with
-/// snareGen/rimGen) plus a short highpassed noise slap, saturated. No pitch
-/// sweep - that's the tom's signature move, not this one's.
+/// A short slap excites the upper modes before the open tone rings out.
 fn percGen(allocator: std.mem.Allocator, sr: u32, p: PercParams) std.mem.Allocator.Error![]f32 {
     const srf: f32 = @floatFromInt(sr);
     const buf = try allocator.alloc(f32, frames(sr, p.dur_s));
@@ -496,12 +491,18 @@ fn percGen(allocator: std.mem.Allocator, sr: u32, p: PercParams) std.mem.Allocat
     var p2: f32 = 0;
     var hp: OnePole = .{};
     const hp_a = cutoffAlpha(2200.0, srf);
+    var contact = Resonator.init(5.41 * p.tone1_hz, 410, srf);
     for (buf, 0..) |*s, i| {
         const t = @as(f32, @floatFromInt(i)) / srf;
-        const body = twoToneBody(&p1, &p2, p.tone1_hz, p.tone2_hz, srf, t, p.body_decay, p.body_decay * p.tone2_decay_mul);
-        const slap = hp.hp(rand.float(f32) * 2.0 - 1.0, hp_a) * expEnv(t, p.slap_decay) * p.slap_mix;
+        // The hand briefly tightens the skin. The shell's tuning stays put.
+        const tension = 1 + 0.118 * p.skin * expEnv(t, 94);
+        const body = twoToneBody(&p1, &p2, p.tone1_hz * tension, p.tone2_hz * tension, srf, t, p.body_decay, p.body_decay * p.tone2_decay_mul);
+        const n = rand.float(f32) * 2 - 1;
+        const palm = p.skin * contact.tick(n) * expEnv(t, p.slap_decay * 0.47);
+        const slap = (hp.hp(n, hp_a) * expEnv(t, p.slap_decay) + palm) * p.slap_mix;
         const skin = if (p.skin == 0) 0 else p.skin * membraneModes(t, p.tone1_hz, p.body_decay);
-        s.* = saturate((body + skin + slap) * p.drive, 1.0);
+        const ring = if (p.metal > 0) p.metal * metalModes(t, p.tone1_hz, p.body_decay) else 0;
+        s.* = saturate(body + skin + ring + slap, p.drive);
     }
     normalize(buf, 0.93);
     return buf;
@@ -864,10 +865,9 @@ pub const VariantSlot = struct {
     tune: Tune = .{},
 };
 
-/// Every kit lays its 16 pads out the same way, soundtype by soundtype, so a
-/// pad and its second voice sit next to each other: kick, kick-2, snare,
-/// snare-2, hihat, hat-2, open, crash | clap, rim, stick, tom-1, tom-2,
-/// perc-hi, perc-lo, and the kit's signature sound last.
+/// Standard kits pair kicks, snares and closed hats, followed by open hat,
+/// crash, clap, rim, stick, two toms, two percussion accents and a signature
+/// sound. The percussion kit dedicates all 16 pads to its own instruments.
 pub const KitVariant = struct {
     name: []const u8,
     /// Sound character, not genre - mirrors `synth_presets.Preset.category`.
@@ -977,8 +977,8 @@ pub const variants = [_]KitVariant{
             .{ .name = "stick", .kind = .rim, .params = .{ .rim = .{ .tone1_hz = 1520, .tone2_hz = 2850, .tone_decay = 111, .tone2_decay_mul = 2.24, .click_decay = 173, .click_mix = 0.76, .drive = 1.93, .dur_s = 0.129 } }, .gain = 0.366, .tune = alt_stick },
             .{ .name = "tom-1", .kind = .tom, .params = .{ .tom = .{ .freq_start = 294, .freq_end = 169, .pitch_decay = 63, .dur_s = 0.4, .body_decay = 15.8, .attack_decay = 145, .drive = 2.1, .attack_mix = 0.55, .upper_mix = 0.36, .fm = 0.39, .seed = 0x701 } }, .gain = 0.375 },
             .{ .name = "tom-2", .kind = .tom, .params = .{ .tom = .{ .freq_start = 176, .freq_end = 105, .pitch_decay = 39, .dur_s = 0.56, .body_decay = 9.3, .attack_decay = 136, .drive = 1.94, .attack_mix = 0.41, .upper_mix = 0.23, .fm = 0.18, .seed = 0x702 } }, .gain = 0.305 },
-            .{ .name = "perc-hi", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 520.0, .tone2_hz = 730.0, .seed = 0x703 } }, .gain = 0.34 },
-            .{ .name = "perc-lo", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 310.0, .tone2_hz = 430.0, .seed = 0x704 } }, .gain = 0.33 },
+            .{ .name = "perc-hi", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 743, .tone2_hz = 1884, .body_decay = 24, .tone2_decay_mul = 1.79, .slap_decay = 281, .slap_mix = 0.52, .metal = 0.6, .drive = 1.93, .dur_s = 0.265, .seed = 0x703 } }, .gain = 0.308 },
+            .{ .name = "perc-lo", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 369, .tone2_hz = 970, .body_decay = 26, .tone2_decay_mul = 2.14, .slap_decay = 156, .slap_mix = 0.79, .skin = 0.25, .metal = 0.35, .drive = 2.27, .dur_s = 0.235, .seed = 0x704 } }, .gain = 0.345 },
             .{ .name = "stab", .kind = .stab, .params = .{ .stab = 220 }, .gain = 0.255 },
         },
     },
@@ -1099,8 +1099,8 @@ pub const variants = [_]KitVariant{
                 .attack_mix = 0.14,
                 .seed = 0x712,
             } }, .gain = 0.248 },
-            .{ .name = "perc-hi", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 430.0, .tone2_hz = 610.0, .drive = 1.9, .seed = 0x713 } }, .gain = 0.34 },
-            .{ .name = "perc-lo", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 260.0, .tone2_hz = 360.0, .drive = 1.9, .seed = 0x714 } }, .gain = 0.34 },
+            .{ .name = "perc-hi", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 392, .tone2_hz = 624, .body_decay = 42, .tone2_decay_mul = 3.8, .slap_decay = 297, .slap_mix = 0.51, .skin = 0.09, .drive = 1.55, .dur_s = 0.16, .seed = 0x713 } }, .gain = 0.4 },
+            .{ .name = "perc-lo", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 209, .tone2_hz = 333, .body_decay = 11.4, .tone2_decay_mul = 3.12, .slap_decay = 231, .slap_mix = 0.42, .skin = 0.17, .drive = 1.65, .dur_s = 0.49, .seed = 0x714 } }, .gain = 0.304 },
             // The drum machine cowbell is two square oscillators at 540 and 800 Hz
             // - 681 cents, a fifth flattened by 19 - and it is the beating of that
             // not-quite-interval that reads as metal. This pair was 560/845, which
@@ -1242,8 +1242,8 @@ pub const variants = [_]KitVariant{
                 .upper_mix = 0.73,
                 .seed = 0x722,
             } }, .gain = 0.393 },
-            .{ .name = "perc-hi", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 560.0, .tone2_hz = 780.0, .slap_mix = 0.5, .seed = 0x723 } }, .gain = 0.36 },
-            .{ .name = "perc-lo", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 340.0, .tone2_hz = 470.0, .slap_mix = 0.5, .seed = 0x724 } }, .gain = 0.34 },
+            .{ .name = "perc-hi", .kind = .hat, .params = .{ .hat = .{ .dur_s = 0.43, .decay = 11.3, .air_hz = 8960, .air_mix = 0.32, .plate_hz = 3770, .damping = 83, .collision_hz = 810, .attack_decay = 191, .attack_mix = 0.22 } }, .gain = 0.36 },
+            .{ .name = "perc-lo", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 239, .tone2_hz = 381, .body_decay = 26.4, .tone2_decay_mul = 2.03, .slap_decay = 133, .slap_mix = 1.14, .skin = 0.79, .drive = 1.89, .dur_s = 0.244, .seed = 0x724 } }, .gain = 0.403 },
             .{ .name = "ride", .kind = .hat, .params = .{ .hat = .{ .dur_s = 2.55, .decay = 1.74, .body_hz = 6030, .air_hz = 6720, .air_mix = 0.19, .metal_scale = 0.89, .plate_hz = 1560, .damping = 145, .bell_hz = 2150, .air_bloom_hz = 12, .attack_decay = 180, .attack_mix = 0.53 } }, .gain = 0.325 },
         },
     },
@@ -1369,8 +1369,8 @@ pub const variants = [_]KitVariant{
             .fm = 3.58,
             .seed = 0x732,
         } }, .gain = 0.29 },
-        .{ .name = "perc-hi", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 480.0, .tone2_hz = 670.0, .drive = 3.0, .slap_mix = 0.55, .seed = 0x733 } }, .gain = 0.30 },
-        .{ .name = "perc-lo", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 290.0, .tone2_hz = 400.0, .drive = 3.0, .slap_mix = 0.55, .seed = 0x734 } }, .gain = 0.30 },
+        .{ .name = "perc-hi", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 936, .tone2_hz = 1531, .body_decay = 13.7, .tone2_decay_mul = 1.18, .slap_decay = 127, .slap_mix = 1.24, .metal = 2.12, .drive = 2.8, .dur_s = 0.47, .seed = 0x733 } }, .gain = 0.227 },
+        .{ .name = "perc-lo", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 176, .tone2_hz = 326, .body_decay = 18, .tone2_decay_mul = 1.52, .slap_decay = 161, .slap_mix = 1.55, .skin = 0.54, .metal = 1.45, .drive = 3.12, .dur_s = 0.34, .seed = 0x734 } }, .gain = 0.329 },
         .{ .name = "anvil", .kind = .rim, .params = .{ .rim = .{ .tone1_hz = 682, .tone2_hz = 1094, .tone_decay = 7.6, .tone2_decay_mul = 1.05, .click_decay = 133, .click_mix = 1.57, .metal = 1.92, .drive = 2.22, .dur_s = 0.75 } }, .gain = 0.198 },
     } },
     // The second voices carry the long sub, wide snare and bright hat of the old G-funk kit.
@@ -1497,8 +1497,8 @@ pub const variants = [_]KitVariant{
                 .upper_mix = 0.43,
                 .seed = 0x742,
             } }, .gain = 0.381 },
-            .{ .name = "perc-hi", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 460.0, .tone2_hz = 640.0, .drive = 1.4, .dur_s = 0.14, .seed = 0x743 } }, .gain = 0.34 },
-            .{ .name = "perc-lo", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 280.0, .tone2_hz = 390.0, .drive = 1.4, .dur_s = 0.14, .seed = 0x744 } }, .gain = 0.34 },
+            .{ .name = "perc-hi", .kind = .hat, .params = .{ .hat = .{ .dur_s = 0.2, .decay = 22.7, .air_hz = 4910, .air_mix = 0.8, .plate_hz = 2950, .damping = 1010, .collision_hz = 1140, .air_bloom_hz = 91 } }, .gain = 0.36 },
+            .{ .name = "perc-lo", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 324, .tone2_hz = 563, .body_decay = 34.3, .tone2_decay_mul = 2.59, .slap_decay = 143, .slap_mix = 1.21, .skin = 0.72, .drive = 2.23, .dur_s = 0.165, .seed = 0x744 } }, .gain = 0.387 },
             .{ .name = "zap", .kind = .tom, .params = .{ .tom = .{ .freq_start = 1460, .freq_end = 164, .pitch_decay = 22, .dur_s = 0.33, .body_decay = 16.5, .attack_decay = 196, .drive = 1.94, .attack_mix = 0.11, .fm = 0.35, .seed = 0x745 } }, .gain = 0.23 },
         },
     },
@@ -1625,8 +1625,8 @@ pub const variants = [_]KitVariant{
                 .fm = 0.07,
                 .seed = 0x7d2,
             } }, .gain = 0.336 },
-            .{ .name = "perc-hi", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 620.0, .tone2_hz = 880.0, .body_decay = 60.0, .slap_mix = 0.46, .dur_s = 0.1, .seed = 0x7d3 } }, .gain = 0.37 },
-            .{ .name = "perc-lo", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 380.0, .tone2_hz = 540.0, .body_decay = 60.0, .slap_mix = 0.46, .dur_s = 0.12, .seed = 0x7d4 } }, .gain = 0.36 },
+            .{ .name = "perc-hi", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 1124, .tone2_hz = 2754, .body_decay = 24, .tone2_decay_mul = 2.3, .slap_decay = 339, .slap_mix = 0.38, .metal = 0.37, .drive = 1.91, .dur_s = 0.223, .seed = 0x7d3 } }, .gain = 0.309 },
+            .{ .name = "perc-lo", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 417, .tone2_hz = 622, .body_decay = 32, .tone2_decay_mul = 1.09, .slap_decay = 178, .slap_mix = 0.49, .skin = 0.09, .metal = 0.19, .drive = 2.5, .dur_s = 0.228, .seed = 0x7d4 } }, .gain = 0.335 },
             // Let the dive settle on D1 under the 808.
             .{ .name = "dive", .kind = .tom, .params = .{ .tom = .{ .freq_start = 231, .freq_end = 36.71, .pitch_decay = 6.1, .dur_s = 1.26, .body_decay = 3.72, .attack_decay = 209, .drive = 1.8, .attack_mix = 0.078, .fm = 0.11, .seed = 0x7d5 } }, .gain = 0.197 },
         },
@@ -1754,8 +1754,8 @@ pub const variants = [_]KitVariant{
                 .upper_mix = 0.63,
                 .seed = 0x7e2,
             } }, .gain = 0.403 },
-            .{ .name = "perc-hi", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 500.0, .tone2_hz = 700.0, .body_decay = 45.0, .slap_mix = 0.45, .dur_s = 0.12, .seed = 0x7e3 } }, .gain = 0.34 },
-            .{ .name = "perc-lo", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 300.0, .tone2_hz = 420.0, .body_decay = 45.0, .slap_mix = 0.45, .dur_s = 0.12, .seed = 0x7e4 } }, .gain = 0.34 },
+            .{ .name = "perc-hi", .kind = .hat, .params = .{ .hat = .{ .air_bloom_hz = 199, .dur_s = 0.18, .decay = 27, .air_hz = 8810, .air_mix = 0.35, .plate_hz = 2960, .damping = 109, .collision_hz = 445, .attack_mix = 0.17 } }, .gain = 0.38 },
+            .{ .name = "perc-lo", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 387, .tone2_hz = 622, .body_decay = 49, .tone2_decay_mul = 2.78, .slap_decay = 209, .slap_mix = 1.33, .skin = 0.74, .metal = 0.36, .drive = 2.57, .dur_s = 0.137, .seed = 0x7e4 } }, .gain = 0.371 },
             // The narrow ride ping needs more gain than the open hat.
             .{ .name = "ride", .kind = .hat, .params = .{ .hat = .{ .dur_s = 1.08, .decay = 3.82, .body_hz = 6720, .air_hz = 10020, .air_mix = 0.35, .metal_scale = 1.28, .plate_hz = 2630, .damping = 163, .bell_hz = 3290, .attack_decay = 235, .attack_mix = 0.59 } }, .gain = 0.32 },
         },
@@ -1876,8 +1876,8 @@ pub const variants = [_]KitVariant{
             .fm = 0.29,
             .seed = 0x762,
         } }, .gain = 0.309 },
-        .{ .name = "perc-hi", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 540.0, .tone2_hz = 750.0, .body_decay = 40.0, .slap_mix = 0.3, .seed = 0x763 } }, .gain = 0.34 },
-        .{ .name = "perc-lo", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 330.0, .tone2_hz = 450.0, .body_decay = 40.0, .slap_mix = 0.3, .seed = 0x764 } }, .gain = 0.34 },
+        .{ .name = "perc-hi", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 690, .tone2_hz = 1007, .body_decay = 12, .tone2_decay_mul = 1.4, .slap_decay = 309, .slap_mix = 0.77, .metal = 1.03, .drive = 1.66, .dur_s = 0.444, .seed = 0x763 } }, .gain = 0.278 },
+        .{ .name = "perc-lo", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 291, .tone2_hz = 463, .body_decay = 31.8, .tone2_decay_mul = 2.59, .slap_decay = 221, .slap_mix = 0.59, .skin = 0.35, .drive = 1.7, .dur_s = 0.284, .seed = 0x764 } }, .gain = 0.369 },
         .{ .name = "gated", .kind = .snare, .params = .{ .snare = .{ .seed = 0x7d8, .snap = 0.48, .wire_hz = 1150, .flam_s = 0.022, .snappy = 1.19, .tone1_hz = 153, .tone2_hz = 244, .tone_decay = 17, .noise_decay = 1.9, .gate_s = 0.21, .drive = 2.36, .dur_s = 0.5, .lp_hz = 6200, .hp_hz = 490 } }, .gain = 0.31 },
     } },
     // Console drums, played on the chip's own three voices rather than
@@ -2024,24 +2024,27 @@ pub const variants = [_]KitVariant{
             } }, .gain = 0.416 },
             .{ .name = "perc-hi", .kind = .chip, .params = .{ .chip = .{
                 .source = .pulse,
-                .duty = 0.25,
-                .freq_start = 1250.0,
-                .freq_end = 880.0,
-                .pitch_decay = 120.0,
-                .decay = 95.0,
-                .dur_s = 0.07,
+                .duty = 0.5,
+                .freq_start = 1910,
+                .freq_end = 1320,
+                .pitch_decay = 223,
+                .decay = 68,
+                .dur_s = 0.081,
                 .seed = 0x2e,
-            } }, .gain = 0.32 },
+            } }, .gain = 0.237 },
             .{ .name = "perc-lo", .kind = .chip, .params = .{ .chip = .{
+                .noise_mix = 0.13,
+                .noise_index = 8,
+                .noise_decay = 139,
                 .source = .pulse,
                 .duty = 0.25,
-                .freq_start = 840.0,
-                .freq_end = 590.0,
-                .pitch_decay = 110.0,
-                .decay = 80.0,
-                .dur_s = 0.09,
+                .freq_start = 675,
+                .freq_end = 339,
+                .pitch_decay = 90,
+                .decay = 41,
+                .dur_s = 0.127,
                 .seed = 0x2f,
-            } }, .gain = 0.32 },
+            } }, .gain = 0.372 },
             // Retrigger the volume partway through the falling pitch macro.
             .{ .name = "blip", .kind = .chip, .params = .{ .chip = .{
                 .bursts = 2,
@@ -2179,8 +2182,8 @@ pub const variants = [_]KitVariant{
                 .fm = 0.12,
                 .seed = 0x792,
             } }, .gain = 0.305 },
-            .{ .name = "perc-hi", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 420.0, .tone2_hz = 580.0, .drive = 1.1, .slap_mix = 0.15, .dur_s = 0.22, .seed = 0x793 } }, .gain = 0.34 },
-            .{ .name = "perc-lo", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 260.0, .tone2_hz = 360.0, .drive = 1.1, .slap_mix = 0.15, .dur_s = 0.22, .seed = 0x794 } }, .gain = 0.34 },
+            .{ .name = "perc-hi", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 440, .tone2_hz = 1540, .body_decay = 6.9, .tone2_decay_mul = 2.31, .slap_decay = 185, .slap_mix = 0.31, .metal = 0.287, .drive = 1.18, .dur_s = 0.812, .seed = 0x793 } }, .gain = 0.233 },
+            .{ .name = "perc-lo", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 220, .tone2_hz = 873, .body_decay = 16, .tone2_decay_mul = 1.79, .slap_decay = 199, .slap_mix = 0.62, .skin = 0.15, .drive = 1.27, .dur_s = 0.391, .seed = 0x794 } }, .gain = 0.323 },
             .{ .name = "wash", .kind = .hat, .params = .{ .hat = .{ .dur_s = 2.87, .decay = 1.98, .body_hz = 2330, .air_hz = 3870, .air_mix = 0.92, .metal_scale = 0.38, .plate_hz = 1230, .damping = 169, .air_bloom_hz = 2.2 } }, .gain = 0.156 },
         },
     },
@@ -2304,8 +2307,8 @@ pub const variants = [_]KitVariant{
             .fm = 2.44,
             .seed = 0x7b2,
         } }, .gain = 0.307 },
-        .{ .name = "perc-hi", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 620.0, .tone2_hz = 860.0, .drive = 3.4, .body_decay = 45.0, .dur_s = 0.11, .seed = 0x7b3 } }, .gain = 0.30 },
-        .{ .name = "perc-lo", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 380.0, .tone2_hz = 520.0, .drive = 3.4, .body_decay = 45.0, .dur_s = 0.11, .seed = 0x7b4 } }, .gain = 0.30 },
+        .{ .name = "perc-hi", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 1181, .tone2_hz = 1820, .body_decay = 43, .tone2_decay_mul = 1.35, .slap_decay = 195, .slap_mix = 1.3, .metal = 1.63, .drive = 3.71, .dur_s = 0.179, .seed = 0x7b3 } }, .gain = 0.275 },
+        .{ .name = "perc-lo", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 317, .tone2_hz = 839, .body_decay = 31, .tone2_decay_mul = 1.41, .slap_decay = 125, .slap_mix = 1.26, .skin = 0.28, .metal = 1.81, .drive = 3.57, .dur_s = 0.284, .seed = 0x7b4 } }, .gain = 0.287 },
         .{ .name = "screech", .kind = .tom, .params = .{ .tom = .{ .freq_start = 552, .freq_end = 428, .pitch_decay = 7, .dur_s = 0.31, .body_decay = 5.6, .attack_decay = 12, .drive = 11, .attack_mix = 0.51, .upper_mix = 0.24, .fm = 12.9, .seed = 0x7c4 } }, .gain = 0.113 },
     } },
     // The one kit that does NOT follow the kick/snare/hat layout every other
@@ -2344,28 +2347,26 @@ pub const variants = [_]KitVariant{
         .room = 0.105,
         .lowpass_hz = 11000,
         .pads = .{
-            // Open tones, which are what a conga is tuned by: the drum rings
-            // on after the hand leaves. The old set decayed in under a tenth
-            // of a second, which is a muffled tone, not an open one.
-            .{ .name = "tumba", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 147.0, .tone2_hz = 234.0, .body_decay = 11.0, .tone2_decay_mul = 2.2, .slap_mix = 0.22, .drive = 1.4, .dur_s = 0.5, .skin = 0.33, .seed = 0x811 } }, .gain = 0.40 },
-            .{ .name = "conga", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 196.0, .tone2_hz = 312.0, .body_decay = 13.0, .tone2_decay_mul = 2.2, .slap_mix = 0.25, .drive = 1.4, .dur_s = 0.45, .skin = 0.36, .seed = 0x812 } }, .gain = 0.39 },
-            .{ .name = "quinto", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 262.0, .tone2_hz = 417.0, .body_decay = 16.0, .tone2_decay_mul = 2.2, .slap_mix = 0.3, .drive = 1.4, .dur_s = 0.38, .skin = 0.38, .seed = 0x813 } }, .gain = 0.38 },
+            // Give the three open tones room to resonate after the hand lifts.
+            .{ .name = "tumba", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 147, .tone2_hz = 234, .body_decay = 10.4, .tone2_decay_mul = 1.74, .slap_decay = 119, .slap_mix = 0.79, .skin = 0.61, .drive = 1.37, .dur_s = 0.583, .seed = 0x811 } }, .gain = 0.35 },
+            .{ .name = "conga", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 196, .tone2_hz = 312, .body_decay = 14.2, .tone2_decay_mul = 1.98, .slap_decay = 145, .slap_mix = 0.92, .skin = 0.69, .drive = 1.41, .dur_s = 0.462, .seed = 0x812 } }, .gain = 0.371 },
+            .{ .name = "quinto", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 262, .tone2_hz = 417, .body_decay = 16.7, .tone2_decay_mul = 2.31, .slap_decay = 151, .slap_mix = 1.15, .skin = 0.82, .drive = 1.63, .dur_s = 0.387, .seed = 0x813 } }, .gain = 0.342 },
             // Same drum as the quinto, struck at the edge with a cupped hand:
             // the head is choked, so the tone barely speaks and the crack
             // carries it. That crack is the reason the drum can be heard over
             // a band at all.
-            .{ .name = "slap", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 262.0, .tone2_hz = 417.0, .body_decay = 55.0, .tone2_decay_mul = 2.2, .slap_decay = 260.0, .slap_mix = 0.95, .drive = 2.6, .dur_s = 0.14, .skin = 0.53, .seed = 0x814 } }, .gain = 0.38 },
+            .{ .name = "slap", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 262, .tone2_hz = 417, .body_decay = 73, .tone2_decay_mul = 2.44, .slap_decay = 187, .slap_mix = 2.04, .skin = 1.07, .drive = 2.13, .dur_s = 0.127, .seed = 0x814 } }, .gain = 0.376 },
             // Bongos are small, high and quick - the hembra sits around E4
             // and the macho around B4, and neither rings anywhere near as
             // long as a conga.
-            .{ .name = "bongo-lo", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 330.0, .tone2_hz = 526.0, .body_decay = 26.0, .tone2_decay_mul = 2.4, .slap_mix = 0.4, .drive = 1.6, .dur_s = 0.24, .skin = 0.44, .seed = 0x815 } }, .gain = 0.35 },
-            .{ .name = "bongo-hi", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 494.0, .tone2_hz = 787.0, .body_decay = 32.0, .tone2_decay_mul = 2.4, .slap_mix = 0.45, .drive = 1.6, .dur_s = 0.2, .skin = 0.47, .seed = 0x816 } }, .gain = 0.36 },
+            .{ .name = "bongo-lo", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 330, .tone2_hz = 526, .body_decay = 22.3, .tone2_decay_mul = 2.28, .slap_decay = 220, .slap_mix = 1.01, .skin = 0.72, .drive = 1.51, .dur_s = 0.273, .seed = 0x815 } }, .gain = 0.337 },
+            .{ .name = "bongo-hi", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 494, .tone2_hz = 787, .body_decay = 39.3, .tone2_decay_mul = 2.63, .slap_decay = 249, .slap_mix = 1.09, .skin = 0.86, .drive = 1.88, .dur_s = 0.171, .seed = 0x816 } }, .gain = 0.367 },
             // Timbales are the odd pair here: a thin, high-tension head on a
             // metal shell, so the shell rings with the head instead of
             // swallowing it. They keep the fourth between them and hold their
             // upper partial far longer than a hide drum does.
-            .{ .name = "timbale-lo", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 300.0, .tone2_hz = 478.0, .body_decay = 14.0, .tone2_decay_mul = 1.5, .slap_mix = 0.45, .drive = 2.2, .dur_s = 0.45, .skin = 0.59, .seed = 0x817 } }, .gain = 0.34 },
-            .{ .name = "timbale-hi", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 400.0, .tone2_hz = 637.0, .body_decay = 16.0, .tone2_decay_mul = 1.5, .slap_mix = 0.5, .drive = 2.2, .dur_s = 0.4, .skin = 0.63, .seed = 0x818 } }, .gain = 0.34 },
+            .{ .name = "timbale-lo", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 300, .tone2_hz = 478, .body_decay = 14.3, .tone2_decay_mul = 1.34, .slap_decay = 129, .slap_mix = 1.17, .skin = 0.32, .metal = 1.34, .drive = 2.16, .dur_s = 0.459, .seed = 0x817 } }, .gain = 0.301 },
+            .{ .name = "timbale-hi", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 400, .tone2_hz = 637, .body_decay = 18.2, .tone2_decay_mul = 1.29, .slap_decay = 197, .slap_mix = 1.38, .skin = 0.4, .metal = 1.81, .drive = 2.48, .dur_s = 0.345, .seed = 0x818 } }, .gain = 0.296 },
             .{ .name = "clave", .kind = .rim, .params = .{ .rim = .{ .tone1_hz = 1840, .tone2_hz = 5078, .tone_decay = 43, .tone2_decay_mul = 3.24, .click_decay = 417, .click_mix = 1.13, .drive = 1.43, .dur_s = 0.183 } }, .gain = 0.287 },
             // A slit block is hollower and lower than a clave and damped by
             // the hand that holds it, so the same bar ratio over a shorter
@@ -2373,7 +2374,7 @@ pub const variants = [_]KitVariant{
             .{ .name = "woodblock", .kind = .rim, .params = .{ .rim = .{ .tone1_hz = 692, .tone2_hz = 1910, .tone_decay = 39, .tone2_decay_mul = 2.3, .click_decay = 226, .click_mix = 1.48, .rebound_s = 0.013, .drive = 1.4, .dur_s = 0.165 } }, .gain = 0.407 },
             // A short, bright chacha and the lower open campana.
             .{ .name = "chacha", .kind = .rim, .params = .{ .rim = .{ .tone1_hz = 587, .tone2_hz = 845, .tone_decay = 23.5, .tone2_decay_mul = 1.35, .click_decay = 218, .click_mix = 1.04, .metal = 1.53, .drive = 1.81, .dur_s = 0.323 } }, .gain = 0.317 },
-            .{ .name = "campana", .kind = .rim, .params = .{ .rim = .{ .tone1_hz = 440, .tone2_hz = 632, .tone_decay = 9.9, .tone2_decay_mul = 1.1, .click_decay = 215, .click_mix = 1.3, .metal = 1.76, .drive = 1.46, .dur_s = 0.61 } }, .gain = 0.27 },
+            .{ .name = "campana", .kind = .rim, .params = .{ .rim = .{ .tone1_hz = 440, .tone2_hz = 632, .tone_decay = 9.9, .tone2_decay_mul = 1.1, .click_decay = 215, .click_mix = 1.3, .metal = 1.76, .drive = 1.46, .dur_s = 0.61 } }, .gain = 0.249 },
             // Sparse random bead impacts, not a continuous cymbal wash.
             .{ .name = "maracas", .kind = .hat, .params = .{ .hat = .{ .dur_s = 0.255, .decay = 17, .air_hz = 6710, .air_mix = 0.97, .plate_hz = 3810, .damping = 1050, .collision_hz = 1280, .air_bloom_hz = 62 } }, .gain = 0.32 },
             .{ .name = "chekere", .kind = .hat, .params = .{ .hat = .{ .dur_s = 0.5, .decay = 10.4, .air_hz = 3810, .air_mix = 0.72, .plate_hz = 1320, .damping = 630, .collision_hz = 381, .air_bloom_hz = 44 } }, .gain = 0.429 },
