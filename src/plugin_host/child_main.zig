@@ -43,6 +43,15 @@ const Shared = struct {
     plugin: RealPlugin,
     block: *transport.SharedBlock,
     stopping: std.atomic.Value(bool) = .init(false),
+
+    // CLAP extension queries belong on the plugin main thread. Publish
+    // before replying so the host can use the new delay on the next block.
+    fn publishLatency(self: *Shared) void {
+        const frames = switch (self.plugin) {
+            inline else => |p| p.latencyFrames(),
+        };
+        @atomicStore(u32, &self.block.latency_frames, frames, .release);
+    }
 };
 
 fn parseArgs(raw_args: std.process.Args) !struct {
@@ -158,13 +167,6 @@ fn audioLoop(shared: *Shared) void {
             block.audio_out[0][i] = buf[i * 2];
             block.audio_out[1][i] = buf[i * 2 + 1];
         }
-        // No latencyFrames()/tailFrames() here (there used to be some):
-        // both go through CLAP's get_extension, which is main-thread-only
-        // per spec and asserted as such by real plugins (confirmed with
-        // Odin2, which aborts the process on the violation) - this thread
-        // is deliberately not that thread. See rpc.Kind's `.latency_frames`/
-        // `.tail_frames` for the synchronous-RPC replacement.
-
         block.finish(last_seq, tid);
     }
 }
@@ -193,13 +195,8 @@ fn dispatch(shared: *Shared, req: rpc.Received, writer: *std.Io.Writer) !void {
                 .clap => {}, // CLAP doesn't use this RPC - its setParameter stays a queued event
                 .vst3 => |p| p.setParameter(id, value),
             }
+            shared.publishLatency();
             try rpc.send(writer, req.kind, false, &.{});
-        },
-        .latency_frames => {
-            const latency: u32 = switch (shared.plugin) {
-                inline else => |p| p.latencyFrames(),
-            };
-            try rpc.send(writer, req.kind, false, std.mem.asBytes(&latency));
         },
         .tail_frames => {
             const tail: ?u32 = switch (shared.plugin) {
@@ -212,6 +209,7 @@ fn dispatch(shared: *Shared, req: rpc.Received, writer: *std.Io.Writer) !void {
             const dirty: bool = switch (shared.plugin) {
                 inline else => |p| p.serviceMainThread(),
             };
+            shared.publishLatency();
             var b: [1]u8 = .{@intFromBool(dirty)};
             try rpc.send(writer, req.kind, false, &b);
         },
@@ -304,10 +302,12 @@ fn dispatch(shared: *Shared, req: rpc.Received, writer: *std.Io.Writer) !void {
                         try rpc.send(writer, req.kind, true, &.{});
                         return;
                     };
+                    shared.publishLatency();
                     try rpc.send(writer, req.kind, false, &.{@intFromBool(loaded)});
                 },
                 .vst3 => |p| {
                     p.loadState(req.payload, &.{}) catch |err| return rpc.send(writer, req.kind, true, @errorName(err));
+                    shared.publishLatency();
                     try rpc.send(writer, req.kind, false, &.{});
                 },
             }
@@ -315,6 +315,7 @@ fn dispatch(shared: *Shared, req: rpc.Received, writer: *std.Io.Writer) !void {
         .load_controller_state => {
             if (shared.plugin != .vst3) return rpc.send(writer, req.kind, true, &.{});
             shared.plugin.vst3.loadControllerState(req.payload) catch |err| return rpc.send(writer, req.kind, true, @errorName(err));
+            shared.publishLatency();
             try rpc.send(writer, req.kind, false, &.{});
         },
         .attach_transport => try rpc.send(writer, req.kind, false, &.{}), // transport rides the shared audio block instead; nothing to do
@@ -350,9 +351,9 @@ pub fn main(init: std.process.Init) !void {
         try writeHandshake(&stdout_writer.interface, msg, null);
         return;
     };
-    try writeHandshake(&stdout_writer.interface, null, plugin);
-
     var shared = Shared{ .plugin = plugin, .block = block };
+    shared.publishLatency();
+    try writeHandshake(&stdout_writer.interface, null, plugin);
     const audio_thread = try std.Thread.spawn(.{}, audioLoop, .{&shared});
     defer {
         // Stop processing before unloading plugins that own helper threads.

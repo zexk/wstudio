@@ -64,6 +64,7 @@ fn runScenario(gpa: std.mem.Allocator, io: std.Io, module_path: []const u8, bund
     const controller_state = (try effect.saveControllerState(gpa)).?;
     defer gpa.free(controller_state);
     effect.setParameter(100, 0.25);
+    try std.testing.expectEqual(@as(u32, 11), effect.device().latencyFrames());
     var restart_audio = [_]ws.types.Sample{ 0, 0 };
     effect.processBlock(&restart_audio);
     _ = effect.serviceMainThread();
@@ -73,6 +74,7 @@ fn runScenario(gpa: std.mem.Allocator, io: std.Io, module_path: []const u8, bund
     @memset(padded, 0);
     @memcpy(padded[0..component_state.len], component_state);
     try effect.loadState(padded, padded);
+    try std.testing.expectEqual(@as(u32, 7), effect.device().latencyFrames());
     try std.testing.expectEqual(@as(f64, 0.5), effect.parameterValue(100).?);
     effect.setParameterAt(100, 0.9, 1);
     try effect.loadState(component_state, controller_state);

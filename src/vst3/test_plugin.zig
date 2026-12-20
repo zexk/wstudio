@@ -217,8 +217,8 @@ fn getBusArrangement(_: *anyopaque, _: i32, _: i32, arrangement: *u64) callconv(
 fn canProcess(_: *anyopaque, size: i32) callconv(abi.abi_callconv) abi.Result {
     return if (size == 0) 0 else -1;
 }
-fn latency(_: *anyopaque) callconv(abi.abi_callconv) u32 {
-    return 7;
+fn latency(raw: *anyopaque) callconv(abi.abi_callconv) u32 {
+    return if (processorOwner(raw).param == 0.25) 11 else 7;
 }
 fn setup(_: *anyopaque, _: *abi.ProcessSetup) callconv(abi.abi_callconv) abi.Result {
     return 0;

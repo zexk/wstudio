@@ -331,16 +331,9 @@ pub const Bridge = struct {
         @atomicStore(u8, &self.block.reset_requested, 1, .release);
     }
 
-    /// A round trip, not a passive shared-memory read: CLAP's
-    /// `get_extension` (which this and `tailFrames` go through) is
-    /// main-thread-only per spec, so the child must answer this from its
-    /// RPC/main thread, not publish it from the audio thread on its own
-    /// (a real plugin - confirmed with Odin2 - aborts the process on that
-    /// violation). Not expected to be hot: nothing in the engine calls
-    /// this from the audio thread today (see `Engine.trackLatencyFrames`).
-    pub fn latencyFrames(self: *Bridge) u32 {
-        const resp = self.call(.latency_frames, &.{}) catch return 0;
-        return if (resp.len >= 4) std.mem.bytesToValue(u32, resp[0..4]) else 0;
+    /// Delay compensation walks every route on the audio thread.
+    pub fn latencyFrames(self: *const Bridge) u32 {
+        return if (self.isDead()) 0 else @atomicLoad(u32, &self.block.latency_frames, .acquire);
     }
 
     pub fn tailFrames(self: *Bridge) ?u32 {

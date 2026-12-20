@@ -77,6 +77,7 @@ fn testCrash(gpa: std.mem.Allocator, plugin_path: []const u8) !void {
     defer b.deinit();
 
     // Sanity: the bridge actually works before we kill it.
+    try std.testing.expectEqual(@as(u32, 16), b.latencyFrames());
     var buf = [_]f32{ 1, 1, 1, 1 };
     b.processBlock(&buf, &.{}, null);
     try std.testing.expect(!b.isDead());
@@ -102,6 +103,7 @@ fn testCrash(gpa: std.mem.Allocator, plugin_path: []const u8) !void {
     try std.testing.expectEqualSlices(f32, &.{ 0, 0, 0, 0 }, &buf);
     try std.testing.expect(b.takeCrashed());
     try std.testing.expect(!b.takeCrashed());
+    try std.testing.expectEqual(@as(u32, 0), b.latencyFrames());
 
     // `deinit()` on an already-dead bridge must not hang or hit the
     // kill-on-an-already-reaped-pid panic this test would otherwise catch
@@ -111,6 +113,13 @@ fn testCrash(gpa: std.mem.Allocator, plugin_path: []const u8) !void {
 fn testHang(gpa: std.mem.Allocator, plugin_path: []const u8) !void {
     const b = try bridge_mod.Bridge.spawn(gpa, .{ .kind = .clap, .path = plugin_path, .plugin_id = "", .sample_rate = 48_000 });
     defer b.deinit();
+
+    // A control round trip would return the fixture's 16 instead of the
+    // snapshot. Check this before SIGSTOP so a regression cannot hang CI.
+    @atomicStore(u32, &b.block.latency_frames, 32, .release);
+    try std.testing.expectEqual(@as(u32, 32), b.latencyFrames());
+    _ = b.serviceMainThread();
+    try std.testing.expectEqual(@as(u32, 16), b.latencyFrames());
 
     var buf = [_]f32{ 1, 1, 1, 1 };
     b.processBlock(&buf, &.{}, null);

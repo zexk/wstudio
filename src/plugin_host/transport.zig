@@ -261,6 +261,7 @@ pub const SharedBlock = extern struct {
     output_seq: u64 align(64) = 0,
     audio_out: [2][max_frames]f32 = undefined,
     completion: [2]u32 = .{ 0, 0 },
+    latency_frames: u32 = 0,
 
     pub const shm_size = @sizeOf(SharedBlock);
 

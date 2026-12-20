@@ -24,14 +24,8 @@ pub const Kind = enum(u32) {
     /// "effective immediately" semantics (see `Vst3Plugin.parameterValue`
     /// read back right after `setParameter` in the integration test).
     set_parameter,
-    /// CLAP's `get_extension` (which `latencyFrames`/`tailFrames` both go
-    /// through) is main-thread-only per spec - a real plugin (confirmed
-    /// with Odin2) can assert-and-abort if it's called from any other
-    /// thread. These must be a round trip to the main/RPC thread, not a
-    /// passive read the audio thread's `audioLoop` publishes on its own -
-    /// that was the bug: querying them there crashed the child outright.
-    latency_frames,
-    tail_frames,
+    /// Slot 3 was the latency query. Preserve the remaining wire IDs.
+    tail_frames = 4,
     parameter_count,
     parameter_info,
     parameter_name,
