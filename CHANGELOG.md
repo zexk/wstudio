@@ -5,6 +5,12 @@ history lives in [FORMAT.md](FORMAT.md).
 
 ## Unreleased
 
+### Added
+
+- `wstudio convert` writes a project as JSON and reads it back, so a project
+  saved by one version can be exported there and imported into a newer one
+  after a format change.
+
 ### Changed
 
 - Night Ferry (`demos/night-ferry.wsj`), a ten-track authored song,

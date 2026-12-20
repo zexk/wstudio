@@ -70,6 +70,10 @@ fn mainInner(init: std.process.Init) !void {
             if (rest.items.len < 2 or rest.items.len > 3) return renderStemsUsage(init.io);
             return renderProjectStems(init.gpa, init.io, rest.items[1], if (rest.items.len == 3) rest.items[2] else "stems");
         }
+        if (std.mem.eql(u8, cmd, "convert")) {
+            if (rest.items.len != 3) return convertUsage(init.io);
+            return convertProject(init.gpa, init.io, rest.items[1], rest.items[2]);
+        }
         if (!validArgCount(cmd, rest.items.len)) return unexpectedArg(init.io, rest.items[validArgLimit(cmd)]);
         if (std.mem.eql(u8, cmd, "clap-scan")) return scanPlugins(init, ws.dsp.clap_scan);
         if (std.mem.eql(u8, cmd, "vst3-scan")) return scanPlugins(init, ws.vst3.scan);
@@ -192,6 +196,8 @@ fn printHelp(io: std.Io) !void {
             "                      Render a saved project (default: bounce.wav)\n" ++
             "  wstudio render-stems <project.wsj> [output-dir]\n" ++
             "                      Render each non-empty track (default: stems/)\n" ++
+            "  wstudio convert <input> <output>\n" ++
+            "                      .wsj to JSON or JSON to .wsj, across a format bump\n" ++
             "  wstudio clap-scan   List installed CLAP plugin IDs and paths\n" ++
             "  wstudio vst3-scan   List installed VST3 plugin IDs and paths\n" ++
             "  wstudio devices     List audio and live MIDI device IDs\n" ++
@@ -246,6 +252,55 @@ fn renderStemsUsage(io: std.Io) !void {
     try stderr_writer.interface.writeAll("usage: wstudio render-stems project.wsj [output-dir]\n");
     try stderr_writer.interface.flush();
     return error.CliReported;
+}
+
+fn convertUsage(io: std.Io) !void {
+    var stderr_buffer: [128]u8 = undefined;
+    var stderr_writer = std.Io.File.stderr().writer(io, &stderr_buffer);
+    try stderr_writer.interface.writeAll("usage: wstudio convert input.wsj output.json | input.json output.wsj\n");
+    try stderr_writer.interface.flush();
+    return error.CliReported;
+}
+
+fn convertProject(allocator: std.mem.Allocator, io: std.Io, input_path: []const u8, output_path: []const u8) !void {
+    var stderr_buffer: [512]u8 = undefined;
+    var stderr_writer = std.Io.File.stderr().writer(io, &stderr_buffer);
+    const stderr = &stderr_writer.interface;
+
+    // A JSON export carries the audio cache as base64, a third larger than
+    // the 2 GiB a .wsj may hold.
+    const input = try std.Io.Dir.cwd().readFileAlloc(io, input_path, allocator, .limited(3 << 30));
+    defer allocator.free(input);
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+
+    // Through a sibling and a rename, so converting a file onto itself
+    // cannot leave it half written.
+    const tmp_path = try std.fmt.allocPrint(arena.allocator(), "{s}.tmp", .{output_path});
+    errdefer std.Io.Dir.cwd().deleteFile(io, tmp_path) catch {};
+    {
+        const file = try std.Io.Dir.cwd().createFile(io, tmp_path, .{});
+        defer file.close(io);
+        var buf: [8192]u8 = undefined;
+        var fw = file.writer(io, &buf);
+        if (ws.persist.convert.isWsj(input)) {
+            ws.persist.convert.toJson(allocator, input, &fw.interface) catch |err| {
+                try stderr.print("wstudio: {s}: {t} (this build reads file_version {d}; export with the build that wrote it)\n", .{ input_path, err, ws.persist.file_version });
+                try stderr.flush();
+                return error.CliReported;
+            };
+        } else {
+            const imported = ws.persist.convert.fromJson(arena.allocator(), input, &fw.interface) catch |err| {
+                try stderr.print("wstudio: {s}: {t}\n", .{ input_path, err });
+                try stderr.flush();
+                return error.CliReported;
+            };
+            for (imported.dropped) |path| try stderr.print("wstudio: dropped {s}, which this version no longer has\n", .{path});
+            try stderr.flush();
+        }
+        try fw.interface.flush();
+    }
+    try std.Io.Dir.cwd().rename(tmp_path, std.Io.Dir.cwd(), output_path, io);
 }
 
 fn loadCliProject(allocator: std.mem.Allocator, io: std.Io, path: []const u8) !ws.Session {

@@ -96,6 +96,7 @@ pub const applySnapToDevice = persist_load.applySnapToDevice;
 pub const load = persist_load.load;
 pub const loadBytes = persist_load.loadBytes;
 pub const isProjectFile = persist_load.isProjectFile;
+pub const convert = @import("persist/convert.zig");
 pub const buildSession = persist_load.buildSession;
 pub const clipFromSnap = persist_load.clipFromSnap;
 pub const automationFromSnap = persist_load.automationFromSnap;
@@ -2964,6 +2965,53 @@ test "the example song survives a load and re-save unchanged" {
         }
         return error.ExampleDidNotRoundTrip;
     }
+}
+
+// The converter is only worth anything if a project survives it untouched:
+// export and re-import at the same version has to reproduce the file byte
+// for byte, or a bump would quietly change every project carried across it.
+test "the example song survives a JSON export and import unchanged" {
+    const testing = std.testing;
+    const original = try std.Io.Dir.cwd().readFileAlloc(testing.io, "demos/night-ferry.wsj", testing.allocator, .limited(64 << 20));
+    defer testing.allocator.free(original);
+
+    var json: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer json.deinit();
+    try convert.toJson(testing.allocator, original, &json.writer);
+
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var wsj: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer wsj.deinit();
+    const imported = try convert.fromJson(arena.allocator(), json.written(), &wsj.writer);
+    try testing.expectEqual(@as(usize, 0), imported.dropped.len);
+    try testing.expectEqualSlices(u8, original, wsj.written());
+}
+
+test "a JSON import defaults missing fields and reports unknown ones" {
+    const testing = std.testing;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const aa = arena.allocator();
+
+    // What an export from before a bump looks like after it: `tempo_bpm` was
+    // not a field yet, `swing` no longer is.
+    const json = try std.fmt.allocPrint(aa,
+        \\{{"snapshot": {{"version": {d}, "swing": 0.5,
+        \\  "tracks": [{{"name": "Bass", "bogus": 1}}],
+        \\  "racks": [{{"content": {{"empty": {{}}}}}}]}}, "audio": ""}}
+    , .{file_version});
+    var wsj: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer wsj.deinit();
+    const imported = try convert.fromJson(aa, json, &wsj.writer);
+    try testing.expectEqual(@as(usize, 2), imported.dropped.len);
+    try testing.expectEqualStrings("snapshot.swing", imported.dropped[0]);
+    try testing.expectEqualStrings("snapshot.tracks[0].bogus", imported.dropped[1]);
+
+    var session = try loadBytes(testing.allocator, testing.io, wsj.written());
+    defer session.deinit();
+    try testing.expectEqual(@as(f64, 120.0), session.project.tempo_bpm);
+    try testing.expectEqualStrings("Bass", session.project.tracks.items[0].name);
 }
 
 test "shortening a clip does not move its trailing automation on the next load" {

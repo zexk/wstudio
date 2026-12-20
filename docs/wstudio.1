@@ -24,6 +24,11 @@ wstudio \- keyboard-centric digital audio workstation
 .RI [ output-dir ]
 .br
 .B wstudio
+.B convert
+.I input
+.I output
+.br
+.B wstudio
 .B clap\-scan
 .br
 .B wstudio
@@ -103,6 +108,15 @@ Render each non-empty track from a saved session to a numbered WAV file.
 Number prefixes prevent duplicate track names from overwriting stems.
 Optional output directory defaults to
 .IR stems/ .
+.TP
+.B convert
+Convert a
+.I .wsj
+project to JSON with named fields, or such a JSON export back to a
+.IR .wsj .
+The direction follows the input. Export with the build that wrote the
+project and import with a newer one to carry a project across a format
+change. Fields the newer format no longer has are reported on stderr.
 .TP
 .B clap\-scan
 List every installed CLAP plugin as

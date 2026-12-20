@@ -79,7 +79,8 @@ in place after the blobs land, since its value isn't known until then.
 this build writes or reads. Loading enforces one rule:
 
 - **A file whose `version` is not exactly `file_version` is hard-rejected**
-  (`error.UnsupportedVersion`). No migration paths exist.
+  (`error.UnsupportedVersion`). Loading never migrates; `wstudio convert`
+  does, outside the load path (see below).
 
 The encoding is positional, so there is no such thing as an unknown field to
 skip: anything that doesn't line up fails the load instead of silently
@@ -88,6 +89,27 @@ because they protect against corrupt and hand-edited values.
 
 **Bump `file_version` for every schema or semantic change**, including new
 fields and enum members.
+
+### Converting across a bump
+
+`wstudio convert` writes a `.wsj` as JSON, where fields and enum tags go by
+name, and reads such a JSON back into a `.wsj`. Only the build that wrote a
+project can export it, so a bump carries the shipped demos (and anyone's
+projects) forward in two steps:
+
+```
+wstudio convert demos/night-ferry.wsj night-ferry.json  # build before the bump
+wstudio convert night-ferry.json demos/night-ferry.wsj  # build after it
+```
+
+Added fields take their declared defaults and need nothing more. A new field
+without one fails the import (`error.MissingField`) until a migration
+supplies it. Removed fields are dropped and named on stderr. A rename, a
+renamed enum tag, or a value whose meaning changed shows up as a dropped
+field next to a defaulted one: handle it with an entry in `migrations` in
+`src/persist/convert.zig`, which edits the JSON from the old version's shape
+into the new one before it is parsed. A test re-imports `demos/night-ferry.wsj` and requires the identical
+bytes back, so the converter cannot drift from the binary format.
 
 Version 79 makes saved per-note pitch-bend values unbounded. Version 78 adds
 a fixed-capacity per-note pitch-bend curve to melodic notes.

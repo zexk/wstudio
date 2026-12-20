@@ -161,7 +161,7 @@ const max_project_bytes = 2 * 1024 * 1024 * 1024;
 
 /// Offset of the snapshot section in a .wsj container, or an error if the
 /// file isn't one (an old sidecar-era project, or something else entirely).
-fn bundleSnapOffset(data: []const u8) !u64 {
+pub fn bundleSnapOffset(data: []const u8) !u64 {
     if (data.len < persist_types.bundle_header_len) return error.NotAProjectFile;
     if (!std.mem.eql(u8, data[0..persist_types.bundle_magic.len], &persist_types.bundle_magic)) return error.NotAProjectFile;
     const offset = std.mem.readInt(u64, data[persist_types.bundle_magic.len..][0..8], .little);

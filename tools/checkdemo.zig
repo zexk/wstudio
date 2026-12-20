@@ -16,7 +16,7 @@ pub fn main(init: std.process.Init) !void {
         var buf: [256]u8 = undefined;
         var stderr = std.Io.File.stderr().writer(init.io, &buf);
         try stderr.interface.print(
-            "{s}: {t} (this build reads file_version {d} only)\n",
+            "{s}: {t} (this build reads file_version {d} only; see FORMAT.md, Converting across a bump)\n",
             .{ path, err, ws.persist.file_version },
         );
         try stderr.interface.flush();
