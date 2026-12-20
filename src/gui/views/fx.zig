@@ -784,8 +784,10 @@ fn drawGroupedGrid(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit,
             if (gi > row.first) zgui.sameLine(.{ .spacing = gap });
             var id_buf: [40]u8 = undefined;
             const id = std.fmt.bufPrintZ(&id_buf, "fx-group-{d}", .{gi}) catch continue;
-            zgui.pushStyleColor4f(.{ .idx = .child_bg, .c = theme.bg1 });
-            zgui.pushStyleColor4f(.{ .idx = .border, .c = theme.line });
+            // Pressed in: a step darker than the editor with a faint edge,
+            // so the groups read as parts of one effect, not separate boxes.
+            zgui.pushStyleColor4f(.{ .idx = .child_bg, .c = style.mixColor(theme.bg0, theme.bg1, 0.5) });
+            zgui.pushStyleColor4f(.{ .idx = .border, .c = theme.line_soft });
             zgui.pushStyleVar2f(.{ .idx = .window_padding, .v = .{ style.space_sm, style.space_sm } });
             const panel_w = cell_w * @as(f32, @floatFromInt(n));
             if (zgui.beginChild(id, .{ .w = panel_w, .h = panel_h, .child_flags = .{ .border = true }, .window_flags = .{ .no_scrollbar = true } })) {
@@ -815,9 +817,13 @@ fn drawGroupCells(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, 
         var id_buf: [40]u8 = undefined;
         const id = std.fmt.bufPrintZ(&id_buf, "fx-param-cell-{d}", .{index}) catch continue;
         const selected = app.core.fx_param == index;
-        zgui.pushStyleColor4f(.{ .idx = .child_bg, .c = if (selected) theme.bg3 else theme.bg1 });
+        zgui.pushStyleColor4f(.{ .idx = .child_bg, .c = if (selected) theme.bg2 else .{ 0, 0, 0, 0 } });
         scroll.noteFocusRow(selected, zgui.getCursorScreenPos()[1], area[1]);
         if (zgui.beginChild(id, .{ .w = cell_w, .h = area[1], .window_flags = .{ .no_scrollbar = true } })) {
+            if (selected) {
+                const p = zgui.getWindowPos();
+                zgui.getWindowDrawList().addRectFilled(.{ .pmin = p, .pmax = .{ p[0] + 2, p[1] + area[1] }, .col = color(kindAccent(unit.kind())) });
+            }
             zgui.setCursorPosY(@max(0, (area[1] - knob_diameter) * 0.5));
             drawParam(app, target, unit, index, knob_diameter);
         }
@@ -927,8 +933,8 @@ fn drawParamToggle(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit,
     const origin = zgui.getCursorScreenPos();
     const top = origin[1] + (knob_diameter - seg_h) * 0.5;
     const draw_list = zgui.getWindowDrawList();
-    draw_list.addRectFilled(.{ .pmin = .{ origin[0], top }, .pmax = .{ origin[0] + pair_w, top + seg_h }, .col = color(theme.bg1), .rounding = style.item_rounding });
-    draw_list.addRect(.{ .pmin = .{ origin[0], top }, .pmax = .{ origin[0] + pair_w, top + seg_h }, .col = color(theme.bg4), .rounding = style.item_rounding });
+    // A groove with no border; the chosen side rises in a soft accent tint.
+    draw_list.addRectFilled(.{ .pmin = .{ origin[0], top }, .pmax = .{ origin[0] + pair_w, top + seg_h }, .col = color(theme.bg0), .rounding = style.item_rounding });
     for (names, 0..) |name, i| {
         const x = origin[0] + seg_w * @as(f32, @floatFromInt(i));
         zgui.setCursorScreenPos(.{ x, top });
@@ -939,7 +945,7 @@ fn drawParamToggle(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit,
         if (active or zgui.isItemHovered(.{})) draw_list.addRectFilled(.{
             .pmin = .{ x + 2, top + 2 },
             .pmax = .{ x + seg_w - 2, top + seg_h - 2 },
-            .col = color(if (active) theme.bg4 else theme.bg3),
+            .col = color(if (active) style.mixColor(theme.bg3, accent, 0.22) else theme.bg2),
             .rounding = style.item_rounding,
         });
         const text_size = zgui.calcTextSize(name, .{});
