@@ -164,19 +164,22 @@ pub const DrumMachine = struct {
         }
     };
 
-    /// The tail of an in-flight roll: the hits that didn't fit in the block
-    /// that started it. Positions are absolute transport frames, so a roll
-    /// stays aligned to the grid across block boundaries.
+    /// One lane's hits in absolute transport frames. Half-tick lookahead
+    /// spans two grid ticks at their microtiming limits. A swung sixteenth
+    /// can land between them. Only the earliest note can be mid-roll.
     pub const Roll = struct {
-        remaining: u8,
-        next_pos: f64,
-        interval: f64,
-        vel: f32,
-        tune: i8,
-        /// Frames before a gated hit releases, or -1 for a live note.
-        hold: f64 = -1.0,
-        /// Half-step lookahead can find the next note while this roll is still playing.
-        queued: ?struct { note: MidiNote, start: f64, step_frames: f64 } = null,
+        pub const Hit = struct {
+            remaining: u8,
+            next_pos: f64,
+            interval: f64,
+            vel: f32,
+            tune: i8,
+            hold: f64,
+            started: bool = false,
+        };
+
+        current: Hit,
+        queued: [2]?Hit = @splat(null),
     };
 
     pub const MidiNote = struct {
@@ -373,16 +376,7 @@ pub const DrumMachine = struct {
     /// and every step conditioned on it swaps in or out, no editing. UI
     /// writes, audio thread reads.
     fill_on: std.atomic.Value(bool) = .init(false),
-    /// Hits the sequencer has decided on but not yet emitted, one slot per
-    /// pad (audio thread only). Everything the sequencer fires goes through
-    /// here rather than being triggered at the step boundary, because a hit's
-    /// real time is no longer its step's: a roll's tail lands blocks later,
-    /// and a `micro`-shifted hit can land before its own step boundary, which
-    /// a boundary-ordered scan could never emit at the right frame.
-    ///
-    /// One slot per pad: a fresh trigger on that pad chokes whatever was
-    /// ringing anyway, so a second overlapping schedule could never be heard.
-    /// Live pad hits (`triggerPad`) skip this and fire immediately.
+    /// Audio thread only. Live pad hits bypass the sequencer.
     rolls: [max_pads]?Roll = [_]?Roll{null} ** max_pads,
 
     // ── Pattern variants (control thread only) ──────────────────────────────
@@ -1788,7 +1782,7 @@ test "song mode swing follows the clip's sixteenth-note grid" {
         transport.advance(256);
     }
     try std.testing.expect(dm.rolls[0] != null);
-    try std.testing.expectApproxEqAbs(@as(f64, 9000), dm.rolls[0].?.next_pos, 1e-9);
+    try std.testing.expectApproxEqAbs(@as(f64, 9000), dm.rolls[0].?.current.next_pos, 1e-9);
 
     @memset(&buf, 0.0);
     dm.processBlock(&buf);
@@ -2185,8 +2179,8 @@ test "a roll spreads its hits across the step and survives block boundaries" {
     // schedules. Counting through drainRolls directly keeps this about the
     // scheduling rather than about voice rendering.
     dm.scheduleNote(0, dm.midi[0][0].?, 0.0, fps);
-    try std.testing.expectEqual(@as(u8, 4), dm.rolls[0].?.remaining);
-    try std.testing.expectApproxEqAbs(@as(f64, 1500), dm.rolls[0].?.interval, 1.0);
+    try std.testing.expectEqual(@as(u8, 4), dm.rolls[0].?.current.remaining);
+    try std.testing.expectApproxEqAbs(@as(f64, 1500), dm.rolls[0].?.current.interval, 1.0);
 
     var pos: f64 = 0;
     var blocks: usize = 0;
@@ -2202,7 +2196,7 @@ test "a roll spreads its hits across the step and survives block boundaries" {
     // A plain step schedules exactly one hit, which the first drain clears.
     dm.midi[0][0].?.retrig = 0;
     dm.scheduleNote(0, dm.midi[0][0].?, 0.0, fps);
-    try std.testing.expectEqual(@as(u8, 1), dm.rolls[0].?.remaining);
+    try std.testing.expectEqual(@as(u8, 1), dm.rolls[0].?.current.remaining);
     dm.drainRolls(0, 256);
     try std.testing.expectEqual(@as(?DrumMachine.Roll, null), dm.rolls[0]);
 
@@ -2226,19 +2220,21 @@ test "micro-timing shifts a hit off its own step boundary, both directions" {
 
     // Straight: the hit sits exactly on the boundary.
     dm.scheduleNote(0, dm.midi[0][4].?, step_pos, fps);
-    try std.testing.expectApproxEqAbs(step_pos, dm.rolls[0].?.next_pos, 1.0);
+    try std.testing.expectApproxEqAbs(step_pos, dm.rolls[0].?.current.next_pos, 1.0);
 
     // Late by a quarter step.
+    dm.resetAll();
     dm.setStepMicro(0, 4, 25);
     dm.scheduleNote(0, dm.midi[0][4].?, step_pos, fps);
-    try std.testing.expectApproxEqAbs(step_pos + fps * 0.25, dm.rolls[0].?.next_pos, 1.0);
+    try std.testing.expectApproxEqAbs(step_pos + fps * 0.25, dm.rolls[0].?.current.next_pos, 1.0);
 
     // Early: the hit lands BEFORE its own boundary, which is the case a
     // boundary-ordered scan could never emit at the right frame.
+    dm.resetAll();
     dm.setStepMicro(0, 4, -50);
     dm.scheduleNote(0, dm.midi[0][4].?, step_pos, fps);
-    try std.testing.expectApproxEqAbs(step_pos - fps * 0.5, dm.rolls[0].?.next_pos, 1.0);
-    try std.testing.expect(dm.rolls[0].?.next_pos < step_pos);
+    try std.testing.expectApproxEqAbs(step_pos - fps * 0.5, dm.rolls[0].?.current.next_pos, 1.0);
+    try std.testing.expect(dm.rolls[0].?.current.next_pos < step_pos);
 
     // Clamped at half a step - past that it would cross into the neighbour.
     dm.setStepMicro(0, 4, 300);
@@ -2287,9 +2283,43 @@ test "drum grid schedules every attack in one block and spreads rolls over note 
     var buf = [_]f32{0} ** 2048;
     dm.processBlock(&buf);
     try std.testing.expectEqual(2, ringing(&dm, 0));
-    try std.testing.expectEqual(3, dm.rolls[0].?.remaining);
-    try std.testing.expectEqual(1500.0, dm.rolls[0].?.hold);
-    try std.testing.expectEqual(2250.0, dm.rolls[0].?.next_pos);
+    try std.testing.expectEqual(3, dm.rolls[0].?.current.remaining);
+    try std.testing.expectEqual(1500.0, dm.rolls[0].?.current.hold);
+    try std.testing.expectEqual(2250.0, dm.rolls[0].?.current.next_pos);
+}
+
+test "swing preserves a nearby hit on the same pad" {
+    // At 150 BPM a tick spans 600 frames. Swing moves tick 8 past
+    // tick 10, putting both notes inside the half-tick lookahead.
+    var transport: Transport = .{ .sample_rate = 48_000, .tempo_bpm = 150, .playing = true, .position_frames = 5400 };
+    var dm = try testBlankMachine(&transport);
+    defer dm.deinit();
+    const samples = try std.testing.allocator.alloc(f32, 800);
+    @memset(samples, 0);
+    @memset(samples[0..80], 0.5);
+    dm.setPadSamples(0, samples, "hat");
+    dm.setSwing(65);
+    dm.toggleStep(0, 8);
+    dm.toggleStep(0, 10);
+
+    var mix = [_]f32{0} ** (1200 * 2);
+    dm.processBlock(&mix);
+    try std.testing.expect(mix[(600 + 60) * 2] > 0.1);
+    try std.testing.expect(mix[(840 + 60) * 2] > 0.1);
+
+    // Three pending onsets. Tick 11 now falls between ticks 10 and 8.
+    dm.resetAll();
+    dm.setStepMicro(0, 10, 50);
+    dm.setStepMicro(0, 8, 50);
+    dm.toggleStep(0, 11);
+    dm.setStepMicro(0, 11, -30);
+    @memset(&mix, 0);
+    dm.processBlock(mix[0 .. 780 * 2]);
+    transport.advance(780);
+    dm.processBlock(mix[780 * 2 ..]);
+    for ([_]usize{ 900, 1020, 1140 }) |at| {
+        try std.testing.expect(mix[(at + 55) * 2] > 0.1);
+    }
 }
 
 test "adjacent rolls keep every attack in the mix and pad capture" {

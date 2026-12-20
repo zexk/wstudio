@@ -631,23 +631,13 @@ fn fireSongStep(self: anytype, lane_len: []const u16, lane_count: usize, step_k:
 pub fn scheduleNote(self: anytype, l: u8, note: MidiNote, step_pos: f64, step_frames: f64) void {
     const offset = step_frames * @as(f64, @floatFromInt(note.micro)) / 100.0;
     const start = @max(0, step_pos + offset);
-    if (self.rolls[l]) |*roll| {
-        if (roll.interval > 0 and roll.next_pos < start) {
-            roll.queued = .{ .note = note, .start = start, .step_frames = step_frames };
-            return;
-        }
-    }
-    self.rolls[l] = newRoll(note, start, step_frames);
-}
-
-fn newRoll(note: MidiNote, start: f64, step_frames: f64) DrumMachine.Roll {
     const hits: u8 = @max(note.retrig, 1);
     const duration = step_frames * @as(f64, @floatFromInt(@max(note.duration_steps, 1)));
     const interval = if (hits > 1 and duration > 0.0)
         duration / @as(f64, @floatFromInt(hits))
     else
         0.0;
-    return .{
+    var hit: DrumMachine.Roll.Hit = .{
         .remaining = hits,
         .next_pos = start,
         .interval = interval,
@@ -655,6 +645,25 @@ fn newRoll(note: MidiNote, start: f64, step_frames: f64) DrumMachine.Roll {
         .tune = note.tune,
         .hold = if (interval > 0.0) interval else duration,
     };
+    const lane = if (self.rolls[l]) |*r| r else {
+        self.rolls[l] = .{ .current = hit };
+        return;
+    };
+    // A new onset cuts off later subdivisions, never an unplayed note.
+    if (hit.next_pos <= lane.current.next_pos) {
+        if (lane.current.started or hit.next_pos == lane.current.next_pos) {
+            lane.current = hit;
+            return;
+        }
+        std.mem.swap(DrumMachine.Roll.Hit, &hit, &lane.current);
+    }
+    for (&lane.queued) |*slot| {
+        if (slot.* == null or hit.next_pos == slot.*.?.next_pos) {
+            slot.* = hit;
+            return;
+        }
+        if (hit.next_pos < slot.*.?.next_pos) std.mem.swap(DrumMachine.Roll.Hit, &hit, &slot.*.?);
+    }
 }
 
 /// Emit every scheduled hit landing in `[pos_f, pos_f + frames)`. A hit that
@@ -671,12 +680,13 @@ fn drainInto(self: anytype, pos_f: f64, frames: u32, end: f64, mix: ?*Mix) void 
     while (true) {
         var next = end;
         for (&self.rolls) |*slot| {
-            if (slot.*) |*roll| next = @min(next, roll.next_pos);
+            if (slot.*) |*roll| next = @min(next, roll.current.next_pos);
         }
         if (next >= end) break;
         const off: u32 = @intFromFloat(@max(0, next - pos_f));
         for (&self.rolls, 0..) |*slot, l| {
-            const roll = if (slot.*) |*r| r else continue;
+            const lane = if (slot.*) |*r| r else continue;
+            const roll = &lane.current;
             if (roll.next_pos != next) continue;
             if (next >= pos_f - @as(f64, @floatFromInt(frames))) {
                 if (mix) |m| {
@@ -691,11 +701,13 @@ fn drainInto(self: anytype, pos_f: f64, frames: u32, end: f64, mix: ?*Mix) void 
                 }
                 self.chokeTriggerTuned(@intCast(l), roll.vel, if (mix == null) off else 0, roll.tune, roll.hold);
             }
+            roll.started = true;
             roll.remaining -= 1;
             roll.next_pos += roll.interval;
-            if (roll.queued) |q| {
-                if (roll.remaining == 0 or roll.next_pos >= q.start) {
-                    slot.* = newRoll(q.note, q.start, q.step_frames);
+            if (lane.queued[0]) |hit| {
+                if (roll.remaining == 0 or roll.next_pos >= hit.next_pos) {
+                    roll.* = hit;
+                    lane.queued = .{ lane.queued[1], null };
                     continue;
                 }
             }
