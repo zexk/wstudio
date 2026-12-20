@@ -988,7 +988,7 @@ pub const variants = [_]KitVariant{
                 .lp_hz = 8100,
                 .hp_hz = 1340,
             } }, .gain = 0.317 },
-            .{ .name = "hihat", .kind = .hat, .params = .{ .hat = .{ .dur_s = 0.115, .decay = 48, .air_mix = 0.19, .metal_scale = 1.13, .plate_hz = 4870, .damping = 176, .attack_decay = 370, .attack_mix = 0.13 } }, .gain = 0.37 },
+            .{ .name = "hihat", .kind = .hat, .params = .{ .hat = .{ .dur_s = 0.115, .decay = 48, .air_mix = 0.19, .metal_scale = 1.13, .plate_hz = 4870, .damping = 176, .attack_decay = 370, .attack_mix = 0.13 } }, .gain = 0.35 },
             .{ .name = "hat-2", .kind = .hat, .params = .{ .hat = .{ .dur_s = 0.065, .decay = 103, .body_hz = 7950, .air_hz = 12500, .air_mix = 0.38, .metal_scale = 1.54, .plate_hz = 6620, .attack_mix = 0.08 } }, .gain = 0.405 },
             // Let the sampled-style crash swell behind the stick.
             .{ .name = "open", .kind = .hat, .params = .{ .hat = .{ .dur_s = 0.66, .decay = 7, .air_hz = 9200, .air_mix = 0.55, .metal_scale = 1.1, .plate_hz = 3980, .damping = 210, .air_bloom_hz = 95, .attack_decay = 305, .attack_mix = 0.25 } }, .gain = 0.27 },
