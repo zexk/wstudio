@@ -506,7 +506,6 @@ fn drawLfoCustomCurve(app: anytype, synth: *ws.dsp.PolySynth, slot: usize) void 
                 .cfmt = "%.2f",
                 .accent = theme.modulation,
                 .focused = app.core.synth_cursor == bend_id,
-                .diameter = 28,
             });
             if (bend_result.changed) sendParam(app, bend_id, bend);
             if (bend_result.activated) app.core.synth_cursor = bend_id;
@@ -682,7 +681,6 @@ fn drawParam(app: anytype, synth: *ws.dsp.PolySynth, id: u16, label_text: []cons
             .cfmt = "%.3f",
             .accent = accent,
             .focused = focused,
-            .diameter = 28,
             .logarithmic = logarithmicParam(id),
             .skew = if (zeroSkewParam(id)) 3 else 1,
         });

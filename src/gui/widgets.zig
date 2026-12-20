@@ -314,7 +314,7 @@ pub const Knob = struct {
     /// Power curve for ranges containing zero, where a true logarithm is
     /// undefined. Values above 1 reserve more travel for the low end.
     skew: f32 = 1,
-    diameter: f32 = 30,
+    diameter: f32 = knob_diameter,
     /// Hover readout. Off for `knobCell`, whose own label line already
     /// swaps to the value on hover - two readouts for one dial is one too
     /// many.
@@ -495,18 +495,19 @@ pub fn knob(label: [:0]const u8, args: Knob) KnobResult {
     const angle = knob_angle_min + (knob_angle_max - knob_angle_min) * t;
 
     draw_list.pathArcTo(.{ .p = center, .r = radius, .amin = knob_angle_min, .amax = knob_angle_max });
-    draw_list.pathStroke(.{ .col = gui_style.color(theme.bg4), .thickness = 3 });
+    const arc_w: f32 = if (radius >= 16) 4 else 3;
+    draw_list.pathStroke(.{ .col = gui_style.color(theme.bg4), .thickness = arc_w });
     if (t > 0.001) {
         draw_list.pathArcTo(.{ .p = center, .r = radius, .amin = knob_angle_min, .amax = angle });
-        draw_list.pathStroke(.{ .col = gui_style.color(args.accent), .thickness = 3 });
+        draw_list.pathStroke(.{ .col = gui_style.color(args.accent), .thickness = arc_w });
     }
-    draw_list.addCircleFilled(.{ .p = center, .r = radius - 5, .col = gui_style.color(if (active or hovered) theme.bg4 else theme.bg3) });
+    draw_list.addCircleFilled(.{ .p = center, .r = radius - arc_w - 3, .col = gui_style.color(if (active or hovered) theme.bg4 else theme.bg3) });
     if (args.focused) focusRing(draw_list, center, radius, args.accent);
 
     const dir = [2]f32{ @cos(angle), @sin(angle) };
     draw_list.addLine(.{
         .p1 = .{ center[0] + dir[0] * radius * 0.25, center[1] + dir[1] * radius * 0.25 },
-        .p2 = .{ center[0] + dir[0] * (radius - 6), center[1] + dir[1] * (radius - 6) },
+        .p2 = .{ center[0] + dir[0] * (radius - arc_w - 4), center[1] + dir[1] * (radius - arc_w - 4) },
         .col = gui_style.color(theme.fg0),
         .thickness = 2,
     });
@@ -538,6 +539,8 @@ pub fn paramKnob(label_text: []const u8, id: [:0]const u8, args: Knob) KnobResul
 
 /// Width of one `knobCell`, scaled off the current font so a large
 /// `gui_font_size` widens the grid instead of overlapping it.
+pub const knob_diameter: f32 = 42;
+
 pub fn knobCellW() f32 {
     return @max(68, zgui.getFontSize() * 5.2);
 }
@@ -613,8 +616,12 @@ pub fn stepperCell(label_text: []const u8, id: [:0]const u8, display: []const u8
     const cell_w = if (width > 0) width else knobCellW();
     const box_h = zgui.getFontSize() + 8;
     const draw_list = zgui.getWindowDrawList();
+    // A captioned stepper shares a row with knob cells: centering the box in
+    // the dial's band puts its caption on the same line as theirs.
+    const band_pad: f32 = if (label_text.len > 0) @max(0, (knob_diameter - box_h) * 0.5) else 0;
 
     zgui.beginGroup();
+    if (band_pad > 0) zgui.dummy(.{ .w = cell_w, .h = band_pad - zgui.getStyle().item_spacing[1] });
     const origin = zgui.getCursorScreenPos();
     _ = zgui.invisibleButton(id, .{ .w = cell_w, .h = box_h });
     scroll.noteFocusRow(focused, origin[1], box_h + zgui.getFontSize() + 6);
@@ -661,6 +668,7 @@ pub fn stepperCell(label_text: []const u8, id: [:0]const u8, display: []const u8
     // under the box - and with no caption the box itself already pins the
     // group width, so the spacer that does that job is skipped too.
     if (label_text.len > 0) {
+        zgui.dummy(.{ .w = cell_w, .h = band_pad - zgui.getStyle().item_spacing[1] });
         cellText(label_text, if (focused) accent else theme.fg1, cell_w);
         zgui.dummy(.{ .w = cell_w, .h = 0 });
     }
