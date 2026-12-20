@@ -53,7 +53,7 @@ pub fn beginOverlay() void {
     draw_list.addRect(.{
         .pmin = panel,
         .pmax = .{ panel[0] + panel_w, panel[1] + panel_h },
-        .col = color(theme.focus),
+        .col = color(theme.line),
         .rounding = style.panel_rounding,
         .thickness = 1,
     });
@@ -253,10 +253,10 @@ const fxAccent = style.fxKindAccent;
 
 /// Width of a card's left accent bar.
 const accent_bar_w: f32 = 4;
-const card_pitch: f32 = 70;
+const card_pitch: f32 = 60;
 
 fn drawCard(id: [:0]const u8, label: []const u8, desc: []const u8, accent: [4]f32, selected: bool, width: f32, filter: []const u8) bool {
-    const height: f32 = 62;
+    const height: f32 = 52;
     const origin = zgui.getCursorScreenPos();
     const clicked = zgui.invisibleButton(id, .{ .w = width, .h = height });
     // Every card offers its label to the clipboard, not just the plugin rows
@@ -267,17 +267,21 @@ fn drawCard(id: [:0]const u8, label: []const u8, desc: []const u8, accent: [4]f3
     scroll.noteFocusRow(selected, origin[1], height);
     const hovered = zgui.isItemHovered(.{});
     const draw_list = zgui.getWindowDrawList();
-    draw_list.addRectFilled(.{ .pmin = origin, .pmax = .{ origin[0] + width, origin[1] + height }, .col = color(if (hovered) theme.bg3 else theme.bg2), .rounding = style.item_rounding });
+    draw_list.addRectFilled(.{ .pmin = origin, .pmax = .{ origin[0] + width, origin[1] + height }, .col = color(if (selected or hovered) theme.bg3 else theme.bg2), .rounding = style.item_rounding });
+    // Only the cursor card carries the accent bar. A bar on every card plus
+    // a focus frame on the chosen one and on the panel gave the list three
+    // competing edges, and in a single-kind list every bar was the same.
     // The accent bar is the card's own rect clipped to its left edge, not a
     // 4px rect of its own: ImGui clamps a corner radius to half the smaller
     // side, so a narrow rect rounds tighter than the card behind it and its
     // square corners poke past the card's rounded ones.
-    draw_list.pushClipRect(.{ .pmin = origin, .pmax = .{ origin[0] + accent_bar_w, origin[1] + height }, .intersect_with_current = true });
-    draw_list.addRectFilled(.{ .pmin = origin, .pmax = .{ origin[0] + width, origin[1] + height }, .col = color(accent), .rounding = style.item_rounding });
-    draw_list.popClipRect();
-    if (selected) draw_list.addRect(.{ .pmin = .{ origin[0] + 1, origin[1] + 1 }, .pmax = .{ origin[0] + width - 1, origin[1] + height - 1 }, .col = color(theme.focus), .rounding = style.item_rounding, .thickness = 2 });
-    drawFuzzyLabel(draw_list, .{ origin[0] + 14, origin[1] + 10 }, label, filter, accent, theme.fg0);
-    draw_list.addText(.{ origin[0] + 14, origin[1] + 35 }, color(theme.fg3), "{s}", .{desc});
+    if (selected) {
+        draw_list.pushClipRect(.{ .pmin = origin, .pmax = .{ origin[0] + accent_bar_w, origin[1] + height }, .intersect_with_current = true });
+        draw_list.addRectFilled(.{ .pmin = origin, .pmax = .{ origin[0] + width, origin[1] + height }, .col = color(accent), .rounding = style.item_rounding });
+        draw_list.popClipRect();
+    }
+    drawFuzzyLabel(draw_list, .{ origin[0] + style.space_md, origin[1] + style.space_sm }, label, filter, accent, if (selected) theme.fg0 else theme.fg1);
+    draw_list.addText(.{ origin[0] + style.space_md, origin[1] + 29 }, color(theme.fg3), "{s}", .{desc});
     return clicked;
 }
 
