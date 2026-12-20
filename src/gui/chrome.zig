@@ -17,7 +17,7 @@ const zgui = @import("zgui");
 
 const color = gui_style.color;
 const theme = &gui_style.palette;
-pub const transport_height: f32 = 68;
+pub const transport_height: f32 = 76;
 
 pub fn drawTransport(app: anytype, audio_label: []const u8) void {
     const snap = app.core.session.engine.uiSnapshot();
