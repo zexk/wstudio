@@ -68,7 +68,7 @@ fn drawSignalChain(app: anytype, target: spectrum_ed.EqTarget, fx: *ws.Fx) void 
         zgui.sameLine(.{ .spacing = gap });
         zgui.pushStyleColor4f(.{ .idx = .button, .c = theme.bg2 });
         zgui.pushStyleColor4f(.{ .idx = .button_hovered, .c = theme.focus_soft });
-        if (widgets.iconButton(icons.plus ++ "##fx-chain-add", "Insert effect  a")) spectrum_ed.openPicker(&app.core, target);
+        if (widgets.iconButton(icons.plus ++ "##fx-chain-add", "")) spectrum_ed.openPicker(&app.core, target);
         zgui.popStyleColor(.{ .count = 2 });
     }
     zgui.sameLine(.{ .spacing = gap });
@@ -81,21 +81,6 @@ fn drawSignalChain(app: anytype, target: spectrum_ed.EqTarget, fx: *ws.Fx) void 
             .remove => spectrum_ed.removeFocused(&app.core, target),
         }
     }
-
-    // One badge for the view, like every other view: two identical `?`
-    // circles side by side read as a glitch and gave no way to tell which
-    // one described the chain and which the parameters.
-    const chain_hint = "a insert  tab select slot  b bypass";
-    widgets.hoverHelp(if (spectrum_ed.focusedUnit(&app.core, fx)) |unit|
-        if (unit.kind() == .eq)
-            (if (app.core.eq_band_select)
-                chain_hint ++ "  h/l band  enter edit"
-            else
-                chain_hint ++ "  j/k field  h/l adjust")
-        else
-            chain_hint ++ "  j/k parameter  h/l adjust"
-    else
-        chain_hint);
 }
 
 const SlotAction = struct { index: usize, kind: enum { bypass, remove } };
@@ -143,18 +128,13 @@ const kindAccent = style.fxKindAccent;
 
 fn drawEditor(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit) void {
     const accent = kindAccent(unit.kind());
+    zgui.alignTextToFramePadding();
     zgui.textColored(accent, "{s}", .{spectrum_ed.editorTitle(unit.kind())});
-    zgui.sameLine(.{});
-    zgui.textDisabled("unit {d}  {s} {s}", .{ app.core.fx_focus + 1, if (unit.bypassed) "\u{25CB}" else "\u{25CF}", if (unit.bypassed) "BYPASSED" else "ACTIVE" });
     zgui.sameLine(.{ .spacing = 18 });
-    if (widgets.activeIconButton(icons.bypass ++ "##fx-bypass", if (unit.bypassed) "Enable  b" else "Bypass  b", unit.bypassed, theme.danger)) spectrum_ed.toggleBypass(&app.core, target);
-    zgui.sameLine(.{ .spacing = 5 });
-    if (widgets.iconButton(icons.left ++ "##fx-left", "Move left  h")) spectrum_ed.moveFocused(&app.core, target, -1);
-    zgui.sameLine(.{ .spacing = 5 });
-    if (widgets.iconButton(icons.right ++ "##fx-right", "Move right  l")) spectrum_ed.moveFocused(&app.core, target, 1);
+    if (widgets.activeIconButton(icons.bypass ++ "##fx-bypass", "", unit.bypassed, theme.danger)) spectrum_ed.toggleBypass(&app.core, target);
     zgui.sameLine(.{ .spacing = 5 });
     zgui.pushStyleColor4f(.{ .idx = .button_hovered, .c = theme.danger });
-    const removed = widgets.iconButton(icons.close ++ "##fx-remove", "Remove  x");
+    const removed = widgets.iconButton(icons.close ++ "##fx-remove", "");
     if (removed) spectrum_ed.removeFocused(&app.core, target);
     zgui.popStyleColor(.{});
     if (removed) return;

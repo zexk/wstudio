@@ -62,11 +62,13 @@ fn iconButtonFilled(label: [:0]const u8, tooltip: []const u8, fill: [4]f32, ink:
     const clicked = zgui.button(label, .{ .w = h + 2 * gui_style.space_sm, .h = h });
     zgui.popStyleVar(.{ .count = 1 });
     zgui.popStyleColor(.{ .count = 2 });
-    if (zgui.isItemHovered(.{})) {
-        zgui.setMouseCursor(.hand);
-        hover_status = tooltip;
+    if (zgui.isItemHovered(.{})) zgui.setMouseCursor(.hand);
+    // A self-evident glyph (play, bypass, close) passes no tooltip: naming
+    // it again on hover is noise.
+    if (tooltip.len > 0) {
+        if (zgui.isItemHovered(.{})) hover_status = tooltip;
+        itemTooltip(tooltip);
     }
-    itemTooltip(tooltip);
     return clicked;
 }
 

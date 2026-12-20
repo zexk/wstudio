@@ -19,7 +19,6 @@ pub fn draw(app: anytype) void {
     if (app.core.browser_recent_mode) {
         widgets.coloredTitle(theme.audio, icons.recent ++ "  RECENT PROJECTS", .{});
         zgui.separator();
-        widgets.hoverHelp("j/k move  enter open  esc close");
         zgui.spacing();
         drawRecentProjects(app);
         return;
@@ -27,7 +26,6 @@ pub fn draw(app: anytype) void {
     if (app.core.browser_bookmark_mode) {
         widgets.coloredTitle(theme.audio, icons.bookmark ++ "  BOOKMARKS", .{});
         zgui.separator();
-        widgets.hoverHelp("j/k move  enter open  d delete  esc close");
         zgui.spacing();
         drawBookmarks(app);
         return;
@@ -46,7 +44,6 @@ pub fn draw(app: anytype) void {
     }
     zgui.textDisabled("{s}", .{app.core.browser_dir});
     zgui.separator();
-    widgets.hoverHelp(browserHints(app.core.browser_purpose));
     zgui.spacing();
 
     if (app.core.browser_entries.items.len == 0) {
@@ -79,12 +76,6 @@ pub fn draw(app: anytype) void {
             }
         }
     }
-}
-
-fn browserHints(purpose: anytype) []const u8 {
-    if (purpose.canMultiSelect()) return "/ search   j/k move   enter open   a audition   v select   h up   b mark   esc close";
-    if (purpose.canAudition()) return "/ search   j/k move   enter open   a audition   h up   b mark   esc close";
-    return "/ search   j/k move   enter open   h up   b mark   esc close";
 }
 
 fn drawRecentProjects(app: anytype) void {

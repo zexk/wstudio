@@ -270,7 +270,6 @@ pub fn drawParamPicker(app: anytype) void {
         if (row == .param) match_count += 1;
     }
     picker.header(theme.focus, icons.param ++ "  AUTOMATE PARAM", app.core.pickerTargetName(), "", match_count, filter);
-    widgets.hoverHelp("/ filter  j/k move  enter pick  esc back");
     zgui.spacing();
     if (match_count == 0) {
         picker.emptyRow(filter.len > 0, filter, "No parameters");

@@ -90,11 +90,12 @@ pub fn header(accent: [4]f32, title: []const u8, target: []const u8, subtitle: [
         zgui.sameLine(.{});
         zgui.textColored(theme.audio, "\"{s}\"", .{target});
     }
-    zgui.sameLine(.{});
-    zgui.textDisabled("{d} match{s}", .{ count, if (count == 1) "" else "es" });
+    // The count only says something once a filter narrows the list.
     if (filter.len > 0) {
         zgui.sameLine(.{ .spacing = 14 });
-        zgui.textColored(theme.modulation, "filter: {s}", .{filter});
+        zgui.textColored(theme.modulation, "/{s}", .{filter});
+        zgui.sameLine(.{});
+        zgui.textDisabled("{d} match{s}", .{ count, if (count == 1) "" else "es" });
     }
     if (subtitle.len > 0) zgui.textDisabled("{s}", .{subtitle});
     zgui.separator();
@@ -128,7 +129,7 @@ pub fn drawInstrument(app: anytype) void {
         theme.focus,
         if (app.core.picker_replace) icons.instrument ++ "  REPLACE INSTRUMENT" else icons.instrument ++ "  INSERT INSTRUMENT",
         app.core.pickerTargetName(),
-        if (app.core.picker_replace) "Keeps notes when instrument types match" else "Choose track sound",
+        if (app.core.picker_replace) "Keeps notes when instrument types match" else "",
         items.len + app.core.filteredInstrumentPluginCount(),
         filter,
     );
@@ -192,8 +193,7 @@ pub fn drawFx(app: anytype) void {
     if (total_count > 0) {
         app.core.fx_picker_cursor = @intCast(@min(app.core.fx_picker_cursor, total_count - 1));
     }
-    header(theme.modulation, icons.eq ++ "  INSERT EFFECT", app.core.pickerTargetName(), "Inserted after the focused unit", total_count, filter);
-    widgets.hoverHelp("/ filter  j/k move  enter insert  esc cancel");
+    header(theme.modulation, icons.eq ++ "  INSERT EFFECT", app.core.pickerTargetName(), "", total_count, filter);
     zgui.spacing();
     // Single column, matching the TUI list's flat j/k stepping - see
     // drawInstrument's comment above.
@@ -328,10 +328,6 @@ pub fn drawPreset(app: anytype) void {
     var title_buf: [64]u8 = undefined;
     const title = std.fmt.bufPrint(&title_buf, "{s}  {s}", .{ kind_icon, app.core.preset_picker_kind.label() }) catch app.core.preset_picker_kind.label();
     header(kind_accent, title, app.core.pickerTargetName(), "", count, filter);
-    widgets.hoverHelp(if (app.core.preset_picker_kind == .drum)
-        "/ filter  j/k move  enter choose  esc close  [ ] category"
-    else
-        "/ filter  j/k move  enter choose  esc close  [ ] category  a / shift-click audition");
     zgui.spacing();
     if (count == 0) {
         emptyRow(filter.len > 0, filter, "No presets");
