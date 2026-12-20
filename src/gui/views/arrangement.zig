@@ -157,13 +157,22 @@ pub fn draw(app: anytype) void {
         scroll.noteFocusRow(selected, y, lane_h);
         draw_list.addRectFilled(.{ .pmin = .{ origin[0], y }, .pmax = .{ timeline_x, y + lane_h }, .col = color(if (selected) theme.bg4 else theme.bg2) });
         draw_list.addRectFilled(.{ .pmin = .{ timeline_x, y }, .pmax = .{ origin[0] + canvas_w, y + lane_h }, .col = color(if (selected) theme.bg3 else if (ti % 2 == 0) theme.bg1 else theme.bg0) });
-        draw_list.addText(.{ origin[0] + 10, y + 11 }, color(if (selected) theme.fg0 else theme.fg1), "{d:0>2}  {s}", .{ ti + 1, app.core.session.project.tracks.items[ti].name });
+        const track = app.core.session.project.tracks.items[ti];
+        // Same identity mark as the tracks view: the track color as a thin
+        // bar on the header's outer edge.
+        if (track.color > 0) draw_list.addRectFilled(.{ .pmin = .{ origin[0], y }, .pmax = .{ origin[0] + 4, y + lane_h }, .col = color(gui_style.trackColor(track.color)) });
+        const header_x = origin[0] + gui_style.space_md;
+        const number_w = zgui.calcTextSize("00  ", .{})[0];
+        draw_list.addText(.{ header_x, y + 11 }, color(theme.fg3), "{d:0>2}", .{ti + 1});
+        draw_list.addText(.{ header_x + number_w, y + 11 }, color(if (selected) theme.fg0 else theme.fg1), "{s}", .{track.name});
         const rack = app.core.session.racks.items[ti];
-        const rack_label: []const u8 = if (std.meta.activeTag(rack.instrument) == .empty) "-- empty --" else rack.label;
-        draw_list.addText(.{ origin[0] + 34, y + 32 }, color(theme.fg3), "[{s}]", .{rack_label});
+        const rack_label: []const u8 = if (std.meta.activeTag(rack.instrument) == .empty) "empty" else rack.label;
+        const detail_y = y + 11 + zgui.getTextLineHeight() + 2;
+        gui_style.pushFont(.caption);
+        draw_list.addText(.{ header_x + number_w, detail_y }, color(theme.fg3), "{s}", .{rack_label});
+        gui_style.popFont();
         // Mute/solo badges, same colours the tracks view gives them - a lane
         // the mix can't hear used to look exactly like one it can.
-        const track = app.core.session.project.tracks.items[ti];
         if (track.muted) draw_list.addText(.{ origin[0] + 104, y + 11 }, color(theme.danger), "M", .{});
         if (track.soloed) draw_list.addText(.{ origin[0] + 116, y + 11 }, color(theme.audio), "S", .{});
         // Only the cursor's lane gets a hint. Labelling every other empty
