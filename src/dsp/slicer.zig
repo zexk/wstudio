@@ -1172,14 +1172,15 @@ pub const Slicer = struct {
     pub fn chokeTriggerTuned(self: *Slicer, slice: u8, vel: f32, block_start: u32, tune: i8, hold: f64) void {
         if (slice >= self.slice_count) return;
         const group = self.choke_group[slice];
+        var tail: pad_mod.ChokeTail = .{};
         if (group != 0) {
             for (0..self.slice_count) |i| {
-                // zig fmt: off
-                if (self.choke_group[i] == group) for (&self.voices[i]) |*sv| { sv.* = .{}; };
-                // zig fmt: on
+                if (self.choke_group[i] == group) tail.cut(&self.voices[i]);
             }
         }
         self.triggerSliceTuned(slice, vel, block_start, tune, hold);
+        // The group cut frees every slot, so the new voice takes slot zero.
+        if (group != 0) tail.carry(&self.voices[slice][0].v);
     }
 
     /// Trigger `slice` (0-based), stealing the oldest voice in its own small
@@ -1197,18 +1198,8 @@ pub const Slicer = struct {
     pub fn triggerSliceTuned(self: *Slicer, slice: u8, vel: f32, block_start: u32, tune: i8, hold: f64) void {
         if (slice >= self.slice_count) return;
         var pool = &self.voices[slice];
-        // Retrigger cuts every voice on this slice; their summed last pair
-        // rides onto the new one so the cut ramps instead of stepping, same
-        // as the Sampler's mono/retrigger path.
-        var cut_l: f32 = 0.0;
-        var cut_r: f32 = 0.0;
-        if (pad_mod.playMode(&self.slices[slice]) == .retrigger) {
-            for (pool) |*sv| if (sv.active) {
-                cut_l += sv.v.prev_l;
-                cut_r += sv.v.prev_r;
-                sv.* = .{};
-            };
-        }
+        var tail: pad_mod.ChokeTail = .{};
+        if (pad_mod.playMode(&self.slices[slice]) == .retrigger) tail.cut(pool);
         // A stolen chop is faded out over the new voice's first ~1ms, same as
         // the Sampler's own steal (`pad_mod.carryStealTail`).
         // Free slot, else steal - a voice already past its note-off goes
@@ -1240,7 +1231,7 @@ pub const Slicer = struct {
             .v = .{ .active = true, .played = 0, .block_start = block_start, .vel = vel, .tune = tune, .hold_frames = hold },
         };
         pad_mod.carryStealTail(&pool[slot].v, stolen);
-        pad_mod.carryTailPair(&pool[slot].v, cut_l, cut_r);
+        tail.carry(&pool[slot].v);
         self.next_age +%= 1;
     }
 
@@ -1962,6 +1953,7 @@ test "a later chop on a lower lane chokes at its own frame" {
     var buf = [_]f32{0} ** 512;
     s.processBlock(&buf);
     try std.testing.expect(buf[149 * 2] > 0.1);
+    try std.testing.expectEqual(buf[149 * 2], buf[150 * 2]);
     try std.testing.expect(buf[220 * 2] < -0.1);
 }
 

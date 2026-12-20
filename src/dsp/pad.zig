@@ -504,6 +504,26 @@ pub fn carryStealTail(fresh: *Voice, stolen: Voice) void {
     carryTailPair(fresh, stolen.prev_l, stolen.prev_r);
 }
 
+/// A choke can interrupt several voices, even in the middle of a fade.
+pub const ChokeTail = struct {
+    left: f32 = 0,
+    right: f32 = 0,
+
+    pub fn cut(self: *ChokeTail, voices: anytype) void {
+        for (voices) |*voice| {
+            if (!voice.active) continue;
+            const v = &voice.v;
+            self.left += v.prev_l + v.steal_tail_l * v.steal_fade;
+            self.right += v.prev_r + v.steal_tail_r * v.steal_fade;
+            voice.* = .{};
+        }
+    }
+
+    pub fn carry(self: ChokeTail, fresh: *Voice) void {
+        carryTailPair(fresh, self.left, self.right);
+    }
+};
+
 /// Same declick against a whole pool at once: a mono or retriggering pad
 /// cuts every ringing voice, so what the new voice interrupts is their
 /// summed last pair, not any one voice's.

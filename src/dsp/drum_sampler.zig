@@ -1279,15 +1279,18 @@ pub const DrumMachine = struct {
     pub fn chokeTriggerTuned(self: *DrumMachine, p: u8, vel: f32, block_start: u32, tune: i8, hold: f64) void {
         const pad = if (self.pads[p]) |*s| s else return;
         const group = self.choke_group[p];
+        var tail: pad_mod.ChokeTail = .{};
         if (group != 0) {
             for (&self.pads, 0..) |*other, i| {
                 if (self.choke_group[i] == group) {
-                    if (other.*) |*s| s.resetAll();
+                    if (other.*) |*s| tail.cut(&s.voices);
                 }
             }
         }
         const note: u7 = @intCast(std.math.clamp(@as(i16, pad.root_note) + tune, 0, 127));
         pad.triggerHeld(note, vel, block_start, hold);
+        // The group cut frees every slot, so the new voice takes slot zero.
+        if (group != 0) tail.carry(&pad.voices[0].v);
     }
 
     fn triggerPad(self: *DrumMachine, pad_idx: u8, vel: f32) void {
@@ -1918,6 +1921,29 @@ test "choke group silences other pads sharing it" {
     // An unrelated pad (no group) doesn't touch pad 5's still-ringing voice.
     dev.sendEvent(.{ .note_on = .{ .note = 6, .velocity = 1.0 } });
     try std.testing.expect(dm.pads[5].?.voices[0].active);
+}
+
+test "a closed hat fades the interrupted stereo pair from the open hat" {
+    var transport: Transport = .{ .sample_rate = 48_000 };
+    var dm = try testBlankMachine(&transport);
+    defer dm.deinit();
+
+    for ([_]u8{ 4, 6 }) |pad| {
+        const samples = try std.testing.allocator.alloc(f32, 800);
+        @memset(samples, if (pad == 6) 0.5 else 0);
+        dm.setPadSamples(pad, samples, "hat");
+        dm.choke_group[pad] = 1;
+    }
+    dm.pads[6].?.pad.pan = -0.5;
+    var mix = [_]f32{0} ** 256;
+    dm.triggerPad(6, 1);
+    dm.processBlock(mix[0..128]);
+    dm.triggerPad(4, 1);
+    dm.processBlock(mix[128..]);
+    try std.testing.expect(mix[126] > mix[127] and mix[127] > 0);
+    try std.testing.expectEqualSlices(f32, mix[126..128], mix[128..130]);
+    try std.testing.expectApproxEqAbs(mix[126] * 0.5, mix[128 + 24 * 2], 1e-5);
+    try std.testing.expectEqual(0, mix[128 + 50 * 2]);
 }
 
 test "cycleChokeGroup wraps through none..max" {

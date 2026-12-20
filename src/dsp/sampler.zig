@@ -279,20 +279,8 @@ pub const Sampler = struct {
     }
 
     pub fn triggerHeldArt(self: *Sampler, note: u7, vel: f32, block_start: u32, hold: f64, art: dsp.Articulation) void {
-        // Mono mode (and the pad's own `.retrigger` play mode): a new note
-        // always cuts every still-ringing voice first, so long one-shots
-        // (e.g. a bass note) never overlap themselves. What they were
-        // collectively writing is carried onto the new voice and faded out,
-        // so the cut is a ramp rather than a step.
-        var cut_l: f32 = 0.0;
-        var cut_r: f32 = 0.0;
-        if (self.mono or self.pad.retrig) {
-            for (&self.voices) |*nv| if (nv.active) {
-                cut_l += nv.v.prev_l;
-                cut_r += nv.v.prev_r;
-            };
-            self.resetAll();
-        }
+        var tail: pad_dsp.ChokeTail = .{};
+        if (self.mono or self.pad.retrig) tail.cut(&self.voices);
 
         // The stolen voice's last pair is faded out over the new one's first
         // ~1ms (`pad_dsp.carryStealTail`), the same declick PolySynth and
@@ -329,7 +317,7 @@ pub const Sampler = struct {
             .v = .{ .active = true, .played = 0, .block_start = block_start, .vel = vel, .hold_frames = hold, .art = art },
         };
         pad_dsp.carryStealTail(&self.voices[slot].v, stolen);
-        pad_dsp.carryTailPair(&self.voices[slot].v, cut_l, cut_r);
+        tail.carry(&self.voices[slot].v);
         self.next_age +%= 1;
     }
 
