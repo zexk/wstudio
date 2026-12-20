@@ -1,10 +1,11 @@
 # Undo and redo
 
-Undo history belongs to the TUI and runs only on the UI thread. Before a
-content edit, the app captures the whole state of the domain being changed:
-one melodic pattern, one drum or slicer pattern bank, one arrangement lane, or
-one FX chain. Undo swaps that snapshot with the live state. The displaced live
-state becomes the redo entry, so both directions use the same operation.
+Undo history lives in the app core both frontends share and runs only on the
+UI thread. Before a content edit, the app captures the whole state of the
+domain being changed: one melodic pattern, one drum or slicer pattern bank,
+one arrangement lane, or one FX chain. Undo swaps that snapshot with the
+live state. The displaced live state becomes the redo entry, so both
+directions use the same operation.
 
 An arrangement edit that spans several lanes at once - a linewise (`V`)
 visual range across every track - captures all of them into a single

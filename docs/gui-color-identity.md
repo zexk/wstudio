@@ -14,18 +14,6 @@ The green cast must remain present from the deepest canvas through raised
 controls. Replacing those surfaces with neutral charcoal and keeping only the
 coral accent loses the identity.
 
-## Category research
-
-The palette deliberately avoids the most recognizable defaults in nearby
-products: Bitwig's orange-on-charcoal signature, the blue and blue-gray chrome
-common to Cubase, Ableton Live's neutral light/dark themes, and the multicolor
-clips laid over charcoal in Logic Pro and FL Studio. REAPER is highly
-themeable, so its default is less useful as a fixed identity reference.
-
-Patina occupies a different space by tinting the whole structural hierarchy.
-Track colors remain varied for scanning, but they are softened into the same
-mineral family instead of becoming a generic rainbow.
-
 ## Palette
 
 | Role | Hex | Use |
@@ -117,16 +105,7 @@ Imported palettes are exempt. They ship upstream's published values, several
 of which do not clear these floors against their own backgrounds, and matching
 upstream is the point of offering them.
 
-## Research references
-
-- [Ableton Live interface](https://www.ableton.com/en/live/learn-live/interface/)
-- [Bitwig Studio user guide](https://www.bitwig.com/media/bitwig_userguide/pdf/Bitwig_Studio_User_Guide_English_G2qasDB.pdf)
-- [Cubase features](https://www.steinberg.net/cubase/features/)
-- [FL Studio interface](https://www.image-line.com/fl-studio-learning/fl-studio-online-manual/html/basics_interface.htm)
-- [Logic Pro](https://www.apple.com/logic-pro/)
-- [REAPER screenshots](https://www.reaper.fm/sshots.php)
-
-Contrast and color-space references:
+## References
 
 - [WCAG 2.2](https://www.w3.org/TR/WCAG22/), W3C Recommendation, for
   SC 1.4.3 Contrast (Minimum) and SC 1.4.11 Non-text Contrast.

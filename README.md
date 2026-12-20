@@ -8,7 +8,7 @@ Runs as a native GUI or in the terminal.
 Normal mode moves around the project and drives the transport, insert mode
 plays the keyboard as a piano, visual mode selects ranges, and `:` runs
 commands. Instruments and effects are built in (pianos, synths, samplers, a
-drum machine, a slicer, 24 effects), and CLAP and VST3 plugins load
+drum machine, a slicer, 26 effects), and CLAP and VST3 plugins load
 alongside them.
 
 ## Build
@@ -39,8 +39,8 @@ archives bundle their DLLs.
 | `u` / `U` | undo / redo |
 | `:help` | every key and command |
 
-[demos/night-ferry.md](demos/night-ferry.md) walks through a finished
-ten-track song.
+[Night Ferry](demos/night-ferry.wsj) is a finished ten-track song to open
+and take apart.
 
 ## Configuration
 

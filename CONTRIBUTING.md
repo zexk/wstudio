@@ -14,8 +14,8 @@ Search existing GitHub issues first, then include:
 - the smallest `.wsj` project that reproduces it, if safe to share
 - terminal output or a screenshot for visual problems
 
-For crashes or damaged projects, keep the original `.wsj` and any sidecar
-sample directory. Remove private audio before attaching files publicly.
+For crashes or damaged projects, keep the original `.wsj`. Remove private
+audio before attaching files publicly.
 
 ## Development setup
 

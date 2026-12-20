@@ -2,10 +2,9 @@
 
 The five pattern editors (piano roll, drum grid, slicer grid,
 arrangement, automation) share one vim-flavored grammar. Each editor's
-input file
-(`src/ui/editors/<name>.zig`) implements it against its own axes; this
-page is the canonical description, so per-editor comments only note
-where that editor deviates.
+input file (`src/ui/editors/<name>.zig`) implements it against its own
+axes; this page is the canonical description, so per-editor comments only
+note where that editor deviates.
 
 ## Modes
 
@@ -24,8 +23,7 @@ where that editor deviates.
     starts one row tall and `j`/`k` grow the band. This is what selects a
     single voice out of a chord, or one pad's fill.
   - `V` is linewise: the row axis is left open and every row is in. This
-    is what visual mode did unconditionally before the row axis existed,
-    so the old gesture is one shifted keystroke away.
+    selects whole columns.
   - The automation editor and the tracks list have no second axis, so
     `v` is the only form there.
   - In the arrangement a "row" is a lane, so `V` cuts or copies a bar
@@ -58,8 +56,8 @@ where that editor deviates.
   band. `enter` or escape returns to selection.
 
   In normal mode, `M` grabs one note for the same move gestures, including
-  `H`/`L` by a beat and `J`/`K` by an octave. `Y` clones it first, matching
-  FL Studio's shift-drag workflow. Escape, `M`, or `Y` drops the note.
+  `H`/`L` by a beat and `J`/`K` by an octave. `Y` clones it first.
+  Escape, `M`, or `Y` drops the note.
 - **Command** (`:`) / **search** (`/`): handled outside the editors.
 
 ## Counts
@@ -86,12 +84,10 @@ than one.
 - `w`/`b`: one beat, snapped to beat boundaries (unlike `H`/`L`, which
   do not snap). The piano roll respects the triplet grid (6 steps per
   beat under `T`); the drum grid, slicer grid, and automation hardcode
-  4 steps, matching the visual `|` separators. A true musical-bar jump was tried
-  and rejected as too coarse: on a default 16-step pattern it crossed
-  the whole visible grid in one press. The implementing functions are
-  still named `jumpBar`/`barLenSteps` for historical reasons; despite
-  the names the unit is one beat. The arrangement is the one editor
-  where the unit really is a musical bar - its grid cells are small
+  4 steps, matching the visual `|` separators. A bar jump would cross a
+  default 16-step pattern in one press. The implementing functions are
+  named `jumpBar`/`barLenSteps`, but the unit is one beat. The
+  arrangement is the one editor where the unit really is a musical bar - its grid cells are small
   enough that a song needs the coarser tier, and `W`/`B` go coarser
   still (the next clip edge on the lane). That bar is the project's base
   signature, not the meter map: a jump unit that changed length partway
@@ -120,9 +116,8 @@ than one.
   notes. Right-drag erases in both frontends.
 - `c` is the chord prefix on the piano roll: `cc` stamps the current chord
   quality at the cursor, `co`/`cO` cycle the quality, `cr`/`cR` the voicing
-  (all re-stamped in place). The single-key `C` still stamps an instant 7th
-  and seeds the cycle; the old single-key `o`/`O`/`r`/`R` cycles now live
-  behind the prefix. Visual mode keeps its single-key `o` (selection end)
+  (all re-stamped in place). The single-key `C` stamps an instant 7th
+  and seeds the cycle. Visual mode keeps its single-key `o` (selection end)
   and `r` (reverse).
 - `j`/`k`: the second axis where one exists (pitch, pad, lane, value
   nudge in automation). In blockwise visual mode they grow the selected

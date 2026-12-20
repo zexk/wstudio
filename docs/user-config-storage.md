@@ -16,13 +16,6 @@ These files are optional conveniences, not project content. If no
 configuration directory resolves or a file does not exist, startup continues
 with an empty list.
 
-They previously resolved through `$HOME` alone (`$USERPROFILE` on Windows),
-which put them somewhere other than `init.lua` for anyone with
-`$XDG_CONFIG_HOME` or `%APPDATA%` set. macOS also previously used
-`~/.config/wstudio`. `load` still reads that older location when the current
-one holds nothing, so existing files keep working; `save` only writes the
-current location, so the first save after the change migrates the file.
-
 Each store loads once during `App.init`. Changes rewrite the complete
 collection because the files are small and this keeps their formats simple.
 Callers treat write failures as non-fatal: the in-memory change still applies,
@@ -34,7 +27,7 @@ file. If an existing file cannot be parsed, it is renamed to a quarantine path
 instead of being treated as an ordinary empty collection. A later save can
 then create a valid file without destroying the unreadable original.
 
-`src/ui/json_store.zig` implements the shared path, load, quarantine, and
+`src/ui/store/json.zig` implements the shared path, load, quarantine, and
 atomic-write operations. Each caller retains its own snapshot type and
 allocation logic because entries range from plain strings to structures with
 nested owned fields.
@@ -43,13 +36,9 @@ nested owned fields.
 
 `instrument_presets.wspreset` is JSON with format marker
 `wstudio-instrument-preset` and its own version, independent from `.wsj`.
-Each entry contains synth parameters and complete ordered FX chain. Applying
+Each entry contains synth parameters and a complete ordered FX chain. Applying
 or auditioning one replaces both together. Track name, color, mixer state,
 group routing, notes, patterns, clips, and automation remain project content.
-
-On first startup without new file, `synth_presets.json` entries import as
-synth-only presets and new file is written. Old user presets never contained
-external rack FX, so empty imported chain preserves their full saved state.
 
 ## Drum kit boundary
 

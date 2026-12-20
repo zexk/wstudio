@@ -22,21 +22,14 @@ code keeps a one-line pointer.
   functions, with their argument shapes and errors.
 - [built-in-themes.md](built-in-themes.md): the bundled colorschemes, what each
   one is derived from, and the rule new ones follow.
-- [beta-10-goals.md](beta-10-goals.md): final release-candidate coherence,
-  the internal rack, bounded DAW-completeness candidates, polish, and exit gate.
-- [beta-10-validation.md](beta-10-validation.md): recorded frontend journey,
-  automated checks, fixes, and explicit hardware or OS skips.
-- [road-to-1.0.md](road-to-1.0.md): what is left between the final release
-  candidate and the 1.0 tag.
 - [ui-conventions.md](ui-conventions.md): TUI layout and chrome
   conventions (row budget, status row, prompt row, frame bracketing,
   icon fallback) plus the design decisions behind them.
+- [plugins.md](plugins.md): CLAP and VST3 hosting, scanning, the Linux plugin
+  sandbox, and audio and MIDI device selection.
+- [gamepad.md](gamepad.md): playing scale degrees and chords from a gamepad.
 - [gui-color-identity.md](gui-color-identity.md): the GUI's Patina palette,
-  semantic color roles, and the category patterns it intentionally avoids.
-- [bundled-sound-batteries.md](bundled-sound-batteries.md): competitor survey
-  and ranked post-1.0 backlog for bundled instruments and musical content.
-- [daw-feature-gap-analysis.md](daw-feature-gap-analysis.md): proprietary DAW
-  comparison and ranked post-1.0 workflow gaps.
+  semantic color roles, and contrast floors.
 
 Contributor tooling, kept here for the same reason:
 
@@ -45,6 +38,6 @@ Contributor tooling, kept here for the same reason:
 - [gui-screenshots.md](gui-screenshots.md): the same for the GUI, on an
   isolated Xvfb display.
 
-Related documents that predate this directory and stay where they are:
-`README.md` (pitch, layout, usage) and `FORMAT.md` (the `.wsj` save format and
-versioning policy).
+Top-level documents:
+`README.md` (pitch, build, usage), `CONTRIBUTING.md`, `CHANGELOG.md`, and
+`FORMAT.md` (the `.wsj` save format and versioning policy).
