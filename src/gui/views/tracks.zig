@@ -21,7 +21,7 @@ const theme = &gui_style.palette;
 /// stretches. This is also what keeps the info block *pinned* to the true
 /// right edge instead of the old `width - <magic offset>` scheme, which
 /// left a growing dead gap on wide windows.
-const strip_w: f32 = 34;
+const strip_w: f32 = 32;
 const block_w: f32 = 252;
 const block_margin: f32 = 8;
 
@@ -45,9 +45,9 @@ const block_inset: f32 = 16;
 
 /// Mute/solo/arm chips: fixed size, laid out right-to-left from the info
 /// block's inner right edge, so slot 0 is the rightmost.
-const badge_w: f32 = 18;
-const badge_h: f32 = 18;
-const badge_pitch: f32 = 22;
+const badge_w: f32 = 20;
+const badge_h: f32 = 20;
+const badge_pitch: f32 = badge_w + gui_style.space_xs;
 
 fn badgeX(block_x0: f32, slot: f32) f32 {
     return block_x0 + block_w - block_inset - badge_w - slot * badge_pitch;
@@ -83,7 +83,7 @@ test "info-block stack is centered with its lines pushed apart" {
 /// flush against `block_inset` on their own side. Sized so the three add up
 /// to the block's inner width with exactly two gaps left over - the whole
 /// point is that nothing bunches in the middle with dead space at the edges.
-const group_gap: f32 = 10;
+const group_gap: f32 = gui_style.space_sm;
 const badge_cluster_w: f32 = badge_pitch * 2 + badge_w;
 const gain_w: f32 = 76;
 const pan_w: f32 = block_w - 2 * block_inset - 2 * group_gap - gain_w - badge_cluster_w;
@@ -388,14 +388,14 @@ fn drawMixerRow(app: anytype, track_index: u16, display_row: usize, height: f32)
     drawSideStrip(draw_list, origin, height, accent, "{d:0>2}", .{track_index + 1});
 
     const grouped = if (track.group) |group| group < ws.engine.max_groups and app.core.session.groups[group] != null else false;
-    const text_x = origin[0] + strip_w + 13 + @as(f32, if (grouped) 18 else 0);
+    const text_x = origin[0] + strip_w + gui_style.space_md + @as(f32, if (grouped) gui_style.space_md else 0);
     const rack_label: []const u8 = if (std.meta.activeTag(rack.instrument) == .empty) "-- empty --" else rack.label;
     const label_y = labelTops(origin[1], height);
     draw_list.addText(.{ text_x, label_y.name }, color(row_fg), "{s}", .{track.name});
     drawDetail(draw_list, .{ text_x, label_y.detail }, "{s}", .{rack_label});
 
     const block_x0 = drawInfoBlockBg(draw_list, origin, width, height);
-    drawFxChips(draw_list, &rack.fx, text_x + 150, chipTop(origin[1], height), block_x0 - 12);
+    drawFxChips(draw_list, &rack.fx, text_x + 160, chipTop(origin[1], height), block_x0 - gui_style.space_md);
 
     // Aux-send count - same quiet "only shown when non-default" convention
     // the TUI track row's own indicator uses (see tui/views/tracks.zig).
@@ -405,7 +405,7 @@ fn drawMixerRow(app: anytype, track_index: u16, display_row: usize, height: f32)
         for (track.sends) |s| if (s != null) {
             send_count += 1;
         };
-        if (send_count > 0) draw_list.addText(.{ block_x0 - 26, chipTop(origin[1], height) + 2 }, color(row_muted), "\u{2192}{d}", .{send_count});
+        if (send_count > 0) draw_list.addText(.{ block_x0 - 24, chipTop(origin[1], height) + 2 }, color(row_muted), "\u{2192}{d}", .{send_count});
     }
     const center_y = origin[1] + (height - 2) / 2;
     const controls_h = @max(badge_h, zgui.getFrameHeight());
@@ -504,13 +504,13 @@ fn drawGroupRow(app: anytype, group_index: u8, display_row: usize, height: f32) 
     for (app.core.session.project.tracks.items) |track| if (track.group == group_index) {
         member_count += 1;
     };
-    const text_x = origin[0] + strip_w + 13;
+    const text_x = origin[0] + strip_w + gui_style.space_md;
     const label_y = labelTops(origin[1], height);
     draw_list.addText(.{ text_x, label_y.name }, color(if (selected) theme.fg0 else theme.modulation), "{d:0>2}  {s}", .{ group_index + 1, group.name });
     drawDetail(draw_list, .{ text_x, label_y.detail }, "group \u{00b7} {d} track{s}", .{ member_count, if (member_count == 1) "" else "s" });
 
     const block_x0 = drawInfoBlockBg(draw_list, origin, width, height);
-    drawFxChips(draw_list, &group.fx, text_x + 150, chipTop(origin[1], height), block_x0 - 12);
+    drawFxChips(draw_list, &group.fx, text_x + 160, chipTop(origin[1], height), block_x0 - gui_style.space_md);
     const center_y = origin[1] + (height - 2) / 2;
     const controls_h = @max(badge_h, zgui.getFrameHeight());
     const stack = stackTops(center_y, height, controls_h, 2 * meter_bar_h + meter_gap);
@@ -569,13 +569,13 @@ fn drawMasterRow(app: anytype, height: f32) void {
 
     drawSideStrip(draw_list, origin, height, accent, icons.master, .{});
 
-    const text_x = origin[0] + strip_w + 13;
+    const text_x = origin[0] + strip_w + gui_style.space_md;
     const label_y = labelTops(origin[1], height);
     draw_list.addText(.{ text_x, label_y.name }, color(if (selected) theme.fg0 else theme.modulation), "MASTER", .{});
     drawDetail(draw_list, .{ text_x, label_y.detail }, "bus", .{});
 
     const block_x0 = drawInfoBlockBg(draw_list, origin, width, height);
-    drawFxChips(draw_list, &app.core.session.master_fx, text_x + 150, chipTop(origin[1], height), block_x0 - 12);
+    drawFxChips(draw_list, &app.core.session.master_fx, text_x + 160, chipTop(origin[1], height), block_x0 - gui_style.space_md);
     const center_y = origin[1] + (height - 2) / 2;
     // Master's bars are one px fatter than a track's; same centered stack.
     const master_meter_h: f32 = 2 * 5 + 3;
@@ -648,7 +648,7 @@ fn drawTrackRowCursorOutline(chrome: RowChrome, height: f32) void {
     });
 }
 
-/// A fixed-position 15x18 badge that's always present (unlike the old
+/// A fixed-position `badge_w` x `badge_h` badge that's always present (unlike the old
 /// state-gated one), dim when off and lit with `active_bg` when on -
 /// clicking it toggles, returning whether this frame's click did.
 fn drawTrackBadgeToggle(draw_list: zgui.DrawList, id: [:0]const u8, x: f32, y: f32, label: []const u8, active: bool, active_bg: [4]f32) bool {
@@ -682,10 +682,10 @@ fn drawFxChips(draw_list: zgui.DrawList, fx: *const ws.Fx, start_x: f32, y: f32,
             break;
         }
         const label = spectrum_ed.stripLabel(unit.kind());
-        const chip_w = zgui.calcTextSize(label, .{})[0] + 12;
+        const chip_w = zgui.calcTextSize(label, .{})[0] + 2 * gui_style.space_sm;
         if (x + chip_w > max_x) break;
         draw_list.addRectFilled(.{ .pmin = .{ x, y }, .pmax = .{ x + chip_w, y + chip_h }, .col = color(theme.bg2), .rounding = gui_style.item_rounding });
-        draw_list.addText(.{ x + 6, y + 2 }, color(if (unit.bypassed) theme.fg3 else theme.audio), "{s}", .{label});
-        x += chip_w + 4;
+        draw_list.addText(.{ x + gui_style.space_sm, y + 2 }, color(if (unit.bypassed) theme.fg3 else theme.audio), "{s}", .{label});
+        x += chip_w + gui_style.space_xs;
     }
 }

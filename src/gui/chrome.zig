@@ -525,7 +525,7 @@ fn drawCommandBar(app: anytype, draw: zgui.DrawList, pos: [2]f32, size: [2]f32) 
 }
 
 fn drawStatusSegment(draw: zgui.DrawList, x: f32, y: f32, height: f32, bg: [4]f32, fg: [4]f32, label: []const u8) f32 {
-    const padding: f32 = 13;
+    const padding: f32 = gui_style.space_md;
     const text_size = zgui.calcTextSize(label, .{});
     const width = text_size[0] + padding * 2;
     draw.addRectFilled(.{ .pmin = .{ x, y }, .pmax = .{ x + width, y + height }, .col = color(bg) });
@@ -534,7 +534,7 @@ fn drawStatusSegment(draw: zgui.DrawList, x: f32, y: f32, height: f32, bg: [4]f3
 }
 
 fn drawStatusSegmentRight(draw: zgui.DrawList, right: f32, y: f32, height: f32, bg: [4]f32, fg: [4]f32, label: []const u8) void {
-    const padding: f32 = 13;
+    const padding: f32 = gui_style.space_md;
     const text_size = zgui.calcTextSize(label, .{});
     const width = text_size[0] + padding * 2;
     const x = right - width;

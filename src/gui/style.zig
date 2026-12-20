@@ -215,6 +215,12 @@ pub fn fxKindAccent(kind: ws.FxKind) [4]f32 {
 pub var panel_rounding: f32 = 0;
 pub var item_rounding: f32 = 0;
 
+/// Spacing scale. Every gap in hand-laid chrome is one of these steps;
+/// odd one-off offsets are what make a layout look assembled by hand.
+pub const space_xs: f32 = 4;
+pub const space_sm: f32 = 8;
+pub const space_md: f32 = 16;
+
 /// `wstudio.o.gui_panel_border`: square (0) or rounded corners for ImGui's
 /// own chrome, plus the two `*_rounding` vars above for hand-drawn panels.
 pub fn setTheme(border: config_mod.PanelBorder) void {
@@ -277,11 +283,11 @@ pub fn setTheme(border: config_mod.PanelBorder) void {
     style.scrollbar_rounding = rounding;
     panel_rounding = rounding;
     item_rounding = style.frame_rounding;
-    style.window_padding = .{ 12, 12 };
-    style.frame_padding = .{ 8, 6 };
-    style.item_spacing = .{ 8, 8 };
-    style.item_inner_spacing = .{ 6, 5 };
-    style.cell_padding = .{ 10, 8 };
-    style.indent_spacing = 18;
-    style.scrollbar_size = 14;
+    style.window_padding = .{ space_md, space_md };
+    style.frame_padding = .{ space_sm, space_xs };
+    style.item_spacing = .{ space_sm, space_sm };
+    style.item_inner_spacing = .{ space_xs, space_xs };
+    style.cell_padding = .{ space_sm, space_sm };
+    style.indent_spacing = space_md;
+    style.scrollbar_size = 12;
 }
