@@ -109,7 +109,10 @@ pub fn draw(app: anytype) void {
     const bar_count: u32 = @max(8, proj.barAtTick(@max(content_ticks, cursor_tick)).bar +| 2);
     const gutter_w: f32 = 132;
     const map_strip: f32 = if (proj.tempo_points.items.len > 0 or proj.meter_points.items.len > 0) 16 else 0;
-    const ruler_h: f32 = 30 + map_strip;
+    // Section captions get their own line above the bar numbers; sharing
+    // one, a zoomed-out song drew every caption over the numbers it covers.
+    const section_strip: f32 = if (proj.sections.items.len > 0) 18 else 0;
+    const ruler_h: f32 = 30 + map_strip + section_strip;
     const available = zgui.getContentRegionAvail();
     // An audio clip's inspector carries a row of dials the other kinds have
     // nothing to put in, so it reserves the extra height only when selected.
@@ -253,11 +256,17 @@ pub fn draw(app: anytype) void {
         });
     }
 
-    for (app.core.session.project.sections.items) |section| {
-        const x = timeline_x + @as(f32, @floatFromInt(section.tick)) / @as(f32, @floatFromInt(ticks_per_beat)) * beat_w;
+    const sections = proj.sections.items;
+    for (sections, 0..) |section, i| {
+        const x = timeline_x + @as(f32, @floatFromInt(section.tick)) * px_per_tick;
         if (x < timeline_x or x > origin[0] + canvas_w) continue;
         draw_list.addLine(.{ .p1 = .{ x, origin[1] }, .p2 = .{ x, origin[1] + canvas_h }, .col = color(theme.focus), .thickness = 2 });
-        draw_list.addText(.{ x + 5, label_y }, color(theme.focus), "{s}", .{section.name});
+        // Sections are kept in tick order, so the next one bounds this caption.
+        const next_x = if (i + 1 < sections.len) timeline_x + @as(f32, @floatFromInt(sections[i + 1].tick)) * px_per_tick else origin[0] + canvas_w;
+        const caption_y = origin[1] + map_strip + 1;
+        draw_list.pushClipRect(.{ .pmin = .{ x, caption_y }, .pmax = .{ next_x - 4, caption_y + section_strip }, .intersect_with_current = true });
+        draw_list.addText(.{ x + 5, caption_y }, color(theme.focus), "{s}", .{section.name});
+        draw_list.popClipRect();
     }
 
     // Tempo and meter changes, in the strip the ruler grew for them. Both maps
