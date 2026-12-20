@@ -18,7 +18,7 @@ const theme = &style.palette;
 /// rather than pushing them off screen (see scroll.PaneFit). The EQ editor's
 /// own graph has an identical fit in fx_eq.zig - they never share a frame, so
 /// a trim measured for one has nothing to say about the other.
-/// The effect display sizes itself off `gridFloor` instead, because its param
+/// The effect display sizes itself off `gridCeiling` instead, because its param
 /// cards stretch - measuring content that grows into whatever the e gives
 /// back would leave the two chasing each other.
 var monitor_fit: scroll.PaneFit = .{};
@@ -180,7 +180,7 @@ fn drawEditor(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit) void
         // Plus the `spacing()` below, which costs an item spacing twice over
         // (once for the pane itself, once for the spacer) - unreserved, the
         // grid came up exactly that short and clipped its last row.
-        drawEffectDisplay(app, target, unit, gridFloor(grid.rows) + 2 * zgui.getStyle().item_spacing[1]);
+        drawEffectDisplay(app, target, unit, gridCeiling(grid.rows) + 2 * zgui.getStyle().item_spacing[1]);
         zgui.spacing();
         drawParamGrid(app, target, unit, grid);
         if (unit.bypassed) zgui.textColored(theme.danger, "BYPASSED  (b to re-enable)", .{});
@@ -191,7 +191,7 @@ fn drawEditor(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit) void
 /// rounded corners.
 const display_pad: f32 = 12;
 
-fn drawEffectDisplay(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, grid_floor: f32) void {
+fn drawEffectDisplay(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, grid_reserve: f32) void {
     const size = zgui.getContentRegionAvail();
     // The pane is one box with at most two stacked regions: a plot on top and
     // a strip of live meters under it. They are laid out from the same height
@@ -205,14 +205,14 @@ fn drawEffectDisplay(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUni
     const title_h = zgui.getTextLineHeight() + 2 * display_pad;
     const meter_h: f32 = if (rows.len == 0) 0 else display_pad + @as(f32, @floatFromInt(rows.len)) * meter_row_h;
 
-    // The cards below are a unit: whatever they need at their shortest is
+    // The cards below are a unit: whatever they need at their tallest is
     // theirs, and the display keeps the rest instead of taking a fixed share
     // and pushing the last row off the window (see the sampler's pane in
     // scroll.PaneFit for the same rule where the panels are content-sized).
     // Only a plot has any use for the leftover: meters and a lone caption are
     // content-sized, and stretching the box around them just floats them in
     // the middle of an empty rectangle.
-    const room: f32 = std.math.clamp(size[1] - grid_floor, 100, 260);
+    const room: f32 = std.math.clamp(size[1] - grid_reserve, 100, 480);
     const body_h: f32 = if (rows.len > 0) meter_h else zgui.getTextLineHeight() + display_pad;
     const height: f32 = if (has_plot) room else @min(room, title_h + body_h);
     const origin = zgui.getCursorScreenPos();
@@ -686,7 +686,7 @@ fn fmtPercent(buf: []u8, value: f32) []const u8 {
 /// Shortest and tallest a param card is allowed to be, and the gap drawn
 /// between rows of them.
 const param_row_min: f32 = 82;
-const param_row_max: f32 = 150;
+const param_row_max: f32 = 96;
 const param_row_gap: f32 = 8;
 
 /// How the cards pack at the width the editor draws them in. Both the grid
@@ -706,12 +706,13 @@ fn rowGapCost() f32 {
     return param_row_gap + 2 * zgui.getStyle().item_spacing[1];
 }
 
-/// Least height the grid can be drawn in - what the display pane above it
-/// must leave over.
-fn gridFloor(rows: usize) f32 {
+/// Height the grid takes with every card at full size - what the display
+/// pane above it leaves over. On a short window the display bottoms out at
+/// its own minimum and the cards shrink toward `param_row_min` instead.
+fn gridCeiling(rows: usize) f32 {
     if (rows == 0) return 0;
     const count: f32 = @floatFromInt(rows);
-    return count * param_row_min + (count - 1) * rowGapCost();
+    return count * param_row_max + (count - 1) * rowGapCost();
 }
 
 fn drawParamGrid(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, grid: spectrum_ed.ParamGrid) void {
