@@ -756,7 +756,7 @@ fn drawParam(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, index
     zgui.beginDisabled(.{ .disabled = disabled });
     defer zgui.endDisabled();
     if (spectrum_ed.paramToggleNames(unit.kind(), index)) |names| {
-        drawParamToggle(app, target, unit, index, names);
+        drawParamToggle(app, target, unit, index, names, knob_diameter);
         return;
     }
     if (spectrum_ed.isListParam(unit.kind(), index)) {
@@ -798,24 +798,42 @@ fn perceptualParam(name: []const u8, range: [2]f32) bool {
     return std.mem.eql(u8, name, "q");
 }
 
-/// Two-option list param (`paramToggleNames`, e.g. multiband comp's
-/// classic/OTT style) as a highlighted button pair instead of a knob - the
-/// same bracket-pair idiom `synth.zig`/`sampler.zig` already use for their
-/// own booleans.
-fn drawParamToggle(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, index: usize, names: [2][]const u8) void {
+/// Two-option list param (`paramToggleNames`, e.g. a compressor's
+/// down/up mode) as a joined two-way switch in the dial's place, with the
+/// name and the chosen option beside it the way `paramKnob` lays out a
+/// knob, so it sits in the param grid like any other card.
+fn drawParamToggle(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, index: usize, names: [2][]const u8, knob_diameter: f32) void {
     const value = spectrum_ed.getParam(&unit.payload, index);
+    const chosen: usize = @intFromBool(value >= 0.5);
     const focused = app.core.fx_param == index;
     const accent = kindAccent(unit.kind());
-    const spare = zgui.getContentRegionAvail()[0] - 180;
+    const seg_w: f32 = 56;
+    const seg_h: f32 = 28;
+    const pair_w = seg_w * 2;
+    const spare = zgui.getContentRegionAvail()[0] - (pair_w + 120);
     if (spare > 0) zgui.setCursorPosX(zgui.getCursorPosX() + spare * 0.5);
-    var name_buf: [64]u8 = undefined;
-    zgui.textColored(if (focused) accent else theme.fg1, "{s}", .{spectrum_ed.formatParamName(&name_buf, &unit.payload, index)});
+
+    const origin = zgui.getCursorScreenPos();
+    const top = origin[1] + (knob_diameter - seg_h) * 0.5;
+    const draw_list = zgui.getWindowDrawList();
+    draw_list.addRectFilled(.{ .pmin = .{ origin[0], top }, .pmax = .{ origin[0] + pair_w, top + seg_h }, .col = color(theme.bg1), .rounding = style.item_rounding });
+    draw_list.addRect(.{ .pmin = .{ origin[0], top }, .pmax = .{ origin[0] + pair_w, top + seg_h }, .col = color(theme.bg4), .rounding = style.item_rounding });
     for (names, 0..) |name, i| {
-        if (i > 0) zgui.sameLine(.{ .spacing = 5 });
-        const active = (value >= 0.5) == (i == 1);
+        const x = origin[0] + seg_w * @as(f32, @floatFromInt(i));
+        zgui.setCursorScreenPos(.{ x, top });
         var btn_buf: [40]u8 = undefined;
-        const btn_id = std.fmt.bufPrintZ(&btn_buf, "{s}##gui-fx-{d}-{d}", .{ name, index, i }) catch continue;
-        if (widgets.choiceButton(btn_id, active, accent, .{ .h = 26 }) and !active) {
+        const btn_id = std.fmt.bufPrintZ(&btn_buf, "##gui-fx-{d}-{d}", .{ index, i }) catch continue;
+        const clicked = zgui.invisibleButton(btn_id, .{ .w = seg_w, .h = seg_h });
+        const active = i == chosen;
+        if (active or zgui.isItemHovered(.{})) draw_list.addRectFilled(.{
+            .pmin = .{ x + 2, top + 2 },
+            .pmax = .{ x + seg_w - 2, top + seg_h - 2 },
+            .col = color(if (active) theme.bg4 else theme.bg3),
+            .rounding = style.item_rounding,
+        });
+        const text_size = zgui.calcTextSize(name, .{});
+        draw_list.addText(.{ x + (seg_w - text_size[0]) * 0.5, top + (seg_h - text_size[1]) * 0.5 }, color(if (active) accent else theme.fg2), "{s}", .{name});
+        if (clicked and !active) {
             history.noteFxNudge(&app.core, target, app.core.fx_focus, index);
             spectrum_ed.setParam(&app.core, &unit.payload, index, if (i == 1) 1.0 else 0.0);
             app.core.fx_param = index;
@@ -823,6 +841,14 @@ fn drawParamToggle(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit,
             syncChain(app, target);
         }
     }
+    zgui.setCursorScreenPos(origin);
+    zgui.dummy(.{ .w = pair_w, .h = knob_diameter });
+    zgui.sameLine(.{ .spacing = 8 });
+    zgui.beginGroup();
+    var name_buf: [64]u8 = undefined;
+    zgui.textColored(if (focused) accent else theme.fg1, "{s}", .{spectrum_ed.formatParamName(&name_buf, &unit.payload, index)});
+    zgui.textDisabled("{s}", .{names[chosen]});
+    zgui.endGroup();
 }
 
 /// List-entry param (`isListParam`, e.g. Sidechain's source
