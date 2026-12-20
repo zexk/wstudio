@@ -542,6 +542,22 @@ pub fn paramKnob(label_text: []const u8, id: [:0]const u8, args: Knob) KnobResul
     return result;
 }
 
+/// A knob as a stacked cell: dial, value, name, each centred in `cell_w`.
+/// The caller picks `name_ink`, which is how a panel marks the focused param
+/// and the ones moved off their default.
+pub fn stackedKnob(label_text: []const u8, id: [:0]const u8, args: Knob, cell_w: f32, name_ink: [4]f32) KnobResult {
+    const theme = &gui_style.palette;
+    zgui.beginGroup();
+    zgui.setCursorPosX(zgui.getCursorPosX() + @max(0, (cell_w - args.diameter) * 0.5));
+    const result = knob(id, args);
+    var value_buf: [32]u8 = undefined;
+    cellText(args.display orelse knobFormatValue(&value_buf, args.cfmt, args.v.*), theme.fg1, cell_w);
+    cellText(label_text, name_ink, cell_w);
+    zgui.dummy(.{ .w = cell_w, .h = 0 });
+    zgui.endGroup();
+    return result;
+}
+
 /// Width of one `knobCell`, scaled off the current font so a large
 /// `gui_font_size` widens the grid instead of overlapping it.
 pub const knob_diameter: f32 = 42;
@@ -558,7 +574,7 @@ fn fitText(text: []const u8, max_w: f32) []const u8 {
     return text[0..end];
 }
 
-fn cellText(text: []const u8, col: [4]f32, cell_w: f32) void {
+pub fn cellText(text: []const u8, col: [4]f32, cell_w: f32) void {
     const fitted = fitText(text, cell_w);
     const text_w = zgui.calcTextSize(fitted, .{})[0];
     const x = zgui.getCursorPos()[0];
@@ -619,14 +635,32 @@ pub fn knobCell(label_text: []const u8, id: [:0]const u8, value_text: []const u8
 pub fn stepperCell(label_text: []const u8, id: [:0]const u8, display: []const u8, accent: [4]f32, focused: bool, width: f32) i8 {
     const theme = &gui_style.palette;
     const cell_w = if (width > 0) width else knobCellW();
-    const box_h = zgui.getFontSize() + 8;
-    const draw_list = zgui.getWindowDrawList();
     // A captioned stepper shares a row with knob cells: centering the box in
     // the dial's band puts its caption on the same line as theirs.
-    const band_pad: f32 = if (label_text.len > 0) @max(0, (knob_diameter - box_h) * 0.5) else 0;
-
+    const band = if (label_text.len > 0) knob_diameter else 0;
     zgui.beginGroup();
-    if (band_pad > 0) zgui.dummy(.{ .w = cell_w, .h = band_pad - zgui.getStyle().item_spacing[1] });
+    const delta = stepperBox(id, display, accent, focused, cell_w, band);
+    // An empty label is a cell with no caption (a matrix row, where the
+    // column position already says which field this is), not a blank line
+    // under the box - and with no caption the box itself already pins the
+    // group width, so the spacer that does that job is skipped too.
+    if (label_text.len > 0) {
+        cellText(label_text, if (focused) accent else theme.fg1, cell_w);
+        zgui.dummy(.{ .w = cell_w, .h = 0 });
+    }
+    zgui.endGroup();
+    return delta;
+}
+
+/// The stepper's box alone, centred vertically in `band` (no padding when
+/// `band` is no taller than the box). Returns -1/0/+1.
+pub fn stepperBox(id: [:0]const u8, display: []const u8, accent: [4]f32, focused: bool, cell_w: f32, band: f32) i8 {
+    const theme = &gui_style.palette;
+    const box_h = zgui.getFontSize() + 8;
+    const draw_list = zgui.getWindowDrawList();
+    const band_pad: f32 = @max(0, (band - box_h) * 0.5);
+    const pad_item = @max(0, band_pad - zgui.getStyle().item_spacing[1]);
+    if (band_pad > 0) zgui.dummy(.{ .w = cell_w, .h = pad_item });
     const origin = zgui.getCursorScreenPos();
     _ = zgui.invisibleButton(id, .{ .w = cell_w, .h = box_h });
     scroll.noteFocusRow(focused, origin[1], box_h + zgui.getFontSize() + 6);
@@ -668,16 +702,7 @@ pub fn stepperCell(label_text: []const u8, id: [:0]const u8, display: []const u8
         draw_list.addText(.{ origin[0] + 4, origin[1] + 4 }, arrow_col, "\u{2039}", .{});
         draw_list.addText(.{ origin[0] + cell_w - 11, origin[1] + 4 }, arrow_col, "\u{203A}", .{});
     }
-    // An empty label is a cell with no caption (a matrix row, where the
-    // column position already says which field this is), not a blank line
-    // under the box - and with no caption the box itself already pins the
-    // group width, so the spacer that does that job is skipped too.
-    if (label_text.len > 0) {
-        zgui.dummy(.{ .w = cell_w, .h = band_pad - zgui.getStyle().item_spacing[1] });
-        cellText(label_text, if (focused) accent else theme.fg1, cell_w);
-        zgui.dummy(.{ .w = cell_w, .h = 0 });
-    }
-    zgui.endGroup();
+    if (band_pad > 0) zgui.dummy(.{ .w = cell_w, .h = pad_item });
     return delta;
 }
 
