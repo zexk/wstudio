@@ -66,10 +66,33 @@ fn tabChildId(g: synth_layout.TabGroup) [:0]const u8 {
     };
 }
 
-/// Where each column's content would end if nothing were stretched, from
-/// the last frame: the main page stretches every column's last card down to
-/// the deepest of these, so the instrument ends on one line.
-var natural_bottom: [3]f32 = .{ 0, 0, 0 };
+/// The main page's panels, row by row: the sound path, then modulation,
+/// then playing. A `cells` panel is as wide as that many knob cells; the
+/// row's `flex` panels share whatever width is left, by weight.
+const Panel = struct {
+    what: union(enum) { card: usize, tabs: synth_layout.TabGroup },
+    cells: f32 = 0,
+    flex: f32 = 0,
+};
+
+// zig fmt: off
+const main_rows = [_][]const Panel{
+    &.{ .{ .what = .{ .tabs = .osc }, .flex = 1 }, .{ .what = .{ .card = 4 }, .cells = 2 }, .{ .what = .{ .card = 5 }, .cells = 2 }, .{ .what = .{ .tabs = .filter }, .cells = 4 } },
+    &.{ .{ .what = .{ .tabs = .env }, .flex = 5 }, .{ .what = .{ .tabs = .lfo }, .flex = 7 } },
+    &.{ .{ .what = .{ .card = 0 }, .cells = 4 }, .{ .what = .{ .card = 14 }, .cells = 2 }, .{ .what = .{ .card = 15 }, .flex = 1 }, .{ .what = .{ .card = 16 }, .cells = 1 } },
+};
+// zig fmt: on
+
+/// Each row's height from the last frame: the tallest panel's content.
+/// Every panel in the row is drawn that tall, so a row ends on one line.
+var row_heights: [main_rows.len]f32 = @splat(0);
+
+fn panelWidth(cells: f32) f32 {
+    const pad = zgui.getStyle().window_padding[0];
+    // `Flow` fits a cell only with its trailing gap, and the border takes a
+    // pixel each side.
+    return cells * (widgets.knobCellW() + Flow.gap) + 2 * pad + 2;
+}
 
 fn drawMain(app: anytype, synth: *ws.dsp.PolySynth) void {
     const available = zgui.getContentRegionAvail();
@@ -85,12 +108,15 @@ fn drawMain(app: anytype, synth: *ws.dsp.PolySynth) void {
     const pad = gui_style.space_sm;
     const body = zgui.getCursorPos();
     const body_screen = zgui.getCursorScreenPos();
-    const floor = @max(natural_bottom[0], @max(natural_bottom[1], natural_bottom[2]));
+    var known_h: f32 = 0;
+    for (row_heights) |h| known_h += h;
 
-    // The body is drawn first, sized from last frame's floor: the cards are
+    // The body is drawn first, sized from last frame's rows: the panels are
     // child windows and always paint over their parent's draw list.
-    if (floor > 0) {
-        const pmax = [2]f32{ body_screen[0] + available[0], body_screen[1] + floor - body[1] + pad };
+    if (known_h > 0) {
+        const header_h = zgui.getFontSize() * 1.6 + gui_style.space_xs;
+        const total = header_h + known_h + gap * @as(f32, @floatFromInt(main_rows.len - 1)) + 2 * pad;
+        const pmax = [2]f32{ body_screen[0] + available[0], body_screen[1] + total };
         const draw_list = zgui.getWindowDrawList();
         draw_list.addRectFilled(.{ .pmin = body_screen, .pmax = pmax, .col = color(theme.bg2), .rounding = gui_style.item_rounding });
         draw_list.addRect(.{ .pmin = body_screen, .pmax = pmax, .col = color(theme.line_soft), .rounding = gui_style.item_rounding });
@@ -105,59 +131,40 @@ fn drawMain(app: anytype, synth: *ws.dsp.PolySynth) void {
     zgui.alignTextToFramePadding();
     zgui.textColored(theme.fg3, "synth", .{});
 
-    const origin = [2]f32{ body[0] + pad, zgui.getCursorPosY() + gui_style.space_xs };
     const width = available[0] - 2 * pad;
-    const utility_w: f32 = 240;
-    const content_w = width - utility_w - gap;
-    const column_w = (content_w - gap) / 2;
-    const center_x = origin[0] + utility_w + gap;
-    const right_x = origin[0] + utility_w + gap + column_w + gap;
-    var content_h: f32 = 0;
-
-    zgui.setCursorPos(.{ center_x, origin[1] });
-    drawTabbedCard(app, synth, .osc, column_w);
-    const env_y = zgui.getCursorPosY();
-    zgui.setCursorPos(.{ center_x, env_y });
-    drawTabbedCard(app, synth, .env, column_w);
-    zgui.setCursorPosX(center_x);
-    const arp_y = zgui.getCursorPosY();
-    drawCardSized(app, synth, synth_layout.main_sections[15], "synth-main", 15, column_w, stretchTo(floor, arp_y), &content_h);
-    natural_bottom[1] = arp_y + content_h;
-    const center_bottom = zgui.getCursorPosY();
-
-    zgui.setCursorPos(.{ right_x, origin[1] });
-    drawTabbedCard(app, synth, .filter, column_w);
-    const pair_y = zgui.getCursorPosY();
-    const pair_w = (column_w - gap) / 2;
-    zgui.setCursorPos(.{ right_x, pair_y });
-    drawCard(app, synth, synth_layout.main_sections[4], "synth-main", 4, pair_w);
-    zgui.sameLine(.{ .spacing = gap });
-    drawCard(app, synth, synth_layout.main_sections[5], "synth-main", 5, pair_w);
-    const lfo_y = zgui.getCursorPosY();
-    zgui.setCursorPos(.{ right_x, lfo_y });
-    drawTabbedCardSized(app, synth, .lfo, column_w, stretchTo(floor, lfo_y), &content_h);
-    natural_bottom[2] = lfo_y + content_h;
-    const right_bottom = zgui.getCursorPosY();
-
-    zgui.setCursorPos(origin);
-    drawCard(app, synth, synth_layout.main_sections[0], "synth-main", 0, utility_w);
-    zgui.setCursorPosX(origin[0]);
-    drawCard(app, synth, synth_layout.main_sections[16], "synth-main", 16, utility_w);
-    zgui.setCursorPosX(origin[0]);
-    const voice_y = zgui.getCursorPosY();
-    drawCardSized(app, synth, synth_layout.main_sections[14], "synth-main", 14, utility_w, stretchTo(floor, voice_y), &content_h);
-    natural_bottom[0] = voice_y + content_h;
-    const left_bottom = zgui.getCursorPosY();
-
-    const composition_bottom = @max(left_bottom, @max(center_bottom, right_bottom));
-    zgui.setCursorPos(.{ body[0], composition_bottom + pad });
+    var y = zgui.getCursorPosY() + gui_style.space_xs;
+    for (main_rows, 0..) |row, r| {
+        var fixed: f32 = 0;
+        var weight: f32 = 0;
+        for (row) |panel| {
+            fixed += if (panel.cells > 0) panelWidth(panel.cells) else 0;
+            weight += panel.flex;
+        }
+        const spare = @max(0, width - fixed - gap * @as(f32, @floatFromInt(row.len - 1)));
+        var x = body[0] + pad;
+        var tallest: f32 = 0;
+        for (row) |panel| {
+            const w = if (panel.cells > 0) panelWidth(panel.cells) else spare * panel.flex / weight;
+            zgui.setCursorPos(.{ x, y });
+            tallest = @max(tallest, drawPanel(app, synth, panel, w, row_heights[r]));
+            x += w + gap;
+        }
+        row_heights[r] = tallest;
+        y += @max(tallest, row_heights[r]) + gap;
+    }
+    zgui.setCursorPos(.{ body[0], y - gap + pad });
     zgui.dummy(.{ .w = 0, .h = 0 });
 }
 
-/// The height that takes a card from `y` down to `floor`, or 0 (size to
-/// content) before the first frame has measured a floor.
-fn stretchTo(floor: f32, y: f32) f32 {
-    return if (floor > y) floor - y else 0;
+/// Draws one panel `height` tall (0 sizes it to its content) and returns the
+/// height its content needs.
+fn drawPanel(app: anytype, synth: *ws.dsp.PolySynth, panel: Panel, width: f32, height: f32) f32 {
+    var content_h: f32 = 0;
+    switch (panel.what) {
+        .card => |index| drawCardSized(app, synth, synth_layout.main_sections[index], "synth-main", index, width, height, &content_h),
+        .tabs => |group| drawTabbedCardSized(app, synth, group, width, height, &content_h),
+    }
+    return content_h;
 }
 
 /// Wraps a run of `widgets.knobCell`s into rows that fit the card, the way
@@ -169,20 +176,34 @@ const Flow = struct {
 
     cell_w: f32,
     avail: f32,
+    start_x: f32,
+    /// Each cell is centred in a slot this wide. A panel wider than its
+    /// cells spreads them across (up to twice a cell's width) instead of
+    /// leaving them bunched left of a blank strip.
+    slot_w: f32,
     used: f32 = 0,
 
-    fn init() Flow {
-        return .{ .cell_w = widgets.knobCellW(), .avail = zgui.getContentRegionAvail()[0] };
+    fn init(cells: usize) Flow {
+        const cell_w = widgets.knobCellW();
+        const avail = zgui.getContentRegionAvail()[0];
+        const fit = @max(1, @floor(avail / (cell_w + gap)));
+        const per_row = @min(fit, @as(f32, @floatFromInt(@max(cells, 1))));
+        return .{
+            .cell_w = cell_w,
+            .avail = avail,
+            .start_x = zgui.getCursorPosX(),
+            .slot_w = @min(avail / per_row, 2 * (cell_w + gap)),
+        };
     }
 
     fn cell(self: *Flow) void {
-        const step = self.cell_w + gap;
-        if (self.used > 0 and self.used + step <= self.avail) {
-            zgui.sameLine(.{ .spacing = gap });
+        if (self.used > 0 and self.used + self.slot_w <= self.avail + 0.5) {
+            zgui.sameLine(.{ .spacing = 0 });
         } else {
             self.used = 0;
         }
-        self.used += step;
+        zgui.setCursorPosX(self.start_x + self.used + (self.slot_w - self.cell_w) * 0.5);
+        self.used += self.slot_w;
     }
 
     fn brk(self: *Flow) void {
@@ -389,7 +410,14 @@ fn drawSectionBody(app: anytype, synth: *ws.dsp.PolySynth, section: synth_layout
     }
     zgui.dummy(.{ .w = 0, .h = gui_style.space_xs });
 
-    var flow = Flow.init();
+    var cells: usize = 0;
+    for (section.params) |entry| {
+        if (gate != null and entry.id == gate.?) continue;
+        if (entry.fields == 3 or isMatrixPolarity(entry.id)) continue;
+        const knob = ws.dsp.PolySynth.findAutomatableParam(entry.id) != null;
+        if (knob or !ws.dsp.PolySynth.isToggleParam(entry.id)) cells += 1;
+    }
+    var flow = Flow.init(cells);
     for (section.params) |entry| {
         if (gate != null and entry.id == gate.?) continue;
         // A mod-matrix slot: source, dest and depth are one row, not three.
