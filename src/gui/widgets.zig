@@ -631,10 +631,17 @@ pub fn cellText(text: []const u8, col: [4]f32, cell_w: f32) void {
 /// panel can be read without hovering each dial; the name sits in fg2 until
 /// `modified` lifts it, so the moved params stand out. `value_text` is
 /// passed in (not derived from `cfmt`) so it is the status bar's string.
+/// The gap between a cell's dial, value and name: a cell reads as one
+/// control, so its lines sit closer than the spacing between controls.
+pub const cell_line_gap: f32 = 2;
+
 pub fn knobCell(label_text: []const u8, id: [:0]const u8, value_text: []const u8, args: Knob) KnobResult {
     const theme = &gui_style.palette;
     const cell_w = knobCellW();
     zgui.beginGroup();
+    // Tight inside the cell only: popped before `endGroup`, so the gap from
+    // this cell to the next row stays the normal item spacing.
+    zgui.pushStyleVar2f(.{ .idx = .item_spacing, .v = .{ zgui.getStyle().item_spacing[0], cell_line_gap } });
     const x = zgui.getCursorPos()[0];
     zgui.setCursorPosX(x + @max(0, (cell_w - args.diameter) * 0.5));
     var dial = args;
@@ -652,6 +659,7 @@ pub fn knobCell(label_text: []const u8, id: [:0]const u8, value_text: []const u8
     // as wide as its widest line, and a row of cells would creep left of
     // where the caller's flow math expects the next one.
     zgui.dummy(.{ .w = cell_w, .h = 0 });
+    zgui.popStyleVar(.{});
     zgui.endGroup();
     return result;
 }
@@ -669,8 +677,9 @@ pub fn stepperCell(label_text: []const u8, id: [:0]const u8, display: []const u8
     const cell_w = if (width > 0) width else knobCellW();
     // A captioned stepper shares a row with knob cells: centering the box in
     // the dial's band puts its caption on the same line as theirs.
-    const band = if (label_text.len > 0) knob_diameter + zgui.getStyle().item_spacing[1] + zgui.getFontSize() else 0;
+    const band = if (label_text.len > 0) knob_diameter + cell_line_gap + zgui.getFontSize() else 0;
     zgui.beginGroup();
+    zgui.pushStyleVar2f(.{ .idx = .item_spacing, .v = .{ zgui.getStyle().item_spacing[0], cell_line_gap } });
     const delta = stepperBox(id, display, accent, focused, cell_w, band);
     // An empty label is a cell with no caption (a matrix row, where the
     // column position already says which field this is), not a blank line
@@ -680,6 +689,7 @@ pub fn stepperCell(label_text: []const u8, id: [:0]const u8, display: []const u8
         cellText(label_text, if (focused) accent else theme.fg2, cell_w);
         zgui.dummy(.{ .w = cell_w, .h = 0 });
     }
+    zgui.popStyleVar(.{});
     zgui.endGroup();
     return delta;
 }

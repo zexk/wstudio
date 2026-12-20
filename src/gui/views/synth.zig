@@ -66,6 +66,11 @@ fn tabChildId(g: synth_layout.TabGroup) [:0]const u8 {
     };
 }
 
+/// Where each column's content would end if nothing were stretched, from
+/// the last frame: the main page stretches every column's last card down to
+/// the deepest of these, so the instrument ends on one line.
+var natural_bottom: [3]f32 = .{ 0, 0, 0 };
+
 fn drawMain(app: anytype, synth: *ws.dsp.PolySynth) void {
     const available = zgui.getContentRegionAvail();
     if (available[0] < 1080 or app.core.synth_section_focus) {
@@ -77,12 +82,37 @@ fn drawMain(app: anytype, synth: *ws.dsp.PolySynth) void {
     app.core.last_cols = 160;
 
     const gap: f32 = 6;
-    const origin = zgui.getCursorPos();
+    const pad = gui_style.space_sm;
+    const body = zgui.getCursorPos();
+    const body_screen = zgui.getCursorScreenPos();
+    const floor = @max(natural_bottom[0], @max(natural_bottom[1], natural_bottom[2]));
+
+    // The body is drawn first, sized from last frame's floor: the cards are
+    // child windows and always paint over their parent's draw list.
+    if (floor > 0) {
+        const pmax = [2]f32{ body_screen[0] + available[0], body_screen[1] + floor - body[1] + pad };
+        const draw_list = zgui.getWindowDrawList();
+        draw_list.addRectFilled(.{ .pmin = body_screen, .pmax = pmax, .col = color(theme.bg2), .rounding = gui_style.item_rounding });
+        draw_list.addRect(.{ .pmin = body_screen, .pmax = pmax, .col = color(theme.line_soft), .rounding = gui_style.item_rounding });
+    }
+    zgui.setCursorPos(.{ body[0] + pad + gui_style.space_xs, body[1] + pad });
+    const track_index = app.core.synth_track;
+    const name = if (track_index < app.core.session.project.tracks.items.len) app.core.session.project.tracks.items[track_index].name else "";
+    gui_style.pushFont(.heading);
+    zgui.textColored(theme.fg0, "{s}", .{name});
+    gui_style.popFont();
+    zgui.sameLine(.{ .spacing = gui_style.space_sm });
+    zgui.alignTextToFramePadding();
+    zgui.textColored(theme.fg3, "synth", .{});
+
+    const origin = [2]f32{ body[0] + pad, zgui.getCursorPosY() + gui_style.space_xs };
+    const width = available[0] - 2 * pad;
     const utility_w: f32 = 240;
-    const content_w = available[0] - utility_w - gap;
+    const content_w = width - utility_w - gap;
     const column_w = (content_w - gap) / 2;
     const center_x = origin[0] + utility_w + gap;
     const right_x = origin[0] + utility_w + gap + column_w + gap;
+    var content_h: f32 = 0;
 
     zgui.setCursorPos(.{ center_x, origin[1] });
     drawTabbedCard(app, synth, .osc, column_w);
@@ -90,7 +120,9 @@ fn drawMain(app: anytype, synth: *ws.dsp.PolySynth) void {
     zgui.setCursorPos(.{ center_x, env_y });
     drawTabbedCard(app, synth, .env, column_w);
     zgui.setCursorPosX(center_x);
-    drawCard(app, synth, synth_layout.main_sections[15], "synth-main", 15, column_w);
+    const arp_y = zgui.getCursorPosY();
+    drawCardSized(app, synth, synth_layout.main_sections[15], "synth-main", 15, column_w, stretchTo(floor, arp_y), &content_h);
+    natural_bottom[1] = arp_y + content_h;
     const center_bottom = zgui.getCursorPosY();
 
     zgui.setCursorPos(.{ right_x, origin[1] });
@@ -103,19 +135,29 @@ fn drawMain(app: anytype, synth: *ws.dsp.PolySynth) void {
     drawCard(app, synth, synth_layout.main_sections[5], "synth-main", 5, pair_w);
     const lfo_y = zgui.getCursorPosY();
     zgui.setCursorPos(.{ right_x, lfo_y });
-    drawTabbedCard(app, synth, .lfo, column_w);
+    drawTabbedCardSized(app, synth, .lfo, column_w, stretchTo(floor, lfo_y), &content_h);
+    natural_bottom[2] = lfo_y + content_h;
     const right_bottom = zgui.getCursorPosY();
 
     zgui.setCursorPos(origin);
     drawCard(app, synth, synth_layout.main_sections[0], "synth-main", 0, utility_w);
+    zgui.setCursorPosX(origin[0]);
     drawCard(app, synth, synth_layout.main_sections[16], "synth-main", 16, utility_w);
     zgui.setCursorPosX(origin[0]);
-    drawCard(app, synth, synth_layout.main_sections[14], "synth-main", 14, utility_w);
+    const voice_y = zgui.getCursorPosY();
+    drawCardSized(app, synth, synth_layout.main_sections[14], "synth-main", 14, utility_w, stretchTo(floor, voice_y), &content_h);
+    natural_bottom[0] = voice_y + content_h;
     const left_bottom = zgui.getCursorPosY();
 
     const composition_bottom = @max(left_bottom, @max(center_bottom, right_bottom));
-    zgui.setCursorPos(.{ origin[0], composition_bottom });
+    zgui.setCursorPos(.{ body[0], composition_bottom + pad });
     zgui.dummy(.{ .w = 0, .h = 0 });
+}
+
+/// The height that takes a card from `y` down to `floor`, or 0 (size to
+/// content) before the first frame has measured a floor.
+fn stretchTo(floor: f32, y: f32) f32 {
+    return if (floor > y) floor - y else 0;
 }
 
 /// Wraps a run of `widgets.knobCell`s into rows that fit the card, the way
@@ -199,7 +241,10 @@ fn drawSections(
 }
 
 fn drawTabbedCard(app: anytype, synth: *ws.dsp.PolySynth, g: synth_layout.TabGroup, width: f32) void {
-    const height: f32 = 0;
+    drawTabbedCardSized(app, synth, g, width, 0, null);
+}
+
+fn drawTabbedCardSized(app: anytype, synth: *ws.dsp.PolySynth, g: synth_layout.TabGroup, width: f32, height: f32, content_h: ?*f32) void {
     const sections = tabGroup(g);
     const tab = tabState(app, g);
     const child_id = tabChildId(g);
@@ -227,13 +272,20 @@ fn drawTabbedCard(app: anytype, synth: *ws.dsp.PolySynth, g: synth_layout.TabGro
         }
         zgui.dummy(.{ .w = 0, .h = gui_style.space_xs });
         drawSectionBody(app, synth, section);
+        if (content_h) |h| h.* = contentHeight();
     }
     zgui.endChild();
     zgui.popStyleColor(.{ .count = 2 });
 }
 
-/// Pressed into the editor, like the FX param groups: a step darker than the
-/// background with a faint edge.
+/// How tall a card's content is, read inside its child before `endChild`:
+/// a stretched card is taller than this, and the stretch is computed from it.
+fn contentHeight() f32 {
+    return zgui.getCursorPosY() + zgui.getStyle().window_padding[1];
+}
+
+/// Pressed into the instrument body, like the FX param groups: a step
+/// darker than the editor with a faint edge.
 fn cardFill() [4]f32 {
     return gui_style.mixColor(theme.bg0, theme.bg1, 0.5);
 }
@@ -254,7 +306,7 @@ fn drawCard(
     index: usize,
     width: f32,
 ) void {
-    drawCardSized(app, synth, section, child_prefix, index, width, 0);
+    drawCardSized(app, synth, section, child_prefix, index, width, 0, null);
 }
 
 fn drawCardSized(
@@ -265,6 +317,7 @@ fn drawCardSized(
     index: usize,
     width: f32,
     height: f32,
+    content_h: ?*f32,
 ) void {
     var child_buf: [48]u8 = undefined;
     const child_id = std.fmt.bufPrintZ(&child_buf, "{s}-{d}", .{ child_prefix, index }) catch return;
@@ -284,6 +337,7 @@ fn drawCardSized(
         .window_flags = .{ .no_scrollbar = true, .no_scroll_with_mouse = true },
     })) {
         drawSectionCard(app, synth, section);
+        if (content_h) |h| h.* = contentHeight();
     }
     zgui.endChild();
     zgui.popStyleColor(.{ .count = 2 });
@@ -298,7 +352,7 @@ fn sectionGate(section: synth_layout.SectionDef) ?u16 {
 }
 
 fn drawSectionCard(app: anytype, synth: *ws.dsp.PolySynth, section: synth_layout.SectionDef) void {
-    const accent = sectionColor(section.tone);
+    const accent = instrument_accent.*;
     const gate = sectionGate(section);
     if (gate) |id| {
         var gate_buf: [32]u8 = undefined;
@@ -315,7 +369,10 @@ fn drawSectionCard(app: anytype, synth: *ws.dsp.PolySynth, section: synth_layout
 }
 
 fn drawSectionBody(app: anytype, synth: *ws.dsp.PolySynth, section: synth_layout.SectionDef) void {
-    const accent = sectionColor(section.tone);
+    // One accent for every control, so the page reads as one instrument;
+    // a section's own colour stays on its display (wave, curve).
+    const accent = instrument_accent.*;
+    const tone = sectionColor(section.tone);
     const gate = sectionGate(section);
     // A gated-off module still shows its settings, greyed - the same
     // "these are here but doing nothing" cue the TUI's dimmed rows give.
@@ -324,9 +381,9 @@ fn drawSectionBody(app: anytype, synth: *ws.dsp.PolySynth, section: synth_layout
     defer if (gated_off) zgui.popStyleVar(.{});
 
     for (section.params) |entry| {
-        if (isOscPositionParam(entry.id)) drawOscDisplay(synth, entry.id, accent);
+        if (isOscPositionParam(entry.id)) drawOscDisplay(synth, entry.id, tone);
         if (lfoShapeSlot(entry.id)) |slot| {
-            drawLfoDisplay(synth, slot, accent);
+            drawLfoDisplay(synth, slot, tone);
             drawLfoCustomCurve(app, synth, slot);
         }
     }
@@ -489,7 +546,7 @@ fn drawLfoCustomCurve(app: anytype, synth: *ws.dsp.PolySynth, slot: usize) void 
         .accent = theme.modulation,
         .focused_index = focused_index,
         .x_unit_label = "phase",
-        .height = 130,
+        .height = 88,
     });
 
     // The plot's drag axes are phase and value, so the focused point's
@@ -571,6 +628,8 @@ fn drawLfoCustomCurve(app: anytype, synth: *ws.dsp.PolySynth, slot: usize) void 
 /// *index* into an accent before, so the same card changed color whenever a
 /// section was added ahead of it, and two oscillators could land on two
 /// different colors).
+const instrument_accent = &theme.focus;
+
 fn sectionColor(tone: synth_layout.Tone) [4]f32 {
     return switch (tone) {
         .source => theme.focus,
