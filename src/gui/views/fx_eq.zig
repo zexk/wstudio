@@ -193,17 +193,14 @@ fn drawEqBandStrip(app: anytype, unit: *ws.FxUnit, selected_band: usize) void {
         if (i % columns != 0) zgui.sameLine(.{ .spacing = gap });
         const selected = i == selected_band;
         const accent = eqBandColor(i);
-        zgui.pushStyleColor4f(.{ .idx = .button, .c = if (selected) accent else theme.bg2 });
-        zgui.pushStyleColor4f(.{ .idx = .text, .c = if (selected) style.legibleOn(accent) else accent });
         var freq_buf: [12]u8 = undefined;
         const freq = spectrum_ed.compactHz(&freq_buf, band.freq);
         var label_buf: [48]u8 = undefined;
         const label = std.fmt.bufPrintZ(&label_buf, "{d} {s}\n{s}##eq-band-{d}", .{ i + 1, spectrum_ed.eq_kind_specs[@intFromEnum(band.kind)].short_label, freq, i }) catch continue;
-        if (zgui.button(label, .{ .w = width, .h = 44 })) {
+        if (widgets.choiceButton(label, selected, accent, .{ .w = width, .h = 44, .idle_ink = accent })) {
             app.core.fx_param = i * spectrum_ed.eq_fields_per_band + spectrum_ed.eq_field_freq;
             app.core.eq_band_select = false;
         }
-        zgui.popStyleColor(.{ .count = 2 });
     }
 }
 
@@ -227,16 +224,13 @@ fn drawEqBandControls(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUn
     for (spectrum_ed.eq_kind_specs, 0..) |entry, i| {
         if (i > 0) zgui.sameLine(.{ .spacing = 5 });
         const active = @intFromEnum(band.kind) == i;
-        zgui.pushStyleColor4f(.{ .idx = .button, .c = if (active) accent else theme.bg2 });
-        zgui.pushStyleColor4f(.{ .idx = .text, .c = if (active) theme.bg0 else theme.fg2 });
-        if (zgui.button(entry.action_label, .{ .h = 32 }) and !active) {
+        if (widgets.choiceButton(entry.action_label, active, accent, .{ .h = 32 }) and !active) {
             history.noteFxNudge(&app.core, target, app.core.fx_focus, kind_idx);
             spectrum_ed.setParam(&app.core, &unit.payload, kind_idx, @floatFromInt(i));
             app.core.fx_param = kind_idx;
             app.core.dirty = true;
             fx_view.syncChain(app, target);
         }
-        zgui.popStyleColor(.{ .count = 2 });
     }
     zgui.spacing();
 
@@ -257,43 +251,34 @@ fn drawEqBandControls(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUn
     zgui.spacing();
 
     const solo_idx = band_index * spectrum_ed.eq_fields_per_band + spectrum_ed.eq_field_solo;
-    zgui.pushStyleColor4f(.{ .idx = .button, .c = if (band.solo) theme.rhythm else theme.bg2 });
-    zgui.pushStyleColor4f(.{ .idx = .text, .c = if (band.solo) theme.bg0 else theme.fg2 });
-    if (zgui.button(if (band.solo) "solo: on" else "solo", .{})) {
+    if (widgets.choiceButton(if (band.solo) "solo: on" else "solo", band.solo, theme.rhythm, .{})) {
         history.recordFx(&app.core, target);
         spectrum_ed.setParam(&app.core, &unit.payload, solo_idx, if (band.solo) 0 else 1);
         app.core.fx_param = solo_idx;
         app.core.dirty = true;
     }
-    zgui.popStyleColor(.{ .count = 2 });
 
     const stereo_idx = band_index * spectrum_ed.eq_fields_per_band + spectrum_ed.eq_field_stereo_mode;
     inline for (.{ "stereo", "mid", "side" }, 0..) |name, i| {
         zgui.sameLine(.{ .spacing = 5 });
         const active = @intFromEnum(band.stereo_mode) == i;
-        zgui.pushStyleColor4f(.{ .idx = .button, .c = if (active) accent else theme.bg2 });
-        zgui.pushStyleColor4f(.{ .idx = .text, .c = if (active) theme.bg0 else theme.fg2 });
-        if (zgui.button(name, .{}) and !active) {
+        if (widgets.choiceButton(name, active, accent, .{}) and !active) {
             history.recordFx(&app.core, target);
             spectrum_ed.setParam(&app.core, &unit.payload, stereo_idx, @floatFromInt(i));
             app.core.fx_param = stereo_idx;
             app.core.dirty = true;
         }
-        zgui.popStyleColor(.{ .count = 2 });
     }
 
     if (ws.dsp.eq.usesGain(band.kind)) {
         const dyn_idx = band_index * spectrum_ed.eq_fields_per_band + spectrum_ed.eq_field_dyn_enabled;
         zgui.sameLine(.{ .spacing = 16 });
-        zgui.pushStyleColor4f(.{ .idx = .button, .c = if (band.dyn_enabled) theme.rhythm else theme.bg2 });
-        zgui.pushStyleColor4f(.{ .idx = .text, .c = if (band.dyn_enabled) theme.bg0 else theme.fg2 });
-        if (zgui.button(if (band.dyn_enabled) "dynamic: on" else "dynamic", .{})) {
+        if (widgets.choiceButton(if (band.dyn_enabled) "dynamic: on" else "dynamic", band.dyn_enabled, theme.rhythm, .{})) {
             history.recordFx(&app.core, target);
             spectrum_ed.setParam(&app.core, &unit.payload, dyn_idx, if (band.dyn_enabled) 0 else 1);
             app.core.fx_param = dyn_idx;
             app.core.dirty = true;
         }
-        zgui.popStyleColor(.{ .count = 2 });
         if (band.dyn_enabled) {
             const thr_idx = band_index * spectrum_ed.eq_fields_per_band + spectrum_ed.eq_field_dyn_threshold;
             const amt_idx = band_index * spectrum_ed.eq_fields_per_band + spectrum_ed.eq_field_dyn_amount;

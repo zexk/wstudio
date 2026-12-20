@@ -317,12 +317,9 @@ fn drawTargetBank(app: anytype, track: u16, kind: PadTargetKind, selected: u8) v
                 std.fmt.bufPrintZ(&label_buf, "--##target-{d}", .{index}) catch continue,
         };
         const active = index == selected;
-        zgui.pushStyleColor4f(.{ .idx = .button, .c = if (active) (if (kind == .drum) theme.rhythm else theme.audio) else theme.bg2 });
-        zgui.pushStyleColor4f(.{ .idx = .text, .c = if (active) theme.bg0 else if (exists) theme.fg1 else theme.fg3 });
         zgui.beginDisabled(.{ .disabled = index >= count });
-        if (zgui.button(label, .{ .w = width, .h = 46 })) setTargetIndex(app, kind, index);
+        if (widgets.choiceButton(label, active, if (kind == .drum) theme.rhythm else theme.audio, .{ .w = width, .h = 46, .idle_ink = if (exists) theme.fg1 else theme.fg3 })) setTargetIndex(app, kind, index);
         zgui.endDisabled();
-        zgui.popStyleColor(.{ .count = 2 });
     }
     drawTargetSummary(app, track, kind, selected);
 }

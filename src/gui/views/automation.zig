@@ -78,10 +78,7 @@ fn drawTargetButton(app: anytype, text: []const u8, target: automation_ed.Automa
     var buf: [80]u8 = undefined;
     const label = std.fmt.bufPrintZ(&buf, "{s}##automation-target-{d}", .{ text, index }) catch return;
     const active = std.meta.eql(app.core.automation_focus, target);
-    zgui.pushStyleColor4f(.{ .idx = .button, .c = if (active) theme.focus else theme.bg2 });
-    zgui.pushStyleColor4f(.{ .idx = .text, .c = if (active) theme.bg0 else theme.fg2 });
-    if (zgui.button(label, .{ .h = 32 })) app.core.automation_focus = target;
-    zgui.popStyleColor(.{ .count = 2 });
+    if (widgets.choiceButton(label, active, theme.focus, .{ .h = 32 })) app.core.automation_focus = target;
 }
 
 /// Point in `points` (if any) sitting within a half-step of the cursor

@@ -222,13 +222,10 @@ fn drawTabbedCardSized(app: anytype, synth: *ws.dsp.PolySynth, g: synth_layout.T
             const active = i == slot;
             var label_buf: [32]u8 = undefined;
             const label = std.fmt.bufPrintZ(&label_buf, "{s}##{s}-{d}", .{ tab_section.title, child_id, i }) catch continue;
-            zgui.pushStyleColor4f(.{ .idx = .button, .c = if (active) theme.focus else theme.bg1 });
-            zgui.pushStyleColor4f(.{ .idx = .text, .c = if (active) theme.bg0 else theme.fg2 });
-            if (zgui.button(label, .{})) {
+            if (widgets.choiceButton(label, active, theme.focus, .{})) {
                 tab.* = @intCast(i);
                 app.core.synth_cursor = tab_section.params[0].id;
             }
-            zgui.popStyleColor(.{ .count = 2 });
         }
         zgui.separator();
         zgui.spacing();

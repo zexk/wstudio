@@ -168,9 +168,7 @@ fn drawEditor(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit) void
         zgui.sameLine(.{ .spacing = 5 });
         if (zgui.button(if (app.core.eq_spectrum_pre) "pre-EQ" else "post-EQ", .{})) spectrum_ed.toggleSpectrumPre(&app.core, target);
         zgui.sameLine(.{ .spacing = 5 });
-        if (app.core.eq_spectrum_frozen) zgui.pushStyleColor4f(.{ .idx = .button, .c = theme.rhythm });
-        if (zgui.button("freeze", .{})) spectrum_ed.toggleSpectrumFreeze(&app.core, target);
-        if (app.core.eq_spectrum_frozen) zgui.popStyleColor(.{});
+        if (widgets.choiceButton("freeze", app.core.eq_spectrum_frozen, theme.rhythm, .{})) spectrum_ed.toggleSpectrumFreeze(&app.core, target);
         zgui.separator();
         fx_eq.drawEqEditor(app, target, unit);
     } else {
@@ -816,16 +814,13 @@ fn drawParamToggle(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit,
         const active = (value >= 0.5) == (i == 1);
         var btn_buf: [40]u8 = undefined;
         const btn_id = std.fmt.bufPrintZ(&btn_buf, "{s}##gui-fx-{d}-{d}", .{ name, index, i }) catch continue;
-        zgui.pushStyleColor4f(.{ .idx = .button, .c = if (active) accent else theme.bg2 });
-        zgui.pushStyleColor4f(.{ .idx = .text, .c = if (active) theme.bg0 else theme.fg2 });
-        if (zgui.button(btn_id, .{ .h = 26 }) and !active) {
+        if (widgets.choiceButton(btn_id, active, accent, .{ .h = 26 }) and !active) {
             history.noteFxNudge(&app.core, target, app.core.fx_focus, index);
             spectrum_ed.setParam(&app.core, &unit.payload, index, if (i == 1) 1.0 else 0.0);
             app.core.fx_param = index;
             app.core.dirty = true;
             syncChain(app, target);
         }
-        zgui.popStyleColor(.{ .count = 2 });
     }
 }
 

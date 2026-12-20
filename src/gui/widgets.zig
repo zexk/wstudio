@@ -167,12 +167,9 @@ pub fn sectionTitleGate(label: []const u8, accent: [4]f32, gate: ?SectionGate) b
         const pill_w = zgui.calcTextSize(text, .{})[0] + 16;
         zgui.sameLine(.{ .spacing = 0 });
         zgui.setCursorPosX(start_x + @max(0, avail - pill_w));
-        zgui.pushStyleColor4f(.{ .idx = .button, .c = if (g.on) accent else if (g.focused) theme.bg4 else theme.bg3 });
-        zgui.pushStyleColor4f(.{ .idx = .text, .c = if (g.on) theme.bg0 else if (g.focused) accent else theme.fg2 });
         var buf: [64]u8 = undefined;
         const btn = std.fmt.bufPrintZ(&buf, "{s}##{s}", .{ text, g.id }) catch text;
-        clicked = zgui.smallButton(btn);
-        zgui.popStyleColor(.{ .count = 2 });
+        clicked = choiceButton(btn, g.on, accent, .{ .idle_ink = if (g.focused) accent else null });
     }
 
     zgui.dummy(.{ .w = 0, .h = 1 });
@@ -219,6 +216,32 @@ pub fn toggle(label: [:0]const u8, v: *bool) bool {
     return changed;
 }
 
+pub const Choice = struct {
+    w: f32 = 0,
+    h: f32 = 0,
+    /// Label color while not chosen. EQ bands keep their band color here so
+    /// a button still matches its node on the graph.
+    idle_ink: ?[4]f32 = null,
+};
+
+/// One option of a choice: a tab, mode, band, pad or on/off switch. The
+/// chosen one sits on the hover surface, inked in `accent` over an accent
+/// underline. Filling the chosen option solid with its accent made every
+/// editor a row of loud blocks, several per screen.
+pub fn choiceButton(label: [:0]const u8, active: bool, accent: [4]f32, args: Choice) bool {
+    const theme = &gui_style.palette;
+    zgui.pushStyleColor4f(.{ .idx = .button, .c = if (active) theme.bg3 else theme.bg2 });
+    zgui.pushStyleColor4f(.{ .idx = .text, .c = if (active) accent else args.idle_ink orelse theme.fg2 });
+    const clicked = zgui.button(label, .{ .w = args.w, .h = args.h });
+    zgui.popStyleColor(.{ .count = 2 });
+    if (active) {
+        const min = zgui.getItemRectMin();
+        const max = zgui.getItemRectMax();
+        zgui.getWindowDrawList().addRectFilled(.{ .pmin = .{ min[0], max[1] - 2 }, .pmax = max, .col = gui_style.color(accent) });
+    }
+    return clicked;
+}
+
 pub const EmptyState = struct {
     id: [:0]const u8,
     title: []const u8,
@@ -247,9 +270,7 @@ pub fn emptyState(args: EmptyState) bool {
         zgui.textDisabled("{s}", .{args.explanation});
         gui_style.popFont();
         zgui.spacing();
-        zgui.pushStyleColor4f(.{ .idx = .button, .c = theme.focus_soft });
-        clicked = zgui.button(args.action, .{ .h = 32 });
-        zgui.popStyleColor(.{});
+        clicked = choiceButton(args.action, true, theme.focus, .{ .h = 32 });
         zgui.sameLine(.{ .spacing = 12 });
         zgui.textDisabled("{s}", .{args.shortcut});
     }
