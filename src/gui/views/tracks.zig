@@ -245,7 +245,6 @@ const RowChrome = struct {
     width: f32,
     selected: bool,
     in_visual: bool,
-    hovered: bool,
     left_clicked: bool,
     right_clicked: bool,
 };
@@ -282,7 +281,6 @@ fn drawRowChrome(app: anytype, id: [:0]const u8, display_row: usize, in_visual: 
         .width = width,
         .selected = selected,
         .in_visual = in_visual,
-        .hovered = hovered,
         .left_clicked = clicked,
         .right_clicked = right_clicked,
     };
@@ -620,25 +618,27 @@ fn drawTrackRowCursorUnderlay(draw_list: zgui.DrawList, origin: [2]f32, width: f
     draw_list.addRectFilled(.{
         .pmin = .{ origin[0] + 1, origin[1] + 1 },
         .pmax = .{ rowRight(origin[0], width) - 1, origin[1] + height - 3 },
-        .col = color(.{ theme.track_cursor[0], theme.track_cursor[1], theme.track_cursor[2], 0.18 }),
+        .col = color(.{ theme.track_cursor[0], theme.track_cursor[1], theme.track_cursor[2], 0.08 }),
         .rounding = gui_style.item_rounding,
     });
 }
 
 /// Drawn after every row's content so the cursor remains visible across the
-/// colored side strip and info block instead of being painted over by them.
+/// side strip and info block instead of being painted over by them. Hover
+/// only lifts the row surface (see `drawRowChrome`): a second, differently
+/// colored frame on the hovered row read as two competing cursors.
 fn drawTrackRowCursorOutline(chrome: RowChrome, height: f32) void {
-    if (!chrome.selected and !chrome.in_visual and !chrome.hovered) return;
-    const inset: f32 = if (chrome.selected) 1 else 0;
+    if (!chrome.selected and !chrome.in_visual) return;
+    const inset: f32 = 1;
     chrome.draw.addRect(.{
         .pmin = .{ chrome.origin[0] + inset, chrome.origin[1] + inset },
         .pmax = .{
             rowRight(chrome.origin[0], chrome.width) - inset,
             chrome.origin[1] + height - 2 - inset,
         },
-        .col = color(if (chrome.selected) theme.track_cursor else if (chrome.in_visual) theme.fg0 else theme.focus),
+        .col = color(if (chrome.selected) theme.track_cursor else theme.fg0),
         .rounding = gui_style.item_rounding,
-        .thickness = if (chrome.selected or chrome.in_visual) 2 else 1,
+        .thickness = 2,
     });
 }
 
