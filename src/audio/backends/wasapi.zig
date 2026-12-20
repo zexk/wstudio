@@ -339,7 +339,8 @@ pub const WasapiCapture = struct {
                 var offset: u32 = 0;
                 while (offset < frames_avail) {
                     var block: CaptureBlock = .{};
-                    const n = @min(capture_types.chunk_frames, frames_avail - offset);
+                    // A full stereo chunk needs 512 samples. @min alone infers u9.
+                    const n: u32 = @min(capture_types.chunk_frames, frames_avail - offset);
                     const sample_count = n * capture_types.channel_count;
                     if (flags & c.AUDCLNT_BUFFERFLAGS_SILENT != 0) {
                         @memset(block.samples[0..sample_count], 0.0);

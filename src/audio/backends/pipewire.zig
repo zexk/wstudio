@@ -321,19 +321,32 @@ pub const PipewireBackend = struct {
         var frames: usize = d.maxsize / stride;
         if (b.requested != 0) frames = @min(frames, b.requested);
 
-        const samples: [*]f32 = @ptrCast(@alignCast(raw));
-        var offset: usize = 0; // in frames
-        while (offset < frames) {
-            const n = @min(frames - offset, types.max_block_frames);
-            self.render(self.ctx, samples[offset * max_channels ..][0 .. n * max_channels]);
-            offset += n;
-        }
-
+        self.renderFrames(@ptrCast(@alignCast(raw)), frames);
         d.chunk.offset = 0;
         d.chunk.stride = @intCast(stride);
         d.chunk.size = @intCast(frames * stride);
     }
+
+    fn renderFrames(self: *PipewireBackend, samples: [*]f32, frames: usize) void {
+        var offset: usize = 0; // in frames
+        while (offset < frames) {
+            // @min infers u13, one sample short of a full stereo block.
+            const n: usize = @min(frames - offset, types.max_block_frames);
+            self.render(self.ctx, samples[offset * max_channels ..][0 .. n * max_channels]);
+            offset += n;
+        }
+    }
 };
+
+test "pipewire renders a full stereo block and a partial tail" {
+    var counter: backend_mod.RenderCounter = .{};
+    var backend = PipewireBackend{ .config = .{}, .render = backend_mod.RenderCounter.render, .ctx = &counter };
+    const frames = types.max_block_frames + 1;
+    var samples: [frames * 2]f32 = @splat(1);
+    backend.renderFrames(&samples, frames);
+    try std.testing.expectEqual(2, counter.calls.load(.monotonic));
+    for (samples) |sample| try std.testing.expectEqual(0, sample);
+}
 
 test "format pod matches spa_format_audio_raw_build byte for byte" {
     // Reference dump: spa_format_audio_raw_build(&b, SPA_PARAM_EnumFormat,
