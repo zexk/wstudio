@@ -98,7 +98,7 @@ pub fn header(accent: [4]f32, title: []const u8, target: []const u8, subtitle: [
         zgui.textDisabled("{d} match{s}", .{ count, if (count == 1) "" else "es" });
     }
     if (subtitle.len > 0) zgui.textDisabled("{s}", .{subtitle});
-    zgui.separator();
+    widgets.rule();
 }
 
 /// The "nothing here" line the picker overlays share, worded like the TUI's
@@ -337,7 +337,7 @@ pub fn drawPreset(app: anytype) void {
     for (rows, 0..) |row, row_index| switch (row) {
         .header => |section| {
             zgui.textColored(theme.fg2, "{s}", .{section});
-            zgui.separator();
+            widgets.rule();
         },
         .entry => |entry| {
             var id_buf: [48]u8 = undefined;

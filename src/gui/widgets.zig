@@ -94,6 +94,14 @@ fn itemTooltip(text: []const u8) void {
     zgui.endTooltip();
 }
 
+/// A thin rule between a header and what follows. A bare `separator` sits
+/// one item spacing under the line above, which reads as stuck to it; the
+/// extra gap above lets the rule close the header instead.
+pub fn rule() void {
+    zgui.dummy(.{ .w = 0, .h = gui_style.space_xs });
+    zgui.separator();
+}
+
 pub fn viewTitle(comptime fmt: []const u8, args: anytype) void {
     gui_style.pushFont(.display);
     zgui.textDisabled(fmt, args);
@@ -272,7 +280,7 @@ pub fn emptyState(args: EmptyState) bool {
         gui_style.pushFont(.heading);
         zgui.textColored(args.accent, "{s}", .{args.title});
         gui_style.popFont();
-        zgui.separator();
+        rule();
         gui_style.pushFont(.caption);
         zgui.textDisabled("{s}", .{args.explanation});
         gui_style.popFont();

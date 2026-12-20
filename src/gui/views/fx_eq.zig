@@ -220,7 +220,7 @@ fn drawEqBandControls(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUn
         app.core.dirty = true;
         fx_view.syncChain(app, target);
     }
-    zgui.separator();
+    widgets.rule();
 
     const kind_idx = band_index * spectrum_ed.eq_fields_per_band + spectrum_ed.eq_field_kind;
     for (spectrum_ed.eq_kind_specs, 0..) |entry, i| {

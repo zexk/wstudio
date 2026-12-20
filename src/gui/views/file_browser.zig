@@ -18,14 +18,14 @@ const color = style.color;
 pub fn draw(app: anytype) void {
     if (app.core.browser_recent_mode) {
         widgets.coloredTitle(theme.audio, icons.recent ++ "  RECENT PROJECTS", .{});
-        zgui.separator();
+        widgets.rule();
         zgui.spacing();
         drawRecentProjects(app);
         return;
     }
     if (app.core.browser_bookmark_mode) {
         widgets.coloredTitle(theme.audio, icons.bookmark ++ "  BOOKMARKS", .{});
-        zgui.separator();
+        widgets.rule();
         zgui.spacing();
         drawBookmarks(app);
         return;
@@ -43,7 +43,7 @@ pub fn draw(app: anytype) void {
         zgui.textColored(theme.modulation, "search: {s}", .{pattern});
     }
     zgui.textDisabled("{s}", .{app.core.browser_dir});
-    zgui.separator();
+    widgets.rule();
     zgui.spacing();
 
     if (app.core.browser_entries.items.len == 0) {
@@ -131,7 +131,7 @@ fn bookmarkContext(path: []const u8) bool {
         var buf: [4096]u8 = undefined;
         if (std.fmt.bufPrintZ(&buf, "{s}", .{path})) |value| zgui.setClipboardText(value) else |_| {}
     }
-    zgui.separator();
+    widgets.rule();
     if (zgui.menuItem("Delete bookmark", .{ .shortcut = "d" })) deleted = true;
     zgui.endPopup();
     return deleted;

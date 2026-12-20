@@ -142,7 +142,7 @@ fn drawEditor(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit) void
     if (removed) spectrum_ed.removeFocused(&app.core, target);
     zgui.popStyleColor(.{});
     if (removed) return;
-    zgui.separator();
+    widgets.rule();
 
     if (unit.kind() == .eq) {
         const eq = &unit.payload.eq;
@@ -153,7 +153,7 @@ fn drawEditor(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit) void
         if (zgui.button(if (app.core.eq_spectrum_pre) "pre-EQ" else "post-EQ", .{})) spectrum_ed.toggleSpectrumPre(&app.core, target);
         zgui.sameLine(.{ .spacing = 5 });
         if (widgets.choiceButton("freeze", app.core.eq_spectrum_frozen, theme.rhythm, .{})) spectrum_ed.toggleSpectrumFreeze(&app.core, target);
-        zgui.separator();
+        widgets.rule();
         fx_eq.drawEqEditor(app, target, unit);
     } else {
         // Only the filter's display puts a spectrum behind its curve, so it is

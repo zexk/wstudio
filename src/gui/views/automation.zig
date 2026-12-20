@@ -279,7 +279,7 @@ pub fn drawParamPicker(app: anytype) void {
         .header => |name| {
             zgui.spacing();
             zgui.textColored(theme.fg3, "{s}", .{name});
-            zgui.separator();
+            widgets.rule();
         },
         .param => |i| {
             const p = params[i];

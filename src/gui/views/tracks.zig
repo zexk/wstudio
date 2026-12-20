@@ -237,7 +237,7 @@ pub fn draw(app: anytype) void {
             .group => |group_index| drawGroupRow(app, group_index, display_row, row_height),
         }
     }
-    zgui.separator();
+    widgets.rule();
     drawMasterRow(app, row_height);
 }
 
