@@ -398,6 +398,12 @@ pub const PolySynth = struct {
     /// Sampler's audio clip, table content isn't preset data. No default:
     /// only `init()` constructs a `PolySynth`, and it always sets this.
     wt: Wavetable,
+    /// Held by the control thread while it frees and replaces any of the
+    /// three tables, and by `processBlock` while it reads them. Rapid preset
+    /// auditions freed a table mid-block and the audio thread read the freed
+    /// memory. Same contract as `DrumMachine.pad_lock`: the audio side only
+    /// tries the lock and skips a block when a swap holds it.
+    wt_lock: std.atomic.Mutex = .unlocked,
     wt_bundled: ?BundledWavetable = .basic,
     /// True once `wt` holds a `:load`-imported table rather than
     /// the bundled default - gates whether persistence caches it (same
@@ -1010,6 +1016,7 @@ pub const PolySynth = struct {
     /// `Sampler.dupe`.
     pub fn dupe(self: *const PolySynth) !PolySynth {
         var copy = self.*;
+        copy.wt_lock = .unlocked;
         copy.wt = try wavetable.dupe(self.wt, self.allocator);
         errdefer wavetable.deinit(&copy.wt, self.allocator);
         copy.osc_b_wt = try wavetable.dupe(self.osc_b_wt, self.allocator);
@@ -1028,6 +1035,8 @@ pub const PolySynth = struct {
     /// so a bad file leaves the old table intact.
     pub fn loadWavetable(self: *PolySynth, slot: OscSlot, wav_bytes: []const u8) !void {
         const new_table = try wavetable.fromWav(self.allocator, wav_bytes);
+        while (!self.wt_lock.tryLock()) std.atomic.spinLoopHint();
+        defer self.wt_lock.unlock();
         switch (slot) {
             .a => {
                 wavetable.deinit(&self.wt, self.allocator);
@@ -1094,6 +1103,8 @@ pub const PolySynth = struct {
         errdefer if (new_b) |*table| wavetable.deinit(table, self.allocator);
         var new_c: ?Wavetable = if (c) |kind| try wavetable.loadBundled(self.allocator, kind) else null;
         errdefer if (new_c) |*table| wavetable.deinit(table, self.allocator);
+        while (!self.wt_lock.tryLock()) std.atomic.spinLoopHint();
+        defer self.wt_lock.unlock();
         if (new_a) |table| {
             wavetable.deinit(&self.wt, self.allocator);
             self.wt = table;
@@ -1849,6 +1860,8 @@ pub const PolySynth = struct {
     pub fn processBlock(self: *PolySynth, buf: []Sample) void {
         const frames = buf.len / 2;
         if (frames == 0) return;
+        if (!self.wt_lock.tryLock()) return;
+        defer self.wt_lock.unlock();
         self.smoothControllers(frames);
 
         // Block-rate LFOs: sample once before the voice loop so all voices
@@ -3466,6 +3479,21 @@ fn expectStaysFinite(synth: *PolySynth, blocks: usize) !void {
 
 fn testSynth() !PolySynth {
     return PolySynth.init(std.testing.allocator, 48_000);
+}
+
+test "processBlock skips the block while a wavetable swap holds the lock" {
+    var synth = try testSynth();
+    defer synth.deinit();
+    synth.noteOn(60, 1.0);
+    var buf = [_]Sample{0} ** 256;
+    try std.testing.expect(synth.wt_lock.tryLock());
+    synth.processBlock(&buf);
+    synth.wt_lock.unlock();
+    for (buf) |sample| try std.testing.expectEqual(@as(Sample, 0), sample);
+    synth.processBlock(&buf);
+    var peak: f32 = 0;
+    for (buf) |sample| peak = @max(peak, @abs(sample));
+    try std.testing.expect(peak > 0);
 }
 
 test "A4 tuning" {
