@@ -103,7 +103,7 @@ fn drawMain(app: anytype, synth: *ws.dsp.PolySynth) void {
     drawCard(app, synth, synth_layout.main_sections[5], "synth-main", 5, pair_w);
     const lfo_y = zgui.getCursorPosY();
     zgui.setCursorPos(.{ right_x, lfo_y });
-    drawTabbedCardSized(app, synth, .lfo, column_w, center_bottom - lfo_y);
+    drawTabbedCard(app, synth, .lfo, column_w);
     const right_bottom = zgui.getCursorPosY();
 
     zgui.setCursorPos(origin);
@@ -199,10 +199,7 @@ fn drawSections(
 }
 
 fn drawTabbedCard(app: anytype, synth: *ws.dsp.PolySynth, g: synth_layout.TabGroup, width: f32) void {
-    drawTabbedCardSized(app, synth, g, width, 0);
-}
-
-fn drawTabbedCardSized(app: anytype, synth: *ws.dsp.PolySynth, g: synth_layout.TabGroup, width: f32, height: f32) void {
+    const height: f32 = 0;
     const sections = tabGroup(g);
     const tab = tabState(app, g);
     const child_id = tabChildId(g);
@@ -210,7 +207,8 @@ fn drawTabbedCardSized(app: anytype, synth: *ws.dsp.PolySynth, g: synth_layout.T
     const slot = tab.*;
     const section = sections[slot];
     scroll.noteFocusRow(synth_layout.sectionHasParam(section, app.core.synth_cursor), zgui.getCursorScreenPos()[1], 0);
-    zgui.pushStyleColor4f(.{ .idx = .child_bg, .c = theme.bg2 });
+    zgui.pushStyleColor4f(.{ .idx = .child_bg, .c = cardFill() });
+    zgui.pushStyleColor4f(.{ .idx = .border, .c = theme.line_soft });
     if (zgui.beginChild(child_id, .{
         .w = width,
         .h = height,
@@ -227,12 +225,17 @@ fn drawTabbedCardSized(app: anytype, synth: *ws.dsp.PolySynth, g: synth_layout.T
                 app.core.synth_cursor = tab_section.params[0].id;
             }
         }
-        zgui.separator();
-        zgui.spacing();
+        zgui.dummy(.{ .w = 0, .h = gui_style.space_xs });
         drawSectionBody(app, synth, section);
     }
     zgui.endChild();
-    zgui.popStyleColor(.{});
+    zgui.popStyleColor(.{ .count = 2 });
+}
+
+/// Pressed into the editor, like the FX param groups: a step darker than the
+/// background with a faint edge.
+fn cardFill() [4]f32 {
+    return gui_style.mixColor(theme.bg0, theme.bg1, 0.5);
 }
 
 /// Which section owns `cursor`, for `z`'s isolate-one-card mode.
@@ -272,7 +275,8 @@ fn drawCardSized(
     // first so `j` past the fold still has somewhere to scroll to; a card
     // that does draw overwrites this with its focused row's real band.
     scroll.noteFocusRow(synth_layout.sectionHasParam(section, app.core.synth_cursor), zgui.getCursorScreenPos()[1], 0);
-    zgui.pushStyleColor4f(.{ .idx = .child_bg, .c = theme.bg2 });
+    zgui.pushStyleColor4f(.{ .idx = .child_bg, .c = cardFill() });
+    zgui.pushStyleColor4f(.{ .idx = .border, .c = theme.line_soft });
     if (zgui.beginChild(child_id, .{
         .w = width,
         .h = height,
@@ -282,7 +286,7 @@ fn drawCardSized(
         drawSectionCard(app, synth, section);
     }
     zgui.endChild();
-    zgui.popStyleColor(.{});
+    zgui.popStyleColor(.{ .count = 2 });
 }
 
 /// A section's gate: the leading on/off param every switchable card starts
@@ -321,8 +325,12 @@ fn drawSectionBody(app: anytype, synth: *ws.dsp.PolySynth, section: synth_layout
 
     for (section.params) |entry| {
         if (isOscPositionParam(entry.id)) drawOscDisplay(synth, entry.id, accent);
-        if (lfoShapeSlot(entry.id)) |slot| drawLfoDisplay(synth, slot, accent);
+        if (lfoShapeSlot(entry.id)) |slot| {
+            drawLfoDisplay(synth, slot, accent);
+            drawLfoCustomCurve(app, synth, slot);
+        }
     }
+    zgui.dummy(.{ .w = 0, .h = gui_style.space_xs });
 
     var flow = Flow.init();
     for (section.params) |entry| {
@@ -345,10 +353,6 @@ fn drawSectionBody(app: anytype, synth: *ws.dsp.PolySynth, section: synth_layout
         }
         var label_buf: [48]u8 = undefined;
         drawParam(app, synth, entry.id, synth_ed.paramLabelFor(synth, entry.id, &label_buf), accent, &flow);
-        if (lfoShapeSlot(entry.id)) |slot| {
-            flow.brk();
-            drawLfoCustomCurve(app, synth, slot);
-        }
     }
     zgui.spacing();
 }
@@ -420,7 +424,6 @@ fn drawEnvelope(app: anytype, synth: *ws.dsp.PolySynth, base_id: u16) void {
         2 => base_id + 2,
         else => base_id + 3,
     };
-    zgui.textDisabled("A {d:.3}s  D {d:.3}s  S {d:.2}  R {d:.3}s", .{ attack, decay, sustain, release });
 }
 
 /// Which drawn-LFO slot (0/1/2) a MOD section's "shape" entry drives -
@@ -683,6 +686,7 @@ fn drawParam(app: anytype, synth: *ws.dsp.PolySynth, id: u16, label_text: []cons
             .focused = focused,
             .logarithmic = logarithmicParam(id),
             .skew = if (zeroSkewParam(id)) 3 else 1,
+            .modified = paramModified(app, id, value),
         });
         if (result.changed) sendParam(app, id, edited);
         if (result.modifier_changed) sendParam(app, curve_id.?, curve);
@@ -709,6 +713,24 @@ fn drawParam(app: anytype, synth: *ws.dsp.PolySynth, id: u16, label_text: []cons
         1 => nudgeParam(app, id, 'l'),
         else => {},
     }
+}
+
+/// Param defaults, read once from a fresh synth: building one per frame
+/// would allocate its voices and tables every redraw.
+const max_cached_id = 512;
+var default_cache: ?[max_cached_id]f32 = null;
+
+fn paramModified(app: anytype, id: u16, value: f32) bool {
+    if (id >= max_cached_id) return false;
+    if (default_cache == null) {
+        var fresh = ws.dsp.PolySynth.init(app.core.allocator, app.core.session.project.sample_rate) catch return false;
+        defer fresh.deinit();
+        var values: [max_cached_id]f32 = @splat(std.math.nan(f32));
+        for (&values, 0..) |*v, i| v.* = fresh.paramValue(@intCast(i)) orelse std.math.nan(f32);
+        default_cache = values;
+    }
+    const default = default_cache.?[id];
+    return !std.math.isNan(default) and @abs(value - default) > 1e-4;
 }
 
 /// Parameters spanning orders of magnitude need equal knob travel per ratio,

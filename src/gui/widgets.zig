@@ -165,7 +165,9 @@ pub fn sectionTitleGate(label: []const u8, accent: [4]f32, gate: ?SectionGate) b
     const pos = zgui.getCursorScreenPos();
     const start_x = zgui.getCursorPos()[0];
     const avail = zgui.getContentRegionAvail()[0];
+    gui_style.pushFont(.caption);
     zgui.textColored(theme.fg2, "{s}", .{label});
+    gui_style.popFont();
 
     var clicked = false;
     if (gate) |g| {
@@ -179,9 +181,7 @@ pub fn sectionTitleGate(label: []const u8, accent: [4]f32, gate: ?SectionGate) b
         clicked = choiceButton(btn, g.on, accent, .{ .idle_ink = if (g.focused) accent else null });
     }
 
-    zgui.dummy(.{ .w = 0, .h = 1 });
-    zgui.separator();
-    zgui.dummy(.{ .w = 0, .h = 5 });
+    zgui.dummy(.{ .w = 0, .h = gui_style.space_xs });
     return clicked;
 }
 
@@ -237,7 +237,7 @@ pub const Choice = struct {
 /// editor a row of loud blocks, several per screen.
 pub fn choiceButton(label: [:0]const u8, active: bool, accent: [4]f32, args: Choice) bool {
     const theme = &gui_style.palette;
-    zgui.pushStyleColor4f(.{ .idx = .button, .c = if (active) theme.bg3 else theme.bg2 });
+    zgui.pushStyleColor4f(.{ .idx = .button, .c = if (active) theme.bg3 else .{ 0, 0, 0, 0 } });
     zgui.pushStyleColor4f(.{ .idx = .text, .c = if (active) accent else args.idle_ink orelse theme.fg2 });
     const clicked = zgui.button(label, .{ .w = args.w, .h = args.h });
     zgui.popStyleColor(.{ .count = 2 });
@@ -322,10 +322,11 @@ pub const Knob = struct {
     /// undefined. Values above 1 reserve more travel for the low end.
     skew: f32 = 1,
     diameter: f32 = knob_diameter,
-    /// Hover readout. Off for `knobCell`, whose own label line already
-    /// swaps to the value on hover - two readouts for one dial is one too
-    /// many.
+    /// Hover readout. Off for `knobCell`, which prints its value under the
+    /// dial already.
     tooltip: bool = true,
+    /// Moved off its default: `knobCell` lifts the name's ink.
+    modified: bool = false,
 };
 
 pub const KnobResult = struct {
@@ -614,20 +615,14 @@ pub fn cellText(text: []const u8, col: [4]f32, cell_w: f32) void {
     zgui.textColored(col, "{s}", .{fitted});
 }
 
-/// A knob as a fixed-width grid cell: dial, one line of text under it.
-/// `paramKnob`'s row form (dial left, name+value stacked right) costs a
-/// full text line of height per param and can only ever be one param wide,
-/// which turned a 12-param oscillator into a 12-row column; every hardware
-/// panel and soft-synth instead flows these cells left to right and wraps,
-/// so a section reads as a block of controls rather than a list.
-///
-/// That one line is the param's *name*, and swaps to its value while the
-/// dial is hovered, dragged, or under the keyboard cursor - the convention
-/// Serum, Vital and the rest use. A permanent second line of numbers reads
-/// as noise on a panel of 12 knobs, and the value is never actually lost:
-/// the status bar prints the focused param's value with units at all times.
-/// `value_text` is passed in (not derived from `cfmt`) so it is that exact
-/// same string.
+/// A knob as a fixed-width grid cell: dial, then its value, then its name,
+/// centred. `paramKnob`'s row form (dial left, name+value stacked right)
+/// can only ever be one param wide, which turned a 12-param oscillator into
+/// a 12-row column; these cells flow left to right and wrap instead, so a
+/// section reads as a block of controls. The value stays on screen so a
+/// panel can be read without hovering each dial; the name sits in fg2 until
+/// `modified` lifts it, so the moved params stand out. `value_text` is
+/// passed in (not derived from `cfmt`) so it is the status bar's string.
 pub fn knobCell(label_text: []const u8, id: [:0]const u8, value_text: []const u8, args: Knob) KnobResult {
     const theme = &gui_style.palette;
     const cell_w = knobCellW();
@@ -637,18 +632,14 @@ pub fn knobCell(label_text: []const u8, id: [:0]const u8, value_text: []const u8
     var dial = args;
     dial.tooltip = false;
     const result = knob(id, dial);
-    const show_value = result.hot or args.focused;
     var curve_buf: [24]u8 = undefined;
     const shown = if (result.hot and gui_style.modDown() and args.modifier_v != null)
         std.fmt.bufPrint(&curve_buf, "curve {d:.2}", .{args.modifier_v.?.*}) catch value_text
     else
         value_text;
     var typeset_buf: [48]u8 = undefined;
-    cellText(
-        if (show_value) setNumber(&typeset_buf, shown) else label_text,
-        if (show_value) args.accent else theme.fg1,
-        cell_w,
-    );
+    cellText(setNumber(&typeset_buf, shown), theme.fg1, cell_w);
+    cellText(label_text, if (args.focused) args.accent else if (args.modified) theme.fg1 else theme.fg2, cell_w);
     // Pins the group's width to the cell grid: without it the group is only
     // as wide as its widest line, and a row of cells would creep left of
     // where the caller's flow math expects the next one.
@@ -670,7 +661,7 @@ pub fn stepperCell(label_text: []const u8, id: [:0]const u8, display: []const u8
     const cell_w = if (width > 0) width else knobCellW();
     // A captioned stepper shares a row with knob cells: centering the box in
     // the dial's band puts its caption on the same line as theirs.
-    const band = if (label_text.len > 0) knob_diameter else 0;
+    const band = if (label_text.len > 0) knob_diameter + zgui.getStyle().item_spacing[1] + zgui.getFontSize() else 0;
     zgui.beginGroup();
     const delta = stepperBox(id, display, accent, focused, cell_w, band);
     // An empty label is a cell with no caption (a matrix row, where the
@@ -678,7 +669,7 @@ pub fn stepperCell(label_text: []const u8, id: [:0]const u8, display: []const u8
     // under the box - and with no caption the box itself already pins the
     // group width, so the spacer that does that job is skipped too.
     if (label_text.len > 0) {
-        cellText(label_text, if (focused) accent else theme.fg1, cell_w);
+        cellText(label_text, if (focused) accent else theme.fg2, cell_w);
         zgui.dummy(.{ .w = cell_w, .h = 0 });
     }
     zgui.endGroup();
@@ -708,7 +699,8 @@ pub fn stepperBox(id: [:0]const u8, display: []const u8, accent: [4]f32, focused
         delta = if (gui_style.wheel_delta > 0) 1 else -1;
     }
 
-    const box_col = if (hovered) theme.bg4 else theme.bg3;
+    // A groove, not a raised button: it holds a value the arrows step.
+    const box_col = if (hovered) theme.bg2 else theme.bg0;
     draw_list.addRectFilled(.{
         .pmin = origin,
         .pmax = .{ origin[0] + cell_w, origin[1] + box_h },
@@ -726,7 +718,7 @@ pub fn stepperBox(id: [:0]const u8, display: []const u8, accent: [4]f32, focused
     const text_w = zgui.calcTextSize(fitted, .{})[0];
     draw_list.addText(
         .{ origin[0] + (cell_w - text_w) * 0.5, origin[1] + 4 },
-        gui_style.color(if (focused) accent else theme.fg0),
+        gui_style.color(if (focused) accent else theme.fg1),
         "{s}",
         .{fitted},
     );
