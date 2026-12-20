@@ -505,8 +505,7 @@ fn percGen(allocator: std.mem.Allocator, sr: u32, p: PercParams) std.mem.Allocat
     return buf;
 }
 
-/// Tunable knobs behind `rim()` - see `rimGen`. Defaults reproduce the
-/// original shipped rim exactly.
+/// Contact noise and freely ringing modes of a struck rim, stick or bell.
 pub const RimParams = struct {
     tr808_bell: bool = false,
     tone1_hz: f32 = 1720.0,
@@ -516,6 +515,10 @@ pub const RimParams = struct {
     /// too, and by more, since it is nearly three times the frequency.
     tone2_decay_mul: f32 = 1.0,
     click_decay: f32 = 320.0,
+    click_mix: f32 = 0.5,
+    /// Delay to a softer second contact as a stick bounces off the rim.
+    rebound_s: f32 = 0,
+    metal: f32 = 0,
     drive: f32 = 1.8,
     dur_s: f32 = 0.08,
 };
@@ -542,8 +545,15 @@ fn analogBell(buf: []f32, sr: f32, p: RimParams) void {
     }
 }
 
-/// Short, bright metallic click: two high sines plus a noise transient, hard
-/// saturated for snap.
+/// Close modes beat against each other while the higher partials die away.
+fn metalModes(t: f32, hz: f32, decay: f32) f32 {
+    const angle = tau * hz * t;
+    const strike = 2.65 * expEnv(t, 6 * decay) * @sin(angle * 1.71);
+    const ring = 0.22 * @sin(angle * 1.017) + 0.52 * @sin(angle * 2.37 + strike);
+    const edge = 0.31 * @sin(angle * 3.91) + 0.29 * @sin(angle * 5.16);
+    return ring * expEnv(t, 1.42 * decay) + edge * expEnv(t, 3.2 * decay);
+}
+
 fn rimGen(allocator: std.mem.Allocator, sr: u32, p: RimParams) std.mem.Allocator.Error![]f32 {
     const srf: f32 = @floatFromInt(sr);
     const buf = try allocator.alloc(f32, frames(sr, p.dur_s));
@@ -552,15 +562,37 @@ fn rimGen(allocator: std.mem.Allocator, sr: u32, p: RimParams) std.mem.Allocator
         normalize(buf, 0.9);
         return buf;
     }
-    var prng = std.Random.DefaultPrng.init(0x71b0);
+    var contact = Resonator.init(p.tone2_hz * 1.47, 745, srf);
+    var prng = std.Random.DefaultPrng.init(@intFromFloat(p.tone1_hz));
     const rand = prng.random();
     var p1: f32 = 0;
     var p2: f32 = 0;
     for (buf, 0..) |*s, i| {
         const t = @as(f32, @floatFromInt(i)) / srf;
         const tone = twoToneBody(&p1, &p2, p.tone1_hz, p.tone2_hz, srf, t, p.tone_decay, p.tone_decay * p.tone2_decay_mul);
-        const click = (rand.float(f32) * 2.0 - 1.0) * expEnv(t, p.click_decay) * 0.5;
-        s.* = saturate((tone + click) * p.drive, 1.0);
+        const n = rand.float(f32) * 2 - 1;
+        const rebound = if (p.rebound_s > 0 and t >= p.rebound_s) 0.47 * expEnv(t - p.rebound_s, p.click_decay) else 0;
+        const click = (0.64 * n + 0.81 * contact.tick(n)) * (expEnv(t, p.click_decay) + rebound) * p.click_mix;
+        const ring = if (p.metal > 0) p.metal * metalModes(t, p.tone1_hz, p.tone_decay) else 0;
+        s.* = saturate(tone + click + ring, p.drive);
+    }
+    normalize(buf, 0.9);
+    return buf;
+}
+
+/// Short house minor seventh. The bright attack gives way to a detuned octave.
+fn chordStab(allocator: std.mem.Allocator, sr: u32, root: f32) std.mem.Allocator.Error![]f32 {
+    const buf = try allocator.alloc(f32, frames(sr, 0.41));
+    for (buf, 0..) |*s, i| {
+        const t = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(sr));
+        const edge = expEnv(t, 16);
+        var chord: f32 = 0;
+        for ([_]f32{ 1, 1.18921, 1.49831, 1.78180 }) |ratio| {
+            const a = tau * root * ratio * t;
+            chord += @sin(a + (0.18 + 1.6 * edge) * @sin(2 * a)) + 0.62 * @sin(a * 2.009 + edge * @sin(a * 4.018));
+        }
+        const env = (1 - expEnv(t, 735)) * expEnv(@max(0, t - 0.041), 14);
+        s.* = saturate(chord, 0.56) * env;
     }
     normalize(buf, 0.9);
     return buf;
@@ -765,7 +797,7 @@ const alt_stick: Tune = .{ .pitch = 7.0, .end = 0.35, .filter = 0.3 };
 /// function pointer so a slot's params can be a plain data literal instead
 /// of a one-line wrapper function per flavor (there were ~130 of those:
 /// `kickAnalog`, `snareAnalog`, ... one per generator per kit).
-pub const GenKind = enum { kick, snare, hat, clap, tom, perc, rim, chip };
+pub const GenKind = enum { kick, snare, hat, clap, tom, perc, rim, chip, stab };
 
 pub const Params = union(GenKind) {
     kick: KickParams,
@@ -776,6 +808,7 @@ pub const Params = union(GenKind) {
     perc: PercParams,
     rim: RimParams,
     chip: ChipParams,
+    stab: f32, // chord root in Hz
 };
 
 /// Ramp the last few milliseconds to zero. Every generator ends its buffer
@@ -813,6 +846,7 @@ fn genRaw(kind: GenKind, params: Params, allocator: std.mem.Allocator, sr: u32) 
         .perc => percGen(allocator, sr, params.perc),
         .rim => rimGen(allocator, sr, params.rim),
         .chip => chipGen(allocator, sr, params.chip),
+        .stab => chordStab(allocator, sr, params.stab),
     };
 }
 
@@ -937,13 +971,13 @@ pub const variants = [_]KitVariant{
             .{ .name = "open", .kind = .hat, .params = .{ .hat = .{ .dur_s = 0.66, .decay = 7, .air_hz = 9200, .air_mix = 0.55, .metal_scale = 1.1, .plate_hz = 3980, .damping = 210, .air_bloom_hz = 95, .attack_decay = 305, .attack_mix = 0.25 } }, .gain = 0.27 },
             .{ .name = "crash", .kind = .hat, .params = .{ .hat = .{ .dur_s = 1.82, .decay = 2.49, .air_hz = 9850, .air_mix = 0.54, .metal_scale = 0.89, .plate_hz = 2590, .damping = 133, .air_bloom_hz = 15, .attack_decay = 180, .attack_mix = 0.76 } }, .gain = 0.33, .tune = alt_crash },
             .{ .name = "clap", .kind = .clap, .params = .{ .clap = .{ .spread_s = 0.017, .lp_hz = 4650, .hp_hz = 1280, .burst_decay = 268, .tail_decay = 18, .tail_mix = 0.72, .dur_s = 0.39 } }, .gain = 0.399 },
-            .{ .name = "rim", .kind = .rim, .params = .{ .rim = .{} }, .gain = 0.34 },
-            .{ .name = "stick", .kind = .rim, .params = .{ .rim = .{} }, .gain = 0.29, .tune = alt_stick },
+            .{ .name = "rim", .kind = .rim, .params = .{ .rim = .{ .tone1_hz = 872, .tone2_hz = 1630, .tone_decay = 63, .tone2_decay_mul = 1.42, .click_decay = 207, .click_mix = 0.69, .metal = 0.38, .drive = 2.4, .dur_s = 0.109 } }, .gain = 0.346 },
+            .{ .name = "stick", .kind = .rim, .params = .{ .rim = .{ .tone1_hz = 1520, .tone2_hz = 2850, .tone_decay = 111, .tone2_decay_mul = 2.24, .click_decay = 173, .click_mix = 0.76, .drive = 1.93, .dur_s = 0.129 } }, .gain = 0.366, .tune = alt_stick },
             .{ .name = "tom-1", .kind = .tom, .params = .{ .tom = .{ .freq_start = 220.0, .freq_end = 110.0, .dur_s = 0.672, .seed = 0x701 } }, .gain = 0.30 },
             .{ .name = "tom-2", .kind = .tom, .params = .{ .tom = .{ .freq_start = 160.0, .freq_end = 80.0, .dur_s = 0.675, .seed = 0x702 } }, .gain = 0.30 },
             .{ .name = "perc-hi", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 520.0, .tone2_hz = 730.0, .seed = 0x703 } }, .gain = 0.34 },
             .{ .name = "perc-lo", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 310.0, .tone2_hz = 430.0, .seed = 0x704 } }, .gain = 0.33 },
-            .{ .name = "stab", .kind = .rim, .params = .{ .rim = .{ .tone1_hz = 880.0, .tone2_hz = 1320.0, .tone_decay = 12.0, .click_decay = 100.0, .drive = 2.8, .dur_s = 0.4 } }, .gain = 0.24 },
+            .{ .name = "stab", .kind = .stab, .params = .{ .stab = 220 }, .gain = 0.255 },
         },
     },
     .{
@@ -1021,21 +1055,25 @@ pub const variants = [_]KitVariant{
                 .dur_s = 0.51,
             } }, .gain = 0.381 },
             .{ .name = "rim", .kind = .rim, .params = .{ .rim = .{
-                .tone1_hz = 1600.0,
-                .tone2_hz = 1050.0,
-                .tone_decay = 170.0,
-                .click_decay = 350.0,
-                .drive = 1.5,
-                .dur_s = 0.07,
-            } }, .gain = 0.35 },
+                .tone1_hz = 516,
+                .tone2_hz = 791,
+                .tone_decay = 66,
+                .tone2_decay_mul = 1.22,
+                .click_decay = 238,
+                .click_mix = 0.65,
+                .drive = 1.52,
+                .dur_s = 0.083,
+            } }, .gain = 0.392 },
             .{ .name = "stick", .kind = .rim, .params = .{ .rim = .{
-                .tone1_hz = 1600.0,
-                .tone2_hz = 1050.0,
-                .tone_decay = 170.0,
-                .click_decay = 350.0,
-                .drive = 1.5,
-                .dur_s = 0.07,
-            } }, .gain = 0.31, .tune = alt_stick },
+                .tone1_hz = 1250,
+                .tone2_hz = 1870,
+                .tone_decay = 89,
+                .tone2_decay_mul = 1.51,
+                .click_decay = 315,
+                .click_mix = 0.47,
+                .drive = 1.86,
+                .dur_s = 0.155,
+            } }, .gain = 0.391, .tune = alt_stick },
             .{ .name = "tom-1", .kind = .tom, .params = .{ .tom = .{
                 .freq_start = 180.0,
                 .freq_end = 90.0,
@@ -1063,7 +1101,7 @@ pub const variants = [_]KitVariant{
             // not-quite-interval that reads as metal. This pair was 560/845, which
             // is 721 cents: neither the machine's interval nor the acoustic
             // cowbell's 1:1.44 that the percussion kit uses.
-            .{ .name = "cowbell", .kind = .rim, .params = .{ .rim = .{ .tr808_bell = true, .tone1_hz = 540.0, .tone2_hz = 800.0, .tone_decay = 15.0, .click_decay = 100.0, .drive = 0.85, .dur_s = 0.35 } }, .gain = 0.28 },
+            .{ .name = "cowbell", .kind = .rim, .params = .{ .rim = .{ .tr808_bell = true, .tone1_hz = 540.0, .tone2_hz = 800.0, .tone_decay = 13.7, .click_decay = 137, .drive = 0.85, .dur_s = 0.42 } }, .gain = 0.275 },
         },
     },
     .{
@@ -1150,27 +1188,30 @@ pub const variants = [_]KitVariant{
                 .tail_mix = 0.42,
                 .dur_s = 0.32,
             } }, .gain = 0.425 },
-            // A cross stick is a wooden shaft knocked against the rim, so it has
-            // a bar's partials (2.76x the fundamental) and a woody pitch, not the
-            // 1.9 kHz ping with a lower second tone under it that was here.
+            // Let the rim ring against the short, woody cross-stick.
             .{ .name = "rim", .kind = .rim, .params = .{ .rim = .{
-                .tone1_hz = 800.0,
-                .tone2_hz = 2208.0,
-                .tone_decay = 90.0,
-                .tone2_decay_mul = 2.5,
-                .click_decay = 280.0,
-                .drive = 2.1,
-                .dur_s = 0.1,
-            } }, .gain = 0.37 },
+                .tone1_hz = 583,
+                .tone2_hz = 1160,
+                .tone_decay = 44,
+                .tone2_decay_mul = 1.88,
+                .click_decay = 135,
+                .click_mix = 1.85,
+                .rebound_s = 0.0085,
+                .metal = 0.82,
+                .drive = 1.92,
+                .dur_s = 0.17,
+            } }, .gain = 0.386 },
             .{ .name = "stick", .kind = .rim, .params = .{ .rim = .{
-                .tone1_hz = 800.0,
-                .tone2_hz = 2208.0,
-                .tone_decay = 90.0,
-                .tone2_decay_mul = 2.5,
-                .click_decay = 280.0,
-                .drive = 2.1,
-                .dur_s = 0.1,
-            } }, .gain = 0.34, .tune = alt_stick },
+                .tone1_hz = 692,
+                .tone2_hz = 1910,
+                .tone_decay = 61,
+                .tone2_decay_mul = 2.74,
+                .click_decay = 260,
+                .click_mix = 1.42,
+                .rebound_s = 0.013,
+                .drive = 1.59,
+                .dur_s = 0.236,
+            } }, .gain = 0.41, .tune = alt_stick },
             // Let the rack and floor toms settle close to their starting pitches.
             .{ .name = "tom-1", .kind = .tom, .params = .{ .tom = .{
                 .upper_mix = 0.71,
@@ -1273,21 +1314,28 @@ pub const variants = [_]KitVariant{
             .dur_s = 0.56,
         } }, .gain = 0.35 },
         .{ .name = "rim", .kind = .rim, .params = .{ .rim = .{
-            .tone1_hz = 1500.0,
-            .tone2_hz = 980.0,
-            .tone_decay = 110.0,
-            .click_decay = 220.0,
-            .drive = 3.0,
-            .dur_s = 0.09,
-        } }, .gain = 0.31 },
+            .tone1_hz = 1089,
+            .tone2_hz = 1430,
+            .tone_decay = 29,
+            .tone2_decay_mul = 1.24,
+            .click_decay = 147,
+            .click_mix = 1.5,
+            .metal = 1.36,
+            .drive = 2.84,
+            .dur_s = 0.28,
+        } }, .gain = 0.27 },
         .{ .name = "stick", .kind = .rim, .params = .{ .rim = .{
-            .tone1_hz = 1500.0,
-            .tone2_hz = 980.0,
-            .tone_decay = 110.0,
-            .click_decay = 220.0,
-            .drive = 3.0,
-            .dur_s = 0.09,
-        } }, .gain = 0.27, .tune = alt_stick },
+            .tone1_hz = 1740,
+            .tone2_hz = 2410,
+            .tone_decay = 97,
+            .tone2_decay_mul = 1.68,
+            .click_decay = 182,
+            .click_mix = 1.16,
+            .rebound_s = 0.018,
+            .metal = 0.9,
+            .drive = 2.43,
+            .dur_s = 0.202,
+        } }, .gain = 0.352, .tune = alt_stick },
         .{ .name = "tom-1", .kind = .tom, .params = .{ .tom = .{
             .freq_start = 210.0,
             .freq_end = 95.0,
@@ -1310,7 +1358,7 @@ pub const variants = [_]KitVariant{
         } }, .gain = 0.32 },
         .{ .name = "perc-hi", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 480.0, .tone2_hz = 670.0, .drive = 3.0, .slap_mix = 0.55, .seed = 0x733 } }, .gain = 0.30 },
         .{ .name = "perc-lo", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 290.0, .tone2_hz = 400.0, .drive = 3.0, .slap_mix = 0.55, .seed = 0x734 } }, .gain = 0.30 },
-        .{ .name = "anvil", .kind = .rim, .params = .{ .rim = .{ .tone1_hz = 760.0, .tone2_hz = 1210.0, .tone_decay = 24.0, .click_decay = 70.0, .drive = 4.5, .dur_s = 0.45 } }, .gain = 0.26 },
+        .{ .name = "anvil", .kind = .rim, .params = .{ .rim = .{ .tone1_hz = 682, .tone2_hz = 1094, .tone_decay = 7.6, .tone2_decay_mul = 1.05, .click_decay = 133, .click_mix = 1.57, .metal = 1.92, .drive = 2.22, .dur_s = 0.75 } }, .gain = 0.198 },
     } },
     // The second voices carry the long sub, wide snare and bright hat of the old G-funk kit.
     .{
@@ -1391,21 +1439,27 @@ pub const variants = [_]KitVariant{
                 .dur_s = 0.31,
             } }, .gain = 0.405 },
             .{ .name = "rim", .kind = .rim, .params = .{ .rim = .{
-                .tone1_hz = 1550.0,
-                .tone2_hz = 1000.0,
-                .tone_decay = 140.0,
-                .click_decay = 280.0,
-                .drive = 2.2,
-                .dur_s = 0.07,
-            } }, .gain = 0.34 },
+                .tone1_hz = 492,
+                .tone2_hz = 997,
+                .tone_decay = 72,
+                .tone2_decay_mul = 2.1,
+                .click_decay = 162,
+                .click_mix = 1.6,
+                .rebound_s = 0.006,
+                .metal = 0.45,
+                .drive = 2.8,
+                .dur_s = 0.113,
+            } }, .gain = 0.382 },
             .{ .name = "stick", .kind = .rim, .params = .{ .rim = .{
-                .tone1_hz = 1550.0,
-                .tone2_hz = 1000.0,
-                .tone_decay = 140.0,
-                .click_decay = 280.0,
-                .drive = 2.2,
-                .dur_s = 0.07,
-            } }, .gain = 0.28, .tune = alt_stick },
+                .tone1_hz = 1017,
+                .tone2_hz = 2807,
+                .tone_decay = 103,
+                .tone2_decay_mul = 2.62,
+                .click_decay = 149,
+                .click_mix = 1.27,
+                .drive = 1.93,
+                .dur_s = 0.165,
+            } }, .gain = 0.433, .tune = alt_stick },
             // A sampled acoustic kit: these toms are a drum, not a machine, so
             // they bend the few percent a stretched head relaxes by rather than
             // diving an octave. The pitch stays where it was, at the geometric
@@ -1515,21 +1569,27 @@ pub const variants = [_]KitVariant{
                 .dur_s = 0.22,
             } }, .gain = 0.42 },
             .{ .name = "rim", .kind = .rim, .params = .{ .rim = .{
-                .tone1_hz = 1900.0,
-                .tone2_hz = 1250.0,
-                .tone_decay = 102.0,
-                .click_decay = 320.0,
-                .drive = 2.2,
-                .dur_s = 0.06,
-            } }, .gain = 0.33 },
+                .tone1_hz = 1220,
+                .tone2_hz = 2190,
+                .tone_decay = 48,
+                .tone2_decay_mul = 1.47,
+                .click_decay = 259,
+                .click_mix = 0.48,
+                .metal = 0.23,
+                .drive = 1.75,
+                .dur_s = 0.142,
+            } }, .gain = 0.331 },
             .{ .name = "stick", .kind = .rim, .params = .{ .rim = .{
-                .tone1_hz = 1900.0,
-                .tone2_hz = 1250.0,
-                .tone_decay = 102.0,
-                .click_decay = 320.0,
-                .drive = 2.2,
-                .dur_s = 0.06,
-            } }, .gain = 0.30, .tune = alt_stick },
+                .tone1_hz = 1860,
+                .tone2_hz = 3420,
+                .tone_decay = 166,
+                .tone2_decay_mul = 1.38,
+                .click_decay = 292,
+                .click_mix = 1.26,
+                .rebound_s = 0.011,
+                .drive = 2.02,
+                .dur_s = 0.125,
+            } }, .gain = 0.369, .tune = alt_stick },
             .{ .name = "tom-1", .kind = .tom, .params = .{ .tom = .{
                 .freq_start = 180.0,
                 .freq_end = 90.0,
@@ -1635,21 +1695,27 @@ pub const variants = [_]KitVariant{
                 .dur_s = 0.19,
             } }, .gain = 0.4 },
             .{ .name = "rim", .kind = .rim, .params = .{ .rim = .{
-                .tone1_hz = 1700.0,
-                .tone2_hz = 1120.0,
-                .tone_decay = 130.0,
-                .click_decay = 260.0,
-                .drive = 2.4,
-                .dur_s = 0.07,
-            } }, .gain = 0.32 },
+                .tone1_hz = 990,
+                .tone2_hz = 1760,
+                .tone_decay = 91,
+                .tone2_decay_mul = 1.43,
+                .click_decay = 249,
+                .click_mix = 1.7,
+                .rebound_s = 0.009,
+                .metal = 0.93,
+                .drive = 2.39,
+                .dur_s = 0.097,
+            } }, .gain = 0.385 },
             .{ .name = "stick", .kind = .rim, .params = .{ .rim = .{
-                .tone1_hz = 1700.0,
-                .tone2_hz = 1120.0,
-                .tone_decay = 130.0,
-                .click_decay = 260.0,
-                .drive = 2.4,
-                .dur_s = 0.07,
-            } }, .gain = 0.30, .tune = alt_stick },
+                .tone1_hz = 1390,
+                .tone2_hz = 3836,
+                .tone_decay = 149,
+                .tone2_decay_mul = 2.44,
+                .click_decay = 158,
+                .click_mix = 1.71,
+                .drive = 1.94,
+                .dur_s = 0.118,
+            } }, .gain = 0.394, .tune = alt_stick },
             // A sampled acoustic kit: these toms are a drum, not a machine, so
             // they bend the few percent a stretched head relaxes by rather than
             // diving an octave. The pitch stays where it was, at the geometric
@@ -1752,21 +1818,28 @@ pub const variants = [_]KitVariant{
             .dur_s = 0.44,
         } }, .gain = 0.398 },
         .{ .name = "rim", .kind = .rim, .params = .{ .rim = .{
-            .tone1_hz = 1850.0,
-            .tone2_hz = 1200.0,
-            .tone_decay = 140.0,
-            .click_decay = 300.0,
-            .drive = 1.9,
-            .dur_s = 0.06,
-        } }, .gain = 0.33 },
+            .tone1_hz = 888,
+            .tone2_hz = 2370,
+            .tone_decay = 36,
+            .tone2_decay_mul = 2.12,
+            .click_decay = 189,
+            .click_mix = 0.63,
+            .rebound_s = 0.018,
+            .metal = 0.46,
+            .drive = 1.64,
+            .dur_s = 0.196,
+        } }, .gain = 0.318 },
         .{ .name = "stick", .kind = .rim, .params = .{ .rim = .{
-            .tone1_hz = 1850.0,
-            .tone2_hz = 1200.0,
-            .tone_decay = 140.0,
-            .click_decay = 300.0,
-            .drive = 1.9,
-            .dur_s = 0.06,
-        } }, .gain = 0.29, .tune = alt_stick },
+            .tone1_hz = 1700,
+            .tone2_hz = 2910,
+            .tone_decay = 74,
+            .tone2_decay_mul = 2.27,
+            .click_decay = 190,
+            .click_mix = 0.65,
+            .metal = 0.12,
+            .drive = 1.69,
+            .dur_s = 0.209,
+        } }, .gain = 0.365, .tune = alt_stick },
         .{ .name = "tom-1", .kind = .tom, .params = .{ .tom = .{
             .freq_start = 240.0,
             .freq_end = 130.0,
@@ -1891,26 +1964,26 @@ pub const variants = [_]KitVariant{
                 .dur_s = 0.113,
                 .seed = 0x29,
             } }, .gain = 0.168 },
-            // The thinnest duty the chip has, held at pitch: a click with a
-            // tone in it, which is all a chip rim can be.
+            // A pitched pulse for the rim, a narrow tick for the stick.
             .{ .name = "rim", .kind = .chip, .params = .{ .chip = .{
+                .pitch_decay = 217,
                 .source = .pulse,
-                .duty = 0.125,
-                .freq_start = 2200.0,
-                .freq_end = 2200.0,
-                .decay = 380.0,
-                .dur_s = 0.035,
+                .duty = 0.25,
+                .freq_start = 1340,
+                .freq_end = 921,
+                .decay = 125,
+                .dur_s = 0.053,
                 .seed = 0x2a,
-            } }, .gain = 0.39 },
+            } }, .gain = 0.314 },
             .{ .name = "stick", .kind = .chip, .params = .{ .chip = .{
                 .source = .pulse,
                 .duty = 0.125,
-                .freq_start = 3300.0,
-                .freq_end = 3300.0,
-                .decay = 460.0,
-                .dur_s = 0.028,
+                .freq_start = 3330,
+                .freq_end = 3330,
+                .decay = 216,
+                .dur_s = 0.034,
                 .seed = 0x2b,
-            } }, .gain = 0.37 },
+            } }, .gain = 0.385 },
             .{ .name = "tom-1", .kind = .chip, .params = .{ .chip = .{
                 .source = .triangle,
                 .freq_start = 420.0,
@@ -2043,21 +2116,27 @@ pub const variants = [_]KitVariant{
                 .dur_s = 0.62,
             } }, .gain = 0.41 },
             .{ .name = "rim", .kind = .rim, .params = .{ .rim = .{
-                .tone1_hz = 1400.0,
-                .tone2_hz = 900.0,
-                .tone_decay = 100.0,
-                .click_decay = 200.0,
-                .drive = 1.4,
-                .dur_s = 0.08,
-            } }, .gain = 0.32 },
+                .tone1_hz = 559,
+                .tone2_hz = 1280,
+                .tone_decay = 25,
+                .tone2_decay_mul = 1.33,
+                .click_decay = 128,
+                .click_mix = 0.8,
+                .metal = 0.49,
+                .drive = 1.55,
+                .dur_s = 0.215,
+            } }, .gain = 0.311 },
             .{ .name = "stick", .kind = .rim, .params = .{ .rim = .{
-                .tone1_hz = 1400.0,
-                .tone2_hz = 900.0,
-                .tone_decay = 100.0,
-                .click_decay = 200.0,
-                .drive = 1.4,
-                .dur_s = 0.08,
-            } }, .gain = 0.28, .tune = alt_stick },
+                .tone1_hz = 933,
+                .tone2_hz = 2575,
+                .tone_decay = 64,
+                .tone2_decay_mul = 2.31,
+                .click_decay = 127,
+                .click_mix = 1.2,
+                .rebound_s = 0.022,
+                .drive = 1.45,
+                .dur_s = 0.261,
+            } }, .gain = 0.378, .tune = alt_stick },
             // A sampled acoustic kit: these toms are a drum, not a machine, so
             // they bend the few percent a stretched head relaxes by rather than
             // diving an octave. The pitch stays where it was, at the geometric
@@ -2162,21 +2241,27 @@ pub const variants = [_]KitVariant{
             .dur_s = 0.172,
         } }, .gain = 0.403 },
         .{ .name = "rim", .kind = .rim, .params = .{ .rim = .{
-            .tone1_hz = 2000.0,
-            .tone2_hz = 1350.0,
-            .tone_decay = 170.0,
-            .click_decay = 280.0,
-            .drive = 3.5,
-            .dur_s = 0.045,
-        } }, .gain = 0.32 },
+            .tone1_hz = 1340,
+            .tone2_hz = 1830,
+            .tone_decay = 73,
+            .tone2_decay_mul = 1.14,
+            .click_decay = 166,
+            .click_mix = 1.06,
+            .metal = 1.17,
+            .drive = 3.82,
+            .dur_s = 0.13,
+        } }, .gain = 0.293 },
         .{ .name = "stick", .kind = .rim, .params = .{ .rim = .{
-            .tone1_hz = 2000.0,
-            .tone2_hz = 1350.0,
-            .tone_decay = 170.0,
-            .click_decay = 280.0,
-            .drive = 3.5,
-            .dur_s = 0.045,
-        } }, .gain = 0.30, .tune = alt_stick },
+            .tone1_hz = 2200,
+            .tone2_hz = 3250,
+            .tone_decay = 121,
+            .tone2_decay_mul = 1.26,
+            .click_decay = 149,
+            .click_mix = 1.34,
+            .metal = 0.63,
+            .drive = 3.25,
+            .dur_s = 0.145,
+        } }, .gain = 0.351, .tune = alt_stick },
         .{ .name = "tom-1", .kind = .tom, .params = .{ .tom = .{
             .freq_start = 280.0,
             .freq_end = 150.0,
@@ -2259,20 +2344,14 @@ pub const variants = [_]KitVariant{
             // upper partial far longer than a hide drum does.
             .{ .name = "timbale-lo", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 300.0, .tone2_hz = 478.0, .body_decay = 14.0, .tone2_decay_mul = 1.5, .slap_mix = 0.45, .drive = 2.2, .dur_s = 0.45, .skin = 0.59, .seed = 0x817 } }, .gain = 0.34 },
             .{ .name = "timbale-hi", .kind = .perc, .params = .{ .perc = .{ .tone1_hz = 400.0, .tone2_hz = 637.0, .body_decay = 16.0, .tone2_decay_mul = 1.5, .slap_mix = 0.5, .drive = 2.2, .dur_s = 0.4, .skin = 0.63, .seed = 0x818 } }, .gain = 0.34 },
-            // Rosewood bars: a fundamental around 1.2 kHz with the bar's
-            // second mode at 2.76x, and they ring - a quarter of a second,
-            // not the 50 ms click the drum machines make of them.
-            .{ .name = "clave", .kind = .rim, .params = .{ .rim = .{ .tone1_hz = 1200.0, .tone2_hz = 3312.0, .tone_decay = 18.0, .tone2_decay_mul = 3.5, .click_decay = 500.0, .drive = 1.3, .dur_s = 0.25 } }, .gain = 0.26 },
+            .{ .name = "clave", .kind = .rim, .params = .{ .rim = .{ .tone1_hz = 1840, .tone2_hz = 5078, .tone_decay = 43, .tone2_decay_mul = 3.24, .click_decay = 417, .click_mix = 1.13, .drive = 1.43, .dur_s = 0.183 } }, .gain = 0.287 },
             // A slit block is hollower and lower than a clave and damped by
             // the hand that holds it, so the same bar ratio over a shorter
             // ring.
-            .{ .name = "woodblock", .kind = .rim, .params = .{ .rim = .{ .tone1_hz = 900.0, .tone2_hz = 2484.0, .tone_decay = 42.0, .tone2_decay_mul = 3.0, .click_decay = 420.0, .drive = 1.5, .dur_s = 0.14 } }, .gain = 0.35 },
-            // Struck metal, where the partials are inharmonic and both ring:
-            // the cowbell's classic 587/845 pair (1:1.44) and the agogo's
-            // higher, brighter one. No decay multiplier - a bell's upper
-            // partial is exactly what sustains.
-            .{ .name = "chacha", .kind = .rim, .params = .{ .rim = .{ .tone1_hz = 587.0, .tone2_hz = 845.0, .tone_decay = 16.0, .click_decay = 90.0, .drive = 1.6, .dur_s = 0.32 } }, .gain = 0.33 },
-            .{ .name = "campana", .kind = .rim, .params = .{ .rim = .{ .tone1_hz = 440.0, .tone2_hz = 632.0, .tone_decay = 10.0, .click_decay = 60.0, .drive = 2.0, .dur_s = 0.45 } }, .gain = 0.28 },
+            .{ .name = "woodblock", .kind = .rim, .params = .{ .rim = .{ .tone1_hz = 692, .tone2_hz = 1910, .tone_decay = 39, .tone2_decay_mul = 2.3, .click_decay = 226, .click_mix = 1.48, .rebound_s = 0.013, .drive = 1.4, .dur_s = 0.165 } }, .gain = 0.407 },
+            // A short, bright chacha and the lower open campana.
+            .{ .name = "chacha", .kind = .rim, .params = .{ .rim = .{ .tone1_hz = 587, .tone2_hz = 845, .tone_decay = 23.5, .tone2_decay_mul = 1.35, .click_decay = 218, .click_mix = 1.04, .metal = 1.53, .drive = 1.81, .dur_s = 0.323 } }, .gain = 0.317 },
+            .{ .name = "campana", .kind = .rim, .params = .{ .rim = .{ .tone1_hz = 440, .tone2_hz = 632, .tone_decay = 9.9, .tone2_decay_mul = 1.1, .click_decay = 215, .click_mix = 1.3, .metal = 1.76, .drive = 1.46, .dur_s = 0.61 } }, .gain = 0.27 },
             // Sparse random bead impacts, not a continuous cymbal wash.
             .{ .name = "maracas", .kind = .hat, .params = .{ .hat = .{ .dur_s = 0.255, .decay = 17, .air_hz = 6710, .air_mix = 0.97, .plate_hz = 3810, .damping = 1050, .collision_hz = 1280, .air_bloom_hz = 62 } }, .gain = 0.32 },
             .{ .name = "chekere", .kind = .hat, .params = .{ .hat = .{ .dur_s = 0.5, .decay = 10.4, .air_hz = 3810, .air_mix = 0.72, .plate_hz = 1320, .damping = 630, .collision_hz = 381, .air_bloom_hz = 44 } }, .gain = 0.429 },
@@ -2341,15 +2420,14 @@ test "default drum kit name remains a load alias for digital" {
     try std.testing.expectEqualStrings("digital", byName("default").?.name);
 }
 
-test "pads sharing a generator are tuned into different drums" {
+test "factory pads have distinct sources before sampler tuning" {
     for (variants) |variant| {
         for (variant.pads, 0..) |a, i| {
-            const kind_a = a.kind orelse continue;
+            const kind = a.kind orelse continue;
             for (variant.pads[i + 1 ..]) |b| {
-                if (b.kind != kind_a or !std.meta.eql(a.params, b.params)) continue;
-                // Same audio on both pads: only the tuning tells them apart,
-                // and a gain difference alone is the same drum twice.
-                try std.testing.expect(!std.meta.eql(a.tune, b.tune));
+                if (b.kind != kind) continue;
+                errdefer std.debug.print("{s}: {s} and {s}\n", .{ variant.name, a.name, b.name });
+                try std.testing.expect(!std.meta.eql(a.params, b.params));
             }
         }
     }
