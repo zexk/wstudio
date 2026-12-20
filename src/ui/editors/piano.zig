@@ -692,7 +692,7 @@ fn stampChord(app: *App, quality: theory.ChordQuality, cleanup_previous: bool) v
     }
     for (chord.pitches[0..chord.count]) |pitch| {
         pp.removeNote(pitch, start_beat);
-        _ = pp.tryAddNote(.{ .pitch = pitch, .start_beat = start_beat, .duration_beat = app.piano_note_len });
+        _ = pp.tryAddNote(.{ .pitch = pitch, .start_beat = start_beat, .duration_beat = app.piano_note_len, .velocity = app.piano_note_vel });
     }
     app.piano_chord_last = .{ .beat = start_beat, .pitches = chord.pitches, .count = chord.count };
     if (inversion == 0) {
@@ -772,6 +772,7 @@ fn insertNoteWithLength(app: *App, duration_beat: f64) void {
         .pitch = app.piano_cursor_pitch,
         .start_beat = start_beat,
         .duration_beat = duration_beat,
+        .velocity = app.piano_note_vel,
     })) {
         if (before) |*entry| entry.deinit(app.allocator);
         app.setStatus("pattern full ({d} notes max)", .{pattern_mod.max_notes});
@@ -1041,6 +1042,12 @@ fn nudgeNoteField(app: *App, field: ws.dsp.pattern.NoteField, delta: f32) void {
         var buf: [16]u8 = undefined;
         app.setStatus("{s}: {s}", .{ field.label(), field.format(field.get(n.*), &buf) });
         syncLinkedClip(app);
+    } else if (field == .velocity) {
+        var next: pattern_mod.Note = .{ .pitch = 0, .start_beat = 0, .duration_beat = 0 };
+        field.set(&next, app.piano_note_vel + delta);
+        app.piano_note_vel = next.velocity;
+        var buf: [16]u8 = undefined;
+        app.setStatus("default velocity: {s}", .{field.format(next.velocity, &buf)});
     } else {
         app.setStatus("no note under cursor", .{});
     }

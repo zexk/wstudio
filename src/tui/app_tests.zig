@@ -8141,6 +8141,21 @@ test "piano roll . repeats the last drag on whatever note sits under the new cur
     try std.testing.expect(pp.noteAt(61, 0.25) != null); // first drag untouched
 }
 
+test "piano roll keeps a default length and velocity for placed notes" {
+    var app = try pianoRollApp();
+    defer app.deinit();
+    const pp = &app.session.racks.items[0].pattern_player.?;
+    app.piano_cursor_step = 0;
+    app.piano_cursor_pitch = 60;
+    typeKeys(&app, "3]2<"); // empty cell: quarter note, velocity 0.85 - 0.2
+    typeKeys(&app, "nn");
+    for ([_]f64{ 0.0, 1.0 }) |beat| {
+        const note = pp.noteAt(60, beat).?;
+        try std.testing.expectApproxEqAbs(@as(f64, 1.0), note.duration_beat, 1e-9);
+        try std.testing.expectApproxEqAbs(@as(f32, 0.65), note.velocity, 1e-6);
+    }
+}
+
 test "piano roll . repeats a count-scaled velocity nudge and a resize" {
     var app = try pianoRollApp();
     defer app.deinit();

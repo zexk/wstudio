@@ -708,6 +708,9 @@ pub const App = struct {
     piano_scroll_step: u16 = 0,
     piano_scroll_pitch: u7 = 72,
     piano_note_len: f64 = 0.25,
+    /// Velocity for keyboard-placed notes. `<`/`>` on an empty cell with the
+    /// velocity field selected sets it, the way `[`/`]` there set the length.
+    piano_note_vel: f32 = ws.dsp.pattern.default_velocity,
     /// Which per-note value `<`/`>` edits and the GUI's lane draws, cycled
     /// by `f`/`F` - see `dsp.pattern.NoteField`. Global and not persisted,
     /// same bucket as `piano_grid`: a view setting, not part of the music.
