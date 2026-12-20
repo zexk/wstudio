@@ -41,7 +41,7 @@ pub fn accentMark(draw_list: zgui.DrawList, pmin: [2]f32, pmax: [2]f32, accent: 
 /// A square button carrying a single glyph. The square is the point: ImGui
 /// sizes a button to its label's advance width, and these labels come from
 /// two fonts with unrelated metrics - the merged Nerd Font icons (see
-/// `ui/icons.zig`) and DejaVu's arrows/math symbols - so left to itself the
+/// `ui/icons.zig`) and the text face's arrows/math symbols - so left to itself the
 /// transport row rendered as four buttons of four different widths, and no
 /// two toolbars anywhere lined up. Pinning the width to one em box and
 /// centring the glyph in it (`button_text_align`, which ImGui otherwise

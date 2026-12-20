@@ -109,7 +109,7 @@ pub const bypass = "\u{f06a6}"; // md-power_plug_off
 // The GUI's toolbar buttons. These say nothing the surrounding Unicode
 // couldn't (they replaced a literal "\u{2190}", "+", "\u{00D7}" and so on),
 // so unlike the icons above they're not about vocabulary - they're about
-// coming from the same font as their neighbours. Mixing DejaVu's arrows and
+// coming from the same font as their neighbours. Mixing the text face's arrows and
 // math signs in with Nerd Font glyphs put two unrelated stroke weights and
 // optical sizes in one row of buttons. The TUI keeps the plain Unicode: a
 // terminal has no second font to fall out of step with.

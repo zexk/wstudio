@@ -362,8 +362,11 @@ fn configureFonts(size: f32) void {
     text_config.oversample_h = 2;
     text_config.oversample_v = 2;
     const text_font = zgui.io.addFontFromMemoryWithConfig(ws.gui_font_ttf, size, text_config, null);
+    var fallback_config = text_config;
+    fallback_config.merge_mode = true;
+    _ = zgui.io.addFontFromMemoryWithConfig(ws.gui_fallback_font_ttf, size, fallback_config, null);
 
-    // Merged as a second source of the same ImFont: a codepoint the text
+    // Merged as another source of the same ImFont: a codepoint the text
     // font doesn't have (every icon is a Private Use Area one) falls
     // through to this one. No glyph range list - since ImGui 1.92 the atlas
     // rasterizes glyphs on demand and `ImFontConfig.GlyphRanges` is only

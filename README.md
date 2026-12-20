@@ -202,6 +202,7 @@ available on those terms.
 
 Bundled assets keep their own licenses: `src/assets/fonts/wstudio-icons.ttf` is
 a subset of Symbols Nerd Font Mono (MIT, see `src/assets/fonts/LICENSE`),
-DejaVu Sans Mono is Bitstream's (see `src/assets/fonts/DEJAVU-LICENSE`), and the
+DejaVu Sans Mono is Bitstream's (see `src/assets/fonts/DEJAVU-LICENSE`), IBM Plex
+Sans is IBM's (OFL-1.1, see `src/assets/fonts/PLEX-LICENSE`), and the
 bundled acoustic sample library is public domain (CC0) from the VCSL,
 FreePats and VSCO 2 CE projects (see `src/assets/library/README.md`).

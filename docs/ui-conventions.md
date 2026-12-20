@@ -84,7 +84,7 @@ cell per glyph, keeping hand-aligned columns intact.
 
 That rule is a terminal rule: the GUI links the font in, so its toolbar
 buttons carry a glyph and nothing else, and they take it from the same
-font rather than from DejaVu's arrows and math signs, which sit at a
+font rather than from the text face's arrows and math signs, which sit at a
 different weight and optical size. `widgets.iconButton` then pins every
 one of them to the same square, since ImGui would otherwise size each
 button to its own glyph's advance width.
