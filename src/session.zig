@@ -157,8 +157,8 @@ pub const Session = struct {
     };
 
     /// Build the default session: a single blank track. Instruments are added
-    /// per-track via `setInstrument`; the shipped `demo.wsj` is the curated
-    /// multi-track starting point (load it with `wstudio demo.wsj`).
+    /// per-track via `setInstrument`; `demos/night-ferry.wsj` is a finished
+    /// multi-track song to open instead.
     pub fn initDefault(allocator: std.mem.Allocator) !Session {
         return initDefaultWithSampleRate(allocator, types.default_sample_rate);
     }

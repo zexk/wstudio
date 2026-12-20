@@ -37,7 +37,7 @@ body:
       label: Steps to reproduce
       description: Give the smallest reliable sequence, including keys or commands.
       placeholder: |
-        1. Open demo.wsj
+        1. Open demos/night-ferry.wsj
         2. Press space
         3. ...
     validations:

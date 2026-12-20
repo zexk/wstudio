@@ -244,24 +244,6 @@ pub fn build(b: *std.Build) void {
     const genwavetable_step = b.step("genwavetable", "Render bundled wavetables to src/assets/wavetable/");
     genwavetable_step.dependOn(&run_genwavetable.step);
 
-    // `zig build gendemo` writes the curated, fully arranged demo song to
-    // demo.wsj. Run once after editing tools/gendemo.zig, then commit the
-    // refreshed demo.wsj.
-    const gendemo = b.addExecutable(.{
-        .name = "gendemo",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tools/gendemo.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "wstudio", .module = wstudio_mod },
-            },
-        }),
-    });
-    const run_gendemo = b.addRunArtifact(gendemo);
-    const gendemo_step = b.step("gendemo", "Write the demo project to demo.wsj");
-    gendemo_step.dependOn(&run_gendemo.step);
-
     // `zig build stretch-demo` renders fixed test clips through
     // Pad.stretch_ratio at a handful of settings to zig-out/stretch-demo/ for
     // a manual listening pass - see tools/gen_stretch_demo.zig.
@@ -292,7 +274,7 @@ pub fn build(b: *std.Build) void {
         }),
     });
     const run_soak = b.addRunArtifact(soak);
-    if (b.args) |args| run_soak.addArgs(args) else run_soak.addArg("demo.wsj");
+    if (b.args) |args| run_soak.addArgs(args) else run_soak.addArg("demos/night-ferry.wsj");
     const soak_step = b.step("soak", "Run one-hour simulated playback plus save/load/export soak");
     soak_step.dependOn(&run_soak.step);
 
@@ -363,7 +345,7 @@ pub fn build(b: *std.Build) void {
     const audioviz_step = b.step("audioviz", "Render a preset or kit pad to a waveform + spectrogram PNG");
     audioviz_step.dependOn(&run_audioviz.step);
 
-    // demo.wsj lives above the module root, so no Zig test can @embedFile it;
+    // The example song lives above the module root, so no Zig test can @embedFile it;
     // this tiny loader stands in for one and joins `zig build test` below.
     const checkdemo = b.addExecutable(.{
         .name = "checkdemo",
@@ -377,7 +359,7 @@ pub fn build(b: *std.Build) void {
         }),
     });
     const run_checkdemo = b.addRunArtifact(checkdemo);
-    run_checkdemo.addFileArg(b.path("demo.wsj"));
+    run_checkdemo.addFileArg(b.path("demos/night-ferry.wsj"));
 
     // `zig build install-font` writes the TUI's bundled icon font to the
     // user's font directory (see tools/install_font.zig for why it's needed).
@@ -477,7 +459,7 @@ pub fn build(b: *std.Build) void {
     if (b.args) |args| {
         run_bench.addArgs(args); // caller supplies project (and optionally plugin) paths
     } else {
-        run_bench.addArg("demo.wsj");
+        run_bench.addArg("demos/night-ferry.wsj");
         run_bench.addArtifactArg(clap_test_plugin);
         run_bench.addArg("studio.wstudio.test.double"); // its effect (1-in/1-out) plugin
     }

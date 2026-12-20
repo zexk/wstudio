@@ -8,7 +8,7 @@ pub fn main(init: std.process.Init) !void {
     var args = try std.process.Args.Iterator.initAllocator(init.minimal.args, init.gpa);
     defer args.deinit();
     _ = args.skip();
-    const project_path = args.next() orelse "demo.wsj";
+    const project_path = args.next() orelse "demos/night-ferry.wsj";
 
     var session = try ws.persist.load(init.gpa, init.io, project_path);
     defer session.deinit();

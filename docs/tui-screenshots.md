@@ -19,18 +19,18 @@ reverse-video badges, clamped/overlapping text) that plain
    `kill-server` on it is one typo away from terminating a real session.
 
    ```
-   tools/tui_screenshot.sh start demo.wsj
+   tools/tui_screenshot.sh start demos/night-ferry.wsj
    tools/tui_screenshot.sh shot before.png
    tools/tui_screenshot.sh run -- Tab
    tools/tui_screenshot.sh shot arrangement.png
    tools/tui_screenshot.sh stop
    ```
 
-   Use `demo.wsj` for a populated project, or omit the arg for a blank
-   session. `run` forwards its arguments to `tmux send-keys`. Verify the
-   status row between steps rather than assuming a key sequence landed.
-   Escape chains and a cursor
-   already on MASTER can silently swallow keys.
+   Use `demos/night-ferry.wsj` for a populated project, or omit the arg
+   for a blank session. `run` forwards its arguments to `tmux send-keys`.
+   Verify the status row between steps rather than assuming a key sequence
+   landed. Escape chains and a cursor already on MASTER can silently
+   swallow keys.
 
    The tool enforces a clean terminal and application configuration:
 
@@ -47,7 +47,7 @@ reverse-video badges, clamped/overlapping text) that plain
 
    ```
    WSTUDIO_TUI_SHOT_COLS=100 WSTUDIO_TUI_SHOT_ROWS=30 \
-     tools/tui_screenshot.sh capture demo.wsj narrow.png
+     tools/tui_screenshot.sh capture demos/night-ferry.wsj narrow.png
    ```
 
 3. **Capture and render:**
@@ -88,5 +88,5 @@ reverse-video badges, clamped/overlapping text) that plain
 
 `tools/tui_screenshot.sh stop` removes the private session, state file,
 and isolated HOME. Always stop after a granular pass; `capture` does this
-automatically. If a run made project edits, remove any `demo.wsj~` backup
-before relaunching.
+automatically. If a run made project edits, remove any
+`demos/night-ferry.wsj~` backup before relaunching.

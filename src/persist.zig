@@ -2933,40 +2933,36 @@ test "every named macro changes the sound it claims to" {
 // A field the load path drops, clamps or defaults differently from what the
 // save path wrote shows up here and nowhere else: every other round-trip test
 // names the fields it checks, so anything unnamed is unguarded. Re-saving the
-// shipped demo and diffing it against the file itself makes the whole project
-// the assertion, in both directions - it also fails when a format change
-// lands without `zig build gendemo`, which is how demo.wsj once sat at v17
-// for months with nothing to catch it.
+// example song and diffing it against the file itself makes the whole project
+// the assertion, in both directions.
 //
 // Comparing two SAVES of a load would not do: a load that always produces the
 // same wrong value is idempotent, so the drop would cancel out. The committed
 // file is the only independent witness.
-test "the shipped demo survives a load and re-save unchanged" {
+test "the example song survives a load and re-save unchanged" {
     const testing = std.testing;
     var project_path = TestProjectPath.init();
     defer project_path.deinit();
     const resaved_path = try project_path.getNamed("resaved.wsj");
 
-    // The richest project in the tree: every instrument kind, an arrangement,
-    // FX chains, automation.
-    var session = try load(testing.allocator, testing.io, "demo.wsj");
+    var session = try load(testing.allocator, testing.io, "demos/night-ferry.wsj");
     defer session.deinit();
     try save(testing.allocator, &session, testing.io, resaved_path);
 
     const resaved = try std.Io.Dir.cwd().readFileAlloc(testing.io, resaved_path, testing.allocator, .limited(64 << 20));
     defer testing.allocator.free(resaved);
-    const original = try std.Io.Dir.cwd().readFileAlloc(testing.io, "demo.wsj", testing.allocator, .limited(64 << 20));
+    const original = try std.Io.Dir.cwd().readFileAlloc(testing.io, "demos/night-ferry.wsj", testing.allocator, .limited(64 << 20));
     defer testing.allocator.free(original);
 
     if (!std.mem.eql(u8, resaved, original)) {
-        std.debug.print("re-saved {d} bytes, demo.wsj {d} bytes\n", .{ resaved.len, original.len });
+        std.debug.print("re-saved {d} bytes, example {d} bytes\n", .{ resaved.len, original.len });
         for (0..@min(resaved.len, original.len)) |i| {
             if (resaved[i] != original[i]) {
                 std.debug.print("first difference at byte {d}: {x} vs {x}\n", .{ i, resaved[i], original[i] });
                 break;
             }
         }
-        return error.DemoDidNotRoundTrip;
+        return error.ExampleDidNotRoundTrip;
     }
 }
 
@@ -2997,43 +2993,6 @@ test "shortening a clip does not move its trailing automation on the next load" 
     const gain = loaded.arrangement.lane(0).?.clipAt(0).?.automation.gain;
     try testing.expectEqual(@as(usize, 2), gain.len);
     try testing.expectEqual(@as(f64, 3.0), gain[1].beat);
-}
-
-// demo.wsj is the first thing a new user opens, and its drum track shipped
-// silent for a while: no kit on the pads, no steps in the pattern, and 15 of
-// its 16 clips evicted by a loop that was two bars long instead of one. None
-// of that fails a round-trip or a finiteness check, so it is asserted here.
-test "the shipped demo has content on every track" {
-    const testing = std.testing;
-    var session = try load(testing.allocator, testing.io, "demo.wsj");
-    defer session.deinit();
-
-    for (0..4) |track| {
-        const lane = session.arrangement.lane(track) orelse return error.MissingLane;
-        if (lane.clips.items.len == 0) {
-            std.debug.print("track {d} has no clips\n", .{track});
-            return error.EmptyLane;
-        }
-    }
-
-    // The drum machine: a kit on its pads and a groove in the live pattern.
-    const dm = &session.racks.items[3].instrument.drum_machine;
-    var pads: usize = 0;
-    for (dm.pads) |p| {
-        if (p != null) pads += 1;
-    }
-    try testing.expect(pads > 0);
-    var steps: usize = 0;
-    for (dm.midi) |row| {
-        for (row[0..dm.step_count]) |n| {
-            if (n != null) steps += 1;
-        }
-    }
-    try testing.expect(steps > 0);
-
-    // One clip per bar: a pattern longer than the stamp interval makes each
-    // stamp evict the one before it, which is how the lane ended up with one.
-    try testing.expectEqual(@as(usize, 16), session.arrangement.lane(3).?.clips.items.len);
 }
 
 // A field added to `project.Track` without a matching `TrackSnap` field is

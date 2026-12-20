@@ -155,7 +155,7 @@ pub fn main(init: std.process.Init) !void {
     var args = try std.process.Args.Iterator.initAllocator(init.minimal.args, gpa);
     defer args.deinit();
     _ = args.skip();
-    const project_path = args.next() orelse "demo.wsj";
+    const project_path = args.next() orelse "demos/night-ferry.wsj";
     // Optional: a CLAP binary and the id to instantiate from it. The id is
     // not optional in-process - an empty one means "plugin literally named
     // ''" there, while the bridge reads it as "pick the default".

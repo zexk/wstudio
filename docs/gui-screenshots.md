@@ -26,7 +26,7 @@ Use `capture` for a "does it render" check. Use the granular form to
 click/drag/verify in a loop, e.g. testing a knob or the curve widget:
 
 ```
-tools/gui_screenshot.sh start demo.wsj
+tools/gui_screenshot.sh start demos/night-ferry.wsj
 tools/gui_screenshot.sh shot before.png
 tools/gui_screenshot.sh run -- xdotool mousemove 400 300 click 1
 tools/gui_screenshot.sh run -- xdotool mousemove 400 250 keydown 1 mousemove_relative -- 0 -50 keyup 1

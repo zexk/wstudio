@@ -3,6 +3,14 @@
 Notable user-visible changes per release. The `.wsj` format's own version
 history lives in [FORMAT.md](FORMAT.md).
 
+## Unreleased
+
+### Changed
+
+- Night Ferry (`demos/night-ferry.wsj`), a ten-track authored song,
+  replaces the generated four-track `demo.wsj` in the repo and in release
+  archives.
+
 ## v1.0.0-beta.11
 
 ### Changed

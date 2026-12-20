@@ -14,11 +14,11 @@ alongside them.
 ## Build
 
 ```sh
-nix develop                      # zig and audio libraries
-zig build run                    # GUI, blank project
-zig build run -- demo.wsj        # GUI, four-track demo
-zig build run -- --tui demo.wsj  # terminal UI
-zig build run -- render demo.wsj demo.wav
+nix develop                                   # zig and audio libraries
+zig build run                                 # GUI, blank project
+zig build run -- demos/night-ferry.wsj        # GUI, example song
+zig build run -- --tui demos/night-ferry.wsj  # terminal UI
+zig build run -- render demos/night-ferry.wsj night-ferry.wav
 ```
 
 Without Nix: Zig 0.16, libsndfile, speexdsp, Lua 5.4 and, on Linux, the ALSA
@@ -39,7 +39,7 @@ archives bundle their DLLs.
 | `u` / `U` | undo / redo |
 | `:help` | every key and command |
 
-[examples/night-ferry.md](examples/night-ferry.md) walks through a finished
+[demos/night-ferry.md](demos/night-ferry.md) walks through a finished
 ten-track song.
 
 ## Configuration

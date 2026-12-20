@@ -44,10 +44,11 @@ jobs:
       - name: Package Linux release
         run: |
           mkdir -p dist/wstudio-linux-x86_64/examples
-          cp zig-out/bin/wstudio zig-out/bin/wstudio-plugin-bridge demo.wsj README.md CHANGELOG.md FORMAT.md LICENSE THIRD_PARTY_LICENSES.md dist/wstudio-linux-x86_64/
+          cp zig-out/bin/wstudio zig-out/bin/wstudio-plugin-bridge README.md CHANGELOG.md FORMAT.md LICENSE THIRD_PARTY_LICENSES.md dist/wstudio-linux-x86_64/
           cp -R zig-out/share dist/wstudio-linux-x86_64/
           cp -R docs dist/wstudio-linux-x86_64/
           cp examples/init.lua dist/wstudio-linux-x86_64/examples/
+          cp -R demos dist/wstudio-linux-x86_64/
           tar -C dist -czf dist/wstudio-linux-x86_64.tar.gz wstudio-linux-x86_64
 
       - name: Verify Linux release
@@ -60,11 +61,12 @@ jobs:
           test -f "share/wstudio/library/vcsl/Grand Piano, K.sfz"
           test -f docs/lua-api.md
           test -f examples/init.lua
+          test -f demos/night-ferry.wsj
           # TAG expands inside nested bash.
           # shellcheck disable=SC2016
           nix develop "$GITHUB_WORKSPACE" --command bash -c '
             ./wstudio --version | grep -Fx "wstudio ${TAG#v}"
-            ./wstudio render demo.wsj master.wav
+            ./wstudio render demos/night-ferry.wsj master.wav
           '
           file master.wav | grep -F "stereo 48000 Hz"
 
@@ -80,7 +82,7 @@ jobs:
             nix develop "$shell" --command zig build -Doptimize=ReleaseSafe -Dtarget="$target"
             mkdir -p "$dir/examples"
             cp zig-out/bin/wstudio.exe zig-out/bin/wstudio-plugin-bridge.exe \
-              demo.wsj README.md CHANGELOG.md FORMAT.md LICENSE THIRD_PARTY_LICENSES.md "$dir/"
+              README.md CHANGELOG.md FORMAT.md LICENSE THIRD_PARTY_LICENSES.md "$dir/"
             cp -R zig-out/share "$dir/"
             # WSTUDIO_* expands inside nested bash.
             # shellcheck disable=SC2016
@@ -110,6 +112,7 @@ jobs:
             '
             cp -R docs "$dir/"
             cp examples/init.lua "$dir/examples/"
+            cp -R demos "$dir/"
             test -f "$dir/share/wstudio/library/vcsl/Grand Piano, K.sfz"
             (cd dist && zip -r "wstudio-windows-$arch.zip" "wstudio-windows-$arch")
             unzip -t "dist/wstudio-windows-$arch.zip"
@@ -203,9 +206,10 @@ jobs:
             cp assets/icon/wstudio-1024.png "$iconset/icon_512x512@2x.png"
             iconutil -c icns "$iconset" -o "$app/Resources/wstudio.icns"
             ln -s wstudio.app/Contents/MacOS/wstudio "dist/$1/wstudio"
-            cp demo.wsj README.md CHANGELOG.md FORMAT.md LICENSE THIRD_PARTY_LICENSES.md "dist/$1/"
+            cp README.md CHANGELOG.md FORMAT.md LICENSE THIRD_PARTY_LICENSES.md "dist/$1/"
             cp -R docs "dist/$1/"
             cp examples/init.lua "dist/$1/examples/"
+            cp -R demos "dist/$1/"
             tar -C dist -czf "dist/$1.tar.gz" "$1"
           }
           nix develop --command zig build -Doptimize=ReleaseSafe
@@ -221,11 +225,12 @@ jobs:
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' wstudio.app/Contents/Info.plist)" = "${TAG#v}"
           test -f docs/lua-api.md
           test -f examples/init.lua
+          test -f demos/night-ferry.wsj
           # TAG expands inside nested bash.
           # shellcheck disable=SC2016
           nix develop "$GITHUB_WORKSPACE" --command bash -c '
             ./wstudio --version | grep -Fx "wstudio ${TAG#v}"
-            ./wstudio render demo.wsj master.wav
+            ./wstudio render demos/night-ferry.wsj master.wav
           '
           file master.wav | grep -F "stereo 48000 Hz"
           cd "$GITHUB_WORKSPACE"
