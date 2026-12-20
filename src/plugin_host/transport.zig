@@ -260,20 +260,21 @@ pub const SharedBlock = extern struct {
     // --- child writes, parent reads ---
     output_seq: u64 align(64) = 0,
     audio_out: [2][max_frames]f32 = undefined,
+    completion: [2]u32 = .{ 0, 0 },
 
     pub const shm_size = @sizeOf(SharedBlock);
 
     // FUTEX_WAIT compares the low word under the kernel's wait lock, so
     // publishing between the sequence check and sleep cannot lose a wake.
-    fn futexWord(self: *SharedBlock) *u32 {
-        const words: *[2]u32 = @ptrCast(&self.input_seq);
+    fn futexWord(seq: *u64) *u32 {
+        const words: *[2]u32 = @ptrCast(seq);
         return &words[if (builtin.cpu.arch.endian() == .little) 0 else 1];
     }
 
     pub fn publish(self: *SharedBlock) u64 {
         const next = @atomicRmw(u64, &self.input_seq, .Add, 1, .release) +% 1;
         if (builtin.os.tag == .linux)
-            _ = std.os.linux.futex_3arg(self.futexWord(), .{ .cmd = .WAKE, .private = false }, 1);
+            _ = std.os.linux.futex_3arg(futexWord(&self.input_seq), .{ .cmd = .WAKE, .private = false }, 1);
         return next;
     }
 
@@ -281,7 +282,62 @@ pub const SharedBlock = extern struct {
         while (true) {
             const seq = @atomicLoad(u64, &self.input_seq, .acquire);
             if (seq != last) return seq;
-            _ = std.os.linux.futex_4arg(self.futexWord(), .{ .cmd = .WAIT, .private = false }, @truncate(last), null);
+            _ = std.os.linux.futex_4arg(futexWord(&self.input_seq), .{ .cmd = .WAIT, .private = false }, @truncate(last), null);
+        }
+    }
+
+    // Alternate PI futexes so a late waiter never waits for the next block.
+    // The host releases a gate before it can publish another input, so
+    // only the worker can acquire this one until it publishes output.
+    pub fn arm(self: *SharedBlock, seq: u64, tid: u32) void {
+        @atomicStore(u32, &self.completion[seq & 1], tid, .release);
+    }
+
+    pub fn finish(self: *SharedBlock, seq: u64, tid: u32) void {
+        self.arm(seq +% 1, tid);
+        @atomicStore(u64, &self.output_seq, seq, .release);
+        const gate = &self.completion[seq & 1];
+        if (@cmpxchgStrong(u32, gate, tid, 0, .release, .monotonic) != null)
+            _ = std.os.linux.futex_3arg(gate, .{ .cmd = .UNLOCK_PI, .private = false }, 0);
+        _ = std.os.linux.futex_3arg(futexWord(&self.output_seq), .{ .cmd = .WAKE, .private = false }, 1);
+    }
+
+    // Yielding a realtime callback can still starve the normal-priority
+    // worker on the same core. Sleep until it publishes or the deadline passes.
+    pub fn waitForOutput(self: *SharedBlock, seq: u64, deadline_ns: u64) bool {
+        if (builtin.os.tag != .linux) return false;
+        const linux = std.os.linux;
+        const deadline: linux.timespec = .{
+            .sec = @intCast(deadline_ns / std.time.ns_per_s),
+            .nsec = @intCast(deadline_ns % std.time.ns_per_s),
+        };
+        const gate = &self.completion[seq & 1];
+        if (@atomicLoad(u32, gate, .acquire) != 0) {
+            // FUTEX_LOCK_PI2 uses CLOCK_MONOTONIC and lends the waiting
+            // callback's priority to the worker. Zig 0.16 lacks this opcode.
+            const lock_pi2 = 13;
+            const op = if (@hasField(linux.SYS, "futex") and builtin.cpu.arch != .hexagon) linux.SYS.futex else linux.SYS.futex_time64;
+            const rc = linux.syscall4(op, @intFromPtr(gate), lock_pi2, 0, @intFromPtr(&deadline));
+            if (linux.errno(rc) == .SUCCESS)
+                _ = linux.futex_3arg(gate, .{ .cmd = .UNLOCK_PI, .private = false }, 0);
+        }
+        // The worker may still be starting, or this kernel may predate PI2.
+        while (true) {
+            const done = @atomicLoad(u64, &self.output_seq, .acquire);
+            if (done == seq) return true;
+            if (monotonicNs() >= deadline_ns) return false;
+            const rc = linux.futex(
+                futexWord(&self.output_seq),
+                .{ .cmd = .WAIT_BITSET, .private = false },
+                @truncate(done),
+                .{ .timeout = &deadline },
+                null,
+                std.math.maxInt(u32),
+            );
+            switch (linux.errno(rc)) {
+                .SUCCESS, .AGAIN, .INTR => continue,
+                else => return @atomicLoad(u64, &self.output_seq, .acquire) == seq,
+            }
         }
     }
 };

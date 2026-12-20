@@ -214,9 +214,7 @@ pub const Bridge = struct {
         return self;
     }
 
-    /// Sleeps rather than using `transport.waitUntil`: that one spins, which
-    /// is right for the audio path's 40ms deadline and wrong for holding a
-    /// core through a ten-second plugin load.
+    /// Keep a normal plugin load from occupying a core during the handshake.
     fn spawnWatchdog(pid: std.posix.pid_t, deadline_ns: u64, done: *std.atomic.Value(bool)) void {
         while (!done.load(.acquire)) {
             if (transport.monotonicNs() >= deadline_ns) {
@@ -301,6 +299,12 @@ pub const Bridge = struct {
         const frames = buf.len / 2;
         if (frames == 0 or frames > transport.max_frames) return;
         const block = self.block;
+        // A timeout leaves the worker owning the single shared buffer.
+        if (@atomicLoad(u64, &block.output_seq, .acquire) != self.last_input_seq) {
+            _ = self.stalled_blocks.fetchAdd(1, .monotonic);
+            @memset(buf, 0);
+            return;
+        }
         block.frames = @intCast(frames);
         block.input_channels = 2;
         if (xport) |t| block.xport = transport.TransportWire.from(t);
@@ -311,16 +315,8 @@ pub const Bridge = struct {
             block.audio_in[0][i] = buf[i * 2];
             block.audio_in[1][i] = buf[i * 2 + 1];
         }
-        const published = block.publish();
-        const deadline = transport.monotonicNs() + block_timeout_ns;
-        const Pred = struct {
-            block: *transport.SharedBlock,
-            seq: u64,
-            pub fn check(p: @This()) bool {
-                return @atomicLoad(u64, &p.block.output_seq, .acquire) == p.seq;
-            }
-        };
-        if (!transport.waitUntil(deadline, Pred{ .block = block, .seq = published })) {
+        self.last_input_seq = block.publish();
+        if (!block.waitForOutput(self.last_input_seq, transport.monotonicNs() + block_timeout_ns)) {
             _ = self.stalled_blocks.fetchAdd(1, .monotonic);
             @memset(buf, 0);
             return;

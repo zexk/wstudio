@@ -112,6 +112,8 @@ fn writeHandshake(writer: *std.Io.Writer, failed_msg: ?[]const u8, plugin: ?Real
 
 fn audioLoop(shared: *Shared) void {
     const block = shared.block;
+    const tid: u32 = @intCast(std.os.linux.gettid());
+    block.arm(1, tid);
     var last_seq: u64 = 0;
     var buf: [transport.max_frames * 2]f32 = undefined;
     while (true) {
@@ -163,7 +165,7 @@ fn audioLoop(shared: *Shared) void {
         // is deliberately not that thread. See rpc.Kind's `.latency_frames`/
         // `.tail_frames` for the synchronous-RPC replacement.
 
-        @atomicStore(u64, &block.output_seq, last_seq, .release);
+        block.finish(last_seq, tid);
     }
 }
 

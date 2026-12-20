@@ -124,18 +124,31 @@ fn testHang(gpa: std.mem.Allocator, plugin_path: []const u8) !void {
 
     buf = .{ 1, 1, 1, 1 };
     const before = transport.monotonicNs();
+    const cpu = std.Io.Clock.cpu_thread.now(b.io_threaded.io());
     b.processBlock(&buf, &.{}, null);
+    const spent = cpu.durationTo(std.Io.Clock.cpu_thread.now(b.io_threaded.io()));
     const elapsed = transport.monotonicNs() - before;
-    // Must return (silence) well before this bound, entirely on its own
-    // per-block deadline - not wait for the process to become responsive
-    // again, which it never will without the SIGCONT below.
+    // The callback must sleep for the stalled worker's timeout. A realtime
+    // spin or sched_yield can keep a worker on the same core from running.
+    try std.testing.expect(spent.nanoseconds < 10 * std.time.ns_per_ms);
     try std.testing.expect(elapsed < assert_bound_ns);
     try std.testing.expectEqualSlices(f32, &.{ 0, 0, 0, 0 }, &buf);
     try std.testing.expectEqual(@as(u32, 1), b.takeStalledBlocks());
     try std.testing.expectEqual(@as(u32, 0), b.takeStalledBlocks());
 
-    // SIGKILL terminates even a stopped (SIGSTOP'd) process on Linux, so
-    // this alone - no SIGCONT needed - lets `deinit()`'s reaper `wait()`
-    // complete during cleanup.
-    try std.posix.kill(pid, .KILL);
+    // The late worker still owns the input until it finishes that block.
+    const pending = b.last_input_seq;
+    buf = .{ 2, 2, 2, 2 };
+    b.processBlock(&buf, &.{}, null);
+    try std.testing.expectEqualSlices(f32, &.{ 0, 0, 0, 0 }, &buf);
+    try std.testing.expectEqual(pending, @atomicLoad(u64, &b.block.input_seq, .acquire));
+    try std.testing.expectEqual(@as(f32, 1), b.block.audio_in[0][0]);
+    try std.testing.expectEqual(@as(u32, 1), b.takeStalledBlocks());
+
+    try std.posix.kill(pid, .CONT);
+    try std.testing.expect(b.block.waitForOutput(pending, transport.monotonicNs() + assert_bound_ns));
+    buf = .{ -1, 1, -1, 1 };
+    b.processBlock(&buf, &.{}, null);
+    try std.testing.expect(buf[0] < 0 and buf[1] > 0);
+    try std.testing.expectEqual(@as(u32, 0), b.takeStalledBlocks());
 }
