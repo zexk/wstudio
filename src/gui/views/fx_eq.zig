@@ -184,7 +184,9 @@ fn drawEqGraph(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, sel
 }
 
 fn drawEqBandStrip(app: anytype, unit: *ws.FxUnit, selected_band: usize) void {
-    zgui.textDisabled("BANDS   drag node: frequency/gain   hold left + wheel: Q", .{});
+    zgui.textDisabled("BANDS", .{});
+    zgui.sameLine(.{});
+    widgets.hoverHelp("Drag a node for frequency and gain; hold it and scroll for Q");
     const gap: f32 = 5;
     const available = zgui.getContentRegionAvail()[0];
     const columns: usize = if (available < 600) 4 else 8;

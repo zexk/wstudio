@@ -82,7 +82,7 @@ pub fn draw(
     const snap = if (kind == .drum) app.core.drum_grid else app.core.slicer_grid;
     widgets.noteGridControls(&app.core, snap.label(), false);
     zgui.sameLine(.{ .spacing = 16 });
-    zgui.textDisabled("Drag to draw or move     Edge resize     Shift paint     Right erase", .{});
+    widgets.hoverHelp("Drag to draw or move, drag an edge to resize, shift-drag to paint, right-click to erase");
     const available = zgui.getContentRegionAvail();
     // Page in whole banks, like the TUI grids (see editors/step_grid.zig's
     // `bankWindow`): how many fit is a pixel budget here rather than a row
