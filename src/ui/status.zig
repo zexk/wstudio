@@ -321,7 +321,8 @@ pub fn drawFxStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Writer, targ
         }
         if (!eq_band_select) {
             try w.writeAll(dim ++ "  [" ++ rst);
-            try w.print("{d}/{d}", .{ app.fx_param + 1, spectrum_ed.visibleParamCount(app, k, &unit.payload) });
+            const visible = spectrum_ed.visibleParamCount(app, k, &unit.payload);
+            try w.print("{d}/{d}", .{ spectrum_ed.displayPos(k, visible, app.fx_param) + 1, visible });
             try w.writeAll(dim ++ "]" ++ rst);
         }
     } else {

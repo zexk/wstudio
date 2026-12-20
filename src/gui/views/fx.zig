@@ -176,13 +176,16 @@ fn drawEditor(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit) void
         // the only non-EQ unit worth running the analyzer for.
         if (unit.kind() == .filter) fx_eq.ensureEqAnalyzer(app, target, unit);
         const param_count = spectrum_ed.visibleParamCount(&app.core, unit.kind(), &unit.payload);
+        const grouped = spectrum_ed.paramGroups(unit.kind()).len > 0;
+        const plan = planGroups(unit.kind(), param_count);
         const grid = paramGrid(param_count);
+        const rows = if (grouped) plan.len else grid.rows;
         // Plus the `spacing()` below, which costs an item spacing twice over
         // (once for the pane itself, once for the spacer) - unreserved, the
         // grid came up exactly that short and clipped its last row.
-        drawEffectDisplay(app, target, unit, gridCeiling(grid.rows) + 2 * zgui.getStyle().item_spacing[1]);
+        drawEffectDisplay(app, target, unit, gridCeiling(rows, grouped) + 2 * zgui.getStyle().item_spacing[1]);
         zgui.spacing();
-        drawParamGrid(app, target, unit, grid);
+        if (grouped) drawGroupedGrid(app, target, unit, plan, param_count) else drawParamGrid(app, target, unit, grid);
         if (unit.bypassed) zgui.textColored(theme.danger, "BYPASSED  (b to re-enable)", .{});
     }
 }
@@ -709,10 +712,118 @@ fn rowGapCost() f32 {
 /// Height the grid takes with every card at full size - what the display
 /// pane above it leaves over. On a short window the display bottoms out at
 /// its own minimum and the cards shrink toward `param_row_min` instead.
-fn gridCeiling(rows: usize) f32 {
+fn gridCeiling(rows: usize, grouped: bool) f32 {
     if (rows == 0) return 0;
     const count: f32 = @floatFromInt(rows);
-    return count * param_row_max + (count - 1) * rowGapCost();
+    const title: f32 = if (grouped) group_title_h else 0;
+    return count * (param_row_max + title) + (count - 1) * rowGapCost();
+}
+
+/// A grouped kind draws each `spectrum_ed.ParamGroup` as one titled panel
+/// with its params as cells inside, and packs panels into rows by width. The
+/// title line is what a panel costs over a bare row of cards.
+const group_title_h: f32 = 26;
+const group_cell_min_w: f32 = 180;
+
+const GroupRow = struct { first: usize, end: usize, cells: usize };
+const GroupPlan = struct {
+    rows: [8]GroupRow = undefined,
+    len: usize = 0,
+
+    fn slice(self: *const GroupPlan) []const GroupRow {
+        return self.rows[0..self.len];
+    }
+};
+
+fn visibleInGroup(group: spectrum_ed.ParamGroup, count: usize) usize {
+    var n: usize = 0;
+    for (group.params) |id| n += @intFromBool(id < count);
+    return n;
+}
+
+fn planGroups(k: ws.FxKind, count: usize) GroupPlan {
+    const groups = spectrum_ed.paramGroups(k);
+    const available = zgui.getContentRegionAvail()[0];
+    const max_cells: usize = @intFromFloat(@max(1, @floor((available + param_row_gap) / group_cell_min_w)));
+    var plan: GroupPlan = .{};
+    var row: GroupRow = .{ .first = 0, .end = 0, .cells = 0 };
+    for (groups, 0..) |group, gi| {
+        const n = visibleInGroup(group, count);
+        if (row.cells > 0 and row.cells + n > max_cells and plan.len < plan.rows.len - 1) {
+            plan.rows[plan.len] = row;
+            plan.len += 1;
+            row = .{ .first = gi, .end = gi, .cells = 0 };
+        }
+        row.end = gi + 1;
+        row.cells += n;
+    }
+    if (row.cells > 0) {
+        plan.rows[plan.len] = row;
+        plan.len += 1;
+    }
+    return plan;
+}
+
+fn drawGroupedGrid(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, plan: GroupPlan, count: usize) void {
+    const groups = spectrum_ed.paramGroups(unit.kind());
+    const rows = plan.slice();
+    const gap: f32 = param_row_gap;
+    const available_height = zgui.getContentRegionAvail()[1] - rowGapCost() * @as(f32, @floatFromInt(rows.len -| 1));
+    const panel_h = std.math.clamp(
+        available_height / @as(f32, @floatFromInt(@max(rows.len, 1))),
+        param_row_min + group_title_h,
+        param_row_max + group_title_h,
+    );
+    for (rows, 0..) |row, ri| {
+        const available = zgui.getContentRegionAvail()[0];
+        const panels: f32 = @floatFromInt(row.end - row.first);
+        const cell_w = (available - gap * (panels - 1)) / @as(f32, @floatFromInt(row.cells));
+        for (groups[row.first..row.end], row.first..) |group, gi| {
+            const n = visibleInGroup(group, count);
+            if (n == 0) continue;
+            if (gi > row.first) zgui.sameLine(.{ .spacing = gap });
+            var id_buf: [40]u8 = undefined;
+            const id = std.fmt.bufPrintZ(&id_buf, "fx-group-{d}", .{gi}) catch continue;
+            zgui.pushStyleColor4f(.{ .idx = .child_bg, .c = theme.bg1 });
+            zgui.pushStyleColor4f(.{ .idx = .border, .c = theme.line });
+            zgui.pushStyleVar2f(.{ .idx = .window_padding, .v = .{ style.space_sm, style.space_sm } });
+            const panel_w = cell_w * @as(f32, @floatFromInt(n));
+            if (zgui.beginChild(id, .{ .w = panel_w, .h = panel_h, .child_flags = .{ .border = true }, .window_flags = .{ .no_scrollbar = true } })) {
+                zgui.setCursorPosX(zgui.getCursorPosX() + style.space_xs);
+                style.pushFont(.caption);
+                zgui.textColored(theme.fg2, "{s}", .{group.title});
+                style.popFont();
+                drawGroupCells(app, target, unit, group, count, n);
+            }
+            zgui.endChild();
+            zgui.popStyleVar(.{ .count = 1 });
+            zgui.popStyleColor(.{ .count = 2 });
+        }
+        if (ri + 1 < rows.len) zgui.dummy(.{ .w = 0, .h = gap });
+    }
+}
+
+fn drawGroupCells(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, group: spectrum_ed.ParamGroup, count: usize, n: usize) void {
+    const area = zgui.getContentRegionAvail();
+    const cell_w = area[0] / @as(f32, @floatFromInt(n));
+    const knob_diameter = std.math.clamp(area[1] - 28, 38, 56);
+    var first = true;
+    for (group.params) |index| {
+        if (index >= count) continue;
+        if (!first) zgui.sameLine(.{ .spacing = 0 });
+        first = false;
+        var id_buf: [40]u8 = undefined;
+        const id = std.fmt.bufPrintZ(&id_buf, "fx-param-cell-{d}", .{index}) catch continue;
+        const selected = app.core.fx_param == index;
+        zgui.pushStyleColor4f(.{ .idx = .child_bg, .c = if (selected) theme.bg3 else theme.bg1 });
+        scroll.noteFocusRow(selected, zgui.getCursorScreenPos()[1], area[1]);
+        if (zgui.beginChild(id, .{ .w = cell_w, .h = area[1], .window_flags = .{ .no_scrollbar = true } })) {
+            zgui.setCursorPosY(@max(0, (area[1] - knob_diameter) * 0.5));
+            drawParam(app, target, unit, index, knob_diameter);
+        }
+        zgui.endChild();
+        zgui.popStyleColor(.{ .count = 1 });
+    }
 }
 
 fn drawParamGrid(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, grid: spectrum_ed.ParamGrid) void {

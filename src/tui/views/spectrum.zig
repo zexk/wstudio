@@ -497,7 +497,8 @@ pub fn drawFxView(
         // One synth-editor-style bar per param, filled against the
         // same [min, max] setParam clamps to.
         const visible_count = spectrum_ed.visibleParamCount(app, k, &unit.payload);
-        for (0..visible_count) |i| {
+        for (0..visible_count) |pos| {
+            const i = spectrum_ed.displayAt(k, visible_count, pos);
             const is_sel = (i == app.fx_param);
             const disabled = spectrum_ed.paramDisabled(&unit.payload, i);
             const v = spectrum_ed.getParam(&unit.payload, i);

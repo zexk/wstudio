@@ -163,6 +163,162 @@ pub fn visibleParamCount(app: *App, k: FxKind, p: *const FxPayload) usize {
     return paramCount(k);
 }
 
+/// A titled run of params both frontends draw together and j/k walk in
+/// turn. The numbers are stored param ids (automation lanes, saved
+/// projects), so a group changes only what sits next to what, never an id.
+/// A kind with no groups shows and walks its params in id order.
+pub const ParamGroup = struct { title: []const u8, params: []const u8 };
+
+// zig fmt: off
+const gate_groups = [_]ParamGroup{
+    .{ .title = "threshold", .params = &.{ 0, 4, 5 } },    // thresh, hyst, range
+    .{ .title = "envelope",  .params = &.{ 1, 2, 3 } },    // attack, hold, release
+    .{ .title = "detector",  .params = &.{ 6, 7, 8 } },    // sc mode, sc hpf, sc lpf
+};
+const comp_groups = [_]ParamGroup{
+    .{ .title = "threshold", .params = &.{ 0, 1, 5 } },    // thresh, ratio, knee
+    .{ .title = "envelope",  .params = &.{ 2, 6, 3 } },    // attack, hold, release
+    .{ .title = "output",    .params = &.{ 4, 8, 7 } },    // makeup, mix, mode
+    .{ .title = "detector",  .params = &.{ 9, 10, 11 } },  // detector, det hpf, det lpf
+};
+const expander_groups = [_]ParamGroup{
+    .{ .title = "threshold", .params = &.{ 0, 1, 4, 5 } }, // thresh, ratio, knee, range
+    .{ .title = "envelope",  .params = &.{ 2, 3 } },       // attack, release
+    .{ .title = "detector",  .params = &.{ 6, 7, 8 } },    // sc mode, sc hpf, sc lpf
+};
+const sidechain_groups = [_]ParamGroup{
+    .{ .title = "source",   .params = &.{ 0, 5 } },        // source, pad
+    .{ .title = "ducking",  .params = &.{ 1, 2 } },        // depth, thresh
+    .{ .title = "envelope", .params = &.{ 3, 4 } },        // attack, release
+};
+const limiter_groups = [_]ParamGroup{
+    .{ .title = "limiter",      .params = &.{ 0, 2, 1, 3 } }, // ceiling, lookahead, release, true peak
+    .{ .title = "auto release", .params = &.{ 4, 5, 6 } },    // alr, alr knee, alr rel
+};
+const clipper_groups = [_]ParamGroup{
+    .{ .title = "clip",      .params = &.{ 0, 1, 2 } },    // drive, ceiling, shape
+    .{ .title = "overshoot", .params = &.{ 3, 4 } },       // odp, odp knee
+};
+const ott_groups = [_]ParamGroup{
+    .{ .title = "compression", .params = &.{ 0, 1 } },     // depth, time
+    .{ .title = "gain",        .params = &.{ 2, 3 } },     // in, out
+};
+const crossover_groups = [_]ParamGroup{
+    .{ .title = "split", .params = &.{ 0, 1 } },           // xover-lo, xover-hi
+    .{ .title = "gain",  .params = &.{ 2, 3, 4 } },
+    .{ .title = "solo",  .params = &.{ 5, 6, 7 } },
+};
+const filter_groups = [_]ParamGroup{
+    .{ .title = "filter", .params = &.{ 0, 1, 2 } },       // mode, cutoff, resonance
+    .{ .title = "output", .params = &.{ 3, 4 } },          // drive, mix
+};
+const utility_groups = [_]ParamGroup{
+    .{ .title = "level",    .params = &.{ 0, 1, 5 } },     // gain, polarity, delay
+    .{ .title = "stereo",   .params = &.{ 2, 11, 3, 4 } }, // mono, mono below, channel, swap
+    .{ .title = "noise",    .params = &.{ 6, 7, 8 } },     // noise, color, noise dB
+    .{ .title = "loudness", .params = &.{ 9, 10 } },       // autogain, target
+};
+const auto_pan_groups = [_]ParamGroup{
+    .{ .title = "rate",  .params = &.{ 0, 1, 2 } },        // rate, sync, beats
+    .{ .title = "shape", .params = &.{ 3, 4 } },           // depth, phase
+};
+const sat_groups = [_]ParamGroup{
+    .{ .title = "drive",  .params = &.{ 0, 3 } },          // drive, shape
+    .{ .title = "output", .params = &.{ 1, 2 } },          // output, mix
+};
+const amp_groups = [_]ParamGroup{
+    .{ .title = "preamp", .params = &.{ 0, 8, 9 } },       // drive, model, tight
+    .{ .title = "tone",   .params = &.{ 1, 2, 3, 4 } },    // bass, mid, treble, presence
+    .{ .title = "output", .params = &.{ 5, 6, 7 } },       // master, cab, output
+};
+const modulation_groups = [_]ParamGroup{                   // phaser and flanger
+    .{ .title = "modulation", .params = &.{ 0, 1, 2 } },   // rate, depth, feedback
+    .{ .title = "output",     .params = &.{3} },           // mix
+};
+const tape_groups = [_]ParamGroup{
+    .{ .title = "wow",     .params = &.{ 0, 1 } },
+    .{ .title = "flutter", .params = &.{ 2, 3 } },
+    .{ .title = "output",  .params = &.{4} },              // mix
+};
+const pitch_shift_groups = [_]ParamGroup{
+    .{ .title = "pitch",  .params = &.{ 0, 1, 2 } },       // shift, fine, formant
+    .{ .title = "output", .params = &.{3} },               // mix
+};
+const delay_groups = [_]ParamGroup{
+    .{ .title = "echo",   .params = &.{ 0, 1, 3 } },       // time, feedback, damp
+    .{ .title = "output", .params = &.{2} },               // mix
+};
+const reverb_groups = [_]ParamGroup{
+    .{ .title = "space",  .params = &.{ 0, 3, 6 } },       // room, predelay, impulse
+    .{ .title = "tone",   .params = &.{ 1, 5 } },          // damp, low cut
+    .{ .title = "output", .params = &.{ 4, 2 } },          // width, mix
+};
+// zig fmt: on
+
+pub fn paramGroups(k: FxKind) []const ParamGroup {
+    return switch (k) {
+        .gate => &gate_groups,
+        .comp => &comp_groups,
+        .expander => &expander_groups,
+        .sidechain => &sidechain_groups,
+        .limiter => &limiter_groups,
+        .clipper => &clipper_groups,
+        .ott => &ott_groups,
+        .crossover => &crossover_groups,
+        .filter => &filter_groups,
+        .utility => &utility_groups,
+        .auto_pan => &auto_pan_groups,
+        .sat => &sat_groups,
+        .amp => &amp_groups,
+        .phaser, .flanger => &modulation_groups,
+        .tape => &tape_groups,
+        .pitch_shift => &pitch_shift_groups,
+        .delay => &delay_groups,
+        .reverb => &reverb_groups,
+        else => &.{},
+    };
+}
+
+/// The param id shown at position `pos` of the `count` visible ones.
+pub fn displayAt(k: FxKind, count: usize, pos: usize) usize {
+    var i: usize = 0;
+    for (paramGroups(k)) |group| for (group.params) |id| {
+        if (id >= count) continue;
+        if (i == pos) return id;
+        i += 1;
+    };
+    return pos;
+}
+
+/// Inverse of `displayAt`.
+pub fn displayPos(k: FxKind, count: usize, id: usize) usize {
+    var i: usize = 0;
+    for (paramGroups(k)) |group| for (group.params) |gid| {
+        if (gid >= count) continue;
+        if (gid == id) return i;
+        i += 1;
+    };
+    return id;
+}
+
+test "param groups cover every param id exactly once" {
+    inline for (std.meta.fields(FxKind)) |field| {
+        const k: FxKind = @enumFromInt(field.value);
+        const groups = paramGroups(k);
+        if (groups.len > 0) {
+            var seen = [_]bool{false} ** 64;
+            var total: usize = 0;
+            for (groups) |group| for (group.params) |id| {
+                try std.testing.expect(!seen[id]);
+                seen[id] = true;
+                total += 1;
+            };
+            try std.testing.expectEqual(paramCount(k), total);
+            for (0..paramCount(k)) |pos| try std.testing.expectEqual(pos, displayPos(k, paramCount(k), displayAt(k, paramCount(k), pos)));
+        }
+    }
+}
+
 pub const ParamGrid = struct {
     count: usize,
     columns: usize,
@@ -1019,7 +1175,8 @@ fn cycleParam(app: *App, target: EqTarget, dir: i2) void {
     const cnt: usize = @intCast(app.takeCount());
     history.flushFxNudge(app);
     if (n == 0) return;
-    app.fx_param = if (dir < 0) (app.fx_param + n - (cnt % n)) % n else (app.fx_param + cnt) % n;
+    const pos = displayPos(u.kind(), n, app.fx_param);
+    app.fx_param = displayAt(u.kind(), n, if (dir < 0) (pos + n - (cnt % n)) % n else (pos + cnt) % n);
 }
 
 // zig fmt: off
@@ -1306,9 +1463,9 @@ pub fn handleMouse(app: *App, ev: modal_mod.MouseEvent, row: usize, cols: u16, v
 
     if (rel >= visibleParamCount(app, unit.kind(), &unit.payload)) return;
     switch (ev.kind) {
-        .press => { history.flushFxNudge(app); app.fx_param = rel; if (ev.button == .middle) resetMouseParam(app, target); },
+        .press => { history.flushFxNudge(app); app.fx_param = displayAt(unit.kind(), visibleParamCount(app, unit.kind(), &unit.payload), rel); if (ev.button == .middle) resetMouseParam(app, target); },
         .scroll_up, .scroll_down => {
-            app.fx_param = rel;
+            app.fx_param = displayAt(unit.kind(), visibleParamCount(app, unit.kind(), &unit.payload), rel);
             nudgeMouse(app, target, ev);
         },
         else => {},
