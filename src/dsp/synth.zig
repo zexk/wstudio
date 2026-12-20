@@ -3456,7 +3456,7 @@ pub const PolySynth = struct {
                 self.mod_matrix[e.row].fx_instance_id = e.instance_id;
             },
             .automation_param => |e| if (e.instance_id == 0 and e.id <= std.math.maxInt(u16)) self.setParamAbsolute(@intCast(e.id), e.value),
-            .clap_param, .vst3_param, .set_sidechain_buf, .capture_pad => {},
+            .clap_param, .vst3_param, .set_sidechain_buf, .capture_pad, .note_repeat => {},
         }
     }
 

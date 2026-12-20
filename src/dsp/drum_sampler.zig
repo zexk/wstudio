@@ -374,6 +374,9 @@ pub const DrumMachine = struct {
     fill_on: std.atomic.Value(bool) = .init(false),
     /// Audio thread only. Live pad hits bypass the sequencer.
     rolls: [max_pads]?Roll = [_]?Roll{null} ** max_pads,
+    /// Live note repeat, written by `handleEvent` on the audio thread; see
+    /// `dsp.NoteRepeat`.
+    repeat: dsp.NoteRepeat = .{},
 
     // ── Pattern variants (control thread only) ──────────────────────────────
     /// Bank slots. Slot `variant` is stale while active - read it through
@@ -1322,6 +1325,7 @@ pub const DrumMachine = struct {
             .capture_pad => |e| self.addPadCapture(e.pad, e.buf),
             .automation_param => |e| if (e.instance_id == 0 and e.id <= std.math.maxInt(u16)) self.setParamAbsolute(@intCast(e.id), e.value),
             .cc, .pitch_bend, .midi2_cc, .midi2_pitch_bend, .midi2_per_note_pitch_bend, .channel_pressure, .poly_pressure, .program_change, .set_mod_target, .clap_param, .vst3_param, .set_sidechain_buf => {},
+            .note_repeat => |r| self.repeat = r,
             .all_off  => self.resetAll(),
             // zig fmt: on
         }
@@ -2813,4 +2817,30 @@ test "a pad capture spanning several automation slices fills its whole buffer" {
     for (sliced_capture[256..]) |s| tail_peak = @max(tail_peak, @abs(s));
     try std.testing.expect(tail_peak > 0.001);
     for (whole_capture, sliced_capture) |w, s| try std.testing.expectApproxEqAbs(w, s, 1e-6);
+}
+
+test "note repeat fires a held pad on every sixteenth, thinned by its probability" {
+    // At 120 BPM a sixteenth spans 6000 frames.
+    var transport: Transport = .{ .sample_rate = 48_000, .tempo_bpm = 120, .playing = true };
+    var dm = try testBlankMachine(&transport);
+    defer dm.deinit();
+    const samples = try std.testing.allocator.alloc(f32, 800);
+    @memset(samples, 0);
+    @memset(samples[0..80], 0.5);
+    dm.setPadSamples(0, samples, "hat");
+    dm.handleEvent(.{ .note_repeat = .{ .mask = 1, .velocity = 127 } });
+
+    const mix = try std.testing.allocator.alloc(f32, 24_000 * 2);
+    defer std.testing.allocator.free(mix);
+    @memset(mix, 0);
+    dm.processBlock(mix);
+    for ([_]usize{ 0, 6000, 12_000, 18_000 }) |at| try std.testing.expect(mix[(at + 40) * 2] > 0.1);
+    try std.testing.expectEqual(@as(f32, 0), mix[3000 * 2]);
+
+    transport.advance(24_000);
+    dm.handleEvent(.{ .note_repeat = .{ .mask = 1, .velocity = 127, .prob = 0 } });
+    @memset(mix, 0);
+    dm.processBlock(mix);
+    // The first sixteenth was scheduled ahead, before the change.
+    for ([_]usize{ 6000, 12_000, 18_000 }) |at| try std.testing.expectEqual(@as(f32, 0), mix[(at + 40) * 2]);
 }

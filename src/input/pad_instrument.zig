@@ -64,6 +64,7 @@ melody: bool = false,
 bend: i16 = 0,
 wheel: u7 = 0,
 pressure: u7 = 0,
+repeat: ws.dsp.device.NoteRepeat = .{},
 previous: u32 = 0,
 blocked: u32 = 0,
 track: ?u16 = null,
@@ -141,6 +142,13 @@ fn expression(self: *Pad, app: *App, track: u16, bend: i16, wheel: u7, pressure:
     return true;
 }
 
+fn noteRepeat(self: *Pad, app: *App, track: u16, repeat: ws.dsp.device.NoteRepeat) bool {
+    if (std.meta.eql(repeat, self.repeat)) return true;
+    if (!app.session.engine.send(.{ .note_repeat = .{ .track = track, .repeat = repeat } })) return false;
+    self.repeat = repeat;
+    return true;
+}
+
 pub fn update(self: *Pad, app: *App, input: Input, focused: bool) void {
     const keys = input.keys;
     const next = if (focused) target(app) else null;
@@ -160,10 +168,11 @@ pub fn update(self: *Pad, app: *App, input: Input, focused: bool) void {
     }
     self.previous = keys;
     const scale = app.session.project.scale orelse ws.theory.Scale{};
-    const wanted = if (next) |track| switch (app.session.racks.items[track].instrument) {
-        .drum_machine, .slicer => pads(keys & ~self.blocked),
-        else => self.pitches(keys & ~self.blocked, scale, app.modal.octave),
-    } else 0;
+    const grid = if (next) |track| switch (app.session.racks.items[track].instrument) {
+        .drum_machine, .slicer => true,
+        else => false,
+    } else false;
+    const wanted = if (next == null) 0 else if (grid) pads(keys & ~self.blocked) else self.pitches(keys & ~self.blocked, scale, app.modal.octave);
     var release = if (self.track == next) self.sounding & ~wanted else self.sounding;
     while (release != 0) : (release &= release - 1) {
         const pitch: u7 = @intCast(@ctz(release));
@@ -171,11 +180,25 @@ pub fn update(self: *Pad, app: *App, input: Input, focused: bool) void {
         self.sounding &= ~(@as(u128, 1) << pitch);
     }
     if (self.track != next) {
-        if (self.track) |old| if (!self.expression(app, old, 0, 0, 0)) return;
+        if (self.track) |old| {
+            if (!self.expression(app, old, 0, 0, 0)) return;
+            if (!self.noteRepeat(app, old, .{})) return;
+        }
     }
     self.track = next;
     if (next) |track| if (!self.expression(app, track, input.bend, input.wheel, input.pressure())) return;
     const velocity = input.velocity(app.default_velocity);
+    if (next) |track| {
+        // R2 has no chord role on a step grid, so there it holds the pads in
+        // note repeat, and the right stick thins the stream out (after
+        // Ariza's pulse-stream gates, NIME 2012).
+        const repeat: ws.dsp.device.NoteRepeat = if (grid and keys & ~self.blocked & Key.r2.bit() != 0 and wanted != 0) .{
+            .mask = @truncate(wanted),
+            .velocity = @intFromFloat(@round(velocity * 127)),
+            .prob = @intCast(100 - @as(u32, input.wheel) * 100 / 127),
+        } else .{};
+        if (!self.noteRepeat(app, track, repeat)) return;
+    }
     var attack = wanted & ~self.sounding;
     while (attack != 0) : (attack &= attack - 1) {
         const pitch: u7 = @intCast(@ctz(attack));

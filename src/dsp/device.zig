@@ -55,6 +55,16 @@ pub const Articulation = struct {
     }
 };
 
+/// Live note repeat on a step-grid instrument: while the transport runs,
+/// every pad or slice in `mask` fires on each sixteenth, `prob` percent of
+/// the time, at `velocity`. The whole state travels in one event, so the
+/// sender only ever states what it wants now; `mask` 0 turns it off.
+pub const NoteRepeat = struct {
+    mask: u64 = 0,
+    velocity: u7 = 0,
+    prob: u8 = 100,
+};
+
 pub const Event = union(enum) {
     note_on: struct { note: u7, velocity: f32, art: Articulation = .neutral },
     note_off: struct { note: u7 },
@@ -67,6 +77,7 @@ pub const Event = union(enum) {
     channel_pressure: struct { value: f32 },
     poly_pressure: struct { note: u7, value: f32 },
     program_change: struct { program: u7, bank: ?struct { msb: u7, lsb: u7 } = null },
+    note_repeat: NoteRepeat,
     /// Nudge editor parameter `id` by `steps` (signed). Applied on the audio
     /// thread so UI edits never race the reader - see PolySynth.adjustParam.
     /// `id` is u16 everywhere: DrumMachine.paramId packs a pad index (up to

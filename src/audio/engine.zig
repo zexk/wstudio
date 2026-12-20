@@ -61,6 +61,7 @@ pub const Command = union(enum) {
     midi2_per_note_pitch_bend: struct { track: u16, note: u7, data: u32 },
     channel_pressure: struct { track: u16, value: f32 },
     poly_pressure: struct { track: u16, note: u7, value: f32 },
+    note_repeat: struct { track: u16, repeat: dsp.NoteRepeat },
     program_change: struct { track: u16, program: u7, bank: ?struct { msb: u7, lsb: u7 } = null },
     /// Nudge synth editor parameter `id` by `steps` on track `track`. Applied
     /// on the audio thread so editor edits don't race the block reader. u16,
@@ -1514,6 +1515,7 @@ pub const Engine = struct {
                 .value = (@as(f32, @floatFromInt(c.data)) - 2147483648.0) / 2147483648.0,
             } }),
             .channel_pressure => |c| self.sendTrackEvent(c.track, .{ .channel_pressure = .{ .value = c.value } }),
+            .note_repeat => |c| self.sendTrackEvent(c.track, .{ .note_repeat = c.repeat }),
             .poly_pressure => |c| self.sendTrackEvent(c.track, .{ .poly_pressure = .{ .note = c.note, .value = c.value } }),
             .program_change => |c| self.sendTrackEvent(c.track, .{ .program_change = .{
                 .program = c.program,

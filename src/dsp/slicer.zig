@@ -270,6 +270,9 @@ pub const Slicer = struct {
 
     // Audio-thread-only state:
     next_step_k: u64 = 0,
+    /// Live note repeat, written by `handleEvent` on the audio thread; see
+    /// `dsp.NoteRepeat`.
+    repeat: dsp.NoteRepeat = .{},
     last_pos_frames: u64 = 0,
     current_step: std.atomic.Value(u16) = .init(0),
 
@@ -1304,6 +1307,7 @@ pub const Slicer = struct {
             .set_param_abs => |e| self.setParamAbsolute(e.id, e.value),
             .automation_param => |e| if (e.instance_id == 0 and e.id <= std.math.maxInt(u16)) self.setParamAbsolute(@intCast(e.id), e.value),
             .cc, .pitch_bend, .midi2_cc, .midi2_pitch_bend, .midi2_per_note_pitch_bend, .channel_pressure, .poly_pressure, .program_change, .set_mod_target, .clap_param, .vst3_param, .set_sidechain_buf, .capture_pad => {},
+            .note_repeat => |r| self.repeat = r,
             .all_off => self.resetAll(),
         }
     }

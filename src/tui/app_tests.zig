@@ -12935,6 +12935,24 @@ test "gamepad plays drum pads by bank and records them in insert mode" {
     try std.testing.expect(dm.stepActive(1, dm.currentStep()));
 }
 
+test "gamepad R2 holds drum pads in note repeat and the right stick thins it" {
+    var app = try drumGridApp();
+    defer app.deinit();
+    const Key = @import("../input/pad_instrument.zig").Key;
+    var block: [64]types.Sample = undefined;
+    const dm = &app.session.racks.items[2].instrument.drum_machine;
+    var input: @import("../input/pad_instrument.zig").Input = .{ .keys = Key.up.bit() | Key.r2.bit() };
+    input.sticks(0, 0, 1, 0);
+    app.pad_instrument.update(&app, input, true);
+    app.session.engine.process(&block);
+    try std.testing.expectEqual(@as(u64, 1 << 1), dm.repeat.mask);
+    try std.testing.expectEqual(@as(u8, 0), dm.repeat.prob);
+
+    app.pad_instrument.update(&app, .{ .keys = Key.up.bit() }, true);
+    app.session.engine.process(&block);
+    try std.testing.expectEqual(@as(u64, 0), dm.repeat.mask);
+}
+
 test "gamepad live chord reaches MIDI capture and the rolling piano recorder" {
     var app = try pianoRollApp();
     defer app.deinit();

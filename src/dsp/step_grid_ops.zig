@@ -551,11 +551,31 @@ fn scanSteps(self: anytype, lane_len: []const u16, lane_count: usize, frames: u3
             }
             self.current_step.store(@intCast(step_k % self.step_count), .monotonic);
         }
+        fireRepeats(self, lane_count, step_k, steps_per_beat, fire_pos, fps);
         rank += 1;
     }
 
     drainInto(self, pos_f, frames, end, mix);
     self.next_step_k = rank;
+}
+
+/// Schedule every held lane of a live `NoteRepeat` on each sixteenth, through
+/// the same path as a pattern hit, so repeats land on the swung grid and cut
+/// a ringing hit the way the pattern's own would.
+fn fireRepeats(self: anytype, lane_count: usize, step_k: u64, steps_per_beat: u8, fire_pos: f64, fps: f64) void {
+    const repeat = self.repeat;
+    if (repeat.mask == 0) return;
+    const span = @max(@as(u8, 1), steps_per_beat / 4);
+    if (step_k % span != 0) return;
+    var mask = repeat.mask;
+    while (mask != 0) : (mask &= mask - 1) {
+        const lane: u8 = @intCast(@ctz(mask));
+        if (lane >= lane_count) break;
+        // Offset from the pattern's own lanes, so a repeat's roll is not the
+        // same draw as a programmed step on that pad.
+        if (repeat.prob < 100 and rollPercent(step_k, lane +% 128) >= repeat.prob) continue;
+        self.scheduleNote(lane, .{ .pitch = 0, .step = 0, .duration_steps = span, .velocity = repeat.velocity }, fire_pos, fps);
+    }
 }
 
 /// A swung sixteenth can land after several finer ticks. Visit those

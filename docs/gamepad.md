@@ -36,7 +36,10 @@ button.
 On a drum or slicer track, from the track list or its step grid, the same
 eight buttons play pads or slices 1 to 8 in the order above. Hold L1 for
 9 to 16, R1 for 17 to 24, or both for 25 to 32. The left stick sets dynamics
-the same way.
+the same way. Hold R2 to repeat the held pads on every sixteenth while the
+transport runs, on the swung grid. Pushing the right stick away from center
+thins the repeats out, down to none at the edge. Only the first hit of a
+repeat is recorded.
 
 To capture a performance, use insert mode in the piano roll, drum grid, or
 slicer grid with the transport rolling. Notes use the current grid and
