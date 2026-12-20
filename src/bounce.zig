@@ -128,10 +128,13 @@ pub fn renderTrack(session: *Session, track: u16, buffer: []types.Sample, bounce
     engine.transport.play();
 
     const block = types.default_block_frames * engine_mod.channels;
+    const content_end = std.math.cast(usize, bounce_range.content_frames *| engine_mod.channels) orelse buffer.len;
     var offset: usize = 0;
     while (offset < buffer.len) {
-        if (offset / engine_mod.channels >= bounce_range.content_frames) engine.transport.stop();
-        const end = @min(offset + block, buffer.len);
+        if (offset >= content_end) engine.transport.stop();
+        var end = @min(offset + block, buffer.len);
+        // Same boundary split as `RenderRun.next`.
+        if (offset < content_end) end = @min(end, content_end);
         engine.processTrack(track, buffer[offset..end]);
         offset = end;
     }
@@ -199,8 +202,13 @@ const RenderRun = struct {
         // sounding note its note-off (release stage, not an abrupt cut) and
         // freezes position so nothing new fires, while FX/envelope tails
         // still ring out normally since processing continues either way.
+        // A block that straddles the content end is cut short at it, so the
+        // transport stops exactly there. Checked once per full block, a note
+        // just past the end but inside that block still fired.
         if (self.frames_rendered >= self.content_frames) engine.transport.stop();
-        const frames: usize = @intCast(@min(self.frames_left, types.default_block_frames));
+        var frames: usize = @intCast(@min(self.frames_left, types.default_block_frames));
+        if (self.frames_rendered < self.content_frames)
+            frames = @intCast(@min(frames, self.content_frames - self.frames_rendered));
         const samples = block[0 .. frames * engine_mod.channels];
         engine.process(samples);
         self.frames_left -= frames;
@@ -338,6 +346,36 @@ test "writeWav's decay tail stays silent instead of firing the loop's next repea
     var repeat_peak: f32 = 0.0;
     for (parsed.samples[bounce_range.content_frames..][0..2_000]) |s| repeat_peak = @max(repeat_peak, @abs(s));
     try std.testing.expectEqual(@as(f32, 0.0), repeat_peak);
+}
+
+test "writeWav stops at a content end that falls inside a block" {
+    var session = try Session.initDefaultWithSampleRate(std.testing.allocator, 48_000);
+    defer session.deinit();
+    try session.setInstrument(0, .poly_synth);
+    // A range ending 86 frames into a 256-frame block, and one note just
+    // past it but still inside that block. Nothing in the range sounds, so
+    // the whole file, tail included, must be silent.
+    const content_frames: u64 = 95_914;
+    session.racks.items[0].pattern_player.?.addNote(
+        .{ .pitch = 36, .start_beat = 3.998, .duration_beat = 0.25 },
+    );
+    session.engine.transport.loop_enabled = true;
+    session.engine.transport.loop_start_frames = 0;
+    session.engine.transport.loop_end_frames = content_frames;
+    const bounce_range = range(&session, 1.0);
+    try std.testing.expectEqual(content_frames, bounce_range.content_frames);
+    try std.testing.expect(content_frames % types.default_block_frames != 0);
+
+    const bytes = try std.testing.allocator.alloc(u8, bounce_range.total_frames * 4 + 256);
+    defer std.testing.allocator.free(bytes);
+    var writer = std.Io.Writer.fixed(bytes);
+    try writeWav(&session, &writer, bounce_range, .pcm16);
+
+    const parsed = try wav.parseAlloc(std.testing.allocator, writer.buffered());
+    defer std.testing.allocator.free(parsed.samples);
+    var peak: f32 = 0.0;
+    for (parsed.samples) |sample| peak = @max(peak, @abs(sample));
+    try std.testing.expectEqual(@as(f32, 0.0), peak);
 }
 
 test "encoded bounce round-trips through libsndfile with the same audio" {
