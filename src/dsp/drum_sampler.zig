@@ -173,10 +173,10 @@ pub const DrumMachine = struct {
         interval: f64,
         vel: f32,
         tune: i8,
-        /// How long each of this roll's hits holds before a gated pad releases
-        /// it, in frames, or -1 for "play out" - see `pad.Voice.hold_frames`.
-        /// Only the Slicer fills this in; drum pads are one-shots.
+        /// Frames before a gated hit releases, or -1 for a live note.
         hold: f64 = -1.0,
+        /// Half-step lookahead can find the next note while this roll is still playing.
+        queued: ?struct { note: MidiNote, start: f64, step_frames: f64 } = null,
     };
 
     pub const MidiNote = struct {
@@ -1220,9 +1220,6 @@ pub const DrumMachine = struct {
     // Audio thread processing
 
     pub fn processBlock(self: *DrumMachine, buf: []Sample) void {
-        const channels = 2;
-        const frames: u32 = @intCast(buf.len / channels);
-
         // Pattern, variant and song-clip swaps hold `pad_lock` on the control
         // thread while they allocate and free. Spinning here made callback
         // latency unbounded during an edit or a load; skipping one render
@@ -1232,46 +1229,38 @@ pub const DrumMachine = struct {
         if (!self.pad_lock.tryLock()) return;
         defer self.pad_lock.unlock();
 
-        if (self.transport.playing) {
-            step_grid_ops.scanBlock(self, &self.pad_len, max_pads, frames);
-        }
+        step_grid_ops.scanBlock(self, &self.pad_len, max_pads, buf);
 
-        // A pad with a pending capture request renders into its own scratch
-        // buffer first (so its contribution can be copied out in isolation),
-        // then that scratch sums into `buf` exactly like every other pad's
-        // direct `processBlock(buf)` call - never rendered twice, so voice
-        // state (envelopes, playback position) advances only once either
-        // way. Every other pad takes the cheap direct-into-`buf` path,
-        // unchanged from before per-pad capture existed.
-        var pad_scratch: [types.max_block_frames * channels]Sample = undefined;
-        for (&self.pads, 0..) |*p, i| {
-            const s = if (p.*) |*sm| sm else continue;
-            const pad_idx: u8 = @intCast(i);
-            const capture: ?*PadCapture = capture: {
-                for (&self.pad_captures) |*c| {
-                    if (c.*) |cap| if (cap.pad == pad_idx) break :capture &c.*.?;
-                }
-                break :capture null;
-            };
-            if (capture) |cap| {
-                const scratch = pad_scratch[0..buf.len];
-                @memset(scratch, 0.0);
-                s.processBlock(scratch);
-                for (buf, scratch) |*o, sv| o.* += sv;
-                // Append, not overwrite: this call may be one automation
-                // slice of the block the request covers.
-                const n = @min(scratch.len, cap.buf.len - cap.written);
-                @memcpy(cap.buf[cap.written..][0..n], scratch[0..n]);
-                cap.written += n;
-            } else {
-                s.processBlock(buf);
-            }
-        }
         // A request whose buffer is still short of full is waiting on the
         // rest of its block's slices, so it survives into the next call.
         for (&self.pad_captures) |*c| {
             if (c.*) |cap| if (cap.written < cap.buf.len) continue;
             c.* = null;
+        }
+    }
+
+    pub fn renderLane(self: *DrumMachine, pad_idx: u8, buf: []Sample, first: bool) void {
+        // A captured pad must feed the mix and its capture from a single render.
+        const s = if (self.pads[pad_idx]) |*sm| sm else return;
+        var pad_scratch: [types.max_block_frames * 2]Sample = undefined;
+        const capture: ?*PadCapture = capture: {
+            for (&self.pad_captures) |*c| {
+                if (c.*) |cap| if (cap.pad == pad_idx) break :capture &c.*.?;
+            }
+            break :capture null;
+        };
+        if (capture) |cap| {
+            const scratch = pad_scratch[0..buf.len];
+            @memset(scratch, 0.0);
+            s.processSlice(scratch, first);
+            for (buf, scratch) |*o, sv| o.* += sv;
+            // Append, not overwrite: this call may be one automation
+            // slice of the block the request covers.
+            const n = @min(scratch.len, cap.buf.len - cap.written);
+            @memcpy(cap.buf[cap.written..][0..n], scratch[0..n]);
+            cap.written += n;
+        } else {
+            s.processSlice(buf, first);
         }
     }
 
@@ -2299,11 +2288,41 @@ test "drum grid schedules every attack in one block and spreads rolls over note 
     dm.toggleStep(0, 1);
     dm.midi[0][1].?.duration_steps = 8;
     dm.setStepRetrig(0, 1, 4);
-    step_grid_ops.scanBlock(&dm, &dm.pad_len, DrumMachine.max_pads, 1024);
+    transport.playing = true;
+    var buf = [_]f32{0} ** 2048;
+    dm.processBlock(&buf);
     try std.testing.expectEqual(2, ringing(&dm, 0));
     try std.testing.expectEqual(3, dm.rolls[0].?.remaining);
     try std.testing.expectEqual(1500.0, dm.rolls[0].?.hold);
     try std.testing.expectEqual(2250.0, dm.rolls[0].?.next_pos);
+}
+
+test "adjacent rolls keep every attack in the mix and pad capture" {
+    // At 150 BPM a tick spans 600 frames. The first block sees the second
+    // step early, while the last subdivision of the first is still pending.
+    var transport: Transport = .{ .sample_rate = 48_000, .tempo_bpm = 150, .playing = true };
+    var dm = try testBlankMachine(&transport);
+    defer dm.deinit();
+    const samples = try std.testing.allocator.alloc(f32, 800);
+    @memset(samples, 0);
+    @memset(samples[0..80], 0.5);
+    dm.setPadSamples(0, samples, "snare");
+    for (0..2) |i| {
+        dm.toggleStep(0, @intCast(i));
+        dm.setStepRetrig(0, @intCast(i), 4);
+    }
+
+    var mix = [_]f32{0} ** (1200 * 2);
+    var capture: [mix.len]f32 = undefined;
+    dm.addPadCapture(0, &capture);
+    dm.processBlock(mix[0 .. 400 * 2]);
+    transport.advance(400);
+    dm.processBlock(mix[400 * 2 ..]);
+    try std.testing.expectEqualSlices(f32, &mix, &capture);
+    for (0..8) |hit| {
+        try std.testing.expect(mix[(150 * hit + 60) * 2] > 0.1);
+        try std.testing.expectEqual(0, mix[(150 * hit + 110) * 2]);
+    }
 }
 
 test "a gated pad stops at its step; a live hit waits for the note-off" {

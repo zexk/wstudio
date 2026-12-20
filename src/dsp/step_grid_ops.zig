@@ -471,18 +471,36 @@ fn rollPercent(step_k: u64, lane: u8) u8 {
     return @intCast(z % 100);
 }
 
-/// Schedules every step that could place a hit inside the next `frames`, then
-/// drains the rolls those steps queued. `self` is a `*DrumMachine` or a
-/// `*Slicer`; only the lane vocabulary differs between them, and that arrives
-/// as `lane_len`/`lane_count`. The caller holds the type's own sample lock.
-pub fn scanBlock(self: anytype, lane_len: []const u16, lane_count: usize, frames: u32) void {
+/// Render each lane up to the exact frame where a new hit can cut it.
+/// A single block may contain several retriggers. Starting all voices
+/// before mixing discards earlier hits and cuts a ringing pad too soon.
+const Mix = struct {
+    buf: []f32,
+    lanes: usize,
+    rendered: [DrumMachine.max_pads]u32 = @splat(0),
+
+    fn through(self: *Mix, grid: anytype, lane: u8, end: u32) void {
+        const start = self.rendered[lane];
+        if (start >= end) return;
+        grid.renderLane(lane, self.buf[start * 2 .. end * 2], start == 0);
+        self.rendered[lane] = end;
+    }
+};
+
+/// The caller holds the machine's sample lock for scheduling and mixing.
+pub fn scanBlock(self: anytype, lane_len: []const u16, lane_count: usize, buf: []f32) void {
+    const frames: u32 = @intCast(buf.len / 2);
+    var mix: Mix = .{ .buf = buf, .lanes = lane_count };
+    if (self.transport.playing) scanSteps(self, lane_len, lane_count, frames, &mix);
+    for (0..lane_count) |l| mix.through(self, @intCast(l), frames);
+}
+
+fn scanSteps(self: anytype, lane_len: []const u16, lane_count: usize, frames: u32, mix: *Mix) void {
     const pos_f = @as(f64, @floatFromInt(self.transport.position_frames));
-    const fps = self.transport.framesPerStep(if (self.song_mode) self.song_steps_per_beat else self.steps_per_beat);
-    // Swing: off-beat 16ths (odd step_k) fire late by up to half a step
-    // (75% = hardest shuffle). Even steps stay on the grid, so the boundary
-    // positions remain strictly increasing.
+    const steps_per_beat = if (self.song_mode) self.song_steps_per_beat else self.steps_per_beat;
+    const fps = self.transport.framesPerStep(steps_per_beat);
     const swing_pct = self.swing.load(.monotonic);
-    var step_k = self.next_step_k;
+    var rank = self.next_step_k;
 
     // Resync on discontinuity (seek, loop, first play after stop). The
     // playhead never walks backwards on its own, so a rewind is a
@@ -491,12 +509,12 @@ pub fn scanBlock(self: anytype, lane_len: []const u16, lane_count: usize, frames
     // stale counter, which is the downbeat itself when warping to bar 0. The
     // forward tolerance stays wide: a swung step legitimately runs ahead of
     // the playhead by up to half a beat.
-    const expected = @as(f64, @floatFromInt(step_k)) * fps;
+    const expected = @as(f64, @floatFromInt(rank)) * fps;
     const resync_steps: u8 = if (self.song_mode) @max(2, self.song_steps_per_beat / 2) else 2;
     if (self.transport.position_frames < self.last_pos_frames or
         @abs(expected - pos_f) > fps * @as(f64, @floatFromInt(resync_steps)))
     {
-        step_k = @intFromFloat(@ceil(pos_f / fps));
+        rank = @intFromFloat(@ceil(pos_f / fps));
         // Hits scheduled off the old position belong to a timeline that no
         // longer runs; dropping them is what a seek does to a roll's tail.
         for (&self.rolls) |*r| r.* = null;
@@ -507,13 +525,15 @@ pub fn scanBlock(self: anytype, lane_len: []const u16, lane_count: usize, frames
     // half a step ahead of its boundary, so a step whose boundary is still in
     // the future has to be considered early. The hits themselves are emitted
     // by `drainRolls` once their real positions land in a block.
-    self.drainRolls(pos_f, frames);
+    const end = pos_f + @as(f64, @floatFromInt(frames));
     const max_early = fps * 0.5;
     while (true) {
-        var fire_pos = @as(f64, @floatFromInt(step_k)) * fps;
-        const steps_per_beat = if (self.song_mode) self.song_steps_per_beat else self.steps_per_beat;
-        fire_pos += swingDelay(step_k, fps, steps_per_beat, swing_pct);
-        if (fire_pos - max_early >= pos_f + @as(f64, @floatFromInt(frames))) break;
+        const step_k = swingStep(rank, steps_per_beat, swing_pct);
+        const fire_pos = @as(f64, @floatFromInt(step_k)) * fps + swingDelay(step_k, fps, steps_per_beat, swing_pct);
+        const earliest = fire_pos - max_early;
+        if (earliest >= end) break;
+        // A roll on another lane may choke a note we haven't scheduled yet.
+        if (earliest > pos_f) drainInto(self, pos_f, frames, earliest, mix);
 
         if (self.song_mode) {
             fireSongStep(self, lane_len, lane_count, step_k, fire_pos, fps);
@@ -531,13 +551,24 @@ pub fn scanBlock(self: anytype, lane_len: []const u16, lane_count: usize, frames
             }
             self.current_step.store(@intCast(step_k % self.step_count), .monotonic);
         }
-        // Each lane has one pending roll. Emit due hits before another
-        // onset in this block can replace it.
-        self.drainRolls(pos_f, frames);
-        step_k += 1;
+        rank += 1;
     }
 
-    self.next_step_k = step_k;
+    drainInto(self, pos_f, frames, end, mix);
+    self.next_step_k = rank;
+}
+
+/// A swung sixteenth can land after several finer ticks. Visit those
+/// ticks first without changing their times, note indices or probabilities.
+fn swingStep(rank: u64, steps_per_beat: u8, percent: f32) u64 {
+    const span = @max(@as(u8, 1), steps_per_beat / 4);
+    const offset = rank % (2 * span);
+    if (offset < span or percent == 50) return rank;
+    const delay = swingDelay(span, 1, steps_per_beat, percent);
+    const skipped = @as(u64, @intFromFloat(@ceil(delay))) -| 1;
+    if (offset < span + skipped) return rank + 1;
+    if (offset == span + skipped) return rank - skipped;
+    return rank;
 }
 
 fn swingDelay(step: u64, frames_per_tick: f64, steps_per_beat: u8, percent: f32) f64 {
@@ -547,6 +578,8 @@ fn swingDelay(step: u64, frames_per_tick: f64, steps_per_beat: u8, percent: f32)
 }
 
 test "swing delays off-beat sixteenths at canonical tick resolution" {
+    const order = [_]u64{ 7, 9, 10, 8, 11, 12 };
+    for (order, 7..) |index, rank| try std.testing.expectEqual(index, swingStep(rank, 32, 65));
     try std.testing.expectApproxEqAbs(@as(f64, 3000), swingDelay(8, 750, 32, 75), 1e-9);
     try std.testing.expectEqual(@as(f64, 0), swingDelay(1, 750, 32, 75));
 }
@@ -597,15 +630,26 @@ fn fireSongStep(self: anytype, lane_len: []const u16, lane_count: usize, step_k:
 /// ignores this and plays its region out. See `pad.Voice.hold_frames`.
 pub fn scheduleNote(self: anytype, l: u8, note: MidiNote, step_pos: f64, step_frames: f64) void {
     const offset = step_frames * @as(f64, @floatFromInt(note.micro)) / 100.0;
+    const start = @max(0, step_pos + offset);
+    if (self.rolls[l]) |*roll| {
+        if (roll.interval > 0 and roll.next_pos < start) {
+            roll.queued = .{ .note = note, .start = start, .step_frames = step_frames };
+            return;
+        }
+    }
+    self.rolls[l] = newRoll(note, start, step_frames);
+}
+
+fn newRoll(note: MidiNote, start: f64, step_frames: f64) DrumMachine.Roll {
     const hits: u8 = @max(note.retrig, 1);
     const duration = step_frames * @as(f64, @floatFromInt(@max(note.duration_steps, 1)));
     const interval = if (hits > 1 and duration > 0.0)
         duration / @as(f64, @floatFromInt(hits))
     else
         0.0;
-    self.rolls[l] = .{
+    return .{
         .remaining = hits,
-        .next_pos = step_pos + offset,
+        .next_pos = start,
         .interval = interval,
         .vel = DrumMachine.velGain(note.velocity),
         .tune = note.tune,
@@ -619,28 +663,44 @@ pub fn scheduleNote(self: anytype, l: u8, note: MidiNote, step_pos: f64, step_fr
 /// lost; one further back than a whole block is a seek having jumped over it,
 /// and is dropped instead of dumped on the boundary.
 pub fn drainRolls(self: anytype, pos_f: f64, frames: u32) void {
-    const frames_f: f64 = @floatFromInt(frames);
-    const block_end = pos_f + frames_f;
-    for (&self.rolls, 0..) |*slot, l| {
-        const roll = if (slot.*) |*r| r else continue;
-        while (roll.remaining > 0 and roll.next_pos < block_end) {
-            if (roll.next_pos >= pos_f - frames_f) {
-                const off: u32 = if (roll.next_pos <= pos_f) 0 else @intCast(@min(
-                    @as(u64, @intFromFloat(roll.next_pos - pos_f)),
-                    @as(u64, frames - 1),
-                ));
-                self.chokeTriggerTuned(@intCast(l), roll.vel, off, roll.tune, roll.hold);
+    drainInto(self, pos_f, frames, pos_f + @as(f64, @floatFromInt(frames)), null);
+}
+
+fn drainInto(self: anytype, pos_f: f64, frames: u32, end: f64, mix: ?*Mix) void {
+    // Chokes follow time, even when the later hit has a lower pad number.
+    while (true) {
+        var next = end;
+        for (&self.rolls) |*slot| {
+            if (slot.*) |*roll| next = @min(next, roll.next_pos);
+        }
+        if (next >= end) break;
+        const off: u32 = @intFromFloat(@max(0, next - pos_f));
+        for (&self.rolls, 0..) |*slot, l| {
+            const roll = if (slot.*) |*r| r else continue;
+            if (roll.next_pos != next) continue;
+            if (next >= pos_f - @as(f64, @floatFromInt(frames))) {
+                if (mix) |m| {
+                    const group = self.choke_group[l];
+                    if (group == 0) {
+                        m.through(self, @intCast(l), off);
+                    } else {
+                        for (self.choke_group[0..m.lanes], 0..) |g, i| {
+                            if (g == group) m.through(self, @intCast(i), off);
+                        }
+                    }
+                }
+                self.chokeTriggerTuned(@intCast(l), roll.vel, if (mix == null) off else 0, roll.tune, roll.hold);
             }
             roll.remaining -= 1;
-            // A single hit has no interval to advance by; bail rather than
-            // spinning on next_pos += 0.
-            if (roll.remaining == 0 or roll.interval <= 0.0) {
-                roll.remaining = 0;
-                break;
-            }
             roll.next_pos += roll.interval;
+            if (roll.queued) |q| {
+                if (roll.remaining == 0 or roll.next_pos >= q.start) {
+                    slot.* = newRoll(q.note, q.start, q.step_frames);
+                    continue;
+                }
+            }
+            if (roll.remaining == 0) slot.* = null;
         }
-        if (roll.remaining == 0) slot.* = null;
     }
 }
 

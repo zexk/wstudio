@@ -1245,32 +1245,22 @@ pub const Slicer = struct {
     }
 
     pub fn processBlock(self: *Slicer, buf: []Sample) void {
-        const channels = 2;
-        const frames: u32 = @intCast(buf.len / channels);
-        const sr: f64 = @floatFromInt(self.sample_rate);
-
         // Control-side sample/pattern swaps may hold lock. Skip block rather
         // than stall realtime thread behind allocation or cleanup.
         if (!self.sample_lock.tryLock()) return;
         defer self.sample_lock.unlock();
 
-        if (self.transport.playing and self.slice_count > 0) {
-            step_grid_ops.scanBlock(self, &self.slice_len, self.slice_count, frames);
-        }
+        if (self.slice_count > 0) step_grid_ops.scanBlock(self, &self.slice_len, self.slice_count, buf);
+    }
 
-        for (self.slices[0..self.slice_count], self.voices[0..self.slice_count]) |*pad, *pool| {
-            // One shared LFO phase per block, same reasoning as
-            // Sampler.processBlock: tick once here rather than per-voice, so
-            // simultaneous voices on this slice (rolls) stay in phase.
-            pad_mod.tickModLfo(pad, sr);
-            for (pool) |*sv| {
-                if (!sv.active) continue;
-                // Keep a mid-block trigger's `block_start` offset for its
-                // first render - renderVoice consumes and resets it - same
-                // rule as Sampler.processBlock (see its comment there).
-                pad_mod.renderVoice(&sv.v, pad, buf, channels, frames, sr);
-                if (!sv.v.active) sv.active = false;
-            }
+    pub fn renderLane(self: *Slicer, index: u8, buf: []Sample, first: bool) void {
+        const sr: f64 = @floatFromInt(self.sample_rate);
+        const pad = &self.slices[index];
+        if (first) pad_mod.tickModLfo(pad, sr);
+        for (&self.voices[index]) |*sv| {
+            if (!sv.active) continue;
+            pad_mod.renderVoice(&sv.v, pad, buf, 2, @intCast(buf.len / 2), sr);
+            if (!sv.v.active) sv.active = false;
         }
     }
 
@@ -1956,6 +1946,23 @@ test "variant bank: add copies, select round-trips, remove shifts" {
     try std.testing.expectEqual(@as(u8, 1), s.variant_count);
     try std.testing.expect(s.stepActive(0, 0));
     try std.testing.expect(!s.removeVariant()); // last one stays
+}
+
+test "a later chop on a lower lane chokes at its own frame" {
+    var transport = Transport{ .sample_rate = 48_000, .tempo_bpm = 150, .playing = true };
+    var s = try testSlicer(&transport);
+    defer s.deinit();
+    try installTestClip(&s);
+    @memset(s.samples[0..512], -0.5);
+    s.sliceInto(2);
+    s.toggleStep(1, 0);
+    s.toggleStep(0, 0);
+    s.setStepMicro(0, 0, 25); // 150 frames into the block
+
+    var buf = [_]f32{0} ** 512;
+    s.processBlock(&buf);
+    try std.testing.expect(buf[149 * 2] > 0.1);
+    try std.testing.expect(buf[220 * 2] < -0.1);
 }
 
 test "chokeTrigger cuts grouped voices, leaves ungrouped ringing" {

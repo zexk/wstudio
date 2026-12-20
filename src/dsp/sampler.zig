@@ -347,6 +347,11 @@ pub const Sampler = struct {
     }
 
     pub fn processBlock(self: *Sampler, buf: []Sample) void {
+        self.processSlice(buf, true);
+    }
+
+    /// The drum grid can split a block at several hits on the same pad.
+    pub fn processSlice(self: *Sampler, buf: []Sample, first: bool) void {
         const channels = 2;
         const frames: u32 = @intCast(buf.len / channels);
         const sr: f64 = @floatFromInt(self.sample_rate);
@@ -360,17 +365,10 @@ pub const Sampler = struct {
         // active voice below (each copies it into its own `eff` snapshot) -
         // ticking once here, not per-voice, is what keeps polyphonic notes
         // on this pad in phase with each other.
-        pad_dsp.tickModLfo(&self.pad, sr);
+        if (first) pad_dsp.tickModLfo(&self.pad, sr);
 
         for (&self.voices) |*nv| {
             if (!nv.active) continue;
-            // A voice triggered mid-block (a step fired at `fire_frame`,
-            // see DrumMachine.processBlock) keeps its `block_start` offset
-            // for this first render; renderVoice itself resets it to 0
-            // once consumed, so voices surviving into later blocks render
-            // from the top. Zeroing it here instead used to flatten every
-            // step onto the block boundary, quantizing swing/step timing
-            // to ~block granularity.
             // Effective pad: pad params + this voice's chromatic transpose.
             // The value copy shares the `samples` slice (no allocation).
             var eff = self.pad;
