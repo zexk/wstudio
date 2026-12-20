@@ -130,7 +130,11 @@ fn drawEditor(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit) void
     const accent = kindAccent(unit.kind());
     zgui.alignTextToFramePadding();
     zgui.textColored(accent, "{s}", .{spectrum_ed.editorTitle(unit.kind())});
-    zgui.sameLine(.{ .spacing = 18 });
+    // Window-control position: bypass and remove sit at the right edge, the
+    // close-style x last, where a mouse user reaches for it.
+    const button_w = zgui.getFrameHeight() + 2 * style.space_sm;
+    zgui.sameLine(.{});
+    zgui.setCursorPosX(zgui.getCursorPosX() + @max(0, zgui.getContentRegionAvail()[0] - (2 * button_w + 5)));
     if (widgets.activeIconButton(icons.bypass ++ "##fx-bypass", "", unit.bypassed, theme.danger)) spectrum_ed.toggleBypass(&app.core, target);
     zgui.sameLine(.{ .spacing = 5 });
     zgui.pushStyleColor4f(.{ .idx = .button_hovered, .c = theme.danger });
