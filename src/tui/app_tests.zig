@@ -6246,6 +6246,29 @@ test ":gain/:pan with no args at all report the cursor track" {
     try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], "usage:") != null);
 }
 
+test ":rename takes a multi-word name for the cursor track" {
+    var app = try App.init(std.testing.allocator, std.Io.failing);
+    defer app.deinit();
+    typeKeys(&app, ":rename Signal Vibes");
+    app.handleKey(.enter, 0);
+    try std.testing.expectEqualStrings("Signal Vibes", app.session.project.tracks.items[0].name);
+}
+
+test ":gain/:pan with only a value show the track-first command" {
+    var app = try testApp(); // synth(0), sampler(1), drums(2)
+    defer app.deinit();
+    app.cursor = 1;
+
+    typeKeys(&app, ":gain -5");
+    app.handleKey(.enter, 0);
+    try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], ":gain 2 -5") != null);
+    try std.testing.expectEqual(@as(f32, 0), app.session.project.tracks.items[1].gain_db);
+
+    typeKeys(&app, ":pan -0.1");
+    app.handleKey(.enter, 0);
+    try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], ":pan 2 -0.1") != null);
+}
+
 test "enter on synth track opens synth editor" {
     var app = try testApp();
     defer app.deinit();

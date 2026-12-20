@@ -133,11 +133,11 @@ pub fn cmdRenameSamplerClip(app: *App, args: []const u8) void {
 }
 
 /// The `:rename [<n>] <name>` argument shape, shared by the track, group and
-/// pad variants. A lone token that isn't a bare number is a forgotten
-/// `<name>` far more often than someone renaming a thing to a numeral, so it
-/// names whatever the cursor is on (`index` null) - the same "no index: act
-/// on the selection" convenience gain/pan/eq share. Sets status and returns
-/// null on a malformed argument.
+/// pad variants. When the first word isn't a bare number the whole argument
+/// is the name and it goes to whatever the cursor is on (`index` null) -
+/// the same "no index: act on the selection" convenience gain/pan/eq share.
+/// So `:rename Signal Vibes` names the cursor track "Signal Vibes". Sets
+/// status and returns null on a malformed argument.
 const RenameArgs = struct { index: ?[]const u8, name: []const u8 };
 
 fn parseRenameArgs(app: *App, args: []const u8) ?RenameArgs {
@@ -146,8 +146,8 @@ fn parseRenameArgs(app: *App, args: []const u8) ?RenameArgs {
     const first = it.next().?;
     const rest = std.mem.trim(u8, it.rest(), " ");
     const first_is_number = std.fmt.parseInt(usize, first, 10) catch null;
-    if (rest.len == 0 and first.len > 0 and first_is_number == null)
-        return .{ .index = null, .name = first };
+    if (first.len > 0 and first_is_number == null)
+        return .{ .index = null, .name = trimmed };
     if (rest.len == 0) {
         app.setStatus("usage: rename [<n>] <name>", .{});
         return null;

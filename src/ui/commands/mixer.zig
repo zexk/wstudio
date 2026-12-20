@@ -697,6 +697,18 @@ pub fn cmdMeterPoint(app: *App, args: []const u8) void {
     app.setStatus("meter point: beat {d:.2}, {d}/{d}", .{ beat, numerator, denominator });
 }
 
+/// `:gain -5` reads as "set the cursor track to -5 dB", but the track
+/// number is the required first argument when setting a value. Spell out the
+/// command that would have worked rather than calling -5 a bad track.
+fn badTrackToken(app: *App, command: []const u8, token: []const u8) void {
+    if (parseFiniteFloat(f32, token)) |_| {
+        const track_1 = if (cursorTrackIdx(app)) |i| i + 1 else 1;
+        app.setStatus("{s}: the track comes first when setting a value - :{s} {d} {s}", .{ command, command, track_1, token });
+    } else |_| {
+        app.setStatus("{s}: bad track number '{s}'", .{ command, token });
+    }
+}
+
 pub fn cmdGain(app: *App, args: []const u8) void {
     var it = std.mem.splitScalar(u8, std.mem.trim(u8, args, " "), ' ');
     const track_str = it.next() orelse "";
@@ -708,10 +720,8 @@ pub fn cmdGain(app: *App, args: []const u8) void {
             return;
         }
     else blk: {
-        const track_1 = std.fmt.parseInt(usize, track_str, 10) catch {
-            app.setStatus("gain: bad track number '{s}'", .{track_str});
-            return;
-        };
+        const track_1 = std.fmt.parseInt(usize, track_str, 10) catch
+            return badTrackToken(app, "gain", track_str);
         if (track_1 == 0 or track_1 > app.session.project.tracks.items.len) {
             app.setStatus("gain: track must be 1–{d}", .{app.session.project.tracks.items.len});
             return;
@@ -744,10 +754,8 @@ pub fn cmdPan(app: *App, args: []const u8) void {
             return;
         }
     else blk: {
-        const track_1 = std.fmt.parseInt(usize, track_str, 10) catch {
-            app.setStatus("pan: bad track number '{s}'", .{track_str});
-            return;
-        };
+        const track_1 = std.fmt.parseInt(usize, track_str, 10) catch
+            return badTrackToken(app, "pan", track_str);
         if (track_1 == 0 or track_1 > app.session.project.tracks.items.len) {
             app.setStatus("pan: track must be 1–{d}", .{app.session.project.tracks.items.len});
             return;
