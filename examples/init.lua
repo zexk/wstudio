@@ -224,7 +224,7 @@
 
 -- [gui] Global type scale, expressed as body-text pixels. Captions, headings,
 -- and display titles scale with it. Range 8-40.
--- wstudio.o.gui_font_size = 15
+-- wstudio.o.gui_font_size = 17
 
 -- [gui] Vertical sync. false trades tearing for lower input latency.
 -- wstudio.o.gui_vsync = true

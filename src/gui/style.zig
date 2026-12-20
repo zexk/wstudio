@@ -82,7 +82,7 @@ pub var palette: Palette = patina_colors;
 /// Semantic type sizes. `gui_font_size` remains the one user setting; ImGui
 /// rasterizes this font at each requested size from that shared base.
 pub const FontRole = enum { caption, body, heading, display };
-pub var font_size: f32 = 15;
+pub var font_size: f32 = 17;
 
 pub fn pushFont(role: FontRole) void {
     const scale: f32 = switch (role) {

@@ -217,7 +217,7 @@ fn labelTops(origin_y: f32, height: f32) struct { name: f32, detail: f32 } {
 fn drawDetail(draw_list: zgui.DrawList, pos: [2]f32, comptime fmt: []const u8, args: anytype) void {
     gui_style.pushFont(.caption);
     defer gui_style.popFont();
-    draw_list.addText(pos, color(theme.fg3), fmt, args);
+    draw_list.addText(pos, color(theme.fg2), fmt, args);
 }
 
 const chip_h: f32 = 20;

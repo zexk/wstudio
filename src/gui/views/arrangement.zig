@@ -172,7 +172,7 @@ pub fn draw(app: anytype) void {
         const rack_label: []const u8 = if (std.meta.activeTag(rack.instrument) == .empty) "empty" else rack.label;
         const detail_y = y + 11 + zgui.getTextLineHeight() + 2;
         gui_style.pushFont(.caption);
-        draw_list.addText(.{ header_x + number_w, detail_y }, color(theme.fg3), "{s}", .{rack_label});
+        draw_list.addText(.{ header_x + number_w, detail_y }, color(theme.fg2), "{s}", .{rack_label});
         gui_style.popFont();
         // Mute/solo badges, same colours the tracks view gives them - a lane
         // the mix can't hear used to look exactly like one it can.

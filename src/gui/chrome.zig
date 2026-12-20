@@ -186,7 +186,7 @@ fn lufsText(value: f32, scratch: *[16]u8) []const u8 {
 /// value rows a few pixels lower.
 fn readoutLabel(text: []const u8) void {
     gui_style.pushFont(.caption);
-    zgui.textColored(theme.fg3, "{s}", .{text});
+    zgui.textColored(theme.fg2, "{s}", .{text});
     gui_style.popFont();
 }
 
