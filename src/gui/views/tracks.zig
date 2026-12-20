@@ -201,11 +201,30 @@ fn mixerDrag(args: MixerDrag) MixerDragResult {
     };
 }
 
+/// Rows shrink toward `row_min_h` as tracks are added, but never grow past
+/// what their two text lines and the mixer stack need: a few tracks on a
+/// tall window otherwise stretch into mostly empty bands.
+const row_min_h: f32 = 52;
+const row_max_h: f32 = 64;
+
+/// Name and detail lines as one block centered on the row.
+fn labelTops(origin_y: f32, height: f32) struct { name: f32, detail: f32 } {
+    const line = zgui.getTextLineHeight();
+    const top = origin_y + (height - 2 - (2 * line + 2)) / 2;
+    return .{ .name = top, .detail = top + line + 2 };
+}
+
+const chip_h: f32 = 20;
+
+fn chipTop(origin_y: f32, height: f32) f32 {
+    return origin_y + (height - 2 - chip_h) / 2;
+}
+
 pub fn draw(app: anytype) void {
     app.core.tracksRowSync();
     const row_count = app.core.trackRows().len + 1;
     const available_height = zgui.getContentRegionAvail()[1];
-    const row_height = std.math.clamp((available_height - zgui.getStyle().item_spacing[1] * @as(f32, @floatFromInt(row_count))) / @as(f32, @floatFromInt(row_count)), 52, 160);
+    const row_height = std.math.clamp((available_height - zgui.getStyle().item_spacing[1] * @as(f32, @floatFromInt(row_count))) / @as(f32, @floatFromInt(row_count)), row_min_h, row_max_h);
     for (app.core.trackRows(), 0..) |row, display_row| {
         switch (row) {
             .track => |track_index| drawMixerRow(app, track_index, display_row, row_height),
@@ -213,10 +232,10 @@ pub fn draw(app: anytype) void {
         }
     }
     zgui.separator();
-    drawMasterRow(app, @max(row_height, 64));
+    drawMasterRow(app, row_height);
 }
 
-/// Shared chrome for one 44px row in the track overview: hit-test button,
+/// Shared chrome for one row in the track overview: hit-test button,
 /// state-colored background, cursor/visual outline, click-to-select. The
 /// body background is always the neutral row tone - track/group/master
 /// color lives only in the side strip's accent bar and the meter.
@@ -367,11 +386,12 @@ fn drawMixerRow(app: anytype, track_index: u16, display_row: usize, height: f32)
     const grouped = if (track.group) |group| group < ws.engine.max_groups and app.core.session.groups[group] != null else false;
     const text_x = origin[0] + strip_w + 13 + @as(f32, if (grouped) 18 else 0);
     const rack_label: []const u8 = if (std.meta.activeTag(rack.instrument) == .empty) "-- empty --" else rack.label;
-    draw_list.addText(.{ text_x, origin[1] + 5 }, color(row_fg), "{s}", .{track.name});
-    draw_list.addText(.{ text_x + 28, origin[1] + 23 }, color(row_muted), "[{s}]", .{rack_label});
+    const label_y = labelTops(origin[1], height);
+    draw_list.addText(.{ text_x, label_y.name }, color(row_fg), "{s}", .{track.name});
+    draw_list.addText(.{ text_x + 28, label_y.detail }, color(row_muted), "[{s}]", .{rack_label});
 
     const block_x0 = drawInfoBlockBg(draw_list, origin, width, height);
-    drawFxChips(draw_list, &rack.fx, text_x + 150, origin[1] + 12, block_x0 - 12);
+    drawFxChips(draw_list, &rack.fx, text_x + 150, chipTop(origin[1], height), block_x0 - 12);
 
     // Aux-send count - same quiet "only shown when non-default" convention
     // the TUI track row's own indicator uses (see tui/views/tracks.zig).
@@ -381,7 +401,7 @@ fn drawMixerRow(app: anytype, track_index: u16, display_row: usize, height: f32)
         for (track.sends) |s| if (s != null) {
             send_count += 1;
         };
-        if (send_count > 0) draw_list.addText(.{ block_x0 - 26, origin[1] + 12 }, color(row_muted), "\u{2192}{d}", .{send_count});
+        if (send_count > 0) draw_list.addText(.{ block_x0 - 26, chipTop(origin[1], height) + 2 }, color(row_muted), "\u{2192}{d}", .{send_count});
     }
     const center_y = origin[1] + (height - 2) / 2;
     const controls_h = @max(badge_h, zgui.getFrameHeight());
@@ -481,11 +501,12 @@ fn drawGroupRow(app: anytype, group_index: u8, display_row: usize, height: f32) 
         member_count += 1;
     };
     const text_x = origin[0] + strip_w + 13;
-    draw_list.addText(.{ text_x, origin[1] + 5 }, color(if (selected) theme.fg0 else theme.modulation), "{d:0>2}  {s}", .{ group_index + 1, group.name });
-    draw_list.addText(.{ text_x + 28, origin[1] + 23 }, color(theme.fg3), "[group]  {d} track{s}", .{ member_count, if (member_count == 1) "" else "s" });
+    const label_y = labelTops(origin[1], height);
+    draw_list.addText(.{ text_x, label_y.name }, color(if (selected) theme.fg0 else theme.modulation), "{d:0>2}  {s}", .{ group_index + 1, group.name });
+    draw_list.addText(.{ text_x + 28, label_y.detail }, color(theme.fg3), "[group]  {d} track{s}", .{ member_count, if (member_count == 1) "" else "s" });
 
     const block_x0 = drawInfoBlockBg(draw_list, origin, width, height);
-    drawFxChips(draw_list, &group.fx, text_x + 150, origin[1] + 12, block_x0 - 12);
+    drawFxChips(draw_list, &group.fx, text_x + 150, chipTop(origin[1], height), block_x0 - 12);
     const center_y = origin[1] + (height - 2) / 2;
     const controls_h = @max(badge_h, zgui.getFrameHeight());
     const stack = stackTops(center_y, height, controls_h, 2 * meter_bar_h + meter_gap);
@@ -545,11 +566,12 @@ fn drawMasterRow(app: anytype, height: f32) void {
     drawSideStrip(draw_list, origin, height, accent, icons.master, .{});
 
     const text_x = origin[0] + strip_w + 13;
-    draw_list.addText(.{ text_x, origin[1] + 5 }, color(if (selected) theme.fg0 else theme.modulation), "MASTER", .{});
-    draw_list.addText(.{ text_x + 28, origin[1] + 23 }, color(theme.fg3), "[bus]", .{});
+    const label_y = labelTops(origin[1], height);
+    draw_list.addText(.{ text_x, label_y.name }, color(if (selected) theme.fg0 else theme.modulation), "MASTER", .{});
+    draw_list.addText(.{ text_x + 28, label_y.detail }, color(theme.fg3), "[bus]", .{});
 
     const block_x0 = drawInfoBlockBg(draw_list, origin, width, height);
-    drawFxChips(draw_list, &app.core.session.master_fx, text_x + 150, origin[1] + 12, block_x0 - 12);
+    drawFxChips(draw_list, &app.core.session.master_fx, text_x + 150, chipTop(origin[1], height), block_x0 - 12);
     const center_y = origin[1] + (height - 2) / 2;
     // Master's bars are one px fatter than a track's; same centered stack.
     const master_meter_h: f32 = 2 * 5 + 3;
@@ -656,7 +678,7 @@ fn drawFxChips(draw_list: zgui.DrawList, fx: *const ws.Fx, start_x: f32, y: f32,
         const label = spectrum_ed.stripLabel(unit.kind());
         const chip_w = zgui.calcTextSize(label, .{})[0] + 12;
         if (x + chip_w > max_x) break;
-        draw_list.addRectFilled(.{ .pmin = .{ x, y }, .pmax = .{ x + chip_w, y + 20 }, .col = color(theme.bg2), .rounding = gui_style.item_rounding });
+        draw_list.addRectFilled(.{ .pmin = .{ x, y }, .pmax = .{ x + chip_w, y + chip_h }, .col = color(theme.bg2), .rounding = gui_style.item_rounding });
         draw_list.addText(.{ x + 6, y + 2 }, color(if (unit.bypassed) theme.fg3 else theme.audio), "{s}", .{label});
         x += chip_w + 4;
     }
