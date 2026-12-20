@@ -1037,9 +1037,34 @@ fn editClip(app: *App) void {
             app.piano_clip_link = .{ .track = track, .start_tick = clip.start_tick };
             app.setStatus("editing clip @ bar {d} - edits land in the clip", .{app.session.project.barAtTick(clip.start_tick).bar + 1});
         },
-        .drum => app.setStatus("pattern clips play from their stamp - edit variants in the grid", .{}),
+        .drum => |d| editDrumStamp(app, clip.start_tick, d),
         .audio => |audio| app.setStatus("audio region: {d} take(s); :take, :clip-gain, :clip-fade", .{audio.takeCount()}),
     }
+}
+
+/// `e` on a drum stamp: load the stamp's steps into the grid under the
+/// pattern it was stamped from, and link the two so grid edits land in this
+/// stamp. Other stamps own their own copies and never change; the pattern
+/// slot follows the grid, which the status line says, and undo restores it.
+fn editDrumStamp(app: *App, start_tick: u32, stamp: ws.arrangement.Clip.Drum) void {
+    const track: u16 = @intCast(app.cursor);
+    const dm = switch (app.session.racks.items[track].instrument) {
+        .drum_machine => |*dm| dm,
+        else => return,
+    };
+    if (stamp.variant >= dm.variant_count) {
+        app.setStatus("stamp's pattern {c} no longer exists", .{DrumMachine.variantLetter(stamp.variant)});
+        return;
+    }
+    history.recordDrum(app, track);
+    dm.selectVariant(stamp.variant);
+    dm.applyVariant(.{ .midi = stamp.midi, .step_count = stamp.step_count, .steps_per_beat = stamp.steps_per_beat });
+    app.drum_track = track;
+    app.drum_stamp = false;
+    app.view = .drum_grid;
+    app.drum_clip_link = .{ .track = track, .start_tick = start_tick };
+    const letter = DrumMachine.variantLetter(stamp.variant);
+    app.setStatus("stamp @ bar {d}: edits land here and in pattern {c}, not in other stamps", .{ app.session.project.barAtTick(start_tick).bar + 1, letter });
 }
 
 /// `e` on an empty bar of a melodic track: stamp an empty clip there and

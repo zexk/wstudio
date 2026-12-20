@@ -4026,17 +4026,40 @@ test "arrangement e on an empty bar starts a new linked phrase" {
     try std.testing.expect(lane.clipAt(0).?.content.melodic.notes[0].pitch != 64);
 }
 
-test "arrangement e on a drum clip stays put" {
+test "arrangement e on a drum stamp edits that stamp only" {
     var app = try testApp();
     defer app.deinit();
     try app.session.stampClip(2, 0); // drum track's default groove
+    try app.session.stampClip(2, 4);
+    const lane = app.session.arrangement.lane(2).?;
+    const second = app.session.project.tickAtBar(4);
+    const hits = struct {
+        fn count(clip: *const ws.arrangement.Clip) usize {
+            var n: usize = 0;
+            for (clip.content.drum.midi[0]) |cell| n += @intFromBool(cell != null);
+            return n;
+        }
+    }.count;
+    const original = hits(lane.clipAt(0).?);
 
     app.view = .arrangement;
     app.cursor = 2;
-    app.arr_cursor_bar = 0;
+    app.arr_cursor_bar = second / app.arr_grid.ticks();
     app.handleKey(.{ .char = 'e' }, 0);
-    try std.testing.expectEqual(AppView.arrangement, app.view);
-    try std.testing.expect(app.piano_clip_link == null);
+    try std.testing.expectEqual(AppView.drum_grid, app.view);
+    try std.testing.expect(app.drum_clip_link != null);
+
+    app.drum_cursor = .{ 0, 0 };
+    _ = drum_ed.handleKey(&app, .enter);
+    _ = drum_ed.handleKey(&app, .escape);
+    app.view = .drum_grid;
+    app.tick(0);
+    try std.testing.expect(hits(lane.clipAt(second).?) != original);
+    try std.testing.expectEqual(original, hits(lane.clipAt(0).?));
+
+    history.doUndo(&app);
+    app.tick(0);
+    try std.testing.expectEqual(original, hits(lane.clipAt(second).?));
 }
 
 test "loop recording splits passes into alternate takes" {

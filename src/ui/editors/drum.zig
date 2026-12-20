@@ -854,6 +854,57 @@ fn cycleVariant(app: *App, delta: i32) void {
 /// pads from anywhere; **Ctrl**+scroll over grid jumps by beat. Over an
 /// active hit, **Alt**+wheel changes microtiming, **Alt+Shift** velocity,
 /// and **Alt+Ctrl** tuning. **Shift**+click writes a full-velocity accent.
+/// Copy the drum grid into the arrangement stamp it was opened on (see
+/// `App.drum_clip_link`). Runs every `App.tick` rather than after each edit
+/// because grid edits arrive from keys, mouse, commands and undo alike; a
+/// stamp is at most a few thousand steps, so the compare is cheap. Drops the
+/// link once the grid moves to another pattern or the stamp is gone.
+pub fn syncLinkedStamp(app: *App) void {
+    const link = app.drum_clip_link orelse return;
+    if (app.view != .drum_grid or link.track != app.drum_track) return;
+    const lane = app.session.arrangement.lane(link.track) orelse {
+        app.drum_clip_link = null;
+        return;
+    };
+    const clip = lane.clipAt(link.start_tick) orelse {
+        app.drum_clip_link = null;
+        app.setStatus("stamp gone - editing the pattern now", .{});
+        return;
+    };
+    if (clip.start_tick != link.start_tick or std.meta.activeTag(clip.content) != .drum or
+        app.session.racks.items[link.track].instrument != .drum_machine)
+    {
+        app.drum_clip_link = null;
+        return;
+    }
+    const stamp = &clip.content.drum;
+    const dm = app.drumMachine();
+    if (dm.variant != stamp.variant) {
+        app.drum_clip_link = null;
+        app.setStatus("left the stamp - editing pattern {c}", .{DrumMachine.variantLetter(dm.variant)});
+        return;
+    }
+    if (stamp.step_count == dm.step_count and stamp.steps_per_beat == dm.steps_per_beat and midiEql(&stamp.midi, &dm.midi)) return;
+    const fresh = DrumMachine.dupeMidi(app.allocator, &dm.midi) catch return;
+    DrumMachine.freeMidi(app.allocator, &stamp.midi);
+    stamp.midi = fresh;
+    stamp.step_count = dm.step_count;
+    stamp.steps_per_beat = dm.steps_per_beat;
+    app.dirty = true;
+    if (app.session.song_mode) app.session.rebuildSongData();
+}
+
+fn midiEql(a: *const [DrumMachine.max_pads][]?DrumMachine.MidiNote, b: *const [DrumMachine.max_pads][]?DrumMachine.MidiNote) bool {
+    for (a, b) |row_a, row_b| {
+        if (row_a.len != row_b.len) return false;
+        for (row_a, row_b) |cell_a, cell_b| {
+            if ((cell_a == null) != (cell_b == null)) return false;
+            if (cell_a) |x| if (!std.meta.eql(x, cell_b.?)) return false;
+        }
+    }
+    return true;
+}
+
 pub fn handleMouse(app: *App, ev: modal_mod.MouseEvent, row: usize, view_rows: usize) void {
     switch (ev.kind) {
         .scroll_up, .scroll_down => {

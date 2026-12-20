@@ -949,6 +949,10 @@ pub const App = struct {
     /// (track, start_tick) the same way `piano_clip_link` is - set by `a` on
     /// a clip in the arrangement view. See editors/automation.zig.
     automation_clip: ?ClipLink = null,
+    /// The arrangement drum stamp the drum grid is editing, set by `e` on a
+    /// drum clip. `tick` copies the grid into the stamp while it is set; see
+    /// `drum_ed.syncLinkedStamp`.
+    drum_clip_link: ?ClipLink = null,
     /// Track shown in the automation view - mirrors `piano_track`/
     /// `drum_track` etc. so `currentTrack()` can find it.
     automation_track: u16 = 0,
@@ -3436,6 +3440,7 @@ pub const App = struct {
             .drum_machine => {
                 self.drum_track = track;
                 self.drum_stamp = false;
+                self.drum_clip_link = null;
                 self.view = .drum_grid;
                 self.autoSongMode(false);
             },
@@ -4291,6 +4296,7 @@ pub const App = struct {
         self.now_ns = now_ns;
         self.servicePluginHosts();
         commands_tracks.pollCcLearn(self);
+        drum_ed.syncLinkedStamp(self);
         const dropped_commands = self.session.engine.takeDroppedCommands();
         if (dropped_commands != 0) {
             self.setStatus("audio command queue full: {d} command{s} dropped", .{ dropped_commands, if (dropped_commands == 1) "" else "s" });
@@ -4570,6 +4576,10 @@ pub const App = struct {
         if (self.automation_clip) |link| {
             if (op.apply(link.track)) |t| self.automation_clip.?.track = t
             else self.automation_clip = null;
+        }
+        if (self.drum_clip_link) |link| {
+            if (op.apply(link.track)) |t| self.drum_clip_link.?.track = t
+            else self.drum_clip_link = null;
         }
         // The A/B reference and its saved mix both follow structural edits.
         // The saved solos are positional, so remap the snapshot too or
@@ -4964,6 +4974,7 @@ pub const App = struct {
         self.cc_learn_seq = null;
         self.piano_clip_link = null;
         self.automation_clip = null;
+        self.drum_clip_link = null;
         if (self.arr_range_clip) |clip| clip.deinit(self.allocator);
         self.arr_range_clip = null;
         self.last_edit = .none;
