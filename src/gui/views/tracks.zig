@@ -218,8 +218,8 @@ pub fn draw(app: anytype) void {
 
 /// Shared chrome for one 44px row in the track overview: hit-test button,
 /// state-colored background, cursor/visual outline, click-to-select. The
-/// body background is always the neutral row tone now - track/group/master
-/// color lives only in the side strip and info block drawn on top of it.
+/// body background is always the neutral row tone - track/group/master
+/// color lives only in the side strip's accent bar and the meter.
 const RowChrome = struct {
     draw: zgui.DrawList,
     origin: [2]f32,
@@ -289,16 +289,23 @@ test "track mouse bindings cover both buttons and modifiers" {
     try std.testing.expectEqual(TrackMouseAction.preset, trackMouseAction(true, false, false, true));
 }
 
-/// The colored left cap: a `strip_w`-wide block flush to the row's left
-/// edge, round only on that side (round_corners_left) so it reads as a
-/// bookend rather than a chip floating over the body. `legibleOn` picks the
-/// text color per swatch since track accents range from near-white to
-/// fairly saturated across the 16-color rotation and both light and dark
-/// themes - a single hardcoded text color goes illegible on some of them.
+/// The left cap: a recessed `strip_w`-wide number cell with the row's
+/// accent as a thin bar on its outer edge. Color identifies the track
+/// without flooding the row; a full accent fill made every row a loud flat
+/// block and fought the content drawn next to it.
+const accent_bar_w: f32 = 4;
+
 fn drawSideStrip(draw_list: zgui.DrawList, origin: [2]f32, height: f32, accent: [4]f32, comptime fmt: []const u8, args: anytype) void {
     draw_list.addRectFilled(.{
         .pmin = origin,
         .pmax = .{ origin[0] + strip_w, origin[1] + height - 2 },
+        .col = color(theme.bg2),
+        .rounding = gui_style.item_rounding,
+        .flags = zgui.DrawFlags.round_corners_left,
+    });
+    draw_list.addRectFilled(.{
+        .pmin = origin,
+        .pmax = .{ origin[0] + accent_bar_w, origin[1] + height - 2 },
         .col = color(accent),
         .rounding = gui_style.item_rounding,
         .flags = zgui.DrawFlags.round_corners_left,
@@ -306,21 +313,22 @@ fn drawSideStrip(draw_list: zgui.DrawList, origin: [2]f32, height: f32, accent: 
     var buf: [8]u8 = undefined;
     const label = std.fmt.bufPrint(&buf, fmt, args) catch return;
     const size = zgui.calcTextSize(label, .{});
-    draw_list.addText(.{ origin[0] + (strip_w - size[0]) / 2, origin[1] + (height - 2 - size[1]) / 2 }, color(legibleOn(accent)), "{s}", .{label});
+    const cell_x = origin[0] + accent_bar_w;
+    draw_list.addText(.{ cell_x + (strip_w - accent_bar_w - size[0]) / 2, origin[1] + (height - 2 - size[1]) / 2 }, color(theme.fg2), "{s}", .{label});
 }
 
-/// The colored right cap: mirrors `drawSideStrip` on the opposite edge,
-/// pinned `block_margin` px from the true right edge regardless of panel
-/// width. Callers draw their own content (gain/pan/meter/badges) inside at
-/// coordinates relative to the returned x0.
-fn drawInfoBlockBg(draw_list: zgui.DrawList, origin: [2]f32, width: f32, height: f32, accent: [4]f32) f32 {
+/// The right-hand mixer block, pinned `block_margin` px from the true right
+/// edge regardless of panel width and set off from the name column by a
+/// hairline. It stays on the row's own surface so the drag frames inside it
+/// keep their contrast. Callers draw their own content (gain/pan/meter/
+/// badges) at coordinates relative to the returned x0.
+fn drawInfoBlockBg(draw_list: zgui.DrawList, origin: [2]f32, width: f32, height: f32) f32 {
     const x0 = blockX0(origin[0], width);
-    draw_list.addRectFilled(.{
-        .pmin = .{ x0, origin[1] },
-        .pmax = .{ rowRight(origin[0], width), origin[1] + height - 2 },
-        .col = color(accent),
-        .rounding = gui_style.item_rounding,
-        .flags = zgui.DrawFlags.round_corners_right,
+    draw_list.addLine(.{
+        .p1 = .{ x0, origin[1] + 8 },
+        .p2 = .{ x0, origin[1] + height - 10 },
+        .col = color(theme.line),
+        .thickness = 1,
     });
     return x0;
 }
@@ -362,8 +370,7 @@ fn drawMixerRow(app: anytype, track_index: u16, display_row: usize, height: f32)
     draw_list.addText(.{ text_x, origin[1] + 5 }, color(row_fg), "{s}", .{track.name});
     draw_list.addText(.{ text_x + 28, origin[1] + 23 }, color(row_muted), "[{s}]", .{rack_label});
 
-    const block_x0 = drawInfoBlockBg(draw_list, origin, width, height, accent);
-    const block_fg = legibleOn(accent);
+    const block_x0 = drawInfoBlockBg(draw_list, origin, width, height);
     drawFxChips(draw_list, &rack.fx, text_x + 150, origin[1] + 12, block_x0 - 12);
 
     // Aux-send count - same quiet "only shown when non-default" convention
@@ -420,7 +427,7 @@ fn drawMixerRow(app: anytype, track_index: u16, display_row: usize, height: f32)
     if (pan.changed) app.core.apiSetTrackPan(track_index, pan.value / 100);
     if (pan.finished) app.finishTrackMixerEdit();
 
-    meters.solidMeterBar(draw_list, .{ block_x0 + block_inset, stack.meter }, app.track_meter_hold_db[track_index], block_w - 2 * block_inset, meter_bar_h, meter_gap, block_fg);
+    meters.solidMeterBar(draw_list, .{ block_x0 + block_inset, stack.meter }, app.track_meter_hold_db[track_index], block_w - 2 * block_inset, meter_bar_h, meter_gap, accent);
 
     // Always three fixed slots (unlike the old read-only badges, which only
     // occupied space when already on) so each has a stable, clickable hit
@@ -477,8 +484,7 @@ fn drawGroupRow(app: anytype, group_index: u8, display_row: usize, height: f32) 
     draw_list.addText(.{ text_x, origin[1] + 5 }, color(if (selected) theme.fg0 else theme.modulation), "{d:0>2}  {s}", .{ group_index + 1, group.name });
     draw_list.addText(.{ text_x + 28, origin[1] + 23 }, color(theme.fg3), "[group]  {d} track{s}", .{ member_count, if (member_count == 1) "" else "s" });
 
-    const block_x0 = drawInfoBlockBg(draw_list, origin, width, height, accent);
-    const block_fg = legibleOn(accent);
+    const block_x0 = drawInfoBlockBg(draw_list, origin, width, height);
     drawFxChips(draw_list, &group.fx, text_x + 150, origin[1] + 12, block_x0 - 12);
     const center_y = origin[1] + (height - 2) / 2;
     const controls_h = @max(badge_h, zgui.getFrameHeight());
@@ -506,7 +512,7 @@ fn drawGroupRow(app: anytype, group_index: u8, display_row: usize, height: f32) 
     // The engine's own post-FX, post-fader peak for this bus, so the meter
     // reads what the group actually sends to the mix rather than a guess
     // from its members.
-    meters.solidMeterBar(draw_list, .{ block_x0 + block_inset, stack.meter }, app.group_meter_hold_db[group_index], block_w - 2 * block_inset, meter_bar_h, meter_gap, block_fg);
+    meters.solidMeterBar(draw_list, .{ block_x0 + block_inset, stack.meter }, app.group_meter_hold_db[group_index], block_w - 2 * block_inset, meter_bar_h, meter_gap, accent);
 
     // Same badge slots a track row gets, in the same two positions - both
     // the bus's own real flags now (App.doGroupSolo/doGroupMute,
@@ -542,8 +548,7 @@ fn drawMasterRow(app: anytype, height: f32) void {
     draw_list.addText(.{ text_x, origin[1] + 5 }, color(if (selected) theme.fg0 else theme.modulation), "MASTER", .{});
     draw_list.addText(.{ text_x + 28, origin[1] + 23 }, color(theme.fg3), "[bus]", .{});
 
-    const block_x0 = drawInfoBlockBg(draw_list, origin, width, height, accent);
-    const block_fg = legibleOn(accent);
+    const block_x0 = drawInfoBlockBg(draw_list, origin, width, height);
     drawFxChips(draw_list, &app.core.session.master_fx, text_x + 150, origin[1] + 12, block_x0 - 12);
     const center_y = origin[1] + (height - 2) / 2;
     // Master's bars are one px fatter than a track's; same centered stack.
@@ -568,7 +573,7 @@ fn drawMasterRow(app: anytype, height: f32) void {
     // draw (always runs first, see app.zig's App.draw) - reusing it here
     // keeps this meter in sync with the transport's LEVEL readout instead
     // of re-deriving its own peak-hold state from the raw peak.
-    meters.solidMeterBar(draw_list, .{ block_x0 + block_inset, stack.meter }, app.meter_hold_db, block_w - 2 * block_inset, 5, 3, block_fg);
+    meters.solidMeterBar(draw_list, .{ block_x0 + block_inset, stack.meter }, app.meter_hold_db, block_w - 2 * block_inset, 5, 3, accent);
     drawTrackRowCursorOutline(chrome, height);
 }
 
