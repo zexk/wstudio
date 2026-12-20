@@ -308,7 +308,9 @@ pub fn drawStatus(app: anytype) void {
         var right_buf: [256]u8 = undefined;
         const text = tuiStatusText(app, &left_buf, &right_buf);
         const mode_label = app.core.modeLabel();
-        var x = drawStatusSegment(draw, pos[0], pos[1], size[1], statusModeColor(app.core.modal.mode), theme.bg0, mode_label);
+        // Mode and view chips are inked in their role color on a recessed
+        // cell; solid fills are kept for REC and PUNCH, which are alerts.
+        var x = drawStatusSegment(draw, pos[0], pos[1], size[1], theme.bg2, statusModeColor(app.core.modal.mode), mode_label);
         // Persistent chip while a macro recording runs - mirrors the TUI's
         // own `rec @x` chip (state, not a status message that times out).
         if (app.core.macro_recording) |reg| {
@@ -336,7 +338,7 @@ pub fn drawStatus(app: anytype) void {
                 if (app.core.session.song_mode) theme.audio else theme.rhythm
             else
                 statusModeColor(app.core.modal.mode);
-            drawStatusSegmentRight(draw, pos[0] + size[0], pos[1], size[1], right_color, theme.bg0, text.right);
+            drawStatusSegmentRight(draw, pos[0] + size[0], pos[1], size[1], theme.bg2, right_color, text.right);
         }
     }
     zgui.end();

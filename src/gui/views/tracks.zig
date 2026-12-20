@@ -207,11 +207,17 @@ fn mixerDrag(args: MixerDrag) MixerDragResult {
 const row_min_h: f32 = 52;
 const row_max_h: f32 = 64;
 
-/// Name and detail lines as one block centered on the row.
+/// Name line and caption-sized detail line as one block centered on the row.
 fn labelTops(origin_y: f32, height: f32) struct { name: f32, detail: f32 } {
     const line = zgui.getTextLineHeight();
-    const top = origin_y + (height - 2 - (2 * line + 2)) / 2;
+    const top = origin_y + (height - 2 - (line + 2 + line * 0.8)) / 2;
     return .{ .name = top, .detail = top + line + 2 };
+}
+
+fn drawDetail(draw_list: zgui.DrawList, pos: [2]f32, comptime fmt: []const u8, args: anytype) void {
+    gui_style.pushFont(.caption);
+    defer gui_style.popFont();
+    draw_list.addText(pos, color(theme.fg3), fmt, args);
 }
 
 const chip_h: f32 = 20;
@@ -386,7 +392,7 @@ fn drawMixerRow(app: anytype, track_index: u16, display_row: usize, height: f32)
     const rack_label: []const u8 = if (std.meta.activeTag(rack.instrument) == .empty) "-- empty --" else rack.label;
     const label_y = labelTops(origin[1], height);
     draw_list.addText(.{ text_x, label_y.name }, color(row_fg), "{s}", .{track.name});
-    draw_list.addText(.{ text_x + 28, label_y.detail }, color(row_muted), "[{s}]", .{rack_label});
+    drawDetail(draw_list, .{ text_x, label_y.detail }, "{s}", .{rack_label});
 
     const block_x0 = drawInfoBlockBg(draw_list, origin, width, height);
     drawFxChips(draw_list, &rack.fx, text_x + 150, chipTop(origin[1], height), block_x0 - 12);
@@ -501,7 +507,7 @@ fn drawGroupRow(app: anytype, group_index: u8, display_row: usize, height: f32) 
     const text_x = origin[0] + strip_w + 13;
     const label_y = labelTops(origin[1], height);
     draw_list.addText(.{ text_x, label_y.name }, color(if (selected) theme.fg0 else theme.modulation), "{d:0>2}  {s}", .{ group_index + 1, group.name });
-    draw_list.addText(.{ text_x + 28, label_y.detail }, color(theme.fg3), "[group]  {d} track{s}", .{ member_count, if (member_count == 1) "" else "s" });
+    drawDetail(draw_list, .{ text_x, label_y.detail }, "group \u{00b7} {d} track{s}", .{ member_count, if (member_count == 1) "" else "s" });
 
     const block_x0 = drawInfoBlockBg(draw_list, origin, width, height);
     drawFxChips(draw_list, &group.fx, text_x + 150, chipTop(origin[1], height), block_x0 - 12);
@@ -566,7 +572,7 @@ fn drawMasterRow(app: anytype, height: f32) void {
     const text_x = origin[0] + strip_w + 13;
     const label_y = labelTops(origin[1], height);
     draw_list.addText(.{ text_x, label_y.name }, color(if (selected) theme.fg0 else theme.modulation), "MASTER", .{});
-    draw_list.addText(.{ text_x + 28, label_y.detail }, color(theme.fg3), "[bus]", .{});
+    drawDetail(draw_list, .{ text_x, label_y.detail }, "bus", .{});
 
     const block_x0 = drawInfoBlockBg(draw_list, origin, width, height);
     drawFxChips(draw_list, &app.core.session.master_fx, text_x + 150, chipTop(origin[1], height), block_x0 - 12);
