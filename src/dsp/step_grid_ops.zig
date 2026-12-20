@@ -482,7 +482,7 @@ const Mix = struct {
     fn through(self: *Mix, grid: anytype, lane: u8, end: u32) void {
         const start = self.rendered[lane];
         if (start >= end) return;
-        grid.renderLane(lane, self.buf[start * 2 .. end * 2], start == 0);
+        grid.renderLane(lane, self.buf[start * 2 .. end * 2], start * 2);
         self.rendered[lane] = end;
     }
 };

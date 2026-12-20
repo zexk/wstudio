@@ -1244,10 +1244,10 @@ pub const Slicer = struct {
         if (self.slice_count > 0) step_grid_ops.scanBlock(self, &self.slice_len, self.slice_count, buf);
     }
 
-    pub fn renderLane(self: *Slicer, index: u8, buf: []Sample, first: bool) void {
+    pub fn renderLane(self: *Slicer, index: u8, buf: []Sample, sample_offset: usize) void {
         const sr: f64 = @floatFromInt(self.sample_rate);
         const pad = &self.slices[index];
-        if (first) pad_mod.tickModLfo(pad, sr);
+        if (sample_offset == 0) pad_mod.tickModLfo(pad, sr);
         for (&self.voices[index]) |*sv| {
             if (!sv.active) continue;
             pad_mod.renderVoice(&sv.v, pad, buf, 2, @intCast(buf.len / 2), sr);

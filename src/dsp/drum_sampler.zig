@@ -300,12 +300,8 @@ pub const DrumMachine = struct {
     /// already imports this file - see `Event.capture_pad`'s doc comment).
     pub const max_pad_captures: u8 = 8;
 
-    /// One pad's per-block isolated-capture request - see `Event.capture_pad`'s
-    /// doc comment. `buf`'s lifetime is exactly one block.
-    /// `written` tracks how much of `buf` the pad has filled: a block split
-    /// into automation slices renders through several `processBlock` calls,
-    /// each appending its own slice, so the request lives until `buf` is full.
-    const PadCapture = struct { pad: u8, buf: []Sample, written: usize = 0 };
+    /// Portion of this block's sidechain buffer still due across automation slices.
+    const PadCapture = struct { pad: u8, buf: []Sample };
     /// Id-space stride per pad. `set_param` ids are `pad << 5 | param`, so the
     /// stride is a power of two and pad/param decode with shift + mask. Was
     /// 16 (4-bit param field) until the per-pad LFO's 4 new ids pushed
@@ -419,7 +415,7 @@ pub const DrumMachine = struct {
     current_step: std.atomic.Value(u16),
     /// This block's registered pad-capture requests (see `PadCapture`) -
     /// audio-thread-only, filled by `handleEvent` right before `process()`
-    /// runs and cleared at the end of the same `processBlock` call.
+    /// runs and cleared after the last automation slice.
     pad_captures: [max_pad_captures]?PadCapture = [_]?PadCapture{null} ** max_pad_captures,
 
     pub fn init(
@@ -1211,6 +1207,16 @@ pub const DrumMachine = struct {
     // Audio thread processing
 
     pub fn processBlock(self: *DrumMachine, buf: []Sample) void {
+        // A missing pad or a skipped slice still takes up time. The engine
+        // can reuse the detector buffer as soon as this block ends.
+        defer for (&self.pad_captures) |*c| {
+            if (c.*) |*cap| {
+                if (buf.len < cap.buf.len) {
+                    cap.buf = cap.buf[buf.len..];
+                } else c.* = null;
+            }
+        };
+
         // Pattern, variant and song-clip swaps hold `pad_lock` on the control
         // thread while they allocate and free. Spinning here made callback
         // latency unbounded during an edit or a load; skipping one render
@@ -1221,38 +1227,24 @@ pub const DrumMachine = struct {
         defer self.pad_lock.unlock();
 
         step_grid_ops.scanBlock(self, &self.pad_len, max_pads, buf);
-
-        // A request whose buffer is still short of full is waiting on the
-        // rest of its block's slices, so it survives into the next call.
-        for (&self.pad_captures) |*c| {
-            if (c.*) |cap| if (cap.written < cap.buf.len) continue;
-            c.* = null;
-        }
     }
 
-    pub fn renderLane(self: *DrumMachine, pad_idx: u8, buf: []Sample, first: bool) void {
-        // A captured pad must feed the mix and its capture from a single render.
+    pub fn renderLane(self: *DrumMachine, pad_idx: u8, buf: []Sample, sample_offset: usize) void {
         const s = if (self.pads[pad_idx]) |*sm| sm else return;
-        var pad_scratch: [types.max_block_frames * 2]Sample = undefined;
-        const capture: ?*PadCapture = capture: {
-            for (&self.pad_captures) |*c| {
-                if (c.*) |cap| if (cap.pad == pad_idx) break :capture &c.*.?;
-            }
-            break :capture null;
-        };
-        if (capture) |cap| {
-            const scratch = pad_scratch[0..buf.len];
-            @memset(scratch, 0.0);
-            s.processSlice(scratch, first);
-            for (buf, scratch) |*o, sv| o.* += sv;
-            // Append, not overwrite: this call may be one automation
-            // slice of the block the request covers.
-            const n = @min(scratch.len, cap.buf.len - cap.written);
-            @memcpy(cap.buf[cap.written..][0..n], scratch[0..n]);
-            cap.written += n;
-        } else {
-            s.processSlice(buf, first);
+        for (&self.pad_captures) |*c| {
+            const cap = c.* orelse continue;
+            if (cap.pad != pad_idx) continue;
+            if (sample_offset + buf.len > cap.buf.len) break;
+
+            // Mix the isolated signal directly from the detector buffer so
+            // each voice advances once without a full-block scratch copy.
+            const dest = cap.buf[sample_offset..][0..buf.len];
+            @memset(dest, 0);
+            s.processSlice(dest, sample_offset == 0);
+            for (buf, dest) |*out, sample| out.* += sample;
+            return;
         }
+        s.processSlice(buf, sample_offset == 0);
     }
 
     /// Schedule `note` on pad `p` - see `step_grid_ops.scheduleNote`.
@@ -2758,6 +2750,33 @@ test "layered factory drum hits leave headroom at full velocity" {
             for (stacks) |pads| try expectFactoryHit(&dm, pads);
         }
     }
+}
+
+test "pad capture leaves empty and locked slices silent and expires with the block" {
+    const transport: Transport = .{ .sample_rate = 48_000 };
+    var dm = try testBlankMachine(&transport);
+    defer dm.deinit();
+
+    var mix = [_]Sample{0} ** 384;
+    var capture = [_]Sample{0} ** mix.len;
+    dm.addPadCapture(0, &capture);
+    dm.processBlock(mix[0..128]);
+
+    const samples = try std.testing.allocator.alloc(Sample, 1024);
+    @memset(samples, 0.5);
+    dm.setPadSamples(0, samples, "kick");
+    dm.triggerPad(0, 1);
+    try std.testing.expect(dm.pad_lock.tryLock());
+    dm.processBlock(mix[128..256]);
+    dm.pad_lock.unlock();
+    dm.processBlock(mix[256..]);
+    try std.testing.expect(mix[380] > 0.1);
+    try std.testing.expectEqualSlices(Sample, &mix, &capture);
+
+    // The engine can reuse the same storage for another detector next block.
+    @memset(&capture, -1);
+    dm.processBlock(&mix);
+    for (capture) |value| try std.testing.expectEqual(-1, value);
 }
 
 test "a pad capture spanning several automation slices fills its whole buffer" {
