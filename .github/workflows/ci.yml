@@ -6,6 +6,8 @@ on:
 
 permissions:
   contents: read
+  # cache-nix-action deletes superseded store caches.
+  actions: write
 
 jobs:
   macos:
@@ -13,6 +15,16 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: cachix/install-nix-action@v32
+      # The patched windows-arm64 nixpkgs misses cache.nixos.org, so without
+      # this every run rebuilds its whole toolchain from source.
+      - uses: nix-community/cache-nix-action@v7
+        with:
+          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock', 'nix/**') }}
+          restore-prefixes-first-match: nix-${{ runner.os }}-
+          purge: true
+          purge-prefixes: nix-${{ runner.os }}-
+          purge-created: 0
+          purge-primary-key: never
 
       - name: Build and test
         run: nix develop --command zig build check
@@ -32,6 +44,16 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: cachix/install-nix-action@v32
+      # The patched windows-arm64 nixpkgs misses cache.nixos.org, so without
+      # this every run rebuilds its whole toolchain from source.
+      - uses: nix-community/cache-nix-action@v7
+        with:
+          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock', 'nix/**') }}
+          restore-prefixes-first-match: nix-${{ runner.os }}-
+          purge: true
+          purge-prefixes: nix-${{ runner.os }}-
+          purge-created: 0
+          purge-primary-key: never
 
       - name: Check formatting
         run: nix develop --command zig fmt --check build.zig src tools

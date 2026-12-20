@@ -31,6 +31,12 @@ jobs:
       # copies the Windows cross-build links against, so there is no apt list
       # to keep in step with build.zig.
       - uses: cachix/install-nix-action@v32
+      # Restores the store CI saved on the default branch; tags only read it.
+      - uses: nix-community/cache-nix-action@v7
+        with:
+          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock', 'nix/**') }}
+          restore-prefixes-first-match: nix-${{ runner.os }}-
+          save: false
 
       - name: Build Linux release
         run: nix develop --command zig build -Doptimize=ReleaseSafe
@@ -125,6 +131,12 @@ jobs:
         with:
           ref: ${{ env.TAG }}
       - uses: cachix/install-nix-action@v32
+      # Restores the store CI saved on the default branch; tags only read it.
+      - uses: nix-community/cache-nix-action@v7
+        with:
+          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock', 'nix/**') }}
+          restore-prefixes-first-match: nix-${{ runner.os }}-
+          save: false
 
       # macos-latest is Apple Silicon, so arm64 is the native build and the
       # Intel one cross-compiles beside it. Zig only auto-detects an SDK for
