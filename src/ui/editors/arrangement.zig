@@ -1016,10 +1016,7 @@ fn stampClip(app: *App) void {
 /// data; the player is just the surface it's edited and played on.
 fn editClip(app: *App) void {
     const lane = app.session.arrangement.lane(app.cursor) orelse return;
-    const clip = lane.clipAt(cursorTick(app)) orelse {
-        app.setStatus("no clip here - enter stamps one", .{});
-        return;
-    };
+    const clip = lane.clipAt(cursorTick(app)) orelse return newPhrase(app);
     switch (clip.content) {
         .melodic => |m| {
             const track: u16 = @intCast(app.cursor);
@@ -1043,6 +1040,37 @@ fn editClip(app: *App) void {
         .drum => app.setStatus("pattern clips play from their stamp - edit variants in the grid", .{}),
         .audio => |audio| app.setStatus("audio region: {d} take(s); :take, :clip-gain, :clip-fade", .{audio.takeCount()}),
     }
+}
+
+/// `e` on an empty bar of a melodic track: stamp an empty clip there and
+/// open it linked in the piano roll. The clip takes the live pattern's
+/// length, and the grid and swing carry over because they belong to the
+/// roll and the pattern, not to the notes cleared here.
+fn newPhrase(app: *App) void {
+    const track: u16 = @intCast(app.cursor);
+    if (track >= app.session.racks.items.len or app.session.racks.items[track].pattern_player == null) {
+        app.setStatus("no clip here - enter stamps one", .{});
+        return;
+    }
+    const pre = history.captureMelodic(app, track);
+    piano.switchTo(app, track);
+    if (app.view != .piano_roll) {
+        // zig fmt: off
+        if (pre) |p| { var e = p; e.deinit(app.allocator); }
+        // zig fmt: on
+        return;
+    }
+    history.push(app, pre);
+    const pp = &app.session.racks.items[track].pattern_player.?;
+    pp.setNotes(&.{}, pp.length_beats);
+    const tick = cursorTick(app);
+    history.recordLane(app, track);
+    app.session.stampClipAtTick(track, tick) catch {
+        app.setStatus("new phrase failed (out of memory)", .{});
+        return;
+    };
+    app.piano_clip_link = .{ .track = track, .start_tick = tick };
+    app.setStatus("new {d}-beat phrase @ bar {d} - edits land in the clip", .{ pp.length_beats, app.session.project.barAtTick(tick).bar + 1 });
 }
 
 /// A/B loop brace: ( sets the start at the cursor bar. Setting a valid

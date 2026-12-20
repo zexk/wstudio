@@ -467,7 +467,7 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.key("gG",           "jump to the song's end (gg = bar 0; a count first is dropped)");
     t.key("j / k",        "move between track lanes");
     t.key("enter",        "stamp the live pattern as a clip - HOLD it and h/l resize the new clip");
-    t.key("e",            "edit melodic clip in the piano roll (edits save into the clip)");
+    t.key("e",            "edit melodic clip in the piano roll (edits save into the clip); on an empty bar, start a new one");
     t.key(":load",        "[file.wav]  stamp a sampler clip, or drop audio straight on any other cursor lane");
     t.key("[ / ]",        "cycle drum/slicer pattern variant to stamp");
     t.key("x",            "delete clip at cursor");

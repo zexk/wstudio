@@ -4000,6 +4000,32 @@ test "clip link drops when the clip vanishes; plain open is unlinked" {
     try std.testing.expect(app.piano_clip_link == null);
 }
 
+test "arrangement e on an empty bar starts a new linked phrase" {
+    var app = try testApp();
+    defer app.deinit();
+    try stampArrangementTestClip(&app);
+    const pp = &app.session.racks.items[0].pattern_player.?;
+    const length = pp.length_beats;
+
+    app.view = .arrangement;
+    app.cursor = 0;
+    app.arr_cursor_bar = 4;
+    const tick: u32 = app.arr_cursor_bar * app.arr_grid.ticks();
+    app.handleKey(.{ .char = 'e' }, 0);
+    try std.testing.expectEqual(AppView.piano_roll, app.view);
+    try std.testing.expectEqual(tick, app.piano_clip_link.?.start_tick);
+    try std.testing.expectEqual(@as(u16, 0), pp.note_count);
+    try std.testing.expectApproxEqAbs(length, pp.length_beats, 1e-9);
+
+    app.piano_cursor_pitch = 64;
+    app.piano_cursor_step = 0;
+    _ = piano_ed.handleKey(&app, .enter);
+    const lane = app.session.arrangement.lane(0).?;
+    try std.testing.expectEqual(@as(usize, 1), lane.clipAt(tick).?.content.melodic.notes.len);
+    try std.testing.expectEqual(@as(u7, 64), lane.clipAt(tick).?.content.melodic.notes[0].pitch);
+    try std.testing.expect(lane.clipAt(0).?.content.melodic.notes[0].pitch != 64);
+}
+
 test "arrangement e on a drum clip stays put" {
     var app = try testApp();
     defer app.deinit();
