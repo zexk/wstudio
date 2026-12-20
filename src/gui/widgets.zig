@@ -49,10 +49,19 @@ pub fn accentMark(draw_list: zgui.DrawList, pmin: [2]f32, pmax: [2]f32, accent: 
 /// controls. The box is a full frame tall with `space_sm` either side of the
 /// glyph; at one em with no vertical padding the icon touched the edges.
 pub fn iconButton(label: [:0]const u8, tooltip: []const u8) bool {
+    return iconButtonFilled(label, tooltip, .{ 0, 0, 0, 0 }, gui_style.palette.fg2);
+}
+
+/// At rest an icon button is only its glyph; the fill shows on hover, or
+/// always when `activeIconButton` marks it live.
+fn iconButtonFilled(label: [:0]const u8, tooltip: []const u8, fill: [4]f32, ink: [4]f32) bool {
     const h = zgui.getFrameHeight();
+    zgui.pushStyleColor4f(.{ .idx = .button, .c = fill });
+    zgui.pushStyleColor4f(.{ .idx = .text, .c = ink });
     zgui.pushStyleVar2f(.{ .idx = .button_text_align, .v = .{ 0.5, 0.5 } });
     const clicked = zgui.button(label, .{ .w = h + 2 * gui_style.space_sm, .h = h });
     zgui.popStyleVar(.{ .count = 1 });
+    zgui.popStyleColor(.{ .count = 2 });
     if (zgui.isItemHovered(.{})) {
         zgui.setMouseCursor(.hand);
         hover_status = tooltip;
@@ -62,11 +71,7 @@ pub fn iconButton(label: [:0]const u8, tooltip: []const u8) bool {
 }
 
 pub fn activeIconButton(label: [:0]const u8, tooltip: []const u8, active: bool, accent: [4]f32) bool {
-    if (active) {
-        zgui.pushStyleColor4f(.{ .idx = .button, .c = accent });
-        zgui.pushStyleColor4f(.{ .idx = .text, .c = gui_style.palette.bg0 });
-    }
-    defer if (active) zgui.popStyleColor(.{ .count = 2 });
+    if (active) return iconButtonFilled(label, tooltip, accent, gui_style.palette.bg0);
     return iconButton(label, tooltip);
 }
 
