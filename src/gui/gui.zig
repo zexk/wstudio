@@ -429,7 +429,7 @@ fn gamepadInput() @import("../input/pad_instrument.zig").Input {
         if (state.axes[@intFromEnum(glfw.Gamepad.Axis.left_trigger)] > 0) input.keys |= Key.l2.bit();
         if (state.axes[@intFromEnum(glfw.Gamepad.Axis.right_trigger)] > 0) input.keys |= Key.r2.bit();
         const Axis = glfw.Gamepad.Axis;
-        input.sticks(state.axes[@intFromEnum(Axis.left_x)], state.axes[@intFromEnum(Axis.right_x)], state.axes[@intFromEnum(Axis.right_y)]);
+        input.sticks(state.axes[@intFromEnum(Axis.left_x)], state.axes[@intFromEnum(Axis.left_y)], state.axes[@intFromEnum(Axis.right_x)], state.axes[@intFromEnum(Axis.right_y)]);
         return input;
     }
     return .{};

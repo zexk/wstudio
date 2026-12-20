@@ -23,8 +23,11 @@ Press Create/Select/Back to switch to melody mode.
 The same buttons now play individual scale notes. L2 and R2 shift them
 down or up an octave, and L1 and R1 flatten or sharpen by a semitone.
 
-Move the left stick sideways for MIDI pitch bend. Push the right stick in
-any direction for the modulation wheel (CC1). Its effect depends on the
+Move the left stick sideways for MIDI pitch bend. Its vertical travel sets
+dynamics, since the buttons have no velocity: at rest notes play at
+`wstudio.o.default_velocity`, pulled down they play softer, and pushed up
+they play louder while channel pressure swells the notes already held.
+Push the right stick in any direction for the modulation wheel (CC1). Its effect depends on the
 instrument patch. Center either stick to reset its expression. L3/R3
 shift the keyboard octave down/up, Options/Start toggles playback, and
 Guide/PS releases held pad notes when the OS forwards that button.

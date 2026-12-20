@@ -7,6 +7,7 @@ const App = @import("../ui/app.zig").App;
 fd: i32 = -1,
 input: Input = .{},
 left_x: f32 = 0,
+left_y: f32 = 0,
 right_x: f32 = 0,
 right_y: f32 = 0,
 trigger_axes: u32 = 0,
@@ -23,6 +24,7 @@ pub fn close(self: *Pad) void {
     self.fd = -1;
     self.input = .{};
     self.left_x = 0;
+    self.left_y = 0;
     self.right_x = 0;
     self.right_y = 0;
     self.trigger_axes = 0;
@@ -100,6 +102,7 @@ pub fn poll(self: *Pad, app: *App) void {
                 const value = @as(f32, @floatFromInt(ev.value)) / 32767.0;
                 switch (self.axes[ev.number]) {
                     0 => self.left_x = value,
+                    1 => self.left_y = value,
                     3 => self.right_x = value,
                     4 => self.right_y = value,
                     16 => {
@@ -114,7 +117,7 @@ pub fn poll(self: *Pad, app: *App) void {
                     5 => set(&self.trigger_axes, .r2, ev.value > 0),
                     else => continue,
                 }
-                self.input.sticks(self.left_x, self.right_x, self.right_y);
+                self.input.sticks(self.left_x, self.left_y, self.right_x, self.right_y);
             },
             else => continue,
         }

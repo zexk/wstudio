@@ -12868,15 +12868,16 @@ test "gamepad sticks reach the synth and reset on focus loss" {
     var input: @import("../input/pad_instrument.zig").Input = .{};
     var block: [64]types.Sample = undefined;
     const synth = &app.session.racks.items[0].instrument.poly_synth;
-    input.sticks(0.04, 0, -0.05);
+    input.sticks(0.04, 0.05, 0, -0.05);
     try std.testing.expectEqual(0, input.bend);
     try std.testing.expectEqual(0, input.wheel);
-    input.sticks(-1, 0, -1);
+    try std.testing.expectEqual(0, input.lift);
+    input.sticks(-1, 0, 0, -1);
     pad.update(&app, input, true);
     app.session.engine.process(&block);
     try std.testing.expectApproxEqAbs(@as(f32, -2), synth.pitch_bend_semitones, 0.001);
     try std.testing.expectEqual(@as(f32, 1), synth.mod_wheel);
-    input.sticks(1, 0, 0);
+    input.sticks(1, 0, 0, 0);
     pad.update(&app, input, true);
     app.session.engine.process(&block);
     try std.testing.expectApproxEqAbs(@as(f32, 2), synth.pitch_bend_semitones, 0.001);
@@ -12884,6 +12885,33 @@ test "gamepad sticks reach the synth and reset on focus loss" {
     pad.update(&app, input, false);
     app.session.engine.process(&block);
     try std.testing.expectEqual(@as(f32, 0), synth.pitch_bend_semitones);
+}
+
+test "gamepad left stick shades note velocity and swells held notes" {
+    var app = try pianoRollApp();
+    defer app.deinit();
+    const Key = @import("../input/pad_instrument.zig").Key;
+    var input: @import("../input/pad_instrument.zig").Input = .{ .keys = Key.south.bit() };
+    var block: [64]types.Sample = undefined;
+    const synth = &app.session.racks.items[0].instrument.poly_synth;
+    app.pad_instrument.melody = true;
+
+    input.sticks(0, 1, 0, 0);
+    app.pad_instrument.update(&app, input, true);
+    try std.testing.expectEqual(@as(u7, @intFromFloat(@round(app.default_velocity * 0.1 * 127))), app.retrospective_midi[0].velocity);
+    app.pad_instrument.update(&app, .{}, true);
+
+    input.sticks(0, -1, 0, 0);
+    app.pad_instrument.update(&app, input, true);
+    try std.testing.expectEqual(127, app.retrospective_midi[1].velocity);
+    app.session.engine.process(&block);
+    try std.testing.expectEqual(@as(f32, 1), synth.channel_pressure);
+
+    input.sticks(0, 0, 0, 0);
+    app.pad_instrument.update(&app, input, true);
+    app.session.engine.process(&block);
+    try std.testing.expectEqual(@as(f32, 0), synth.channel_pressure);
+    try std.testing.expectEqual(app.default_velocity, input.velocity(app.default_velocity));
 }
 
 test "gamepad live chord reaches MIDI capture and the rolling piano recorder" {

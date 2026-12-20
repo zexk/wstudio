@@ -30,15 +30,32 @@ pub const Input = struct {
     keys: u32 = 0,
     bend: i16 = 0,
     wheel: u7 = 0,
+    /// Left stick pushed up (positive) or pulled down (negative), -1 to 1.
+    lift: f32 = 0,
 
     fn travel(value: f32) f32 {
         // Ignore stick drift, then use the full MIDI range past the dead zone.
         return std.math.clamp((value - 0.10) / 0.90, 0, 1);
     }
 
-    pub fn sticks(self: *Input, left_x: f32, right_x: f32, right_y: f32) void {
+    /// Axes as both GLFW and the Linux joystick API report them: y grows
+    /// downward.
+    pub fn sticks(self: *Input, left_x: f32, left_y: f32, right_x: f32, right_y: f32) void {
         self.bend = @intFromFloat(@round(travel(@abs(left_x)) * @as(f32, if (left_x < 0) -8192 else 8191)));
         self.wheel = @intFromFloat(@round(travel(@sqrt(right_x * right_x + right_y * right_y)) * 127));
+        self.lift = if (left_y < 0) travel(-left_y) else -travel(left_y);
+    }
+
+    /// Buttons carry no velocity, so the resting stick plays the configured
+    /// default and the left stick's travel shades it: down toward a tenth of
+    /// it, up toward full force (after Ariza, NIME 2012).
+    pub fn velocity(self: Input, default: f32) f32 {
+        return if (self.lift >= 0) default + (1 - default) * self.lift else default * (1 + 0.9 * self.lift);
+    }
+
+    /// Pushing up past rest also swells what is already held.
+    pub fn pressure(self: Input) u7 {
+        return @intFromFloat(@round(@max(self.lift, 0) * 127));
     }
 };
 
@@ -46,6 +63,7 @@ const Pad = @This();
 melody: bool = false,
 bend: i16 = 0,
 wheel: u7 = 0,
+pressure: u7 = 0,
 previous: u32 = 0,
 blocked: u32 = 0,
 track: ?u16 = null,
@@ -98,7 +116,7 @@ fn pitches(self: Pad, keys: u32, scale: ws.theory.Scale, octave: u4) u128 {
     return notes;
 }
 
-fn expression(self: *Pad, app: *App, track: u16, bend: i16, wheel: u7) bool {
+fn expression(self: *Pad, app: *App, track: u16, bend: i16, wheel: u7, pressure: u7) bool {
     if (bend != self.bend) {
         if (!app.session.engine.send(.{ .pitch_bend = .{ .track = track, .bend = bend } })) return false;
         self.bend = bend;
@@ -106,6 +124,10 @@ fn expression(self: *Pad, app: *App, track: u16, bend: i16, wheel: u7) bool {
     if (wheel != self.wheel) {
         if (!app.session.engine.send(.{ .cc = .{ .track = track, .cc = 1, .value = wheel } })) return false;
         self.wheel = wheel;
+    }
+    if (pressure != self.pressure) {
+        if (!app.session.engine.send(.{ .channel_pressure = .{ .track = track, .value = @as(f32, @floatFromInt(pressure)) / 127 } })) return false;
+        self.pressure = pressure;
     }
     return true;
 }
@@ -137,15 +159,16 @@ pub fn update(self: *Pad, app: *App, input: Input, focused: bool) void {
         self.sounding &= ~(@as(u128, 1) << pitch);
     }
     if (self.track != next) {
-        if (self.track) |old| if (!self.expression(app, old, 0, 0)) return;
+        if (self.track) |old| if (!self.expression(app, old, 0, 0, 0)) return;
     }
     self.track = next;
-    if (next) |track| if (!self.expression(app, track, input.bend, input.wheel)) return;
+    if (next) |track| if (!self.expression(app, track, input.bend, input.wheel, input.pressure())) return;
+    const velocity = input.velocity(app.default_velocity);
     var attack = wanted & ~self.sounding;
     while (attack != 0) : (attack &= attack - 1) {
         const pitch: u7 = @intCast(@ctz(attack));
-        if (!app.session.engine.send(.{ .note_on = .{ .track = next.?, .note = pitch, .velocity = app.default_velocity } })) return;
+        if (!app.session.engine.send(.{ .note_on = .{ .track = next.?, .note = pitch, .velocity = velocity } })) return;
         self.sounding |= @as(u128, 1) << pitch;
-        app.captureInputNote(next.?, pitch, @intFromFloat(@round(app.default_velocity * 127)));
+        app.captureInputNote(next.?, pitch, @intFromFloat(@round(velocity * 127)));
     }
 }
