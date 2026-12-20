@@ -573,11 +573,12 @@ pub fn cmdSnapScale(app: *App, args: []const u8) void {
 /// groove. Same track-resolution rule as `:clear`/`:humanize`. With no args,
 /// reports the current setting (matches `:scale`).
 pub fn cmdSwing(app: *App, args: []const u8) void {
-    const m = resolveMelodic(app) orelse {
-        app.setStatus("swing: no piano-roll pattern", .{});
-        return;
-    };
     const trimmed = std.mem.trim(u8, args, " ");
+    // The step grids own their swing, so `:swing 55` there sets the same
+    // value `<`/`>` nudge instead of the track's piano-roll pattern.
+    const in_step_grid = app.view == .drum_grid or app.view == .slicer_grid;
+    const m = (if (in_step_grid) null else resolveMelodic(app)) orelse
+        return stepSwing(app, trimmed);
     if (trimmed.len == 0) {
         app.setStatus("swing: {d:.0}%", .{m.pp.swing.load(.monotonic)});
         return;
@@ -590,6 +591,36 @@ pub fn cmdSwing(app: *App, args: []const u8) void {
     m.pp.setSwing(pct);
     history.recordSwing(app, @intCast(m.track), before);
     app.setStatus("swing: {d:.0}%", .{m.pp.swing.load(.monotonic)});
+}
+
+fn stepSwing(app: *App, trimmed: []const u8) void {
+    const drum_track = if (app.view == .slicer_grid) null else cursorDrumTrack(app);
+    const track = drum_track orelse cu.cursorSlicerTrack(app) orelse {
+        app.setStatus("swing: no piano-roll pattern or step grid here", .{});
+        return;
+    };
+    const instrument = &app.session.racks.items[track].instrument;
+    const swing = switch (instrument.*) {
+        .drum_machine => |*dm| &dm.swing,
+        .slicer => |*sl| &sl.swing,
+        else => unreachable,
+    };
+    if (trimmed.len == 0) {
+        app.setStatus("swing: {d:.0}%", .{swing.load(.monotonic)});
+        return;
+    }
+    const pct = parseFiniteFloat(f32, trimmed) catch {
+        app.setStatus("swing: expected a percent, e.g. :swing 62", .{});
+        return;
+    };
+    const before = swing.load(.monotonic);
+    switch (instrument.*) {
+        .drum_machine => |*dm| dm.setSwing(pct),
+        .slicer => |*sl| sl.setSwing(pct),
+        else => unreachable,
+    }
+    history.recordSwing(app, track, before);
+    app.setStatus("swing: {d:.0}%", .{swing.load(.monotonic)});
 }
 
 /// `:import-midi <file>` - replace the piano-roll pattern with a Standard

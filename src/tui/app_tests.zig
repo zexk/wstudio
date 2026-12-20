@@ -585,6 +585,24 @@ test "drum and slicer swing nudges are undoable" {
     try std.testing.expectApproxEqAbs(@as(f32, 51), app.slicerInst().swing.load(.monotonic), 1e-6);
 }
 
+test ":swing sets the open drum or slicer grid's swing, undoably" {
+    var app = try drumGridApp();
+    defer app.deinit();
+    typeKeys(&app, ":swing 55");
+    app.handleKey(.enter, 0);
+    try std.testing.expectApproxEqAbs(@as(f32, 55), app.drumMachine().swing.load(.monotonic), 1e-6);
+    history.doUndo(&app);
+    try std.testing.expectApproxEqAbs(@as(f32, 50), app.drumMachine().swing.load(.monotonic), 1e-6);
+
+    _ = try app.session.addTrack("slice");
+    try app.session.setInstrument(3, .slicer);
+    app.slicer_track = 3;
+    app.view = .slicer_grid;
+    typeKeys(&app, ":swing 90");
+    app.handleKey(.enter, 0);
+    try std.testing.expectApproxEqAbs(@as(f32, 75), app.slicerInst().swing.load(.monotonic), 1e-6);
+}
+
 test "load source accepts files above the old 64 MiB ceiling" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

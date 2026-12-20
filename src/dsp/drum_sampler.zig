@@ -555,6 +555,11 @@ pub const DrumMachine = struct {
         self.swing.store(s, .monotonic);
     }
 
+    pub fn setSwing(self: *DrumMachine, pct: f32) void {
+        if (!std.math.isFinite(pct)) return;
+        self.swing.store(std.math.clamp(pct, swing_min, swing_max), .monotonic);
+    }
+
     /// Step pad `pad`'s choke group forward: none → 1 → 2 → … → max → none.
     /// Control thread; a mixer-style param, not undo-tracked (like swing).
     pub fn cycleChokeGroup(self: *DrumMachine, pad: u8) void {
