@@ -74,11 +74,13 @@ fn target(app: *App) ?u16 {
     const track = switch (app.view) {
         .tracks => app.cursorTrack() orelse return null,
         .piano_roll => app.piano_track,
+        .drum_grid => app.drum_track,
+        .slicer_grid => app.slicer_track,
         else => return null,
     };
     if (track >= app.session.racks.items.len) return null;
     return switch (app.session.racks.items[track].instrument) {
-        .poly_synth, .sampler, .soundfont, .acoustic, .clap, .vst3 => track,
+        .poly_synth, .sampler, .soundfont, .acoustic, .clap, .vst3, .drum_machine, .slicer => track,
         else => null,
     };
 }
@@ -91,6 +93,13 @@ fn chordQuality(keys: u32) ws.theory.ChordQuality {
         Key.r1.bit() => if (extended) .ninth else .add9,
         else => if (extended) .thirteenth else .eleventh,
     };
+}
+
+/// A drum or slicer track takes the note number as a pad or slice index.
+/// The eight buttons play eight pads; L1 and R1 page through four banks.
+fn pads(keys: u32) u128 {
+    const bank: u7 = @as(u7, @intFromBool(keys & Key.l1.bit() != 0)) + 2 * @as(u7, @intFromBool(keys & Key.r1.bit() != 0));
+    return @as(u128, keys & 0xff) << 8 * bank;
 }
 
 fn pitches(self: Pad, keys: u32, scale: ws.theory.Scale, octave: u4) u128 {
@@ -151,7 +160,10 @@ pub fn update(self: *Pad, app: *App, input: Input, focused: bool) void {
     }
     self.previous = keys;
     const scale = app.session.project.scale orelse ws.theory.Scale{};
-    const wanted = if (next != null) self.pitches(keys & ~self.blocked, scale, app.modal.octave) else 0;
+    const wanted = if (next) |track| switch (app.session.racks.items[track].instrument) {
+        .drum_machine, .slicer => pads(keys & ~self.blocked),
+        else => self.pitches(keys & ~self.blocked, scale, app.modal.octave),
+    } else 0;
     var release = if (self.track == next) self.sounding & ~wanted else self.sounding;
     while (release != 0) : (release &= release - 1) {
         const pitch: u7 = @intCast(@ctz(release));

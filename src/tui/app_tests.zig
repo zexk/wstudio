@@ -12914,6 +12914,27 @@ test "gamepad left stick shades note velocity and swells held notes" {
     try std.testing.expectEqual(app.default_velocity, input.velocity(app.default_velocity));
 }
 
+test "gamepad plays drum pads by bank and records them in insert mode" {
+    var app = try drumGridApp();
+    defer app.deinit();
+    const Key = @import("../input/pad_instrument.zig").Key;
+    const pad = &app.pad_instrument;
+    pad.update(&app, .{ .keys = Key.left.bit() | Key.south.bit() }, true);
+    try std.testing.expectEqual(@as(u128, 1 | 1 << 7), pad.sounding);
+    pad.update(&app, .{ .keys = Key.left.bit() | Key.l1.bit() | Key.r1.bit() }, true);
+    try std.testing.expectEqual(@as(u128, 1) << 24, pad.sounding);
+    pad.update(&app, .{}, true);
+    try std.testing.expectEqual(0, pad.sounding);
+
+    app.modal.mode = .insert;
+    _ = app.session.engine.send(.play);
+    var block: [64]types.Sample = undefined;
+    app.session.engine.process(&block);
+    pad.update(&app, .{ .keys = Key.up.bit() }, true);
+    const dm = &app.session.racks.items[2].instrument.drum_machine;
+    try std.testing.expect(dm.stepActive(1, dm.currentStep()));
+}
+
 test "gamepad live chord reaches MIDI capture and the rolling piano recorder" {
     var app = try pianoRollApp();
     defer app.deinit();

@@ -27,14 +27,21 @@ Move the left stick sideways for MIDI pitch bend. Its vertical travel sets
 dynamics, since the buttons have no velocity: at rest notes play at
 `wstudio.o.default_velocity`, pulled down they play softer, and pushed up
 they play louder while channel pressure swells the notes already held.
-Push the right stick in any direction for the modulation wheel (CC1). Its effect depends on the
-instrument patch. Center either stick to reset its expression. L3/R3
-shift the keyboard octave down/up, Options/Start toggles playback, and
-Guide/PS releases held pad notes when the OS forwards that button.
+Push the right stick in any direction for the modulation wheel (CC1). Its
+effect depends on the instrument patch. Center either stick to reset its
+expression. L3/R3 shift the keyboard octave down/up, Options/Start toggles
+playback, and Guide/PS releases held pad notes when the OS forwards that
+button.
 
-To capture a performance, use piano-roll insert
-mode with the transport rolling. Notes use the current grid and piano-roll
-note length. `:capture-midi` can also recover the last 30 seconds of playing.
+On a drum or slicer track, from the track list or its step grid, the same
+eight buttons play pads or slices 1 to 8 in the order above. Hold L1 for
+9 to 16, R1 for 17 to 24, or both for 25 to 32. The left stick sets dynamics
+the same way.
+
+To capture a performance, use insert mode in the piano roll, drum grid, or
+slicer grid with the transport rolling. Notes use the current grid and
+piano-roll note length. `:capture-midi` can also recover the last 30
+seconds of melodic playing.
 
 The GUI uses GLFW gamepad mappings. The Linux TUI reads the first accessible
 standard gamepad from /dev/input/js*. USB and Bluetooth use the same controls.

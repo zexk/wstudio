@@ -60,7 +60,7 @@ pub fn poll(self: *Pad, app: *App) void {
     if (@import("builtin").os.tag != .linux) return;
     defer self.dispatch(app);
     if (self.fd < 0) {
-        if (app.now_ns < self.retry_ns or (app.view != .piano_roll and app.view != .tracks)) return;
+        if (app.now_ns < self.retry_ns or (app.view != .piano_roll and app.view != .tracks and app.view != .drum_grid and app.view != .slicer_grid)) return;
         self.retry_ns = app.now_ns + std.time.ns_per_s;
         self.connect();
         if (self.fd < 0) return;
