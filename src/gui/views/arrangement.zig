@@ -499,7 +499,7 @@ pub fn draw(app: anytype) void {
     if (snap.playing) {
         const play_beat = app.core.session.project.beatAtFrames(snap.position_frames);
         const x = timeline_x + @as(f32, @floatCast(play_beat)) * beat_w;
-        if (x <= origin[0] + canvas_w) draw_list.addLine(.{ .p1 = .{ x, origin[1] }, .p2 = .{ x, origin[1] + canvas_h }, .col = color(theme.danger), .thickness = 2 });
+        if (x <= origin[0] + canvas_w) plot.timeHead(draw_list, x, origin[1], origin[1] + canvas_h);
     }
 
     if (hovered and zgui.isMouseClicked(.left) and mouse[0] >= timeline_x and mouse[1] < origin[1] + ruler_h) {

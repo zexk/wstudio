@@ -6,6 +6,7 @@ const automation_ed = @import("../../ui/editors/automation.zig");
 const history = @import("../../ui/history.zig");
 const style = @import("../style.zig");
 const widgets = @import("../widgets.zig");
+const plot = @import("../plot.zig");
 const scroll = @import("../scroll.zig");
 const picker = @import("picker.zig");
 
@@ -193,7 +194,7 @@ fn drawCurve(app: anytype, points: *[]ws.dsp.automation.AutomationPoint, length_
 
     if (playhead) |beat| {
         const x = plot_origin[0] + @as(f32, @floatCast(beat)) / length_beats * plot_size[0];
-        draw_list.addLine(.{ .p1 = .{ x, plot_origin[1] }, .p2 = .{ x, plot_end[1] }, .col = color(theme.danger), .thickness = 2 });
+        plot.timeHead(draw_list, x, plot_origin[1], plot_end[1]);
     }
 
     // The curve line/nodes themselves are drawn by widgets.curveEditor

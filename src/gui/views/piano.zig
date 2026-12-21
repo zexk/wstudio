@@ -7,6 +7,7 @@ const piano_ed = @import("../../ui/editors/piano.zig");
 const gui_style = @import("../style.zig");
 const history = @import("../../ui/history.zig");
 const widgets = @import("../widgets.zig");
+const plot = @import("../plot.zig");
 const zgui = @import("zgui");
 const shared_step_grid = @import("../../ui/editors/step_grid.zig");
 
@@ -425,7 +426,7 @@ pub fn draw(app: anytype) void {
     if (snap.playing) {
         const play_beat = @mod(app.core.session.project.beatAtFrames(snap.position_frames), pp.length_beats);
         const x = grid_x + @as(f32, @floatCast(play_beat)) * beat_w;
-        draw_list.addLine(.{ .p1 = .{ x, origin[1] }, .p2 = .{ x, origin[1] + canvas_h }, .col = color(theme.danger), .thickness = 2 });
+        plot.timeHead(draw_list, x, origin[1], origin[1] + canvas_h);
     }
 
     if (app.piano_pitch_bend) drawPitchBendOverlay(app, pp, grid_x, grid_y, beat_w, row_h, row_count, top_pitch, bottom_pitch);
@@ -626,7 +627,10 @@ fn drawVelocityLane(app: anytype, pp: *ws.dsp.PatternPlayer, width: f32, gutter_
     // whatever `gui_font_size` says, and a name like MICROTUNE at 20pt runs
     // well past both. Overflow used to spill under the first velocity bar.
     draw_list.pushClipRect(.{ .pmin = origin, .pmax = .{ grid_x, origin[1] + height }, .intersect_with_current = true });
-    draw_list.addText(.{ origin[0] + 4, origin[1] + 8 }, color(theme.rhythm), "{s}", .{head});
+    // Styled as a section title, the same as every other panel header.
+    gui_style.pushFont(.caption);
+    draw_list.addText(.{ origin[0] + 4, origin[1] + 8 }, color(theme.fg2), "{s}", .{head});
+    gui_style.popFont();
     // The status line already spells out that `f` cycles the field and that
     // dragging edits it, so the gutter only has room to name the keys.
     draw_list.addText(.{ origin[0] + 4, origin[1] + 30 }, color(theme.fg3), "</> f", .{});
@@ -638,7 +642,7 @@ fn drawVelocityLane(app: anytype, pp: *ws.dsp.PatternPlayer, width: f32, gutter_
     for (0..beat_count / beat_stride + 1) |line| {
         const beat = line * beat_stride;
         const x = grid_x + @as(f32, @floatFromInt(beat)) * beat_w;
-        draw_list.addLine(.{ .p1 = .{ x, origin[1] }, .p2 = .{ x, origin[1] + height }, .col = color(theme.line), .thickness = 1 });
+        draw_list.addLine(.{ .p1 = .{ x, origin[1] }, .p2 = .{ x, origin[1] + height }, .col = color(theme.line_soft), .thickness = 1 });
     }
     while (!pp.notes_lock.tryLock()) std.atomic.spinLoopHint();
     defer pp.notes_lock.unlock();
@@ -650,12 +654,7 @@ fn drawVelocityLane(app: anytype, pp: *ws.dsp.PatternPlayer, width: f32, gutter_
         const bar_height = @max(2.0, field.norm(field.get(note)) * (height - 16));
         const start_step: u16 = ws.dsp.pattern.clampStep(@floor(note.start_beat * @as(f64, @floatFromInt(steps_per_beat))));
         const selected = note.pitch == app.core.piano_cursor_pitch and start_step == app.core.piano_cursor_step;
-        draw_list.addRectFilled(.{
-            .pmin = .{ x + 1, origin[1] + height - bar_height },
-            .pmax = .{ x + bar_width, origin[1] + height - 2 },
-            .col = color(if (selected) theme.rhythm else .{ theme.audio[0], theme.audio[1], theme.audio[2], 0.72 }),
-            .rounding = 2,
-        });
+        plot.valueBar(draw_list, x + 1, x + bar_width, origin[1] + height - bar_height, origin[1] + height - 2, if (selected) theme.rhythm else theme.audio);
         if (selected) {
             draw_list.addRect(.{
                 .pmin = .{ x, origin[1] + height - bar_height - 1 },

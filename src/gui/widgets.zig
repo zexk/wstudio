@@ -174,8 +174,12 @@ pub fn sectionTitleGate(label: []const u8, accent: [4]f32, gate: ?SectionGate) b
     const pos = zgui.getCursorScreenPos();
     const start_x = zgui.getCursorPos()[0];
     const avail = zgui.getContentRegionAvail()[0];
+    // Capitals here rather than at every call site: titles come from tables
+    // the TUI shares, some written in lowercase.
+    var caps_buf: [64]u8 = undefined;
+    const caps = std.ascii.upperString(caps_buf[0..@min(label.len, caps_buf.len)], label[0..@min(label.len, caps_buf.len)]);
     gui_style.pushFont(.caption);
-    zgui.textColored(theme.fg2, "{s}", .{label});
+    zgui.textColored(theme.fg2, "{s}", .{caps});
     gui_style.popFont();
 
     var clicked = false;

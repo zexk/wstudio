@@ -772,9 +772,7 @@ fn drawGroupedGrid(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit,
             const panel_w = cell_w * @as(f32, @floatFromInt(n));
             if (zgui.beginChild(id, .{ .w = panel_w, .h = panel_h, .child_flags = .{ .border = true }, .window_flags = .{ .no_scrollbar = true } })) {
                 zgui.setCursorPosX(zgui.getCursorPosX() + style.space_xs);
-                style.pushFont(.caption);
-                zgui.textColored(theme.fg2, "{s}", .{group.title});
-                style.popFont();
+                widgets.sectionTitle(group.title, kindAccent(unit.kind()));
                 drawGroupCells(app, target, unit, group, count, n);
             }
             zgui.endChild();

@@ -225,3 +225,28 @@ test "invert finds where a bent curve reaches a level" {
     try std.testing.expectApproxEqAbs(@as(f32, 0), invert(square, 0, 0), 1e-4);
     try std.testing.expectApproxEqAbs(@as(f32, 1), invert(square, 0, 1), 1e-4);
 }
+
+/// The transport's position on a timeline (arrangement, piano roll, step
+/// grid, automation lane): one line with a head at `top`, identical in
+/// every editor that scrolls through time.
+pub fn timeHead(draw_list: zgui.DrawList, x: f32, top: f32, bottom: f32) void {
+    const col = color(theme.danger);
+    draw_list.addLine(.{ .p1 = .{ x, top }, .p2 = .{ x, bottom }, .col = col, .thickness = 2 });
+    draw_list.addTriangleFilled(.{ .p1 = .{ x - 5, top }, .p2 = .{ x + 5, top }, .p3 = .{ x, top + 6 }, .col = col });
+}
+
+/// One value as a bar (a note's velocity in the controller lane), in the
+/// waveform's look: a stroked top edge over a body fading toward `base`.
+pub fn valueBar(draw_list: zgui.DrawList, x0: f32, x1: f32, top: f32, base: f32, accent: [4]f32) void {
+    const strong = color(withAlpha(accent, wave_alpha_edge * accent[3]));
+    const faint = color(withAlpha(accent, wave_alpha_centre * accent[3]));
+    draw_list.addRectFilledMultiColor(.{
+        .pmin = .{ x0, top },
+        .pmax = .{ x1, base },
+        .col_upr_left = strong,
+        .col_upr_right = strong,
+        .col_bot_right = faint,
+        .col_bot_left = faint,
+    });
+    draw_list.addLine(.{ .p1 = .{ x0, top + 1 }, .p2 = .{ x1, top + 1 }, .col = color(accent), .thickness = stroke_w });
+}

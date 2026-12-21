@@ -2,6 +2,7 @@ const std = @import("std");
 const zgui = @import("zgui");
 const style = @import("../style.zig");
 const widgets = @import("../widgets.zig");
+const plot = @import("../plot.zig");
 const shared_step_grid = @import("../../ui/editors/step_grid.zig");
 const history = @import("../../ui/history.zig");
 
@@ -229,8 +230,7 @@ pub fn draw(
         if (play_cell >= first_cell and play_cell < first_cell + step_count) {
             const x = grid_x + @as(f32, @floatFromInt(play_cell - first_cell)) * cell_w;
             draw_list.addRectFilled(.{ .pmin = .{ x, origin[1] }, .pmax = .{ x + cell_w, grid_y }, .col = color(.{ theme.danger[0], theme.danger[1], theme.danger[2], 0.28 }) });
-            draw_list.addLine(.{ .p1 = .{ x, origin[1] }, .p2 = .{ x, origin[1] + canvas_h }, .col = color(theme.danger), .thickness = 2 });
-            draw_list.addTriangleFilled(.{ .p1 = .{ x - 4, grid_y - 7 }, .p2 = .{ x + 4, grid_y - 7 }, .p3 = .{ x, grid_y - 2 }, .col = color(theme.danger) });
+            plot.timeHead(draw_list, x, origin[1], origin[1] + canvas_h);
         }
     }
 
