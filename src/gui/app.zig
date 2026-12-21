@@ -180,7 +180,7 @@ pub const App = struct {
     }
 
     pub fn handleShortcuts(self: *App) void {
-        defer queued_char = null;
+        defer queued_len = 0;
         if (zgui.isAnyItemActive()) return;
         if (zgui.isKeyPressed(.f1, false)) {
             self.core.handleKey(.{ .char = '?' }, std.Io.Timestamp.now(self.core.io, .awake).nanoseconds);
@@ -192,14 +192,27 @@ pub const App = struct {
         if (zgui.isKeyReleased(.enter) or zgui.isKeyReleased(.keypad_enter)) {
             self.core.handleKey(.enter_release, std.Io.Timestamp.now(self.core.io, .awake).nanoseconds);
         }
-        if (pressedModalKey(self.core.modal.mode)) |key| {
+        const mode = self.core.modal.mode;
+        const chars = queued_chars[0..queued_len];
+        if (mode == .command or mode == .search) self.typePrompt(chars);
+        if (pressedModalKey(mode)) |key| {
             const now_ns = std.Io.Timestamp.now(self.core.io, .awake).nanoseconds;
             if (key == .escape and isPickerView(self.core.view)) {
                 picker_view.dismiss(self, now_ns);
                 return;
             }
             self.core.handleKey(key, now_ns);
+            // The prompt opener and the first characters can share a frame.
+            if (key == .char and chars.len > 1 and
+                (self.core.modal.mode == .command or self.core.modal.mode == .search))
+                self.typePrompt(chars[1..]);
         }
+    }
+
+    fn typePrompt(self: *App, chars: []const u8) void {
+        if (chars.len == 0) return;
+        const now = std.Io.Timestamp.now(self.core.io, .awake).nanoseconds;
+        for (chars) |c| self.core.handleKey(.{ .char = c }, now);
     }
 };
 
@@ -310,17 +323,17 @@ fn workspaceViewChanged(previous: *app_mod.AppView, current: app_mod.AppView) bo
     return true;
 }
 
-/// The character GLFW's char callback delivered this frame (see
-/// `pushChar`/gui.zig's `onChar`). Named `zgui.Key` values identify physical
-/// positions; this carries the actual OS-layout-produced character for
-/// letters, digits, and punctuation. Cleared every frame in
-/// `handleShortcuts` regardless of whether it was consumed.
-var queued_char: ?u8 = null;
+/// GLFW delivers text in layout order. ImGui can report the corresponding
+/// physical keys on later frames, so prompts consume only this text stream.
+var queued_chars: [ws.ModalInput.max_cmd_len + 1]u8 = undefined;
+var queued_len: usize = 0;
 
 /// Called from gui.zig's GLFW char callback with the Unicode codepoint the
 /// OS produced for the current keyboard layout.
 pub fn pushChar(codepoint: u21) void {
-    if (codepoint >= 0x20 and codepoint < 0x7f) queued_char = @intCast(codepoint);
+    if (codepoint < 0x20 or codepoint >= 0x7f or queued_len == queued_chars.len) return;
+    queued_chars[queued_len] = @intCast(codepoint);
+    queued_len += 1;
 }
 
 fn keyRepeats(mode: ws.input.Mode, key: ws.input.Key) bool {
@@ -379,6 +392,8 @@ fn pressedModalKey(mode: ws.input.Mode) ?ws.input.Key {
     };
     for (special) |entry| if (zgui.isKeyPressed(entry.gui, keyRepeats(mode, entry.modal))) return entry.modal;
 
+    if (mode == .command or mode == .search) return null;
+    const queued_char: ?u8 = if (queued_len > 0) queued_chars[0] else null;
     if (zgui.isKeyPressed(.space, false)) return .{ .char = ' ' };
     const letters = "abcdefghijklmnopqrstuvwxyz";
     inline for (letters, 0..) |c, i| {
@@ -392,8 +407,7 @@ fn pressedModalKey(mode: ws.input.Mode) ?ws.input.Key {
         const modal_key: ws.input.Key = .{ .char = queued_char orelse numberRowChar(c, shifted) };
         if (zgui.isKeyPressed(key, keyRepeats(mode, modal_key))) return modal_key;
     }
-    // Resolve the character from `queued_char` rather than a hardcoded
-    // US-layout shift table - see the doc comment on `queued_char` above.
+    // Punctuation depends on the active keyboard layout.
     const oem_keys = [_]zgui.Key{
         .apostrophe, .comma,         .minus,        .period,
         .semicolon,  .slash,         .equal,        .left_bracket,
@@ -401,8 +415,6 @@ fn pressedModalKey(mode: ws.input.Mode) ?ws.input.Key {
     };
     for (oem_keys) |key| if (queued_char) |c| {
         if (zgui.isKeyPressed(key, keyRepeats(mode, .{ .char = c }))) return .{ .char = c };
-    } else if (zgui.isKeyPressed(key, mode == .command or mode == .search)) {
-        return null;
     };
     return null;
 }
