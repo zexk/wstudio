@@ -1056,6 +1056,25 @@ pub const DrumMachine = struct {
         pad.pad.retrig = true; // setSamples resets to Pad's defaults - see ensurePad
     }
 
+    pub fn loadFactoryHit(self: *DrumMachine, idx: u8, hit: drum_kit.Hit) !void {
+        try self.loadKitPad(idx, hit, true);
+    }
+
+    fn loadKitPad(self: *DrumMachine, idx: u8, hit: drum_kit.Hit, individual: bool) !void {
+        if (idx >= max_pads) return error.InvalidPad;
+        var pad = try hit.render(self.allocator, self.sample_rate);
+        errdefer self.allocator.free(pad.samples);
+        pad.user_sample = individual;
+
+        // Render outside the lock. Only publishing a newly materialized
+        // sampler and its choke group needs to exclude the block reader.
+        while (!self.pad_lock.tryLock()) std.atomic.spinLoopHint();
+        defer self.pad_lock.unlock();
+        const sampler = try self.ensurePad(idx);
+        sampler.replacePad(pad);
+        self.choke_group[idx] = hit.chokeGroup();
+    }
+
     /// Regenerate the kit variant's pads (always the first 16 - kits are a
     /// 16-pad concept regardless of `max_pads`; see `dsp/drum_kit.zig`'s
     /// `variants` table) from procedural generators. Runs them directly into
@@ -1065,7 +1084,7 @@ pub const DrumMachine = struct {
     pub fn loadKitVariant(self: *DrumMachine, variant: *const drum_kit.KitVariant) !void {
         self.kit = variant.name;
         for (variant.pads, 0..) |slot, i| {
-            const kind = slot.kind orelse {
+            if (slot.kind == null) {
                 // Empty slot (the "init" kit): blank the pad rather than
                 // unmaterialize it - a live machine's audio thread may be
                 // inside this pad right now, and swapping in an empty buffer
@@ -1077,19 +1096,8 @@ pub const DrumMachine = struct {
                 }
                 self.choke_group[i] = 0;
                 continue;
-            };
-            const samples = try variant.render(kind, slot.params, self.allocator, self.sample_rate);
-            self.setPadSamples(@intCast(i), samples, slot.name);
-            const p = &self.pads[i].?.pad;
-            p.gain = slot.gain;
-            // Both closed articulations stop the open hat. Percussion uses
-            // the same indices for bongos and timbales.
-            self.choke_group[i] = if (i >= 4 and i <= 6 and (kind == .hat or kind == .chip)) 1 else 0;
-            // Neutral settings must also clear the previous kit's tuning.
-            p.pitch_semitones = slot.tune.pitch;
-            p.end_norm = slot.tune.end;
-            p.stretch_ratio = slot.tune.stretch;
-            p.filter = slot.tune.filter;
+            }
+            try self.loadKitPad(@intCast(i), .{ .kit = variant, .index = @intCast(i), .name = slot.name }, false);
         }
     }
 
@@ -1410,6 +1418,41 @@ test "a fresh machine is blank; a kit flavour fills pads 0-15, init empties them
         try std.testing.expectEqual(@as(usize, 0), dm.pads[p].?.pad.samples.len);
         try std.testing.expectEqual(@as(u8, 0), dm.choke_group[p]);
     }
+}
+
+test "factory hits move their tuning and choke group without replacing the pattern or kit" {
+    var transport: Transport = .{ .sample_rate = 48_000 };
+    var dm = try testMachine(&transport);
+    defer dm.deinit();
+    const neighbor = dm.pads[1].?.pad.samples.ptr;
+    dm.toggleStep(0, 7);
+    dm.setStepVel(0, 7, 42);
+    dm.pads[0].?.pad.reverse = true;
+
+    const snare = for (drum_kit.hits) |hit| {
+        if (std.mem.eql(u8, hit.name, "digital-snare-2")) break hit;
+    } else return error.MissingHit;
+    try dm.loadFactoryHit(0, snare);
+    const pad = &dm.pads[0].?.pad;
+    const source = &dm.pads[3].?.pad;
+    try std.testing.expectEqualSlices(f32, source.samples, pad.samples);
+    try std.testing.expectEqual(source.pitch_semitones, pad.pitch_semitones);
+    try std.testing.expectEqual(source.end_norm, pad.end_norm);
+    try std.testing.expectEqual(source.gain, pad.gain);
+    try std.testing.expectEqual(source.filter, pad.filter);
+    try std.testing.expect(!pad.reverse and pad.retrig and pad.user_sample);
+    try std.testing.expectEqualStrings("digital-snare-2", dm.padName(0));
+    try std.testing.expectEqualStrings("snare-2", dm.padName(3));
+
+    const hat = for (drum_kit.hits) |hit| {
+        if (std.mem.eql(u8, hit.name, "trap-hihat")) break hit;
+    } else return error.MissingHit;
+    try dm.loadFactoryHit(0, hat);
+    try std.testing.expectEqual(1, dm.choke_group[0]);
+    try std.testing.expectEqualStrings("digital", dm.kit);
+    try std.testing.expect(dm.pads[1].?.pad.samples.ptr == neighbor);
+    try std.testing.expectEqual(42, dm.stepVel(0, 7));
+    try std.testing.expectError(error.InvalidPad, dm.loadFactoryHit(DrumMachine.max_pads, hat));
 }
 
 test "failed WAV load does not materialize an empty drum pad" {

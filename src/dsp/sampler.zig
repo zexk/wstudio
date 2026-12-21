@@ -109,11 +109,11 @@ pub const Sampler = struct {
 
     /// Set the display name directly, independent of the loaded audio -
     /// unlike `loadWav`/`setSamples`, doesn't touch `pad.samples` or
-    /// `user_sample`. Truncated to 8 chars like every other name setter here.
+    /// `user_sample`.
     pub fn rename(self: *Sampler, name: []const u8) void {
         while (!self.pad_lock.tryLock()) std.atomic.spinLoopHint();
         defer self.pad_lock.unlock();
-        self.pad.name = pad_dsp.fixedName(name);
+        self.pad.name = pad_dsp.fixedName(Pad.name_len, name);
     }
 
     // -----------------------------------------------------------------------
@@ -214,8 +214,8 @@ pub const Sampler = struct {
         if (self.pad.cached_flac) |flac| self.allocator.free(flac);
         self.pad.cached_flac = null;
         self.pad.samples = samples;
-        self.pad.name = pad_dsp.fixedName(name);
-        // Read before `fixedName` throws the rest of the name away.
+        self.pad.name = pad_dsp.fixedName(Pad.name_len, name);
+        // Tempo and key can fall beyond the display name.
         self.clip_bpm = tempo.bpmFromName(name) orelse 0;
         self.clip_root = pitch.rootFromName(name);
         pad_dsp.clampTimeParamsToDuration(&self.pad, self.sample_rate);
@@ -241,11 +241,18 @@ pub const Sampler = struct {
     /// when a caller wants a clean slate rather than `loadWav`'s in-place swap
     /// - e.g. procedurally generated kit pads.
     pub fn setSamples(self: *Sampler, samples: []f32, name: []const u8) void {
+        self.replacePad(.{ .samples = samples, .name = pad_dsp.fixedName(Pad.name_len, name) });
+    }
+
+    /// Take ownership of a prepared pad. Audio and tuning change together.
+    pub fn replacePad(self: *Sampler, pad: Pad) void {
         while (!self.pad_lock.tryLock()) std.atomic.spinLoopHint();
         defer self.pad_lock.unlock();
         self.allocator.free(self.pad.samples);
         if (self.pad.cached_flac) |flac| self.allocator.free(flac);
-        self.pad = .{ .samples = samples, .gain = 1.0, .name = pad_dsp.fixedName(name) };
+        self.pad = pad;
+        self.clip_bpm = 0;
+        self.clip_root = null;
         pad_dsp.clampTimeParamsToDuration(&self.pad, self.sample_rate);
         self.resetAll();
     }

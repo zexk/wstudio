@@ -1909,6 +1909,41 @@ test "save/load round-trip persists user-loaded drum pad samples" {
     try testing.expect(!ldm.pads[0].?.pad.user_sample);
 }
 
+test "mixed factory hits survive save/load on a kit pad and an empty bank" {
+    const testing = std.testing;
+    var project_path = TestProjectPath.init();
+    defer project_path.deinit();
+    var session = try Session.initDefault(testing.allocator);
+    defer session.deinit();
+    try session.setInstrument(0, .drum_machine);
+    const dm = &session.racks.items[0].instrument.drum_machine;
+    try dm.loadKitVariant(drum_kit.byName("analog").?);
+    const names = [_][]const u8{ "trap-kick", "percussion-timbale-lo" };
+    const pads = [_]u8{ 0, 63 };
+    for (pads, names) |idx, name| {
+        for (drum_kit.hits) |hit| {
+            if (std.mem.eql(u8, name, hit.name)) {
+                try dm.loadFactoryHit(idx, hit);
+                break;
+            }
+        } else return error.MissingHit;
+    }
+
+    var loaded = try testRoundTrip(&session, try project_path.get());
+    defer loaded.deinit();
+    const restored = &loaded.racks.items[0].instrument.drum_machine;
+    try testing.expectEqualStrings("analog", restored.kit);
+    try testing.expect(!restored.pads[1].?.pad.user_sample);
+    for (pads, names) |idx, name| {
+        const before = &dm.pads[idx].?.pad;
+        const after = &restored.pads[idx].?.pad;
+        try testing.expectEqualStrings(name, restored.padName(idx));
+        try testing.expectEqual(before.gain, after.gain);
+        try testing.expectEqual(before.samples.len, after.samples.len);
+        for (before.samples, after.samples) |a, b| try testing.expectApproxEqAbs(a, b, wav_eps);
+    }
+}
+
 /// Byte offset of a saved project's snapshot section. It equals the header
 /// length exactly when the file carries no audio cache at all, so the
 /// difference is the size of every blob the save wrote.
@@ -2063,7 +2098,7 @@ test "save/load round-trip persists a user-loaded sampler clip" {
     // Emulate :load - swap the generated clip for user audio.
     testing.allocator.free(s.pad.samples);
     s.pad.samples = try testing.allocator.dupe(f32, &[_]f32{ 0.25, -0.25 });
-    s.pad.name = [_]u8{ 'v', 'o', 'x', ' ', ' ', ' ', ' ', ' ' };
+    s.rename("vox");
     s.pad.user_sample = true;
     s.pad.gain = 0.8;
 

@@ -11,6 +11,7 @@
 //! quantises, because for that kit the limits are the instrument.
 
 const std = @import("std");
+const pad_mod = @import("pad.zig");
 
 // ---------------------------------------------------------------------------
 // Small DSP toolkit (allocation-free, sample-at-a-time)
@@ -2416,6 +2417,51 @@ pub fn byName(name: []const u8) ?*const KitVariant {
     }
     return null;
 }
+
+pub const Hit = struct {
+    kit: *const KitVariant,
+    index: u4,
+    name: []const u8,
+
+    pub fn render(self: Hit, allocator: std.mem.Allocator, sr: u32) !pad_mod.Pad {
+        const slot = &self.kit.pads[self.index];
+        const kind = slot.kind orelse return error.EmptySlot;
+        return .{
+            .samples = try self.kit.render(kind, slot.params, allocator, sr),
+            .name = pad_mod.fixedName(pad_mod.Pad.name_len, self.name),
+            .gain = slot.gain,
+            .pitch_semitones = slot.tune.pitch,
+            .end_norm = slot.tune.end,
+            .stretch_ratio = slot.tune.stretch,
+            .filter = slot.tune.filter,
+            .retrig = true,
+        };
+    }
+
+    pub fn chokeGroup(self: Hit) u8 {
+        // Both closed articulations stop the open hat. Percussion uses
+        // the same indices for bongos and timbales.
+        const kind = self.kit.pads[self.index].kind;
+        return if (self.index >= 4 and self.index <= 6 and (kind == .hat or kind == .chip)) 1 else 0;
+    }
+};
+
+/// Keep names in kit order for the picker. Only the selected hit needs audio.
+pub const hits = blk: {
+    @setEvalBranchQuota(10_000);
+    var list: [variants.len * variants[0].pads.len]Hit = undefined;
+    var n: usize = 0;
+    for (&variants) |*kit| {
+        for (&kit.pads, 0..) |*slot, i| {
+            if (slot.kind == null) continue;
+            const name = kit.name ++ "-" ++ slot.name;
+            if (name.len > pad_mod.Pad.name_len) @compileError("pad name too long: " ++ name);
+            list[n] = .{ .kit = kit, .index = @intCast(i), .name = name };
+            n += 1;
+        }
+    }
+    break :blk list[0..n].*;
+};
 
 // ---------------------------------------------------------------------------
 // Tests

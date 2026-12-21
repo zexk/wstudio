@@ -17,11 +17,12 @@ const Lfo = lfo_dsp.Lfo;
 const Sample = types.Sample;
 
 pub const Pad = struct {
+    pub const name_len = 24;
+
     samples: []f32,
-    name: [8]u8 = [_]u8{' '} ** 8,
-    /// True when the audio was loaded by the user (`:load-sample`) rather
-    /// than shipped/generated - only user audio is exported to the
-    /// project's audio cache on save.
+    name: [name_len]u8 = @splat(' '),
+    /// Cache audio that the track's base kit cannot regenerate, including
+    /// individual factory hits loaded onto arbitrary pads.
     user_sample: bool = false,
     /// FLAC encode of `samples`, cached across saves the same way
     /// `AudioSource.cached_flac` is (see its doc comment) - autosave would
@@ -196,17 +197,16 @@ pub fn setPlayMode(pad: *Pad, mode: PlayMode) void {
 /// index this with `@intFromEnum(playMode(pad))`.
 pub const play_mode_names = [_][]const u8{ "one-shot", "gate", "retrigger" };
 
-pub fn fixedName(name: []const u8) [8]u8 {
-    var out = [_]u8{' '} ** 8;
-    const len = @min(name.len, out.len);
+pub fn fixedName(comptime size: usize, name: []const u8) [size]u8 {
+    var out = [_]u8{' '} ** size;
+    var len = @min(name.len, out.len);
+    while (len > 0 and len < name.len and name[len] & 0xc0 == 0x80) len -= 1;
     @memcpy(out[0..len], name[0..len]);
     return out;
 }
 
-pub fn trimmedName(name: *const [8]u8) []const u8 {
-    var end = name.len;
-    while (end > 0 and name[end - 1] == ' ') end -= 1;
-    return name[0..end];
+pub fn trimmedName(name: []const u8) []const u8 {
+    return std.mem.trimEnd(u8, name, " ");
 }
 
 pub fn emptyPad() *const Pad {

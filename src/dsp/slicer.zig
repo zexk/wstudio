@@ -368,7 +368,7 @@ pub const Slicer = struct {
     pub fn rename(self: *Slicer, name: []const u8) void {
         while (!self.sample_lock.tryLock()) std.atomic.spinLoopHint();
         defer self.sample_lock.unlock();
-        self.name = pad_mod.fixedName(name);
+        self.name = pad_mod.fixedName(self.name.len, name);
     }
 
     // -----------------------------------------------------------------------
@@ -404,7 +404,7 @@ pub const Slicer = struct {
         if (self.cached_flac) |flac| self.allocator.free(flac);
         self.cached_flac = null;
         self.samples = samples;
-        self.name = pad_mod.fixedName(name);
+        self.name = pad_mod.fixedName(self.name.len, name);
         // Read before `fixedName` throws the rest of the name away - eight
         // characters is nowhere near enough to hold "..._80_..._Gmin".
         self.clip_bpm = tempo.bpmFromName(name) orelse 0;
@@ -429,7 +429,7 @@ pub const Slicer = struct {
         if (self.cached_flac) |flac| self.allocator.free(flac);
         self.cached_flac = null;
         self.samples = samples;
-        self.name = pad_mod.fixedName(name);
+        self.name = pad_mod.fixedName(self.name.len, name);
         self.clip_bpm = tempo.bpmFromName(name) orelse 0;
         self.clip_root = pitch.rootFromName(name);
         self.user_sample = true;
