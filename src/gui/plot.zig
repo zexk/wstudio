@@ -39,6 +39,11 @@ const fill_alpha_curve: f32 = 0.30;
 const fill_alpha_base: f32 = 0.02;
 const stroke_w: f32 = 2;
 pub const handle_r: f32 = 5;
+// A waveform is denser than a curve, so it keeps more body and a thinner
+// edge to stay readable at clip-preview size.
+const wave_alpha_edge: f32 = 0.55;
+const wave_alpha_centre: f32 = 0.12;
+const wave_stroke_w: f32 = 1.25;
 
 /// Paints the well and returns the area inside its padding, where the data
 /// goes.
@@ -129,6 +134,47 @@ pub const Trace = struct {
                 .col_bot_left = bot_col,
             });
         }
+    }
+};
+
+/// A waveform overview in the curve's look, fed one pixel column at a time
+/// with its own color, so a region can grade its columns: the peak edge is
+/// stroked like a curve, mirrored about `mid`, and the body fades toward
+/// the centre line the way a curve's fill fades toward its baseline.
+pub const Wave = struct {
+    draw_list: zgui.DrawList,
+    mid: f32,
+    last: ?[2]f32 = null,
+
+    pub fn begin(draw_list: zgui.DrawList, mid: f32) Wave {
+        return .{ .draw_list = draw_list, .mid = mid };
+    }
+
+    /// `h` is the half height above and below the centre line.
+    pub fn column(self: *Wave, x: f32, w: f32, h: f32, col: [4]f32) void {
+        const edge = color(withAlpha(col, wave_alpha_edge * col[3]));
+        const centre = color(withAlpha(col, wave_alpha_centre * col[3]));
+        for ([_]f32{ -1, 1 }) |side| {
+            const y = self.mid + side * h;
+            self.draw_list.addRectFilledMultiColor(.{
+                .pmin = .{ x, @min(y, self.mid) },
+                .pmax = .{ x + w, @max(y, self.mid) },
+                .col_upr_left = if (side < 0) edge else centre,
+                .col_upr_right = if (side < 0) edge else centre,
+                .col_bot_right = if (side < 0) centre else edge,
+                .col_bot_left = if (side < 0) centre else edge,
+            });
+        }
+        // Each column's edge joins the one before, so a transient draws as
+        // a continuous line instead of a dot at either height.
+        const from = self.last orelse [2]f32{ x, h };
+        for ([_]f32{ -1, 1 }) |side| self.draw_list.addLine(.{
+            .p1 = .{ from[0], self.mid + side * from[1] },
+            .p2 = .{ x + w, self.mid + side * h },
+            .col = color(col),
+            .thickness = wave_stroke_w,
+        });
+        self.last = .{ x + w, h };
     }
 };
 

@@ -12,6 +12,7 @@ const scroll = @import("../scroll.zig");
 const automation_ed = @import("../../ui/editors/automation.zig");
 const history = @import("../../ui/history.zig");
 const waveform = @import("../../ui/waveform.zig");
+const plot = @import("../plot.zig");
 const commands = @import("../../ui/commands.zig");
 
 const color = gui_style.color;
@@ -86,10 +87,11 @@ fn drawClipWaveform(
     waveform.peakBucketsSampled(slice, peaks[0..columns], 64);
     // Reversed playback mirrors what is heard, so mirror the overview too.
     if (region.reverse) std.mem.reverse(f32, peaks[0..columns]);
+    var wave = plot.Wave.begin(draw_list, mid_y);
     for (peaks[0..columns], 0..) |peak, i| {
         const x = x0 + 5 + width * @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(columns));
         const h = @max(1, peak * half_h * 0.9);
-        draw_list.addLine(.{ .p1 = .{ x, mid_y - h }, .p2 = .{ x, mid_y + h }, .col = line_col, .thickness = 1 });
+        wave.column(x, width / @as(f32, @floatFromInt(columns)), h, ink);
     }
 }
 

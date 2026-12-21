@@ -3,6 +3,7 @@ const ws = @import("wstudio");
 const gui_style = @import("../style.zig");
 const widgets = @import("../widgets.zig");
 const waveform = @import("../../ui/waveform.zig");
+const plot = @import("../plot.zig");
 const icons = @import("../../ui/icons.zig");
 const audio_ed = @import("../../ui/editors/audio.zig");
 const zgui = @import("zgui");
@@ -78,9 +79,11 @@ fn drawWaveform(app: anytype, samples: []const f32) void {
     var peak: f32 = 0.000001;
     for (peaks[0..count]) |value| peak = @max(peak, value);
     const mid = origin[1] + height / 2;
+    plot.axis(draw_list, .{ .x = origin[0], .y = origin[1], .w = width, .h = height }, 0.5);
+    var wave = plot.Wave.begin(draw_list, mid);
     for (peaks[0..count], 0..) |value, i| {
         const x = origin[0] + width * @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(count));
         const h = value / peak * height * 0.46;
-        draw_list.addLine(.{ .p1 = .{ x, mid - h }, .p2 = .{ x, mid + h }, .col = gui_style.color(theme.audio), .thickness = 1 });
+        wave.column(x, width / @as(f32, @floatFromInt(count)), h, theme.audio);
     }
 }

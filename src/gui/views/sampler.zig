@@ -4,6 +4,7 @@ const zgui = @import("zgui");
 const icons = @import("../../ui/icons.zig");
 const sampler_ed = @import("../../ui/editors/sampler.zig");
 const waveform = @import("../../ui/waveform.zig");
+const plot = @import("../plot.zig");
 const style = @import("../style.zig");
 const widgets = @import("../widgets.zig");
 const scroll = @import("../scroll.zig");
@@ -518,6 +519,8 @@ fn drawWaveformRegion(app: anytype, target: Target, samples: []const f32) void {
     const start_x = origin[0] + start * width;
     const end_x = origin[0] + end * width;
     const played_end_x = origin[0] + played_end * width;
+    const column_w = width / @as(f32, @floatFromInt(count));
+    var wave = plot.Wave.begin(draw_list, mid_y);
     for (overview[0..count], 0..) |peak, i| {
         const x = origin[0] + width * @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(count));
         const norm = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(count));
@@ -544,7 +547,7 @@ fn drawWaveformRegion(app: anytype, target: Target, samples: []const f32) void {
             break;
         };
         const h = @max(1, peak * fade_gain * height / 2 * 0.94);
-        draw_list.addLine(.{ .p1 = .{ x, mid_y - h }, .p2 = .{ x, mid_y + h }, .col = style.color(line_color), .thickness = 1 });
+        wave.column(x, column_w, h, line_color);
     }
     draw_list.addLine(.{ .p1 = .{ origin[0], mid_y }, .p2 = .{ origin[0] + width, mid_y }, .col = style.color(theme.line), .thickness = 1 });
 
@@ -667,7 +670,8 @@ test "slice boundary labels hide before they overlap" {
 fn drawRegionHandle(draw_list: zgui.DrawList, x: f32, top: f32, height: f32, accent: [4]f32, active: bool) void {
     const line_color = if (active) accent else [4]f32{ accent[0], accent[1], accent[2], 0.7 };
     draw_list.addLine(.{ .p1 = .{ x, top }, .p2 = .{ x, top + height }, .col = style.color(line_color), .thickness = if (active) 2 else 1.5 });
-    draw_list.addTriangleFilled(.{ .p1 = .{ x - 5, top }, .p2 = .{ x + 5, top }, .p3 = .{ x, top + 8 }, .col = style.color(line_color) });
+    // At the foot: the fade handles own the top edge.
+    plot.handle(draw_list, .{ x, top + height - plot.handle_r - 4 }, accent, active);
 }
 
 fn drawFadeLine(draw_list: zgui.DrawList, silent_x: f32, full_x: f32, top: f32, mid_y: f32, accent: [4]f32, active: bool, curve: f32) void {
@@ -681,5 +685,5 @@ fn drawFadeLine(draw_list: zgui.DrawList, silent_x: f32, full_x: f32, top: f32, 
         draw_list.addLine(.{ .p1 = previous, .p2 = next, .col = style.color(line_color), .thickness = if (active) 2 else 1.5 });
         previous = next;
     }
-    draw_list.addCircleFilled(.{ .p = .{ full_x, full_y }, .r = if (active) 5 else 4, .col = style.color(line_color) });
+    plot.handle(draw_list, .{ full_x, full_y }, accent, active);
 }
