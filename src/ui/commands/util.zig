@@ -44,7 +44,8 @@ pub fn cursorDrumTrack(app: *App) ?u16 {
             else => {},
         }
     }
-    if (app.view == .drum_grid and app.drum_track < app.session.racks.items.len) {
+    const from_grid = app.view == .drum_grid or (app.view == .file_browser and app.prev_view == .drum_grid);
+    if (from_grid and app.drum_track < app.session.racks.items.len) {
         switch (app.session.racks.items[app.drum_track].instrument) {
             .drum_machine => return @intCast(app.drum_track),
             else => {},

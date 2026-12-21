@@ -17,10 +17,16 @@ const spectrum = @import("fx_editor.zig");
 const preset_picker = @import("preset_picker.zig");
 const step_grid = @import("step_grid.zig");
 
-/// Left gutter before the step columns start (mirrored by the TUI drum
-/// view's column math) and the 8-pad bank geometry shared between mouse
-/// hit-testing here and the bank window the view renders.
-pub const gutter: usize = 10;
+/// Keep step columns aligned across banks and mouse hit-testing when a
+/// mixed kit needs more than the usual eight columns for its labels.
+pub fn gutterWidth(dm: *const DrumMachine) usize {
+    var width: usize = 8;
+    for (&dm.pads) |*pad| {
+        if (pad.*) |*s| width = @max(width, s.clipName().len);
+    }
+    return width + 2;
+}
+
 pub const pads_per_bank = step_grid.rows_per_bank;
 
 /// How many 8-pad banks the grid stacks at once: tall terminals show 2/4/8
@@ -906,6 +912,7 @@ fn midiEql(a: *const [DrumMachine.max_pads][]?DrumMachine.MidiNote, b: *const [D
 }
 
 pub fn handleMouse(app: *App, ev: modal_mod.MouseEvent, row: usize, view_rows: usize) void {
+    const gutter = gutterWidth(app.drumMachine());
     switch (ev.kind) {
         .scroll_up, .scroll_down => {
             const delta: i32 = if (ev.kind == .scroll_up) -1 else 1;

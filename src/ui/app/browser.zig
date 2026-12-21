@@ -12,6 +12,7 @@ const modal_mod = ws.input;
 const commands = @import("../commands.zig");
 const commands_load = @import("../commands/load.zig");
 const commands_util = @import("../commands/util.zig");
+const preset_ed = @import("../editors/preset_picker.zig");
 const bookmark_store = @import("../store/bookmarks.zig");
 const recent_project_store = @import("../store/recent_projects.zig");
 
@@ -144,6 +145,13 @@ pub fn browserEntryLess(_: void, a: BrowserEntry, b: BrowserEntry) bool {
                     self.setStatus("visual: j/k extend, enter loads into pads", .{});
                 },
                 'a' => self.auditionBrowserEntry(),
+                'f' => if (self.browser_purpose == .load_pad) {
+                    const track = commands_util.cursorDrumTrack(self) orelse return;
+                    self.clearBrowserVisual();
+                    self.status_len = 0;
+                    _ = self.session.engine.send(.preview_stop);
+                    preset_ed.open(self, .drum_hit, track);
+                },
                 'b' => self.toggleBookmark(),
                 'B' => {
                     if (self.bookmarks.items.len == 0) {

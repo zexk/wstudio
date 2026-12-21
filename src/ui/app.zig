@@ -3975,7 +3975,10 @@ pub const App = struct {
                 // Empty pattern (bare `/` + enter) repeats the last search,
                 // matching vim's `//` convention.
                 self.pushSearchHistory(text);
-                if (text.len > 0) self.setSearchPattern(text);
+                // A factory filter is local to the pad picker. Keep the
+                // filename search intact when returning to the browser.
+                const picking_hit = self.view == .preset_picker and self.preset_picker_kind == .drum_hit;
+                if (text.len > 0 and !picking_hit) self.setSearchPattern(text);
                 switch (self.view) {
                     .tracks => self.searchTracks(1),
                     .file_browser => self.searchBrowser(1),
@@ -4773,7 +4776,7 @@ pub const App = struct {
             .preset_picker => {
                 const ok = switch (self.preset_picker_kind) {
                     .synth => kindIs(racks, self.preset_picker_track, .poly_synth),
-                    .drum => kindIs(racks, self.preset_picker_track, .drum_machine),
+                    .drum, .drum_hit => kindIs(racks, self.preset_picker_track, .drum_machine),
                     .soundfont => kindIs(racks, self.preset_picker_track, .soundfont),
                     .acoustic => kindIs(racks, self.preset_picker_track, .acoustic),
                 };

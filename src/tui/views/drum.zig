@@ -25,7 +25,6 @@ const endLine = style.endLine;
 
 // Grid geometry lives with the editor (ui/editors/drum.zig) since its mouse
 // hit-testing shares the exact same column/bank math.
-const gutter = drum_ed.gutter;
 const pads_per_bank = drum_ed.pads_per_bank;
 const banksShown = drum_ed.banksShown;
 const bankWindowStart = drum_ed.bankWindowStart;
@@ -36,7 +35,7 @@ const bankWindowStart = drum_ed.bankWindowStart;
 /// terminal width once enough separators accumulate. The loop itself exits
 /// as soon as the next step wouldn't fit, so it stays cheap regardless of
 /// how long the pattern has grown (`max_steps` is just the safety bound).
-fn visibleSteps(cols: usize, cell_width: usize, steps_per_beat: u32) u32 {
+fn visibleSteps(cols: usize, gutter: usize, cell_width: usize, steps_per_beat: u32) u32 {
     if (cols <= gutter) return 1;
     const avail = cols - gutter;
     var n: u32 = 0;
@@ -69,7 +68,8 @@ pub fn drawDrumGrid(app: anytype, w: *std.Io.Writer, rows: usize, cols: usize, s
     const stride: u32 = app.drum_grid.ticks();
     const bar_units = spb * @as(u32, @max(app.session.project.beats_per_bar, 1)) * 4;
     const meter_denominator: u32 = @max(app.session.project.meter_denominator, 1);
-    const visible = visibleSteps(cols, cell_width, @max(1, spb / stride));
+    const gutter = drum_ed.gutterWidth(dm);
+    const visible = visibleSteps(cols, gutter, cell_width, @max(1, spb / stride));
     const cur_step_u32: u32 = cur_step;
     if (cur_step_u32 < app.drum_step_scroll) app.drum_step_scroll = cur_step_u32;
     if (cur_step_u32 >= app.drum_step_scroll + visible * stride) app.drum_step_scroll = cur_step_u32 - (visible - 1) * stride;
@@ -119,19 +119,15 @@ pub fn drawDrumGrid(app: anytype, w: *std.Io.Writer, rows: usize, cols: usize, s
         // A dim rule between stacked banks. Mirrored by editors/drum.zig's
         // mouse pad mapping (pads_per_bank + 1 rows per stacked bank).
         if (p != bank_start and p % pads_per_bank == 0) {
-            try writeBankRule(w, scroll, visible, step_count_u32, cell_width, spb, stride);
+            try writeBankRule(w, gutter, scroll, visible, step_count_u32, cell_width, spb, stride);
             printed += 1;
         }
         const name = dm.padName(@intCast(p));
         const group = dm.choke_group[p];
         const pad_len = dm.padSteps(@intCast(p), dm.step_count);
         try w.writeAll(style.chokeGroupColor(group));
-        // 8 = the rename cap (:rename), so no legal name truncates - at 4
-        // the two stock toms both rendered as "tom-". A name off a sample
-        // file can still be non-ASCII, so the clamp counts columns, not
-        // bytes: slicing bytes would split a codepoint and shift the grid.
         try w.writeByte(' ');
-        try style.writePadded(w, name, 8);
+        try style.writePadded(w, name, gutter - 2);
         try w.writeByte(' ');
         try w.writeAll(rst);
         col = 0;
@@ -184,7 +180,7 @@ pub fn drawDrumGrid(app: anytype, w: *std.Io.Writer, rows: usize, cols: usize, s
 /// One dim horizontal rule spanning exactly the grid's width (gutter +
 /// visible step cells + their periodic "│" columns) - the boundary row
 /// between stacked banks.
-fn writeBankRule(w: *std.Io.Writer, scroll: u32, visible: u32, step_count: u32, cell_width: usize, steps_per_beat: u32, stride: u32) !void {
+fn writeBankRule(w: *std.Io.Writer, gutter: usize, scroll: u32, visible: u32, step_count: u32, cell_width: usize, steps_per_beat: u32, stride: u32) !void {
     try w.writeAll(dim);
     for (0..gutter) |_| try w.writeAll("\u{2500}");
     var col: u32 = 0;

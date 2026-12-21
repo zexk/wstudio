@@ -638,6 +638,7 @@ pub fn drawFileBrowserStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Wri
     } else if (app.browser_bookmark_mode) {
         try w.writeAll(dim ++ "  " ++ rst ++ "enter jump  d remove  esc back");
     } else {
+        if (app.browser_purpose == .load_pad) try w.writeAll("  f factory drums");
         try w.writeAll(dim ++ "  " ++ rst ++ "enter open  / search");
         if (app.browser_purpose.canAudition()) try w.writeAll("  a audition");
         if (app.browser_purpose.canMultiSelect()) try w.writeAll("  v select");
@@ -717,6 +718,7 @@ pub fn drawPresetPickerStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Wr
     try w.writeAll(dim ++ "  " ++ rst ++ "j/k move");
     switch (app.preset_picker_kind) {
         .synth => try w.writeAll("  a audition C3"),
+        .drum_hit => return w.writeAll("  a audition  enter load  / filter  [ ] kit  f files"),
         .soundfont, .acoustic => try w.writeAll("  a audition"),
         .drum => {},
     }

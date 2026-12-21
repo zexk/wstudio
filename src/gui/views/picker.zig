@@ -255,8 +255,8 @@ const fxAccent = style.fxKindAccent;
 const accent_bar_w: f32 = 4;
 const card_pitch: f32 = 60;
 
-fn drawCard(id: [:0]const u8, label: []const u8, desc: []const u8, accent: [4]f32, selected: bool, width: f32, filter: []const u8) bool {
-    const height: f32 = 52;
+fn drawCard(id: [:0]const u8, label: []const u8, desc: ?[]const u8, accent: [4]f32, selected: bool, width: f32, filter: []const u8) bool {
+    const height: f32 = if (desc == null) 26 else 52;
     const origin = zgui.getCursorScreenPos();
     const clicked = zgui.invisibleButton(id, .{ .w = width, .h = height });
     // Every card offers its label to the clipboard, not just the plugin rows
@@ -265,6 +265,7 @@ fn drawCard(id: [:0]const u8, label: []const u8, desc: []const u8, accent: [4]f3
     // Pager-style, not `setScrollHereY`: re-centring every frame would pin
     // the list to the cursor and leave the wheel with nothing to do.
     scroll.noteFocusRow(selected, origin[1], height);
+    if (!zgui.isItemVisible()) return clicked;
     const hovered = zgui.isItemHovered(.{});
     const draw_list = zgui.getWindowDrawList();
     draw_list.addRectFilled(.{ .pmin = origin, .pmax = .{ origin[0] + width, origin[1] + height }, .col = color(if (selected or hovered) theme.bg3 else theme.bg2), .rounding = style.item_rounding });
@@ -280,8 +281,9 @@ fn drawCard(id: [:0]const u8, label: []const u8, desc: []const u8, accent: [4]f3
         draw_list.addRectFilled(.{ .pmin = origin, .pmax = .{ origin[0] + width, origin[1] + height }, .col = color(accent), .rounding = style.item_rounding });
         draw_list.popClipRect();
     }
-    drawFuzzyLabel(draw_list, .{ origin[0] + style.space_md, origin[1] + style.space_sm }, label, filter, accent, if (selected) theme.fg0 else theme.fg1);
-    draw_list.addText(.{ origin[0] + style.space_md, origin[1] + 29 }, color(theme.fg3), "{s}", .{desc});
+    const text_y = if (desc == null) (height - zgui.getTextLineHeight()) * 0.5 else style.space_sm;
+    drawFuzzyLabel(draw_list, .{ origin[0] + style.space_md, origin[1] + text_y }, label, filter, accent, if (selected) theme.fg0 else theme.fg1);
+    if (desc) |text| draw_list.addText(.{ origin[0] + style.space_md, origin[1] + 29 }, color(theme.fg3), "{s}", .{text});
     return clicked;
 }
 
@@ -314,20 +316,24 @@ pub fn drawPreset(app: anytype) void {
     const count = preset_ed.entryCountOf(rows);
     const kind_accent = switch (app.core.preset_picker_kind) {
         .synth => theme.focus,
-        .drum => theme.rhythm,
+        .drum, .drum_hit => theme.rhythm,
         .soundfont, .acoustic => theme.audio,
     };
     // The kind already picks the accent; it picks the glyph the same way, so
     // a preset list says what it is a list of before its title is read.
     const kind_icon = switch (app.core.preset_picker_kind) {
         .synth => icons.synth,
-        .drum => icons.drum,
+        .drum, .drum_hit => icons.drum,
         .soundfont, .acoustic => icons.soundfont,
     };
     const filter = preset_ed.activeFilter(&app.core);
     var title_buf: [64]u8 = undefined;
-    const title = std.fmt.bufPrint(&title_buf, "{s}  {s}", .{ kind_icon, app.core.preset_picker_kind.label() }) catch app.core.preset_picker_kind.label();
-    header(kind_accent, title, app.core.pickerTargetName(), "", count, filter);
+    const kind = app.core.preset_picker_kind;
+    const title = if (kind == .drum_hit)
+        std.fmt.bufPrint(&title_buf, "{s}  {s}  Pad {d}", .{ kind_icon, kind.label(), app.core.browser_purpose.load_pad + 1 }) catch kind.label()
+    else
+        std.fmt.bufPrint(&title_buf, "{s}  {s}", .{ kind_icon, kind.label() }) catch kind.label();
+    header(kind_accent, title, app.core.pickerTargetName(), if (kind == .drum_hit) "Shift-click to audition, click to load" else "", count, filter);
     zgui.spacing();
     if (count == 0) {
         emptyRow(filter.len > 0, filter, "No presets");
@@ -352,13 +358,14 @@ pub fn drawPreset(app: anytype) void {
                 std.fmt.bufPrint(&desc_buf, "prog {d}", .{program}) catch entry.author
             else
                 entry.author;
-            const clicked = drawCard(id, entry.name, desc, kind_accent, selected, overlayWidth(), filter);
+            const clicked = drawCard(id, entry.name, if (kind == .drum_hit) null else desc, kind_accent, selected, overlayWidth(), filter);
             if (clicked) {
                 app.core.preset_picker_cursor = ordinal;
                 if (presetCardAction(zgui.isKeyDown(.mod_shift)) == .audition)
-                    app.core.handleKey(.{ .char = 'a' }, std.Io.Timestamp.now(app.core.io, .awake).nanoseconds)
+                    preset_ed.auditionSelected(&app.core)
                 else
                     app.core.clickPresetPickerItem(ordinal, std.Io.Timestamp.now(app.core.io, .awake).nanoseconds);
+                return;
             }
             ordinal += 1;
         },

@@ -388,17 +388,20 @@ pub fn cmdLoadSample(app: *App, args: []const u8) void {
     loadSampleFromPath(app, expandHome(&path_buf, trimmed));
 }
 
-/// The file browser's `p`: decode the WAV under the cursor into the engine's
+/// The file browser's `a`: decode the WAV under the cursor into the engine's
 /// off-mixer preview voice and play it, so a sample can be heard before it's
 /// picked. Nothing about the project changes - no track, no dirty flag.
 pub fn auditionPath(app: *App, path: []const u8) void {
     const data = readFileForLoad(app, "audition", path) orelse return;
     defer app.allocator.free(data);
     const stem = stemOf(path);
-    app.session.engine.preview.loadWav(data, stem) catch |e| {
+    const preview = &app.session.engine.preview;
+    const samples = ws.dsp.pad.decodeWav(preview.allocator, data, preview.sample_rate) catch |e| {
         app.setStatus("audition: {s}: {s}", .{ stem, @errorName(e) });
         return;
     };
+    // A previous factory audition may have left its trim and pitch on the voice.
+    preview.setSamples(samples, stem);
     _ = app.session.engine.send(.preview_play);
     app.setStatus("audition: {s}", .{stem});
 }

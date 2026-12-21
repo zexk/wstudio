@@ -35,6 +35,14 @@ pub fn draw(app: anytype) void {
     widgets.coloredTitle(theme.audio, icons.browse ++ "  BROWSE", .{});
     zgui.sameLine(.{});
     zgui.textDisabled("{s}", .{app.core.browser_purpose.displayLabel(&purpose_buf)});
+    if (app.core.browser_purpose == .load_pad) {
+        zgui.sameLine(.{ .spacing = 14 });
+        if (zgui.smallButton("Factory drums [f]")) {
+            if (app.core.modal.mode == .search) app.core.handleKey(.escape, app.core.now_ns);
+            app.core.handleBrowserKey(.{ .char = 'f' });
+            return;
+        }
+    }
     const pattern = app.core.searchPattern();
     // "search", not "filter": `/` here moves the cursor to the next match, it
     // does not narrow the listing the way a picker's filter does.

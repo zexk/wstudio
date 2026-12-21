@@ -77,7 +77,13 @@ pub fn draw(
     const storage_step_count: usize = @max(1, step_count_raw);
     const total_cells: usize = @max(1, (storage_step_count + stride - 1) / stride);
     const cursor_row = @min(@as(usize, cursor[0]), total_rows -| 1);
-    const gutter_w: f32 = 132;
+    var gutter_w: f32 = 132;
+    if (kind == .drum) {
+        const margin = zgui.calcTextSize("00    C0", .{})[0] + 18;
+        for (&instrument.pads) |*pad| {
+            if (pad.*) |*s| gutter_w = @max(gutter_w, margin + zgui.calcTextSize(s.clipName(), .{})[0]);
+        }
+    }
     const ruler_h: f32 = 27;
     const snap = if (kind == .drum) app.core.drum_grid else app.core.slicer_grid;
     widgets.noteGridControls(&app.core, snap.label(), false);

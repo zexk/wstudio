@@ -30,6 +30,7 @@ const toggleRow = style.toggleRow;
 // Waveform panel caps live with the editor (ui/editors/sampler.zig) since
 // its waveformNorm/waveRows mouse hit-testing mirrors this draw path.
 const sampler_ed = @import("../../ui/editors/sampler.zig");
+const drum_ed = @import("../../ui/editors/drum.zig");
 const wave_max_w = sampler_ed.wave_max_w;
 const wave_max_rows = sampler_ed.wave_max_rows;
 const waveform = @import("../../ui/waveform.zig");
@@ -106,7 +107,7 @@ pub fn drawSamplerEditor(
     written += 1;
 
     if (is_drum) {
-        try drawDrumBank(app, w, pad_idx);
+        try drawDrumBank(app, w, pad_idx, cols);
         written += 3;
     } else if (is_slice and app.slicerInst().slice_count > 0 and pad.samples.len > 0) {
         try drawSliceMap(app, w, cols);
@@ -247,9 +248,10 @@ fn padSection(w: *std.Io.Writer, section: sampler_ed.Section, color: []const u8)
     try style.synthSectionIcon(w, icons.iconOr(sampler_ed.sectionIcon(section.kind), ""), section.title, color);
 }
 
-fn drawDrumBank(app: anytype, w: *std.Io.Writer, selected: u8) !void {
+fn drawDrumBank(app: anytype, w: *std.Io.Writer, selected: u8, cols: usize) !void {
     const dm = app.drumMachine();
     const bank_start = selected / 8 * 8;
+    const width = @min((cols -| 2) / 4 -| 5, drum_ed.gutterWidth(dm) - 2);
     var title_buf: [32]u8 = undefined;
     try synthSection(w, try std.fmt.bufPrint(&title_buf, "PAD BANK {d}/{d}", .{ selected / 8 + 1, DrumMachine.max_pads / 8 }), mag);
     for (0..2) |row| {
@@ -259,7 +261,7 @@ fn drawDrumBank(app: anytype, w: *std.Io.Writer, selected: u8) !void {
             const active = index == selected;
             try w.writeAll(if (active) sel else if (dm.pads[index] == null) dim else rst);
             try w.print(" {d: >2} ", .{index + 1});
-            try style.writePadded(w, dm.padName(index), 8);
+            try style.writePadded(w, dm.padName(index), width);
             try w.writeByte(' ');
             try w.writeAll(rst);
         }

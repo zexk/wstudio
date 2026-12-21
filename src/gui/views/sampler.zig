@@ -232,6 +232,7 @@ fn drawStandalone(app: anytype) void {
 }
 
 fn drawPadTarget(app: anytype, track: u16, kind: PadTargetKind) void {
+    const empty_drum_hint = "Choose an audio file or press f in the browser for factory drums.";
     if (track >= app.core.session.racks.items.len) return;
     const index: u8 = if (kind == .drum) @intCast(app.core.drum_cursor[0]) else @intCast(app.core.slicer_cursor[0]);
     const full_sample = kind == .slice and app.core.session.racks.items[track].instrument.slicer.slice_count == 0;
@@ -246,7 +247,7 @@ fn drawPadTarget(app: anytype, track: u16, kind: PadTargetKind) void {
                 else => return,
             };
             if (index >= drum.pads.len or drum.pads[index] == null) {
-                drawPadEmptyState(app, "NO SAMPLE", "Choose an audio file for this drum pad.");
+                drawPadEmptyState(app, "NO SAMPLE", empty_drum_hint);
                 return;
             }
             break :blk .{ &drum.pads[index].?.pad, drum.sample_rate };
@@ -266,7 +267,7 @@ fn drawPadTarget(app: anytype, track: u16, kind: PadTargetKind) void {
 
     const target: Target = .{ .pad = .{ .pad = pad, .track = track, .kind = kind, .index = index, .sample_rate = sample_rate } };
     if (pad.samples.len == 0) {
-        drawPadEmptyState(app, if (kind == .drum) "NO SAMPLE" else "NO AUDIO", if (kind == .drum) "Choose an audio file for this drum pad." else "Choose an audio file before editing slice playback.");
+        drawPadEmptyState(app, if (kind == .drum) "NO SAMPLE" else "NO AUDIO", if (kind == .drum) empty_drum_hint else "Choose an audio file before editing slice playback.");
         return;
     }
     widgets.sectionTitle(if (full_sample) "FULL SAMPLE" else "PLAY REGION", theme.audio);
@@ -340,7 +341,7 @@ fn drawTargetSummary(app: anytype, track: u16, kind: PadTargetKind, selected: u8
                 return;
             };
             const seconds = @as(f32, @floatFromInt(sampler.pad.samples.len)) / @as(f32, @floatFromInt(@max(drum.sample_rate, 1)));
-            zgui.textDisabled("{d:.2}s  |  choke ", .{seconds});
+            zgui.textDisabled("{s}  |  {d:.2}s  |  choke ", .{ sampler.clipName(), seconds });
             zgui.sameLine(.{ .spacing = 0 });
             if (drum.choke_group[selected] == 0)
                 zgui.textDisabled("off", .{})

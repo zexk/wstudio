@@ -24,7 +24,7 @@ pub fn drawPresetPicker(app: anytype, w: *std.Io.Writer, rows: usize) !void {
     // list and the row it will land on read as the same kind.
     const kind_icon: []const u8 = switch (app.preset_picker_kind) {
         .synth => icons.synth,
-        .drum => icons.drum,
+        .drum, .drum_hit => icons.drum,
         .soundfont, .acoustic => icons.soundfont,
     };
     if (icons.font_installed) {
@@ -33,6 +33,7 @@ pub fn drawPresetPicker(app: anytype, w: *std.Io.Writer, rows: usize) !void {
     }
     try w.writeAll(bold);
     try w.writeAll(app.preset_picker_kind.label());
+    if (app.preset_picker_kind == .drum_hit) try w.print("  Pad {d}", .{app.browser_purpose.load_pad + 1});
     try w.writeAll(rst ++ acc);
     try w.print("  \"{s}\"", .{app.pickerTargetName()});
     try w.writeAll(rst ++ dim);

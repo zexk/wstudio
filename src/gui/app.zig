@@ -287,10 +287,12 @@ fn isPickerView(view: app_mod.AppView) bool {
 }
 
 fn pickerBaseView(app: *const App) app_mod.AppView {
-    return switch (app.core.view) {
+    // The factory drum picker opens over the file browser. Both share
+    // the same workspace backdrop.
+    const view = if (app.core.view == .preset_picker) app.core.preset_picker_return else app.core.view;
+    return switch (view) {
         .instrument_picker => .tracks,
         .fx_picker => app.core.fx_picker_return,
-        .preset_picker => app.core.preset_picker_return,
         .automation_param_picker => .automation,
         // `openBrowser` parks the view it was opened from in `prev_view` and
         // restores it on close, so that's what belongs behind the overlay.
@@ -298,7 +300,7 @@ fn pickerBaseView(app: *const App) app_mod.AppView {
         // workspace view), but fall back rather than recurse if that ever
         // changes.
         .file_browser => if (isPickerView(app.core.prev_view)) .tracks else app.core.prev_view,
-        else => app.core.view,
+        else => view,
     };
 }
 

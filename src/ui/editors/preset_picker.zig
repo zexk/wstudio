@@ -1,17 +1,11 @@
-//! Preset-picker input + list building. One view serves both preset systems:
-//! synth patches (factory dsp/synth_presets.zig + user tui/user_presets.zig,
-//! opened with `f` in the synth editor) and drum kits (factory
-//! dsp/drum_kit.zig, which carries its own audio, + user
-//! tui/user_drum_kits.zig, pad tuning only - see that file's own doc
-//! comment; `f` in the drum grid). The render half lives in
-//! views/preset_picker.zig; both layers share `buildDisplayRows` so cursor,
-//! mouse hit-testing and drawing can't drift - same convention the
-//! automation param picker set with buildParamDisplayRows.
+//! Preset-picker input and list building. Both frontends share
+//! `buildDisplayRows` for drawing and hit-testing. On a drum track, `f`
+//! opens whole kits from the grid and single hits from the pad browser.
 //!
 //! `/` narrows the list live with the same fuzzy rule `/` search uses
 //! everywhere else, matched against a preset's name, category, any genre
 //! tag, and its author ("wstudio" for factory content, "user" for saved
-//! presets) - so `/trance` filters to a genre and `/user` to your own saves.
+//! presets). Single hits match only their kit-padname label.
 
 const std = @import("std");
 const ws = @import("wstudio");
@@ -25,6 +19,7 @@ const history = @import("../history.zig");
 pub const Kind = enum {
     synth,
     drum,
+    drum_hit,
     soundfont,
     acoustic,
 
@@ -32,6 +27,7 @@ pub const Kind = enum {
         return switch (self) {
             .synth => "SYNTH PRESETS",
             .drum => "DRUM KITS",
+            .drum_hit => "FACTORY DRUMS",
             .soundfont => "SOUNDFONT PRESETS",
             .acoustic => "ACOUSTIC BANKS",
         };
@@ -59,7 +55,7 @@ pub const Entry = struct {
     /// `buildDisplayRows` (unlike the bank *headers*, which are read by the
     /// caller after that call returns - see `App.soundfont_picker_bank_headers`).
     program: ?u16 = null,
-    source: union(enum) { user: usize, factory: usize, kit: usize, soundfont: usize, library: ws.dsp.builtin_library.Id },
+    source: union(enum) { user: usize, factory: usize, kit: usize, hit: usize, soundfont: usize, library: ws.dsp.builtin_library.Id },
 };
 
 pub const DisplayRow = union(enum) {
@@ -71,7 +67,7 @@ pub const DisplayRow = union(enum) {
 /// category plus a generous allowance for user-saved presets. Saves past
 /// the cap simply don't list (the `:synth-preset <name>` path still reaches
 /// them) rather than growing an allocation per frame.
-pub const max_display_rows = 224;
+pub const max_display_rows = @max(224, ws.dsp.drum_kit.hits.len + ws.dsp.drum_kit.variants.len);
 
 /// The `/` filter narrowing the list right now: the modal search buffer
 /// while it's being typed (live narrowing), else the last submitted
@@ -205,6 +201,25 @@ pub fn buildDisplayRows(app: *App, buf: *[max_display_rows]DisplayRow) []Display
                 if (!entryMatches(e, filter)) continue;
                 if (n >= buf.len) return buf[0..n];
                 buf[n] = .{ .entry = e };
+                n += 1;
+            }
+        },
+        .drum_hit => {
+            var last: ?*const ws.dsp.drum_kit.KitVariant = null;
+            for (&ws.dsp.drum_kit.hits, 0..) |*hit, i| {
+                if (!fuzzy.matches(filter, hit.name)) continue;
+                if (hit.kit != last) {
+                    buf[n] = .{ .header = hit.kit.name };
+                    n += 1;
+                    last = hit.kit;
+                }
+                buf[n] = .{ .entry = .{
+                    .name = hit.name,
+                    .category = hit.kit.name,
+                    .tags = &.{},
+                    .author = factory_author,
+                    .source = .{ .hit = i },
+                } };
                 n += 1;
             }
         },
@@ -361,6 +376,10 @@ fn restoreAudition(app: *App) void {
 }
 
 pub fn close(app: *App) void {
+    if (app.preset_picker_kind == .drum_hit) {
+        _ = app.session.engine.send(.preview_stop);
+        app.status_len = 0;
+    }
     restoreAudition(app);
     app.view = app.preset_picker_return;
 }
@@ -417,6 +436,7 @@ pub fn handleKey(app: *App, key: modal_mod.Key) void {
         .enter => applySelected(app),
         .char => |c| switch (c) {
             'q' => close(app),
+            'f' => if (app.preset_picker_kind == .drum_hit) close(app),
             'j' => moveCursor(app, 1),
             'k' => moveCursor(app, -1),
             'J' => moveCursor(app, 10),
@@ -434,9 +454,20 @@ pub fn handleKey(app: *App, key: modal_mod.Key) void {
     }
 }
 
-fn auditionSelected(app: *App) void {
+pub fn auditionSelected(app: *App) void {
     var buf: [max_display_rows]DisplayRow = undefined;
     const chosen = selectedEntry(buildDisplayRows(app, &buf), app.preset_picker_cursor) orelse return;
+    if (chosen.source == .hit) {
+        const preview = &app.session.engine.preview;
+        const pad = ws.dsp.drum_kit.hits[chosen.source.hit].render(preview.allocator, preview.sample_rate) catch |e| {
+            app.setStatus("audition: {s}", .{@errorName(e)});
+            return;
+        };
+        preview.replacePad(pad);
+        _ = app.session.engine.send(.preview_play);
+        app.setStatus("audition: {s}", .{chosen.name});
+        return;
+    }
     // Soundfont preset switches are already immediate-commit everywhere
     // else in the editor (PREV/NEXT, h/l) - unlike a synth patch there's no
     // "temporary preview, revert on cancel" state worth adding here, so
@@ -467,7 +498,7 @@ fn auditionSelected(app: *App) void {
     switch (chosen.source) {
         .user => |i| if (!applyUserPreset(app, &app.user_synth_presets.items[i])) return,
         .factory => |i| if (!applyFactoryPreset(app, ws.dsp.synth_presets.presets[i])) return,
-        .kit, .soundfont, .library => return,
+        .kit, .hit, .soundfont, .library => return,
     }
     app.preset_audition_active = true;
     app.playNote(app.preset_picker_track, 48, app.now_ns);
@@ -590,10 +621,7 @@ fn deleteSelected(app: *App) void {
             app.setStatus("delete: {s}", .{@errorName(e)});
             return;
         },
-        // Soundfont entries are never `.user` (no save/favorite concept for
-        // presets inside a loaded font), so the refusal above already
-        // returned before this switch is reached.
-        .soundfont, .acoustic => unreachable,
+        .drum_hit, .soundfont, .acoustic => unreachable,
     }
     app.preset_picker_cursor = @min(app.preset_picker_cursor, entryCount(app) -| 1);
     app.setStatus("deleted preset: {s}", .{name_buf[0..shown_len]});
@@ -634,9 +662,7 @@ pub fn applySelected(app: *App) void {
                 history.push(app, backup);
                 app.setStatus("drum kit: {s} (saved)", .{chosen.name});
             },
-            // Soundfont entries are never `.user` (see deleteSelected's own
-            // note) - this arm can't run.
-            .soundfont, .acoustic => unreachable,
+            .drum_hit, .soundfont, .acoustic => unreachable,
         },
         .factory => |i| {
             restoreAudition(app);
@@ -651,19 +677,27 @@ pub fn applySelected(app: *App) void {
             history.push(app, backup);
             app.setStatus("synth preset: {s}", .{chosen.name});
         },
-        .kit => |i| {
+        .kit, .hit => |i| {
             const dm = targetDrum(app) orelse return;
+            const pad = if (chosen.source == .hit) app.browser_purpose.load_pad else null;
             var backup = history.captureTrackKindSwap(app, app.preset_picker_track) orelse {
                 app.setStatus("drum-kit: out of memory", .{});
                 return;
             };
-            dm.loadKitVariant(&ws.dsp.drum_kit.variants[i]) catch |e| {
+            const result = if (pad) |idx|
+                dm.loadFactoryHit(idx, ws.dsp.drum_kit.hits[i])
+            else
+                dm.loadKitVariant(&ws.dsp.drum_kit.variants[i]);
+            result catch |e| {
                 backup.deinit(app.allocator);
                 app.setStatus("drum-kit: {s}", .{@errorName(e)});
                 return;
             };
             history.push(app, backup);
-            app.setStatus("drum kit: {s}", .{chosen.name});
+            if (pad) |idx|
+                app.setStatus("pad {d} loaded: {s}", .{ idx + 1, chosen.name })
+            else
+                app.setStatus("drum kit: {s}", .{chosen.name});
         },
         .soundfont => |i| {
             const sf = targetSoundfont(app) orelse return;
@@ -687,5 +721,5 @@ pub fn applySelected(app: *App) void {
     if (app.preset_audition_original_fx) |*fx| fx.deinit(app.allocator);
     app.preset_audition_original_fx = null;
     app.preset_audition_active = false;
-    close(app);
+    if (chosen.source == .hit) app.closeBrowser() else close(app);
 }
