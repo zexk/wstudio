@@ -353,6 +353,10 @@ pub const PatternPlayer = struct {
 
     pub const device = dsp.deviceOf(@This());
 
+    // Parameter events target the instrument. Splitting the note scan at
+    // their offsets would read the same transport position as repeated seeks.
+    pub const sample_offset_events = true;
+
     // ── UI-thread note editing ───────────────────────────────────────────────
 
     pub fn sanitizeNote(note: Note) Note {

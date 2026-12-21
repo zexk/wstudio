@@ -2906,6 +2906,35 @@ test "automation selects by beat, so a different sample rate picks the same valu
     try std.testing.expect(at_48k > 6_000.0);
 }
 
+test "synth-param automation preserves held notes and onsets inside a block" {
+    const PatternPlayer = @import("../dsp/pattern.zig").PatternPlayer;
+    var synth = try PolySynth.init(std.testing.allocator, 48_000);
+    defer synth.deinit();
+    const engine = try testEngine();
+    defer destroyTestEngine(engine);
+    var player = PatternPlayer.init(synth.device(), &engine.transport);
+    player.song_mode = true;
+    player.setSongNotes(&.{
+        .{ .pitch = 60, .start_beat = 0, .duration_beat = 1 },
+        .{ .pitch = 64, .start_beat = 256 / engine.transport.framesPerBeat(), .duration_beat = 1 },
+    }, 4);
+    engine.trackAt(0).* = .{ .active = true };
+    engine.setTrackChain(0, &.{ player.device(), synth.device() });
+    engine.setTrackSynthParam(0, 21, 0, 21, &.{
+        .{ .beat = 0, .value = 200 },
+        .{ .beat = 0.03, .value = 5_000 },
+    });
+    _ = engine.send(.play);
+
+    var block: [512 * channels]Sample = undefined;
+    engine.process(&block);
+    engine.process(&block);
+    try std.testing.expectEqual(@as(u16, 1), player.sounding[60]);
+    try std.testing.expectEqual(@as(u16, 1), player.sounding[64]);
+    try std.testing.expectApproxEqAbs(@as(f32, 5_000), synth.filter_cutoff, 1);
+    try std.testing.expect(engine.peak[0] > 0);
+}
+
 test "renderTracks handles multiple simultaneous synth-param automation slots" {
     var synth = try PolySynth.init(std.testing.allocator, 48_000);
     defer synth.deinit();
