@@ -9,6 +9,7 @@ const style = @import("../style.zig");
 const widgets = @import("../widgets.zig");
 const scroll = @import("../scroll.zig");
 const graph = @import("../plot.zig");
+const meters = @import("../meters.zig");
 const fx_eq = @import("fx_eq.zig");
 
 const color = style.color;
@@ -562,14 +563,10 @@ fn drawMeterStack(draw_list: zgui.DrawList, box: Rect, rows: []const MeterRow, a
     var y = box.y + @max(0, (box.h - stack_h) * 0.5);
     for (rows) |row| {
         draw_list.addText(.{ box.x, y + text_offset }, color(theme.fg2), "{s}", .{row.label});
-        draw_list.addRectFilled(.{ .pmin = .{ lo, y }, .pmax = .{ hi, y + meter_bar_h }, .col = color(theme.bg2), .rounding = meter_bar_h * 0.5 });
-        const start = if (row.bipolar) (lo + hi) * 0.5 else lo;
-        const end = if (row.bipolar)
-            start + (hi - lo) * 0.5 * std.math.clamp(row.value, -1, 1)
-        else
-            lo + (hi - lo) * std.math.clamp(row.value, 0, 1);
-        draw_list.addRectFilled(.{ .pmin = .{ @min(start, end), y }, .pmax = .{ @max(start, end), y + meter_bar_h }, .col = color(accent), .rounding = meter_bar_h * 0.5 });
-        if (row.bipolar) draw_list.addLine(.{ .p1 = .{ start, y - 2 }, .p2 = .{ start, y + meter_bar_h + 2 }, .col = color(theme.line_soft), .thickness = 1 });
+        const from: f32 = if (row.bipolar) 0.5 else 0;
+        const to = if (row.bipolar) 0.5 + 0.5 * std.math.clamp(row.value, -1, 1) else row.value;
+        meters.bar(draw_list, lo, y, hi - lo, meter_bar_h, from, to, accent);
+        if (row.bipolar) meters.centreTick(draw_list, lo, y, hi - lo, meter_bar_h);
         draw_list.addText(.{ hi + 10, y + text_offset }, color(theme.fg3), "{s}", .{row.text});
         y += meter_row_h;
     }

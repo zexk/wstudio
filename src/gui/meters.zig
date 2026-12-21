@@ -21,51 +21,64 @@ pub fn updateMeterHold(hold_db: *[2]f32, peak: [2]f32, dt: f32) void {
     }
 }
 
+/// Stereo peak meter in the semantic green/yellow/red grading.
 pub fn meterBar(draw_list: zgui.DrawList, origin: [2]f32, hold_db: [2]f32, bar_w: f32, bar_h: f32, gap: f32) void {
-    const theme = &gui_style.palette;
     for (0..2) |ch| {
         const y = origin[1] + @as(f32, @floatFromInt(ch)) * (bar_h + gap);
-        draw_list.addRectFilled(.{ .pmin = .{ origin[0], y }, .pmax = .{ origin[0] + bar_w, y + bar_h }, .col = gui_style.color(theme.bg2), .rounding = gui_style.item_rounding });
-        const norm = std.math.clamp((hold_db[ch] - meter_db_min) / -meter_db_min, 0, 1);
-        meterFill(draw_list, origin[0], y, bar_w, bar_h, norm);
+        trough(draw_list, origin[0], y, bar_w, bar_h);
+        levelFill(draw_list, origin[0], y, bar_w, bar_h, dbNorm(hold_db[ch]));
     }
 }
 
 /// Stereo peak meter filled in one identity color (a track's accent)
-/// instead of the transport meter's semantic gradient, over a recessed
-/// trough so an idle meter still reads as a meter.
+/// instead of the transport meter's semantic gradient.
 pub fn solidMeterBar(draw_list: zgui.DrawList, origin: [2]f32, hold_db: [2]f32, bar_w: f32, bar_h: f32, gap: f32, bar_color: [4]f32) void {
     for (0..2) |ch| {
         const y = origin[1] + @as(f32, @floatFromInt(ch)) * (bar_h + gap);
-        draw_list.addRectFilled(.{
-            .pmin = .{ origin[0], y },
-            .pmax = .{ origin[0] + bar_w, y + bar_h },
-            .col = gui_style.color(gui_style.palette.bg1),
-            .rounding = gui_style.item_rounding,
-        });
-        const norm = std.math.clamp((hold_db[ch] - meter_db_min) / -meter_db_min, 0, 1);
-        draw_list.addRectFilled(.{
-            .pmin = .{ origin[0], y },
-            .pmax = .{ origin[0] + bar_w * norm, y + bar_h },
-            .col = gui_style.color(bar_color),
-            .rounding = gui_style.item_rounding,
-        });
+        bar(draw_list, origin[0], y, bar_w, bar_h, 0, dbNorm(hold_db[ch]), bar_color);
     }
 }
 
-fn meterFill(draw_list: zgui.DrawList, x: f32, y: f32, w: f32, h: f32, norm: f32) void {
+/// The one bar every meter is built from: a pill-shaped trough, so an idle
+/// meter still reads as a meter, filled between fractions `from` and `to`
+/// (either order, so a bipolar reading fills out from the centre).
+pub fn bar(draw_list: zgui.DrawList, x: f32, y: f32, w: f32, h: f32, from: f32, to: f32, fill: [4]f32) void {
+    trough(draw_list, x, y, w, h);
+    const a = std.math.clamp(@min(from, to), 0, 1);
+    const b = std.math.clamp(@max(from, to), 0, 1);
+    if (b > a) pill(draw_list, x + w * a, x + w * b, y, h, fill);
+}
+
+/// A translucent tint rather than a palette shade: meters sit on the
+/// transport strip, on track rows and inside the darkest graph wells, and
+/// any one solid shade vanishes against one of them.
+fn trough(draw_list: zgui.DrawList, x: f32, y: f32, w: f32, h: f32) void {
+    const c = gui_style.palette.fg3;
+    pill(draw_list, x, x + w, y, h, .{ c[0], c[1], c[2], 0.16 });
+}
+fn pill(draw_list: zgui.DrawList, x0: f32, x1: f32, y: f32, h: f32, col: [4]f32) void {
+    draw_list.addRectFilled(.{ .pmin = .{ x0, y }, .pmax = .{ x1, y + h }, .col = gui_style.color(col), .rounding = h * 0.5 });
+}
+
+fn dbNorm(db: f32) f32 {
+    return std.math.clamp((db - meter_db_min) / -meter_db_min, 0, 1);
+}
+
+/// One pill the length of the reading, each grading zone clipped out of it,
+/// so the colors change at the thresholds but the ends stay round.
+fn levelFill(draw_list: zgui.DrawList, x: f32, y: f32, w: f32, h: f32, norm: f32) void {
     if (norm <= 0) return;
     const theme = &gui_style.palette;
-    const yellow_norm = (meter_yellow_db - meter_db_min) / -meter_db_min;
-    const red_norm = (meter_red_db - meter_db_min) / -meter_db_min;
-    const fill_w = w * norm;
-    const green_w = @min(fill_w, w * yellow_norm);
-    draw_list.addRectFilled(.{ .pmin = .{ x, y }, .pmax = .{ x + green_w, y + h }, .col = gui_style.color(theme.audio), .rounding = gui_style.item_rounding });
-    if (fill_w > w * yellow_norm) {
-        draw_list.addRectFilled(.{ .pmin = .{ x + w * yellow_norm, y }, .pmax = .{ x + @min(fill_w, w * red_norm), y + h }, .col = gui_style.color(theme.rhythm) });
-    }
-    if (fill_w > w * red_norm) {
-        draw_list.addRectFilled(.{ .pmin = .{ x + w * red_norm, y }, .pmax = .{ x + fill_w, y + h }, .col = gui_style.color(theme.danger) });
+    const zones = [_]struct { lo: f32, hi: f32, col: [4]f32 }{
+        .{ .lo = 0, .hi = dbNorm(meter_yellow_db), .col = theme.audio },
+        .{ .lo = dbNorm(meter_yellow_db), .hi = dbNorm(meter_red_db), .col = theme.rhythm },
+        .{ .lo = dbNorm(meter_red_db), .hi = 1, .col = theme.danger },
+    };
+    for (zones) |zone| {
+        if (norm <= zone.lo) break;
+        draw_list.pushClipRect(.{ .pmin = .{ x + w * zone.lo, y }, .pmax = .{ x + w * zone.hi, y + h }, .intersect_with_current = true });
+        pill(draw_list, x, x + w * norm, y, h, zone.col);
+        draw_list.popClipRect();
     }
 }
 
@@ -84,13 +97,14 @@ pub fn correlationColor(value: f32) [4]f32 {
 }
 
 pub fn correlationBar(draw_list: zgui.DrawList, origin: [2]f32, value: f32, w: f32, h: f32) void {
-    const theme = &gui_style.palette;
-    draw_list.addRectFilled(.{ .pmin = origin, .pmax = .{ origin[0] + w, origin[1] + h }, .col = gui_style.color(theme.bg2), .rounding = gui_style.item_rounding });
-    const mid = origin[0] + w * 0.5;
-    draw_list.addLine(.{ .p1 = .{ mid, origin[1] }, .p2 = .{ mid, origin[1] + h }, .col = gui_style.color(theme.fg3), .thickness = 1 });
-
     const v = std.math.clamp(value, -1.0, 1.0);
-    const fill_x = mid + (w * 0.5) * @min(v, 0.0);
-    const fill_w = (w * 0.5) * @abs(v);
-    draw_list.addRectFilled(.{ .pmin = .{ fill_x, origin[1] }, .pmax = .{ fill_x + fill_w, origin[1] + h }, .col = gui_style.color(correlationColor(v)), .rounding = gui_style.item_rounding });
+    bar(draw_list, origin[0], origin[1], w, h, 0.5, 0.5 + 0.5 * v, correlationColor(v));
+    centreTick(draw_list, origin[0], origin[1], w, h);
+}
+
+/// Marks the zero of a bipolar bar, standing proud of it so it still shows
+/// under a full fill.
+pub fn centreTick(draw_list: zgui.DrawList, x: f32, y: f32, w: f32, h: f32) void {
+    const mid = x + w * 0.5;
+    draw_list.addLine(.{ .p1 = .{ mid, y - 2 }, .p2 = .{ mid, y + h + 2 }, .col = gui_style.color(gui_style.palette.line), .thickness = 1 });
 }
