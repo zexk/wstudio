@@ -88,14 +88,21 @@ root while wstudio is about to draw normally.
 
 ## State and cleanup
 
-Session state (display number, both PIDs) lives in
-`/tmp/wstudio-gui-shot.env`; only one session at a time. `stop` kills
-both processes and removes the state file - always run it when done, or
-a later `start` will refuse to clobber a live session. Logs from the
-running session land in `/tmp/wstudio-gui-shot.{xvfb,app}.log` for
-debugging a failed `start`.
+Each session has a name and a directory of its own under
+`/tmp/wstudio-gui-shot-<uid>/<name>/`: the display number and both PIDs
+(`state.env`), the isolated HOME, and the Xvfb and app logs
+(`xvfb.log`, `app.log`) for debugging a failed `start`. Several sessions
+can run at once, so two agents capturing in the same checkout never stop
+each other's app.
 
-`stop` removes isolated HOME, including any autosave produced during capture.
+`start` makes up a name and prints `export WSTUDIO_GUI_SHOT=<name>`; set
+`WSTUDIO_GUI_SHOT` before `start` to choose the name instead. `run`,
+`shot` and `stop` act on the session that variable names, and may leave it
+unset only while exactly one session is running: with two, they refuse
+rather than guess. `capture` uses a session of its own. `stop` kills both
+processes and removes the session directory, including any autosave made
+during capture. A session whose Xvfb has died is cleared the next time the
+script looks.
 
 ## Reading the render
 

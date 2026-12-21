@@ -18,6 +18,12 @@
 #       Granular form for interactive passes: start once, then any number
 #       of run/shot round-trips (click, drag, verify), then stop.
 #
+# Sessions: every session has a name and its own state, home and logs, so
+# two agents driving screenshots at once never stop each other's app. Set
+# WSTUDIO_GUI_SHOT=<name> to pick one; `start` without it makes up a name
+# and prints the export line. The other commands may leave it unset only
+# while exactly one session is running.
+#
 # Rebuild first: `zig build test` does not reliably refresh
 # zig-out/bin/wstudio (separate build targets) - run plain `zig build`
 # before a screenshot pass, per docs/tui-screenshots.md.
@@ -29,9 +35,8 @@
 
 set -euo pipefail
 
-STATE_FILE="${WSTUDIO_GUI_SHOT_STATE:-/tmp/wstudio-gui-shot.env}"
 GEOMETRY="${WSTUDIO_GUI_SHOT_GEOMETRY:-1440x900x24}"
-CLEAN_HOME="${WSTUDIO_GUI_SHOT_HOME:-/tmp/wstudio-gui-shot-home}"
+SESSIONS="${TMPDIR:-/tmp}/wstudio-gui-shot-$(id -u)"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BIN="$REPO_ROOT/zig-out/bin/wstudio"
 TEMPLATE_INIT="${TEMPLATE_INIT:-$REPO_ROOT/examples/init.lua}"
@@ -48,31 +53,75 @@ pick_display() {
   echo "$n"
 }
 
-load_state() {
-  if [ ! -f "$STATE_FILE" ]; then
-    echo "gui_screenshot: no session running (missing $STATE_FILE) - run 'start' first" >&2
+# Sessions whose Xvfb is gone (killed, rebooted) are dropped as found, so a
+# crash never leaves one that blocks the single-session shorthand forever.
+live_sessions() {
+  [ -d "$SESSIONS" ] || return 0
+  local dir
+  for dir in "$SESSIONS"/*/; do
+    [ -f "$dir/state.env" ] || continue
+    local XVFB_PID=""
+    # shellcheck disable=SC1091
+    source "$dir/state.env"
+    if kill -0 "$XVFB_PID" 2>/dev/null; then
+      basename "$dir"
+    else
+      rm -rf "$dir"
+    fi
+  done
+}
+
+# Sets SESSION_DIR for run/shot/stop: the named session, or the only one.
+select_session() {
+  local name="${WSTUDIO_GUI_SHOT:-}"
+  if [ -z "$name" ]; then
+    local -a live
+    mapfile -t live < <(live_sessions)
+    if [ "${#live[@]}" -eq 0 ]; then
+      echo "gui_screenshot: no session running - run 'start' first" >&2
+      exit 1
+    elif [ "${#live[@]}" -gt 1 ]; then
+      echo "gui_screenshot: ${#live[@]} sessions running (${live[*]}) - set WSTUDIO_GUI_SHOT to the one you started" >&2
+      exit 1
+    fi
+    name="${live[0]}"
+  fi
+  SESSION_DIR="$SESSIONS/$name"
+  if [ ! -f "$SESSION_DIR/state.env" ]; then
+    echo "gui_screenshot: no session named '$name' - run 'start' first" >&2
     exit 1
   fi
-  # shellcheck disable=SC1090
-  source "$STATE_FILE"
+  # shellcheck disable=SC1091
+  source "$SESSION_DIR/state.env"
 }
 
 cmd_start() {
   local project="${1:-}"
+  local name="${WSTUDIO_GUI_SHOT:-}"
 
-  if [ -f "$STATE_FILE" ]; then
-    echo "gui_screenshot: a session is already running (see $STATE_FILE) - run 'stop' first" >&2
-    exit 1
-  fi
   if [ ! -x "$BIN" ]; then
     echo "gui_screenshot: $BIN not found - run 'zig build' first" >&2
     exit 1
   fi
+  mkdir -p "$SESSIONS"
+  if [ -z "$name" ]; then
+    SESSION_DIR="$(mktemp -d "$SESSIONS/XXXXXX")"
+    name="$(basename "$SESSION_DIR")"
+  else
+    SESSION_DIR="$SESSIONS/$name"
+    if live_sessions | grep -qx "$name"; then
+      echo "gui_screenshot: session '$name' is already running - stop it first" >&2
+      exit 1
+    fi
+    rm -rf "$SESSION_DIR"
+    mkdir -p "$SESSION_DIR"
+  fi
+  local clean_home="$SESSION_DIR/home"
 
   local display
   display="$(pick_display)"
 
-  Xvfb ":$display" -screen 0 "$GEOMETRY" >/tmp/wstudio-gui-shot.xvfb.log 2>&1 &
+  Xvfb ":$display" -screen 0 "$GEOMETRY" >"$SESSION_DIR/xvfb.log" 2>&1 &
   local xvfb_pid=$!
 
   for _ in $(seq 1 50); do
@@ -81,7 +130,7 @@ cmd_start() {
   done
   if [ ! -e "/tmp/.X11-unix/X$display" ]; then
     kill "$xvfb_pid" 2>/dev/null || true
-    echo "gui_screenshot: Xvfb never came up, see /tmp/wstudio-gui-shot.xvfb.log" >&2
+    echo "gui_screenshot: Xvfb never came up, see $SESSION_DIR/xvfb.log" >&2
     exit 1
   fi
 
@@ -92,31 +141,30 @@ cmd_start() {
   # ~/.config/wstudio/init.lua - a user-tuned gui_font_size (or window
   # size, theme, ...) skews every layout measurement a screenshot pass
   # would otherwise catch as a real bug.
-  rm -rf "$CLEAN_HOME"
-  mkdir -p "$CLEAN_HOME/.config" "$CLEAN_HOME/.local/state"
+  mkdir -p "$clean_home/.config" "$clean_home/.local/state"
 
   local -a args=(-u "$TEMPLATE_INIT" --gui)
   if [ -n "$project" ]; then
-    local clean_project="$CLEAN_HOME/$(basename "$project")"
+    local clean_project
+    clean_project="$clean_home/$(basename "$project")"
     cp "$project" "$clean_project"
     args+=("$clean_project")
   fi
   (
     unset WAYLAND_DISPLAY
     export DISPLAY=":$display"
-    export HOME="$CLEAN_HOME"
-    export XDG_CONFIG_HOME="$CLEAN_HOME/.config"
-    export XDG_STATE_HOME="$CLEAN_HOME/.local/state"
+    export HOME="$clean_home"
+    export XDG_CONFIG_HOME="$clean_home/.config"
+    export XDG_STATE_HOME="$clean_home/.local/state"
     exec "$BIN" "${args[@]}"
-  ) >/tmp/wstudio-gui-shot.app.log 2>&1 &
+  ) >"$SESSION_DIR/app.log" 2>&1 &
   local app_pid=$!
 
   # The window is titled "<project> - wstudio", so match the suffix rather
   # than a fixed name (it used to be the literal "wstudio GUI prototype").
   if ! DISPLAY=":$display" nx timeout 10 xdotool search --sync --name "wstudio" >/dev/null; then
     kill "$app_pid" "$xvfb_pid" 2>/dev/null || true
-    rm -rf "$CLEAN_HOME"
-    echo "gui_screenshot: window never appeared, see /tmp/wstudio-gui-shot.app.log" >&2
+    echo "gui_screenshot: window never appeared, see $SESSION_DIR/app.log" >&2
     exit 1
   fi
 
@@ -124,19 +172,20 @@ cmd_start() {
     echo "DISPLAY=:$display"
     echo "XVFB_PID=$xvfb_pid"
     echo "APP_PID=$app_pid"
-  } >"$STATE_FILE"
+  } >"$SESSION_DIR/state.env"
 
-  echo "started on DISPLAY :$display (xvfb pid $xvfb_pid, wstudio pid $app_pid)"
+  echo "started session $name on DISPLAY :$display (xvfb pid $xvfb_pid, wstudio pid $app_pid)"
+  echo "export WSTUDIO_GUI_SHOT=$name"
 }
 
 cmd_run() {
-  load_state
+  select_session
   DISPLAY="$DISPLAY" nx "$@"
 }
 
 cmd_shot() {
   local out="${1:?usage: gui_screenshot.sh shot OUTPUT.png}"
-  load_state
+  select_session
   # Window creation precedes first buffer swap, so an immediate capture can
   # catch Xvfb's black root before wstudio draws its first frame.
   sleep 1
@@ -145,13 +194,12 @@ cmd_shot() {
 }
 
 cmd_stop() {
-  load_state
+  select_session
   kill "$APP_PID" 2>/dev/null || true
   kill "$XVFB_PID" 2>/dev/null || true
   wait "$APP_PID" 2>/dev/null || true
   wait "$XVFB_PID" 2>/dev/null || true
-  rm -f "$STATE_FILE"
-  rm -rf "$CLEAN_HOME"
+  rm -rf "$SESSION_DIR"
   echo "stopped"
 }
 
@@ -163,9 +211,12 @@ cmd_capture() {
   else
     out="${1:?usage: gui_screenshot.sh capture [project.wsj] OUTPUT.png}"
   fi
-  cmd_start "$project"
+  # Its own session, named here, so a capture never picks up or stops one
+  # someone else has open.
+  WSTUDIO_GUI_SHOT="capture-$$"
+  cmd_start "$project" >/dev/null
   cmd_shot "$out"
-  cmd_stop
+  cmd_stop >/dev/null
 }
 
 case "${1:-}" in
