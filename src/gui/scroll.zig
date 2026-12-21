@@ -101,9 +101,9 @@ pub const PaneFit = struct {
     const max_trim: f32 = 240;
 
     /// This frame's pane height: whatever the modules leave over, never past
-    /// what the pane is still readable at (`min`) or wants (`max`).
-    pub fn height(self: *const PaneFit, min: f32, max: f32) f32 {
-        return std.math.clamp(zgui.getContentRegionAvail()[1] - self.below - self.trim, min, max);
+    /// what the pane is still readable at (`min`).
+    pub fn height(self: *const PaneFit, min: f32) f32 {
+        return @max(zgui.getContentRegionAvail()[1] - self.below - self.trim, min);
     }
 
     /// Close the layout: measure what was drawn below the pane (`below_top` is

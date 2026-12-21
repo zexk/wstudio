@@ -92,7 +92,7 @@ fn focusedPointIndex(app: anytype, points: []const ws.dsp.automation.AutomationP
 
 fn drawCurve(app: anytype, points: *[]ws.dsp.automation.AutomationPoint, length_beats: f32, value_range: [2]f32, playhead: ?f64) void {
     const width = zgui.getContentRegionAvail()[0];
-    const height: f32 = pane_fit.height(180, 560);
+    const height: f32 = pane_fit.height(180);
     const origin = zgui.getCursorScreenPos();
     const draw_list = zgui.getWindowDrawList();
     draw_list.addRectFilled(.{ .pmin = origin, .pmax = .{ origin[0] + width, origin[1] + height }, .col = color(theme.bg0), .rounding = style.panel_rounding });

@@ -199,7 +199,7 @@ fn drawEffectDisplay(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUni
     // Only a plot has any use for the leftover: meters and a lone caption are
     // content-sized, and stretching the box around them just floats them in
     // the middle of an empty rectangle.
-    const room: f32 = std.math.clamp(size[1] - grid_reserve, 100, 480);
+    const room: f32 = @max(size[1] - grid_reserve, 100);
     const body_h: f32 = if (rows.len > 0) meter_h else zgui.getTextLineHeight() + display_pad;
     const height: f32 = if (has_plot) room else @min(room, title_h + body_h);
     const origin = zgui.getCursorScreenPos();
@@ -1095,7 +1095,7 @@ fn drawEmptyState(app: anytype, target: spectrum_ed.EqTarget) void {
 
 fn drawBusMonitor(app: anytype, target: spectrum_ed.EqTarget) void {
     const available = zgui.getContentRegionAvail();
-    const height = monitor_fit.height(120, 330);
+    const height = monitor_fit.height(120);
     const origin = zgui.getCursorScreenPos();
     _ = zgui.invisibleButton("empty-chain-monitor", .{ .w = available[0], .h = height });
     const draw_list = zgui.getWindowDrawList();

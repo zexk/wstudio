@@ -87,6 +87,16 @@ const main_rows = [_][]const Panel{
 /// Every panel in the row is drawn that tall, so a row ends on one line.
 var row_heights: [main_rows.len]f32 = @splat(0);
 
+/// Height each graph row gains over its floor, out of the room the rows left
+/// under them last frame, so a tall window grows the plots instead of a blank
+/// strip under the panels. Derived from the rows' floor rather than their
+/// last total, or the graphs and the gap they fill would chase each other.
+var graph_grow: f32 = 0;
+/// The oscillator row and the envelope/LFO row. Their tallest panel holds a
+/// graph, so each grows by exactly `graph_grow`.
+const graph_rows = 2;
+const max_graph_grow: f32 = 160;
+
 fn panelWidth(cells: f32) f32 {
     const pad = zgui.getStyle().window_padding[0];
     // `Flow` fits a cell only with its trailing gap, and the border takes a
@@ -97,6 +107,7 @@ fn panelWidth(cells: f32) f32 {
 fn drawMain(app: anytype, synth: *ws.dsp.PolySynth) void {
     const available = zgui.getContentRegionAvail();
     if (available[0] < 1080 or app.core.synth_section_focus) {
+        graph_grow = 0;
         drawSections(app, synth, &synth_layout.main_sections, synth_layout.mainPlacements, "synth-main");
         return;
     }
@@ -116,6 +127,10 @@ fn drawMain(app: anytype, synth: *ws.dsp.PolySynth) void {
     if (known_h > 0) {
         const header_h = zgui.getFontSize() * 1.6 + gui_style.space_xs;
         const total = header_h + known_h + gap * @as(f32, @floatFromInt(main_rows.len - 1)) + 2 * pad;
+        const floor_total = total - graph_rows * graph_grow;
+        // Whole pixels: ImGui rounds item positions, so a fractional share
+        // never lands back on the same total and the rows jitter.
+        graph_grow = @floor(std.math.clamp((available[1] - floor_total - gui_style.space_sm) / graph_rows, 0, max_graph_grow));
         const pmax = [2]f32{ body_screen[0] + available[0], body_screen[1] + total };
         const draw_list = zgui.getWindowDrawList();
         draw_list.addRectFilled(.{ .pmin = body_screen, .pmax = pmax, .col = color(theme.bg2), .rounding = gui_style.item_rounding });
@@ -497,6 +512,7 @@ fn drawEnvelope(app: anytype, synth: *ws.dsp.PolySynth, base_id: u16) void {
         .curves = .{ &curves[0], &curves[1], &curves[2] },
         .accent = theme.rhythm,
         .focused_stage = focused_stage,
+        .height = 90 + graph_grow,
     });
     if (result.changed[0]) sendParam(app, base_id, attack);
     if (result.changed[1]) sendParam(app, base_id + 1, decay);
@@ -574,7 +590,7 @@ fn drawLfoCustomCurve(app: anytype, synth: *ws.dsp.PolySynth, slot: usize) void 
         .accent = theme.modulation,
         .focused_index = focused_index,
         .x_unit_label = "phase",
-        .height = 88,
+        .height = 88 + graph_grow,
     });
 
     // The plot's drag axes are phase and value, so the focused point's
@@ -870,7 +886,7 @@ fn drawOscDisplay(synth: *const ws.dsp.PolySynth, position_id: u16, accent: [4]f
         else => .{ .wt = synth.osc_c_wt, .wt_pos = synth.osc_c_wt_pos },
     };
     const width = zgui.getContentRegionAvail()[0];
-    const height: f32 = 42;
+    const height: f32 = 42 + graph_grow;
     const origin = zgui.getCursorScreenPos();
     _ = zgui.invisibleButton("##osc-display", .{ .w = width, .h = height });
     const draw_list = zgui.getWindowDrawList();
@@ -895,7 +911,7 @@ fn drawLfoDisplay(synth: *const ws.dsp.PolySynth, slot: usize, accent: [4]f32) v
     if (shape == .drawn) return;
 
     const width = zgui.getContentRegionAvail()[0];
-    const height: f32 = 56;
+    const height: f32 = 56 + graph_grow;
     const origin = zgui.getCursorScreenPos();
     _ = zgui.invisibleButton("##lfo-display", .{ .w = width, .h = height });
     const draw_list = zgui.getWindowDrawList();

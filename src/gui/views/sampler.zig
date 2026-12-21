@@ -469,7 +469,7 @@ fn drawWaveformRegion(app: anytype, target: Target, samples: []const f32) void {
     const end = target.value(1) orelse 1;
 
     const width = zgui.getContentRegionAvail()[0];
-    const height: f32 = pane_fit.height(120, 300);
+    const height: f32 = pane_fit.height(120);
     const origin = zgui.getCursorScreenPos();
     _ = zgui.invisibleButton("##waveform-region", .{ .w = width, .h = height });
     const hovered = zgui.isItemHovered(.{});

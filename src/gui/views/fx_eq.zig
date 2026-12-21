@@ -65,7 +65,7 @@ pub fn ensureEqAnalyzer(app: anytype, target: spectrum_ed.EqTarget, unit: ?*ws.F
 
 fn drawEqGraph(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, selected_band: usize) void {
     const width = zgui.getContentRegionAvail()[0];
-    const height: f32 = eq_fit.height(100, 238);
+    const height: f32 = eq_fit.height(100);
     const origin = zgui.getCursorScreenPos();
     _ = zgui.invisibleButton("eq-response-graph", .{ .w = width, .h = height });
     const hovered = zgui.isItemHovered(.{});
