@@ -553,6 +553,9 @@ pub const PolySynth = struct {
     /// Smoothed LFO output per slot, the state behind `lfo*_slew_ms`.
     /// Runtime state like the phases, not part of a Patch.
     lfo_slew_state: [3]f32 = .{ 0.0, 0.0, 0.0 },
+    /// Live state for the editor's playheads, published once per block.
+    /// Display only: the audio thread never reads it back.
+    monitor: Monitor = .{},
     /// Set once a `.one_shot` slot has run its single cycle; cleared by the
     /// next note-on retrigger. Keeps the phase parked at 1.0 instead of
     /// wrapping. Runtime state, not part of a Patch.
@@ -856,6 +859,35 @@ pub const PolySynth = struct {
     }
 
     pub const Stage = enum { attack, decay, sustain, release };
+
+    /// What `processBlock` last played, for the editor to draw over its
+    /// graphs. Atomics because the GUI reads it from its own thread.
+    pub const Monitor = struct {
+        pub const silent: u8 = 0xff;
+        lfo_phase: [3]std.atomic.Value(f32) = @splat(.init(0)),
+        /// The shape's own value at `lfo_phase`, before slew.
+        lfo_value: [3]std.atomic.Value(f32) = @splat(.init(0)),
+        /// The newest voice's amp, filter and ENV 3 envelopes: a `Stage` as
+        /// its integer, or `silent` while no voice sounds.
+        env_stage: [3]std.atomic.Value(u8) = @splat(.init(silent)),
+        env_level: [3]std.atomic.Value(f32) = @splat(.init(0)),
+
+        fn publish(self: *Monitor, phases: [3]f32, values: [3]f32, voice: ?*const Voice) void {
+            for (0..3) |i| {
+                self.lfo_phase[i].store(phases[i], .monotonic);
+                self.lfo_value[i].store(values[i], .monotonic);
+            }
+            const v = voice orelse {
+                for (&self.env_stage) |*stage| stage.store(silent, .monotonic);
+                return;
+            };
+            const envs = [3]struct { Stage, f32 }{ .{ v.stage, v.env }, .{ v.stage2, v.env2 }, .{ v.stage3, v.env3 } };
+            for (envs, 0..) |env, i| {
+                self.env_level[i].store(env[1], .monotonic);
+                self.env_stage[i].store(@intFromEnum(env[0]), .monotonic);
+            }
+        }
+    };
 
     /// Comb delay line length per channel per slot. Sets the comb model's
     /// lowest reachable fundamental (sample_rate / comb_len) and dominates
@@ -1871,6 +1903,7 @@ pub const PolySynth = struct {
             self.lfoVal(1, self.lfo2_shape, offsetPhase(self.lfo2_phase, self.lfo2_phase_offset)),
             self.lfoVal(2, self.lfo3_shape, offsetPhase(self.lfo3_phase, self.lfo3_phase_offset)),
         };
+        const raw_lfo_vals = lfo_vals;
         self.slewLfoVals(&lfo_vals, frames);
 
         // zig fmt: off
@@ -2251,6 +2284,11 @@ pub const PolySynth = struct {
 
         const mod_voice = &self.voices[self.newest_voice];
         const rack_mods = self.evalMatrix(if (mod_voice.active) mod_voice else null, lfo_vals);
+        self.monitor.publish(.{
+            offsetPhase(self.lfo_phase, self.lfo_phase_offset),
+            offsetPhase(self.lfo2_phase, self.lfo2_phase_offset),
+            offsetPhase(self.lfo3_phase, self.lfo3_phase_offset),
+        }, raw_lfo_vals, if (mod_voice.active) mod_voice else null);
         self.fx_mod_bus.clear();
         for (rack_mods.instances[0..rack_mods.count], rack_mods.dests[0..rack_mods.count], rack_mods.amts[0..rack_mods.count]) |instance, dest, amount| {
             self.fx_mod_bus.add(instance, dest, amount);
@@ -3494,6 +3532,27 @@ test "processBlock skips the block while a wavetable swap holds the lock" {
     var peak: f32 = 0;
     for (buf) |sample| peak = @max(peak, @abs(sample));
     try std.testing.expect(peak > 0);
+}
+
+test "the monitor follows the newest voice and goes silent with it" {
+    var synth = try testSynth();
+    defer synth.deinit();
+    var buf = [_]Sample{0} ** 256;
+    synth.processBlock(&buf);
+    try std.testing.expectEqual(PolySynth.Monitor.silent, synth.monitor.env_stage[0].load(.monotonic));
+
+    synth.noteOn(60, 1.0);
+    synth.processBlock(&buf);
+    try std.testing.expect(synth.monitor.env_stage[0].load(.monotonic) <= @intFromEnum(PolySynth.Stage.sustain));
+    try std.testing.expect(synth.monitor.env_level[0].load(.monotonic) > 0);
+    const phase = synth.monitor.lfo_phase[0].load(.monotonic);
+    try std.testing.expect(phase >= 0 and phase <= 1);
+
+    synth.noteOff(60);
+    synth.processBlock(&buf);
+    try std.testing.expectEqual(@as(u8, @intFromEnum(PolySynth.Stage.release)), synth.monitor.env_stage[0].load(.monotonic));
+    for (0..2000) |_| synth.processBlock(&buf);
+    try std.testing.expectEqual(PolySynth.Monitor.silent, synth.monitor.env_stage[0].load(.monotonic));
 }
 
 test "A4 tuning" {
