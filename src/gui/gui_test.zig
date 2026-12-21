@@ -59,6 +59,16 @@ fn pressKey(ctx: *te.TestContext, key: zgui.Key) void {
     ctx.yield(2);
 }
 
+/// The transport flips on the audio thread, so how many frames that takes
+/// depends on the machine: a fixed count failed about one run in four under
+/// Xvfb. Waits up to two seconds of frames for it.
+fn waitForPlaying(ctx: *te.TestContext, playing: bool) void {
+    for (0..120) |_| {
+        if (app.core.session.engine.uiSnapshot().playing == playing) return;
+        ctx.yield(1);
+    }
+}
+
 // An item ref is the whole label, not the part after `##`: ImGui hashes the
 // text before it too, and every button in the chrome carries an icon glyph
 // there. Spelling the refs with the same `icons` constants the views draw
@@ -68,10 +78,10 @@ fn register(engine: *te.TestEngine) void {
         pub fn run(ctx: *te.TestContext) !void {
             ctx.setRef("Transport");
             ctx.itemAction(.click, icons.play ++ "##transport-play", .{}, null);
-            ctx.yield(4);
+            waitForPlaying(ctx, true);
             _ = te.check(@src(), .{}, app.core.session.engine.uiSnapshot().playing, "clicking play starts the transport");
             ctx.itemAction(.click, icons.stop ++ "##transport-stop", .{}, null);
-            ctx.yield(4);
+            waitForPlaying(ctx, false);
             _ = te.check(@src(), .{}, !app.core.session.engine.uiSnapshot().playing, "clicking stop stops it again");
         }
     });
