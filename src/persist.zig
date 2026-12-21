@@ -2966,6 +2966,8 @@ test "every named macro changes the sound it claims to" {
     }
 }
 
+const example_songs = [_][]const u8{ "demos/night-ferry.wsj", "demos/shear-pin.wsj" };
+
 // A field the load path drops, clamps or defaults differently from what the
 // save path wrote shows up here and nowhere else: every other round-trip test
 // names the fields it checks, so anything unnamed is unguarded. Re-saving the
@@ -2975,23 +2977,27 @@ test "every named macro changes the sound it claims to" {
 // Comparing two SAVES of a load would not do: a load that always produces the
 // same wrong value is idempotent, so the drop would cancel out. The committed
 // file is the only independent witness.
-test "the example song survives a load and re-save unchanged" {
+test "the example songs survive a load and re-save unchanged" {
+    for (example_songs) |path| try expectDemoResave(path);
+}
+
+fn expectDemoResave(path: []const u8) !void {
     const testing = std.testing;
     var project_path = TestProjectPath.init();
     defer project_path.deinit();
     const resaved_path = try project_path.getNamed("resaved.wsj");
 
-    var session = try load(testing.allocator, testing.io, "demos/night-ferry.wsj");
+    var session = try load(testing.allocator, testing.io, path);
     defer session.deinit();
     try save(testing.allocator, &session, testing.io, resaved_path);
 
     const resaved = try std.Io.Dir.cwd().readFileAlloc(testing.io, resaved_path, testing.allocator, .limited(64 << 20));
     defer testing.allocator.free(resaved);
-    const original = try std.Io.Dir.cwd().readFileAlloc(testing.io, "demos/night-ferry.wsj", testing.allocator, .limited(64 << 20));
+    const original = try std.Io.Dir.cwd().readFileAlloc(testing.io, path, testing.allocator, .limited(64 << 20));
     defer testing.allocator.free(original);
 
     if (!std.mem.eql(u8, resaved, original)) {
-        std.debug.print("re-saved {d} bytes, example {d} bytes\n", .{ resaved.len, original.len });
+        std.debug.print("{s}: re-saved {d} bytes, example {d} bytes\n", .{ path, resaved.len, original.len });
         for (0..@min(resaved.len, original.len)) |i| {
             if (resaved[i] != original[i]) {
                 std.debug.print("first difference at byte {d}: {x} vs {x}\n", .{ i, resaved[i], original[i] });
@@ -3005,9 +3011,13 @@ test "the example song survives a load and re-save unchanged" {
 // The converter is only worth anything if a project survives it untouched:
 // export and re-import at the same version has to reproduce the file byte
 // for byte, or a bump would quietly change every project carried across it.
-test "the example song survives a JSON export and import unchanged" {
+test "the example songs survive a JSON export and import unchanged" {
+    for (example_songs) |path| try expectDemoConversion(path);
+}
+
+fn expectDemoConversion(path: []const u8) !void {
     const testing = std.testing;
-    const original = try std.Io.Dir.cwd().readFileAlloc(testing.io, "demos/night-ferry.wsj", testing.allocator, .limited(64 << 20));
+    const original = try std.Io.Dir.cwd().readFileAlloc(testing.io, path, testing.allocator, .limited(64 << 20));
     defer testing.allocator.free(original);
 
     var json: std.Io.Writer.Allocating = .init(testing.allocator);

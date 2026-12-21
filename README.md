@@ -40,7 +40,9 @@ archives bundle their DLLs.
 | `:help` | every key and command |
 
 [Night Ferry](demos/night-ferry.wsj) is a finished ten-track song to open
-and take apart.
+and take apart. [Shear Pin](demos/shear-pin.wsj) is a 174 BPM neurofunk
+track. Compare the Auger synth with Swarf, which slices a recording of
+the same patch.
 
 ## Configuration
 
