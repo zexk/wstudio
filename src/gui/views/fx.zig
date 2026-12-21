@@ -968,41 +968,25 @@ fn drawParamToggle(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit,
     const chosen: usize = @intFromBool(value >= 0.5);
     const focused = app.core.fx_param == index;
     const accent = kindAccent(unit.kind());
-    const seg_w: f32 = if (stacked) |cell| @min(56, (cell.w - 8) * 0.5) else 56;
-    const seg_h: f32 = 28;
-    const pair_w = seg_w * 2;
+    // As wide as a list's stepper box, so the two read alike in a grid.
+    const pair_w: f32 = if (stacked) |cell| @min(cell.w - 8, 112) else 112;
     const cell_origin = zgui.getCursorScreenPos();
     const room = if (stacked) |cell| cell.w - pair_w else zgui.getContentRegionAvail()[0] - (pair_w + 120);
     if (room > 0) zgui.setCursorPosX(zgui.getCursorPosX() + room * 0.5);
 
     const origin = zgui.getCursorScreenPos();
     const band = if (stacked) |cell| cell.band else knob_diameter;
-    const top = origin[1] + (band - seg_h) * 0.5;
-    const draw_list = zgui.getWindowDrawList();
-    // A groove with no border; the chosen side rises in a soft accent tint.
-    draw_list.addRectFilled(.{ .pmin = .{ origin[0], top }, .pmax = .{ origin[0] + pair_w, top + seg_h }, .col = color(theme.bg0), .rounding = style.item_rounding });
-    for (names, 0..) |name, i| {
-        const x = origin[0] + seg_w * @as(f32, @floatFromInt(i));
-        zgui.setCursorScreenPos(.{ x, top });
-        var btn_buf: [40]u8 = undefined;
-        const btn_id = std.fmt.bufPrintZ(&btn_buf, "##gui-fx-{d}-{d}", .{ index, i }) catch continue;
-        const clicked = zgui.invisibleButton(btn_id, .{ .w = seg_w, .h = seg_h });
-        const active = i == chosen;
-        if (active or zgui.isItemHovered(.{})) draw_list.addRectFilled(.{
-            .pmin = .{ x + 2, top + 2 },
-            .pmax = .{ x + seg_w - 2, top + seg_h - 2 },
-            .col = color(if (active) style.mixColor(theme.bg3, accent, 0.22) else theme.bg2),
-            .rounding = style.item_rounding,
-        });
-        const text_size = zgui.calcTextSize(name, .{});
-        draw_list.addText(.{ x + (seg_w - text_size[0]) * 0.5, top + (seg_h - text_size[1]) * 0.5 }, color(if (active) accent else theme.fg2), "{s}", .{name});
-        if (clicked and !active) {
-            history.noteFxNudge(&app.core, target, app.core.fx_focus, index);
-            spectrum_ed.setParam(&app.core, &unit.payload, index, if (i == 1) 1.0 else 0.0);
-            app.core.fx_param = index;
-            app.core.dirty = true;
-            syncChain(app, target);
-        }
+    var btn_buf: [40]u8 = undefined;
+    const btn_id = std.fmt.bufPrintZ(&btn_buf, "##gui-fx-switch-{d}", .{index}) catch return;
+    zgui.beginGroup();
+    const picked = widgets.segmentedBox(btn_id, &names, chosen, accent, focused, pair_w, band);
+    zgui.endGroup();
+    if (picked) |i| {
+        history.noteFxNudge(&app.core, target, app.core.fx_focus, index);
+        spectrum_ed.setParam(&app.core, &unit.payload, index, if (i == 1) 1.0 else 0.0);
+        app.core.fx_param = index;
+        app.core.dirty = true;
+        syncChain(app, target);
     }
     var name_buf: [64]u8 = undefined;
     const name = spectrum_ed.formatParamName(&name_buf, &unit.payload, index);

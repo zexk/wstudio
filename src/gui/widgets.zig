@@ -600,6 +600,50 @@ pub fn stackedKnob(label_text: []const u8, id: [:0]const u8, args: Knob, cell_w:
     return result;
 }
 
+/// Wraps a run of `widgets.knobCell`s into rows that fit the card, the way
+/// a synth panel packs a module's knobs into a block instead of a list.
+/// Controls that need the full card width (an ADSR plot or a
+/// named stepper) call `brk` first so they start on their own line.
+pub const Flow = struct {
+    pub const gap: f32 = 6;
+
+    cell_w: f32,
+    avail: f32,
+    start_x: f32,
+    /// Each cell is centred in a slot this wide. A panel wider than its
+    /// cells spreads them across (up to twice a cell's width) instead of
+    /// leaving them bunched left of a blank strip.
+    slot_w: f32,
+    used: f32 = 0,
+
+    pub fn init(cells: usize) Flow {
+        const cell_w = knobCellW();
+        const avail = zgui.getContentRegionAvail()[0];
+        const fit = @max(1, @floor(avail / (cell_w + gap)));
+        const per_row = @min(fit, @as(f32, @floatFromInt(@max(cells, 1))));
+        return .{
+            .cell_w = cell_w,
+            .avail = avail,
+            .start_x = zgui.getCursorPosX(),
+            .slot_w = @min(avail / per_row, 2 * (cell_w + gap)),
+        };
+    }
+
+    pub fn cell(self: *Flow) void {
+        if (self.used > 0 and self.used + self.slot_w <= self.avail + 0.5) {
+            zgui.sameLine(.{ .spacing = 0 });
+        } else {
+            self.used = 0;
+        }
+        zgui.setCursorPosX(self.start_x + self.used + (self.slot_w - self.cell_w) * 0.5);
+        self.used += self.slot_w;
+    }
+
+    pub fn brk(self: *Flow) void {
+        self.used = 0;
+    }
+};
+
 /// Width of one `knobCell`, scaled off the current font so a large
 /// `gui_font_size` widens the grid instead of overlapping it.
 pub const knob_diameter: f32 = 42;
@@ -750,14 +794,79 @@ pub fn stepperBox(id: [:0]const u8, display: []const u8, accent: [4]f32, focused
     return delta;
 }
 
+/// A param with two to four named options as a joined switch, every option
+/// on show: the groove a stepper box sits in, with the chosen option raised
+/// in an accent tint. Longer lists use `stepperBox`, which shows one entry
+/// at a time. Centred vertically in `band` like `stepperBox`, so the two
+/// line up in a row of cells. Returns the option clicked, if it changed.
+pub fn segmentedBox(id: [:0]const u8, names: []const []const u8, chosen: usize, accent: [4]f32, focused: bool, w: f32, band: f32) ?usize {
+    const theme = &gui_style.palette;
+    const box_h = zgui.getFontSize() + 8;
+    const draw_list = zgui.getWindowDrawList();
+    const band_pad: f32 = @max(0, (band - box_h) * 0.5);
+    const pad_item = @max(0, band_pad - zgui.getStyle().item_spacing[1]);
+    if (band_pad > 0) zgui.dummy(.{ .w = w, .h = pad_item });
+    const origin = zgui.getCursorScreenPos();
+    scroll.noteFocusRow(focused, origin[1], box_h + zgui.getFontSize() + 6);
+    draw_list.addRectFilled(.{ .pmin = origin, .pmax = .{ origin[0] + w, origin[1] + box_h }, .col = gui_style.color(theme.bg0), .rounding = gui_style.item_rounding });
+    const seg_w = w / @as(f32, @floatFromInt(@max(names.len, 1)));
+    var picked: ?usize = null;
+    for (names, 0..) |name, i| {
+        const x = origin[0] + seg_w * @as(f32, @floatFromInt(i));
+        zgui.setCursorScreenPos(.{ x, origin[1] });
+        zgui.pushIntId(@intCast(i));
+        const clicked = zgui.invisibleButton(id, .{ .w = seg_w, .h = box_h });
+        zgui.popId();
+        const hovered = zgui.isItemHovered(.{});
+        if (hovered) zgui.setMouseCursor(.hand);
+        const active = i == chosen;
+        if (active or hovered) draw_list.addRectFilled(.{
+            .pmin = .{ x + 2, origin[1] + 2 },
+            .pmax = .{ x + seg_w - 2, origin[1] + box_h - 2 },
+            .col = gui_style.color(if (active) gui_style.mixColor(theme.bg3, accent, 0.22) else theme.bg2),
+            .rounding = gui_style.item_rounding,
+        });
+        const fitted = fitText(name, seg_w - 6);
+        const text_w = zgui.calcTextSize(fitted, .{})[0];
+        draw_list.addText(.{ x + (seg_w - text_w) * 0.5, origin[1] + 4 }, gui_style.color(if (active) accent else theme.fg2), "{s}", .{fitted});
+        if (clicked and !active) picked = i;
+    }
+    if (focused) draw_list.addRect(.{
+        .pmin = origin,
+        .pmax = .{ origin[0] + w, origin[1] + box_h },
+        .col = gui_style.color(accent),
+        .rounding = gui_style.item_rounding,
+        .thickness = 1.5,
+    });
+    zgui.setCursorScreenPos(origin);
+    zgui.dummy(.{ .w = w, .h = box_h });
+    if (band_pad > 0) zgui.dummy(.{ .w = w, .h = pad_item });
+    return picked;
+}
+
+/// `segmentedBox` as a grid cell with its caption under it, the switch
+/// counterpart of `stepperCell`.
+pub fn segmentedCell(label_text: []const u8, id: [:0]const u8, names: []const []const u8, chosen: usize, accent: [4]f32, focused: bool, width: f32) ?usize {
+    const theme = &gui_style.palette;
+    const cell_w = if (width > 0) width else knobCellW();
+    const band = knob_diameter + cell_line_gap + zgui.getFontSize();
+    zgui.beginGroup();
+    zgui.pushStyleVar2f(.{ .idx = .item_spacing, .v = .{ zgui.getStyle().item_spacing[0], cell_line_gap } });
+    const picked = segmentedBox(id, names, chosen, accent, focused, cell_w, band);
+    cellText(label_text, if (focused) accent else theme.fg2, cell_w);
+    zgui.dummy(.{ .w = cell_w, .h = 0 });
+    zgui.popStyleVar(.{});
+    zgui.endGroup();
+    return picked;
+}
 /// A param whose values name discrete list entries (a track, a pad, a
 /// mode) rather than measuring a continuum - a knob's drag-to-scrub and
 /// filled-arc both imply "more/less of a quantity", which misreads for
-/// "which one of these". Prev/next buttons plus the resolved name (not the
-/// raw number a knob would show) read as picking an item instead. Scrolling
-/// while hovered also steps it, one entry per tick - unlike the knob, there's
-/// no Mod-coarse variant, since "10 items at once" isn't a meaningful step
-/// for a short discrete list.
+/// "which one of these". A stepper box showing the resolved name (not the
+/// raw number a knob would show) reads as picking an item instead; a click
+/// either side of centre or a wheel tick moves one entry. There is no
+/// Mod-coarse variant, since "10 items at once" isn't a meaningful step for
+/// a short discrete list.
 pub const ListStepper = struct {
     v: *f32,
     min: f32,
@@ -767,55 +876,22 @@ pub const ListStepper = struct {
     focused: bool = false,
 };
 
-/// One of the stepper's two nudge buttons. Greys out at the end of the range
-/// it walks toward, so the pair reads as "there is nothing further this way"
-/// rather than silently no-opping. True when the value actually moved.
-fn stepButton(id: [:0]const u8, args: ListStepper, delta: f32) bool {
-    var buf: [48]u8 = undefined;
-    const suffix = if (delta < 0) "prev" else "next";
-    const glyph = if (delta < 0) "-" else "+";
-    const btn_id = std.fmt.bufPrintZ(&buf, "{s}##{s}-{s}", .{ glyph, id, suffix }) catch
-        if (delta < 0) "-##prev" else "+##next";
-    const at_end = if (delta < 0) args.v.* <= args.min else args.v.* >= args.max;
-    zgui.beginDisabled(.{ .disabled = at_end });
-    defer zgui.endDisabled();
-    if (!zgui.smallButton(btn_id)) return false;
-    const next = std.math.clamp(args.v.* + delta, args.min, args.max);
-    if (next == args.v.*) return false;
-    args.v.* = next;
-    return true;
-}
-
 pub fn listStepper(label_text: []const u8, id: [:0]const u8, args: ListStepper) KnobResult {
     const theme = &gui_style.palette;
-    var changed = false;
-    const row_origin = zgui.getCursorScreenPos();
-    scroll.noteFocusRow(args.focused, row_origin[1], zgui.getFontSize() * 2 + 12);
     zgui.beginGroup();
     zgui.textColored(if (args.focused) args.accent else theme.fg1, "{s}", .{label_text});
-    changed = stepButton(id, args, -1) or changed;
-    zgui.sameLine(.{ .spacing = 6 });
-    zgui.textColored(if (args.focused) theme.fg0 else theme.fg2, "{s}", .{args.display});
-    zgui.sameLine(.{ .spacing = 6 });
-    changed = stepButton(id, args, 1) or changed;
+    // stepperBox steps on a click either side of centre and on the wheel.
+    const delta = stepperBox(id, args.display, args.accent, args.focused, list_stepper_w, 0);
     zgui.endGroup();
-    // isItemHovered doesn't chain through EndGroup (a well-known ImGui
-    // limitation - it only tests the last individual item inside), but
-    // EndGroup does compute a correct bounding box, so hit-test that
-    // manually instead of trusting isItemHovered here.
-    const row_max = zgui.getItemRectMax();
-    const mouse = zgui.getMousePos();
-    const row_hovered = mouse[0] >= row_origin[0] and mouse[0] < row_max[0] and mouse[1] >= row_origin[1] and mouse[1] < row_max[1];
-    if (row_hovered and gui_style.wheel_delta != 0) {
-        gui_style.wheel_consumed = true;
-        const next = std.math.clamp(args.v.* + (if (gui_style.wheel_delta > 0) @as(f32, 1) else -1), args.min, args.max);
-        if (next != args.v.*) {
-            args.v.* = next;
-            changed = true;
-        }
-    }
+    const next = std.math.clamp(args.v.* + @as(f32, @floatFromInt(delta)), args.min, args.max);
+    const changed = next != args.v.*;
+    args.v.* = next;
     return .{ .changed = changed, .activated = changed };
 }
+
+/// One width for every list box and two-way switch outside a knob grid, so
+/// a card of them lines up.
+pub const list_stepper_w: f32 = 132;
 
 /// An attack/decay/sustain/release envelope shape you edit by dragging its
 /// own nodes, one per parameter. Duration nodes move horizontally; sustain

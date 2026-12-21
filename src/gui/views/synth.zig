@@ -102,7 +102,7 @@ fn panelWidth(cells: f32) f32 {
     const pad = zgui.getStyle().window_padding[0];
     // `Flow` fits a cell only with its trailing gap, and the border takes a
     // pixel each side.
-    return cells * (widgets.knobCellW() + Flow.gap) + 2 * pad + 2;
+    return cells * (widgets.knobCellW() + widgets.Flow.gap) + 2 * pad + 2;
 }
 
 fn drawMain(app: anytype, synth: *ws.dsp.PolySynth) void {
@@ -182,50 +182,6 @@ fn drawPanel(app: anytype, synth: *ws.dsp.PolySynth, panel: Panel, width: f32, h
     }
     return content_h;
 }
-
-/// Wraps a run of `widgets.knobCell`s into rows that fit the card, the way
-/// a synth panel packs a module's knobs into a block instead of a list.
-/// Controls that need the full card width (an ADSR plot or a
-/// named stepper) call `brk` first so they start on their own line.
-const Flow = struct {
-    const gap: f32 = 6;
-
-    cell_w: f32,
-    avail: f32,
-    start_x: f32,
-    /// Each cell is centred in a slot this wide. A panel wider than its
-    /// cells spreads them across (up to twice a cell's width) instead of
-    /// leaving them bunched left of a blank strip.
-    slot_w: f32,
-    used: f32 = 0,
-
-    fn init(cells: usize) Flow {
-        const cell_w = widgets.knobCellW();
-        const avail = zgui.getContentRegionAvail()[0];
-        const fit = @max(1, @floor(avail / (cell_w + gap)));
-        const per_row = @min(fit, @as(f32, @floatFromInt(@max(cells, 1))));
-        return .{
-            .cell_w = cell_w,
-            .avail = avail,
-            .start_x = zgui.getCursorPosX(),
-            .slot_w = @min(avail / per_row, 2 * (cell_w + gap)),
-        };
-    }
-
-    fn cell(self: *Flow) void {
-        if (self.used > 0 and self.used + self.slot_w <= self.avail + 0.5) {
-            zgui.sameLine(.{ .spacing = 0 });
-        } else {
-            self.used = 0;
-        }
-        zgui.setCursorPosX(self.start_x + self.used + (self.slot_w - self.cell_w) * 0.5);
-        self.used += self.slot_w;
-    }
-
-    fn brk(self: *Flow) void {
-        self.used = 0;
-    }
-};
 
 fn drawSections(
     app: anytype,
@@ -433,7 +389,7 @@ fn drawSectionBody(app: anytype, synth: *ws.dsp.PolySynth, section: synth_layout
         const knob = ws.dsp.PolySynth.findAutomatableParam(entry.id) != null;
         if (knob or !ws.dsp.PolySynth.isToggleParam(entry.id)) cells += 1;
     }
-    var flow = Flow.init(cells);
+    var flow = widgets.Flow.init(cells);
     for (section.params) |entry| {
         if (gate != null and entry.id == gate.?) continue;
         // A mod-matrix slot: source, dest and depth are one row, not three.
@@ -773,7 +729,7 @@ fn drawSlotStepper(app: anytype, id: u16, display: []const u8, width: f32, accen
 /// `synth_ed.paramValueText`'s - the same unit-aware string the status line
 /// prints, so a filter type reads "ladder" and a cutoff reads "1.20 kHz"
 /// rather than a raw float.
-fn drawParam(app: anytype, synth: *ws.dsp.PolySynth, id: u16, label_text: []const u8, accent: [4]f32, flow: *Flow) void {
+fn drawParam(app: anytype, synth: *ws.dsp.PolySynth, id: u16, label_text: []const u8, accent: [4]f32, flow: *widgets.Flow) void {
     const value = synth.paramValue(id) orelse return;
     var value_buf: [40]u8 = undefined;
     const value_text = synth_ed.paramValueText(synth, id, &value_buf);
@@ -809,7 +765,7 @@ fn drawParam(app: anytype, synth: *ws.dsp.PolySynth, id: u16, label_text: []cons
     }
 
     if (ws.dsp.PolySynth.isToggleParam(id)) {
-        flow.brk();
+        flow.cell();
         drawParamToggle(app, id, label_text, value >= 0.5, accent);
         return;
     }
@@ -858,18 +814,14 @@ fn zeroSkewParam(id: u16) bool {
     return id == 33 or id == 265 or id == 266 or id == 267;
 }
 
-/// A boolean param rendered as a single on/off button - `nudgeParam`'s
+/// A boolean param as an off/on switch cell in the knob grid - `nudgeParam`'s
 /// h-step flips a toggle just like it would any other stepped value, so
 /// clicking it reuses the same command path an `h`/`l` keypress would.
 fn drawParamToggle(app: anytype, id: u16, label_text: []const u8, active: bool, accent: [4]f32) void {
-    const focused = app.core.synth_cursor == id;
-    scroll.noteFocusRow(focused, zgui.getCursorScreenPos()[1], zgui.getFontSize() + 8);
-    if (focused) zgui.pushStyleColor4f(.{ .idx = .text, .c = accent });
-    defer if (focused) zgui.popStyleColor(.{});
-    var value = active;
-    var label_buf: [48]u8 = undefined;
-    const label = std.fmt.bufPrintZ(&label_buf, "{s}", .{label_text}) catch return;
-    if (widgets.toggle(label, &value)) nudgeParam(app, id, 'h');
+    var id_buf: [40]u8 = undefined;
+    const widget_id = std.fmt.bufPrintZ(&id_buf, "##gui-synth-toggle-{d}", .{id}) catch return;
+    const names = [_][]const u8{ "off", "on" };
+    if (widgets.segmentedCell(label_text, widget_id, &names, @intFromBool(active), accent, app.core.synth_cursor == id, 0) != null) nudgeParam(app, id, 'h');
 }
 
 fn isOscPositionParam(id: u16) bool {

@@ -104,20 +104,22 @@ fn drawSharedSections(app: anytype, target: Target) void {
             // knobs under it stay, same as the synth editor's envelopes -
             // that is where an exact value is read and where j/k land.
             if (section.kind == .envelope) drawAmpEnvelope(app, target);
+            var flow = widgets.Flow.init(section.rows.len);
             for (section.rows) |row| {
+                flow.cell();
                 const toggle_accent = if (target == .pad) theme.modulation else theme.focus;
                 if (row.id == ws.dsp.pad.reverse_id)
-                    drawListParam(app, target, row, &.{ "FORWARD", "REVERSE" }, toggle_accent)
+                    drawListParam(app, target, row, &.{ "off", "on" }, toggle_accent)
                 else if (row.id == ws.dsp.pad.gate_id)
-                    drawListParam(app, target, row, &.{ "ONE-SHOT", "GATE", "RETRIGGER" }, toggle_accent)
+                    drawListParam(app, target, row, &.{ "one-shot", "gate", "retrigger" }, toggle_accent)
                 else if (row.id == ws.dsp.pad.loop_id)
-                    drawListParam(app, target, row, &.{ "OFF", "FORWARD", "PING-PONG" }, toggle_accent)
+                    drawListParam(app, target, row, &.{ "off", "forward", "ping-pong" }, toggle_accent)
                 else if (row.id == ws.dsp.pad.warp_method_id)
-                    drawListParam(app, target, row, &.{ "BEATS", "TONES" }, toggle_accent)
+                    drawListParam(app, target, row, &.{ "beats", "tones" }, toggle_accent)
                 else if (row.id == ws.dsp.pad.mod_shape_id)
-                    drawListParam(app, target, row, &.{ "SINE", "TRIANGLE", "SAW", "SQUARE" }, toggle_accent)
+                    drawListParam(app, target, row, &.{ "sine", "triangle", "saw", "square" }, toggle_accent)
                 else if (row.id == ws.dsp.pad.mod_dest_id)
-                    drawListParam(app, target, row, &.{ "OFF", "PITCH", "GAIN", "PAN", "FILTER" }, toggle_accent)
+                    drawListParam(app, target, row, &.{ "off", "pitch", "gain", "pan", "filter" }, toggle_accent)
                 else
                     drawParam(app, target, row.id, row.label, row.gui_format);
             }
@@ -227,7 +229,8 @@ fn drawStandalone(app: anytype) void {
     drawSharedSections(app, target);
     widgets.sectionTitle(sampler_ed.key_section.title, theme.rhythm);
     drawParam(app, target, sampler_ed.key_section.rows[0].id, sampler_ed.key_section.rows[0].label, sampler_ed.key_section.rows[0].gui_format);
-    drawListParam(app, target, sampler_ed.key_section.rows[1], &.{ "POLY", "MONO" }, theme.focus);
+    zgui.sameLine(.{});
+    drawListParam(app, target, sampler_ed.key_section.rows[1], &.{ "poly", "mono" }, theme.focus);
     pane_fit.settle(below_top, 0);
 }
 
@@ -405,7 +408,7 @@ fn drawParam(app: anytype, target: Target, id: u8, label_text: []const u8, forma
     const label = std.fmt.bufPrintZ(&label_buf, "{s}##sampler-target-{d}", .{ label_text, id }) catch return;
     const focused = app.core.sampler_param == id;
     const is_time = id == 3 or id == 4 or id == 6 or id == 10 or id == 11;
-    const result = widgets.paramKnob(label_text, label, .{
+    const result = widgets.stackedKnob(label_text, label, .{
         .v = &value,
         .modifier_v = if (curve_id != null) &curve else null,
         .min = range[0],
@@ -415,7 +418,7 @@ fn drawParam(app: anytype, target: Target, id: u8, label_text: []const u8, forma
         .focused = focused,
         .logarithmic = is_time and range[0] > 0,
         .skew = if (is_time and range[0] == 0) 3 else 1,
-    });
+    }, widgets.knobCellW(), if (focused) theme.focus else theme.fg2);
     if (result.changed) setPadParam(app, target, id, value);
     if (result.modifier_changed) setPadParam(app, target, curve_id.?, curve);
     if (result.activated) app.core.sampler_param = id;
@@ -425,22 +428,24 @@ fn drawParam(app: anytype, target: Target, id: u8, label_text: []const u8, forma
     }
 }
 
-fn drawListParam(app: anytype, target: Target, row: sampler_ed.ParamRow, labels: []const [:0]const u8, accent: [4]f32) void {
-    var value = target.value(row.id) orelse return;
+/// Two options show both as a switch; longer lists step through a box, the
+/// same split the synth and FX editors make.
+fn drawListParam(app: anytype, target: Target, row: sampler_ed.ParamRow, labels: []const []const u8, accent: [4]f32) void {
+    const value = target.value(row.id) orelse return;
     const idx: usize = @min(@as(usize, @intFromFloat(@max(@round(value), 0))), labels.len - 1);
     var id_buf: [48]u8 = undefined;
     const id = std.fmt.bufPrintZ(&id_buf, "##sampler-list-{d}", .{row.id}) catch return;
-    const result = widgets.listStepper(row.label, id, .{
-        .v = &value,
-        .min = 0,
-        .max = @floatFromInt(labels.len - 1),
-        .display = labels[idx],
-        .accent = accent,
-        .focused = app.core.sampler_param == row.id,
-    });
-    if (result.changed) {
+    const focused = app.core.sampler_param == row.id;
+    const next: usize = if (labels.len == 2)
+        widgets.segmentedCell(row.label, id, labels, idx, accent, focused, 0) orelse idx
+    else switch (widgets.stepperCell(row.label, id, labels[idx], accent, focused, 0)) {
+        -1 => idx -| 1,
+        1 => @min(idx + 1, labels.len - 1),
+        else => idx,
+    };
+    if (next != idx) {
         app.core.sampler_param = row.id;
-        setPadParam(app, target, row.id, value);
+        setPadParam(app, target, row.id, @floatFromInt(next));
     }
 }
 
