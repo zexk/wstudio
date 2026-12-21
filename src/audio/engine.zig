@@ -15,6 +15,7 @@ const meter_mod = @import("../dsp/meter.zig");
 const time_map = @import("../time_map.zig");
 const arrangement = @import("../arrangement.zig");
 const capture_types = @import("capture_types.zig");
+const FloatMode = @import("float_mode.zig");
 
 const Sample = types.Sample;
 const SpectrumAnalyzer = spectrum_mod.SpectrumAnalyzer;
@@ -1289,6 +1290,9 @@ pub const Engine = struct {
         if (self.graph_mutating.cmpxchgStrong(false, true, .acquire, .monotonic) != null) return;
         defer self.graph_mutating.store(false, .release);
 
+        const mode = FloatMode.enter();
+        defer mode.restore();
+
         self.drainCommands();
         const track_count = self.track_count.load(.acquire);
         @memset(self.track_peak[0..track_count], .{ 0.0, 0.0 });
@@ -1383,6 +1387,9 @@ pub const Engine = struct {
 
         self.lockGraph();
         defer self.unlockGraph();
+        const mode = FloatMode.enter();
+        defer mode.restore();
+
         self.drainCommands();
         @memset(self.resample_scratch[0 .. frames * channels], 0.0);
         self.renderTracks(out, frames, track);
@@ -2422,6 +2429,36 @@ test "processTrack captures post-chain audio before mixer routing" {
     engine.processTrack(0, &out);
 
     try std.testing.expectEqualSlices(Sample, &.{ 0.25, 0.25, 0, 0, 0, 0, 0, 0 }, &out);
+}
+
+test "audio float mode flushes subnormal tails inside live and isolated device chains" {
+    if (!FloatMode.supported) return error.SkipZigTest;
+    const Tail = struct {
+        sample: Sample = std.math.floatMin(Sample),
+
+        pub fn processBlock(self: *@This(), buf: []Sample) void {
+            self.sample *= 0.5;
+            buf[0] = self.sample;
+        }
+
+        pub fn reset(self: *@This()) void {
+            self.* = .{};
+        }
+
+        const device = dsp.deviceOf(@This());
+    };
+    const engine = try testEngine();
+    defer destroyTestEngine(engine);
+    var tail: Tail = .{};
+    engine.trackAt(0).* = .{ .active = true };
+    engine.setTrackChain(0, &.{tail.device()});
+
+    var out: [8]Sample = undefined;
+    engine.renderRealtime(&out);
+    try std.testing.expectEqual(@as(u32, 0), @as(u32, @bitCast(tail.sample)));
+    tail.reset();
+    engine.processTrack(0, &out);
+    try std.testing.expectEqual(@as(u32, 0), @as(u32, @bitCast(tail.sample)));
 }
 
 test "looping rendered audio repeats in pattern mode" {
