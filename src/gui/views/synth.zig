@@ -10,6 +10,7 @@ const synth_layout = @import("../../ui/synth_layout.zig");
 const gui_style = @import("../style.zig");
 const widgets = @import("../widgets.zig");
 const scroll = @import("../scroll.zig");
+const plot = @import("../plot.zig");
 const zgui = @import("zgui");
 
 const color = gui_style.color;
@@ -513,6 +514,11 @@ fn drawEnvelope(app: anytype, synth: *ws.dsp.PolySynth, base_id: u16) void {
         .accent = theme.rhythm,
         .focused_stage = focused_stage,
         .height = 90 + graph_grow,
+        .live = envLive(synth, switch (base_id) {
+            16 => 0,
+            24 => 1,
+            else => 2,
+        }),
     });
     if (result.changed[0]) sendParam(app, base_id, attack);
     if (result.changed[1]) sendParam(app, base_id + 1, decay);
@@ -590,7 +596,8 @@ fn drawLfoCustomCurve(app: anytype, synth: *ws.dsp.PolySynth, slot: usize) void 
         .accent = theme.modulation,
         .focused_index = focused_index,
         .x_unit_label = "phase",
-        .height = 88 + graph_grow,
+        .height = lfo_plot_h + graph_grow,
+        .live = lfoLive(synth, slot),
     });
 
     // The plot's drag axes are phase and value, so the focused point's
@@ -885,15 +892,21 @@ fn drawOscDisplay(synth: *const ws.dsp.PolySynth, position_id: u16, accent: [4]f
         186 => .{ .wt = synth.osc_b_wt, .wt_pos = synth.osc_b_wt_pos },
         else => .{ .wt = synth.osc_c_wt, .wt_pos = synth.osc_c_wt_pos },
     };
-    const width = zgui.getContentRegionAvail()[0];
-    const height: f32 = 42 + graph_grow;
-    const origin = zgui.getCursorScreenPos();
-    _ = zgui.invisibleButton("##osc-display", .{ .w = width, .h = height });
+    const area = displayWell("##osc-display", 56 + graph_grow);
     const draw_list = zgui.getWindowDrawList();
-    draw_list.addRectFilled(.{ .pmin = origin, .pmax = .{ origin[0] + width, origin[1] + height }, .col = color(theme.bg1), .rounding = gui_style.panel_rounding });
-    const mid = origin[1] + height * 0.5;
-    draw_list.addLine(.{ .p1 = .{ origin[0], mid }, .p2 = .{ origin[0] + width, mid }, .col = color(theme.bg4), .thickness = 1 });
-    drawOscillatorShape(draw_list, .{ origin[0] + 8, origin[1] + 5 }, .{ width - 16, height - 10 }, shape.wt, shape.wt_pos, accent);
+    plot.vline(draw_list, area, 0.5);
+    plot.axis(draw_list, area, 0.5);
+    // Two cycles, one point per pixel column, so a bright wavetable frame
+    // draws as its own outline instead of an undersampled scribble.
+    var trace = plot.Trace.begin(draw_list, accent, area.at(0, 0.5)[1]);
+    const columns: usize = @max(2, @as(usize, @intFromFloat(area.w)));
+    for (0..columns + 1) |i| {
+        const x = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(columns));
+        const phase = x * 2;
+        const sample = ws.dsp.wavetable.lookup(shape.wt, shape.wt_pos, phase - @floor(phase), 0.0);
+        trace.to(area.at(x, 0.5 + 0.5 * std.math.clamp(sample, -1, 1)));
+    }
+    trace.end();
     zgui.dummy(.{ .w = 0, .h = 4 });
 }
 
@@ -910,19 +923,12 @@ fn drawLfoDisplay(synth: *const ws.dsp.PolySynth, slot: usize, accent: [4]f32) v
     };
     if (shape == .drawn) return;
 
-    const width = zgui.getContentRegionAvail()[0];
-    const height: f32 = 56 + graph_grow;
-    const origin = zgui.getCursorScreenPos();
-    _ = zgui.invisibleButton("##lfo-display", .{ .w = width, .h = height });
+    const area = displayWell("##lfo-display", lfo_plot_h + graph_grow);
     const draw_list = zgui.getWindowDrawList();
-    draw_list.addRectFilled(.{ .pmin = origin, .pmax = .{ origin[0] + width, origin[1] + height }, .col = color(theme.bg1), .rounding = gui_style.panel_rounding });
-    const mid = origin[1] + height * 0.5;
-    draw_list.addLine(.{ .p1 = .{ origin[0], mid }, .p2 = .{ origin[0] + width, mid }, .col = color(theme.bg4), .thickness = 1 });
-
-    const steps = 96;
-    const plot_x = origin[0] + 8;
-    const plot_w = width - 16;
-    var prev: [2]f32 = .{ plot_x, mid };
+    plot.grid(draw_list, area, 4, 1);
+    plot.axis(draw_list, area, 0.5);
+    var trace = plot.Trace.begin(draw_list, accent, area.at(0, 0.5)[1]);
+    const steps = 192;
     for (0..steps + 1) |i| {
         const phase = @as(f32, @floatFromInt(i)) / @as(f32, steps);
         const sample: f32 = switch (shape) {
@@ -941,27 +947,40 @@ fn drawLfoDisplay(synth: *const ws.dsp.PolySynth, slot: usize, accent: [4]f32) v
             },
             .chaos => @sin(phase * 11.0) * 0.6 + @sin(phase * 27.0) * 0.35,
         };
-        const point = [2]f32{ plot_x + plot_w * phase, mid - (height * 0.5 - 5) * sample };
-        if (i > 0) draw_list.addLine(.{ .p1 = prev, .p2 = point, .col = color(accent), .thickness = 1.5 });
-        prev = point;
+        trace.to(area.at(phase, 0.5 + 0.5 * sample));
     }
+    trace.end();
+    if (lfoLive(synth, slot)) |live| plot.playhead(draw_list, area, area.at(live[0], 0.5 + 0.5 * live[1]), accent);
     zgui.dummy(.{ .w = 0, .h = 4 });
 }
 
-/// Two cycles from oscillator's waveform at current position.
-fn drawOscillatorShape(draw_list: zgui.DrawList, pos: [2]f32, size: [2]f32, wt: ws.dsp.wavetable.Wavetable, wt_pos: f32, accent: [4]f32) void {
-    // Denser than the classic shapes strictly need, so a bright wavetable
-    // frame draws as its own outline instead of an undersampled scribble.
-    const steps = 192;
-    var prev = pos;
-    for (1..steps + 1) |i| {
-        const phase = @as(f32, @floatFromInt(i)) / @as(f32, steps) * 2.0;
-        const frac = phase - @floor(phase);
-        const sample = ws.dsp.wavetable.lookup(wt, wt_pos, frac, 0.0);
-        const point = [2]f32{ pos[0] + size[0] * @as(f32, @floatFromInt(i)) / @as(f32, steps), pos[1] + size[1] * (0.5 - sample * 0.45) };
-        if (i > 1) draw_list.addLine(.{ .p1 = prev, .p2 = point, .col = color(accent), .thickness = 1.5 });
-        prev = point;
-    }
+/// The LFO graphs' floor height, shared so switching a slot between a drawn
+/// shape and a stock one does not move the knobs under it.
+const lfo_plot_h: f32 = 88;
+
+/// Reserves a display's row and paints its well; returns where the data
+/// goes.
+fn displayWell(id: [:0]const u8, height: f32) plot.Rect {
+    const width = zgui.getContentRegionAvail()[0];
+    const origin = zgui.getCursorScreenPos();
+    _ = zgui.invisibleButton(id, .{ .w = width, .h = height });
+    return plot.well(zgui.getWindowDrawList(), .{ .x = origin[0], .y = origin[1], .w = width, .h = height });
+}
+
+/// Where LFO `slot` is in its cycle, as (phase, value), while a voice is
+/// sounding: a free-running LFO with nothing playing modulates nothing, and
+/// a moving dot would say otherwise.
+fn lfoLive(synth: *const ws.dsp.PolySynth, slot: usize) ?[2]f32 {
+    const monitor = &synth.monitor;
+    if (monitor.env_stage[0].load(.monotonic) == ws.dsp.PolySynth.Monitor.silent) return null;
+    return .{ monitor.lfo_phase[slot].load(.monotonic), monitor.lfo_value[slot].load(.monotonic) };
+}
+
+/// The newest voice's position on envelope `slot` (amp, filter, ENV 3).
+fn envLive(synth: *const ws.dsp.PolySynth, slot: usize) ?widgets.EnvLive {
+    const stage = synth.monitor.env_stage[slot].load(.monotonic);
+    if (stage > 3) return null;
+    return .{ .stage = @intCast(stage), .level = synth.monitor.env_level[slot].load(.monotonic) };
 }
 
 test "cursorSection finds the section holding a param, including a multi-field row" {

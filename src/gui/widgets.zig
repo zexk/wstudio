@@ -5,6 +5,7 @@ const format = @import("../ui/format.zig");
 const icons = @import("../ui/icons.zig");
 const gui_style = @import("style.zig");
 const scroll = @import("scroll.zig");
+const plot = @import("plot.zig");
 
 pub var hover_status: ?[]const u8 = null;
 
@@ -835,7 +836,11 @@ pub const Adsr = struct {
     /// external cursor is currently parked on, for the focus ring.
     focused_stage: ?u2 = null,
     height: f32 = 90,
+    /// Where a sounding note's envelope is, drawn as a playhead on the curve.
+    live: ?EnvLive = null,
 };
+
+pub const EnvLive = struct { stage: u2, level: f32 };
 
 pub const AdsrResult = struct {
     /// attack, decay, sustain, release
@@ -845,7 +850,6 @@ pub const AdsrResult = struct {
 };
 
 const adsr_sustain_frac: f32 = 0.16;
-const adsr_handle_r: f32 = 5;
 
 fn adsrSegFracs(attack: f32, decay: f32, release: f32) [3]f32 {
     const raw = [3]f32{ @sqrt(@max(attack, 0.001)), @sqrt(@max(decay, 0.001)), @sqrt(@max(release, 0.001)) };
@@ -865,21 +869,14 @@ fn envelopeScrollStep() f32 {
     return if (gui_style.modDown()) 0.2 else 0.05;
 }
 
-fn adsrHandle(draw_list: zgui.DrawList, theme: *const gui_style.Palette, p: [2]f32, lit: bool, focused: bool, accent: [4]f32) void {
-    draw_list.addCircleFilled(.{ .p = p, .r = adsr_handle_r, .col = gui_style.color(if (lit) accent else theme.fg1) });
-    if (focused) focusRing(draw_list, p, adsr_handle_r, accent);
+fn pointHandle(draw_list: zgui.DrawList, p: [2]f32, hot: bool, focused: bool, accent: [4]f32) void {
+    plot.handle(draw_list, p, accent, hot);
+    if (focused) focusRing(draw_list, p, plot.handle_r, accent);
 }
 
-fn plotGrid(draw_list: zgui.DrawList, origin: [2]f32, width: f32, height: f32, x_divisions: u8, y_divisions: u8) void {
-    for (1..x_divisions) |i| {
-        const x = origin[0] + width * @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(x_divisions));
-        draw_list.addLine(.{ .p1 = .{ x, origin[1] }, .p2 = .{ x, origin[1] + height }, .col = gui_style.color(gui_style.palette.line) });
-    }
-    for (1..y_divisions) |i| {
-        const y = origin[1] + height * @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(y_divisions));
-        draw_list.addLine(.{ .p1 = .{ origin[0], y }, .p2 = .{ origin[0] + width, y }, .col = gui_style.color(gui_style.palette.line) });
-    }
-}
+/// A handle's hit box reaches past the drawn ring: a 10 px target is too
+/// small to grab on the first try.
+const handle_hit_r: f32 = plot.handle_r + 4;
 
 /// One ADSR node: an invisible square hit box over the curve point, plus the
 /// drag and wheel handling behind it. A duration node (`range` non-null)
@@ -888,7 +885,6 @@ fn plotGrid(draw_list: zgui.DrawList, origin: [2]f32, width: f32, height: f32, x
 /// (`range` null) is a plain vertical 0..1 level.
 fn adsrNode(
     draw_list: zgui.DrawList,
-    theme: *const gui_style.Palette,
     label: [:0]const u8,
     suffix: []const u8,
     p: [2]f32,
@@ -898,10 +894,10 @@ fn adsrNode(
     range: ?[2]f32,
     result: *AdsrResult,
 ) void {
-    zgui.setCursorScreenPos(.{ p[0] - adsr_handle_r, p[1] - adsr_handle_r });
+    zgui.setCursorScreenPos(.{ p[0] - handle_hit_r, p[1] - handle_hit_r });
     var id_buf: [96]u8 = undefined;
     const nid = std.fmt.bufPrintZ(&id_buf, "{s}-{s}", .{ label, suffix }) catch label;
-    _ = zgui.invisibleButton(nid, .{ .w = adsr_handle_r * 2, .h = adsr_handle_r * 2 });
+    _ = zgui.invisibleButton(nid, .{ .w = handle_hit_r * 2, .h = handle_hit_r * 2 });
     const node_active = zgui.isItemActive();
     const node_hovered = zgui.isItemHovered(.{});
     if (node_active or node_hovered) zgui.setMouseCursor(if (range == null) .resize_ns else .resize_ew);
@@ -932,19 +928,17 @@ fn adsrNode(
             result.changed[stage] = true;
         }
     }
-    adsrHandle(draw_list, theme, p, node_active or node_hovered, adsrStageIs(args.focused_stage, stage), args.accent);
+    pointHandle(draw_list, p, node_active or node_hovered, adsrStageIs(args.focused_stage, stage), args.accent);
 }
 
 pub fn adsrEditor(label: [:0]const u8, args: Adsr) AdsrResult {
-    const theme = &gui_style.palette;
     const width = zgui.getContentRegionAvail()[0];
     const height = args.height;
     const origin = zgui.getCursorScreenPos();
     const draw_list = zgui.getWindowDrawList();
     scroll.noteFocusRow(args.focused_stage != null, origin[1], height);
     zgui.dummy(.{ .w = width, .h = height });
-    draw_list.addRectFilled(.{ .pmin = origin, .pmax = .{ origin[0] + width, origin[1] + height }, .col = gui_style.color(theme.bg1), .rounding = gui_style.panel_rounding });
-    plotGrid(draw_list, origin, width, height, 4, 4);
+    const r = plot.well(draw_list, .{ .x = origin[0], .y = origin[1], .w = width, .h = height });
 
     const fracs = adsrSegFracs(args.attack.*, args.decay.*, args.release.*);
     const xs = [_]f32{
@@ -955,63 +949,95 @@ pub fn adsrEditor(label: [:0]const u8, args: Adsr) AdsrResult {
         fracs[0] + fracs[1] + adsr_sustain_frac + fracs[2],
     };
     const sustain_t = std.math.clamp(args.sustain.*, 0, 1);
-    const pad: f32 = 10;
-    const inner_h = height - pad * 2;
-    const at = struct {
-        fn f(o: [2]f32, w: f32, h: f32, p2: f32, x: f32, y: f32) [2]f32 {
-            return .{ o[0] + x * w, o[1] + p2 + (1.0 - y) * h };
-        }
-    }.f;
     const points = [_][2]f32{
-        at(origin, width, inner_h, pad, xs[0], 0),
-        at(origin, width, inner_h, pad, xs[1], 1),
-        at(origin, width, inner_h, pad, xs[2], sustain_t),
-        at(origin, width, inner_h, pad, xs[3], sustain_t),
-        at(origin, width, inner_h, pad, xs[4], 0),
+        r.at(xs[0], 0),
+        r.at(xs[1], 1),
+        r.at(xs[2], sustain_t),
+        r.at(xs[3], sustain_t),
+        r.at(xs[4], 0),
     };
 
-    draw_list.pathClear();
-    draw_list.pathLineTo(.{ points[0][0], origin[1] + height - pad });
-    draw_list.pathLineTo(points[0]);
+    // The grid marks the stages, not even quarters: the time axis is
+    // sqrt-scaled, so evenly spaced lines would claim a scale it lacks.
+    for (xs[1..4]) |x| plot.vline(draw_list, r, x);
+    adsrCaptions(draw_list, r, xs, args);
+
+    var trace = plot.Trace.begin(draw_list, args.accent, r.bottom());
+    trace.to(points[0]);
     inline for (0..4) |segment| {
-        const steps = if (segment == 2) 1 else 16;
+        const steps = if (segment == 2) 1 else 24;
         for (1..steps + 1) |step| {
             const t = @as(f32, @floatFromInt(step)) / @as(f32, @floatFromInt(steps));
             const shaped = if (segment == 2) t else ws.dsp.synth_math.bendShape(t, args.curves[if (segment == 3) 2 else segment].*);
-            draw_list.pathLineTo(.{
+            trace.to(.{
                 points[segment][0] + (points[segment + 1][0] - points[segment][0]) * t,
                 points[segment][1] + (points[segment + 1][1] - points[segment][1]) * shaped,
             });
         }
     }
-    draw_list.pathLineTo(.{ points[4][0], origin[1] + height - pad });
-    draw_list.pathFillConvex(gui_style.color(.{ args.accent[0], args.accent[1], args.accent[2], 0.18 }));
-    inline for (0..4) |segment| {
-        const steps = if (segment == 2) 1 else 16;
-        var prev = points[segment];
-        for (1..steps + 1) |step| {
-            const t = @as(f32, @floatFromInt(step)) / @as(f32, @floatFromInt(steps));
-            const shaped = if (segment == 2) t else ws.dsp.synth_math.bendShape(t, args.curves[if (segment == 3) 2 else segment].*);
-            const next = [2]f32{
-                points[segment][0] + (points[segment + 1][0] - points[segment][0]) * t,
-                points[segment][1] + (points[segment + 1][1] - points[segment][1]) * shaped,
-            };
-            draw_list.addLine(.{ .p1 = prev, .p2 = next, .col = gui_style.color(args.accent), .thickness = 2 });
-            prev = next;
-        }
-    }
+    trace.end();
+    if (args.live) |live| plot.playhead(draw_list, r, adsrLivePoint(points, sustain_t, args, live), args.accent);
 
     var result = AdsrResult{};
 
     // Duration nodes drag horizontally and scale exponentially; sustain is a
     // plain vertical 0..1 level - see `adsrNode`.
-    adsrNode(draw_list, theme, label, "a", points[1], 0, args, args.attack, args.attack_range, &result);
-    adsrNode(draw_list, theme, label, "d", points[2], 1, args, args.decay, args.decay_range, &result);
-    adsrNode(draw_list, theme, label, "s", points[3], 2, args, args.sustain, null, &result);
-    adsrNode(draw_list, theme, label, "r", points[4], 3, args, args.release, args.release_range, &result);
+    adsrNode(draw_list, label, "a", points[1], 0, args, args.attack, args.attack_range, &result);
+    adsrNode(draw_list, label, "d", points[2], 1, args, args.decay, args.decay_range, &result);
+    adsrNode(draw_list, label, "s", points[3], 2, args, args.sustain, null, &result);
+    adsrNode(draw_list, label, "r", points[4], 3, args, args.release, args.release_range, &result);
 
     zgui.setCursorScreenPos(.{ origin[0], origin[1] + height });
     return result;
+}
+
+/// Each stage's letter and length in a corner of its band: on the side
+/// where the curve is lower, at the top unless the curve rises there too, so
+/// the text never sits on the line or a handle. A band too narrow for the
+/// text keeps just its letter, or nothing.
+fn adsrCaptions(draw_list: zgui.DrawList, r: plot.Rect, xs: [5]f32, args: Adsr) void {
+    const letters = [4][]const u8{ "A", "D", "S", "R" };
+    const values = [4]?f32{ args.attack.*, args.decay.*, null, args.release.* };
+    const sustain = std.math.clamp(args.sustain.*, 0, 1);
+    const levels = [5]f32{ 0, 1, sustain, sustain, 0 };
+    const inset: f32 = 6;
+    for (letters, values, 0..) |letter, value, i| {
+        const band = (xs[i + 1] - xs[i]) * r.w;
+        var buf: [24]u8 = undefined;
+        const full = if (value) |s| durationCaption(&buf, letter, s) else letter;
+        const text = if (zgui.calcTextSize(full, .{})[0] + 2 * inset <= band) full else if (band >= 48) letter else continue;
+        const right = levels[i + 1] <= levels[i];
+        const level = if (right) levels[i + 1] else levels[i];
+        const y = if (level < 0.6) r.y else r.bottom() - zgui.getTextLineHeight();
+        const x = if (right) r.x + xs[i + 1] * r.w - inset else r.x + xs[i] * r.w + inset;
+        plot.caption(draw_list, .{ x, y }, text, right);
+    }
+}
+
+fn durationCaption(buf: []u8, letter: []const u8, seconds: f32) []const u8 {
+    return (if (seconds < 1)
+        std.fmt.bufPrint(buf, "{s} {d:.0} ms", .{ letter, seconds * 1000 })
+    else
+        std.fmt.bufPrint(buf, "{s} {d:.2} s", .{ letter, seconds })) catch letter;
+}
+
+/// Where on the drawn curve a voice's envelope sits: the segment of its
+/// stage, at the point whose height is its level. Release is placed as if
+/// it fell from the sustain level, the only start the plot draws.
+fn adsrLivePoint(points: [5][2]f32, sustain: f32, args: Adsr, live: EnvLive) [2]f32 {
+    const bend = ws.dsp.synth_math.bendShape;
+    const level = std.math.clamp(live.level, 0, 1);
+    const seg: usize = live.stage;
+    const t: f32 = switch (live.stage) {
+        0 => plot.invert(bend, args.curves[0].*, level),
+        1 => plot.invert(bend, args.curves[1].*, if (sustain < 1) std.math.clamp((1 - level) / (1 - sustain), 0, 1) else 1),
+        2 => 0.5,
+        3 => plot.invert(bend, args.curves[2].*, if (sustain > 0) std.math.clamp((sustain - level) / sustain, 0, 1) else 1),
+    };
+    const shaped = if (live.stage == 2) t else bend(t, args.curves[if (seg == 3) 2 else seg].*);
+    const a = points[seg];
+    const b = points[seg + 1];
+    return .{ a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * shaped };
 }
 
 /// A multi-point breakpoint curve, `adsrEditor`'s more elastic cousin: any
@@ -1070,6 +1096,9 @@ pub const Curve = struct {
     /// (axis labels, ruler, ...) instead of owning the full width.
     width: ?f32 = null,
     height: f32 = 220,
+    /// A playhead at this (beat, value), for a curve the engine is reading
+    /// right now.
+    live: ?[2]f32 = null,
 };
 
 pub const CurveResult = struct {
@@ -1109,59 +1138,36 @@ fn curveGridStep(beat_hi: f64, snap: f64, width: f32) f64 {
     return snap * @max(1, @ceil(beat_hi / snap / @as(f64, @floatFromInt(max_lines))));
 }
 
-/// One segment between two points, shaped by the point it leaves. A plain
+/// One segment between two points, shaped by the point it leaves: an
+/// automation curve kind, or a continuous bend (see `Curve.bends`). A plain
 /// straight line here would draw a hold or an ease as a ramp - a picture of
 /// a curve the engine is not playing.
-fn drawCurveSegment(draw_list: anytype, a: [2]f32, b: [2]f32, shape: ws.dsp.automation.Curve, col: u32) void {
-    switch (shape) {
-        .linear => draw_list.addLine(.{ .p1 = a, .p2 = b, .col = col, .thickness = 2 }),
-        .hold => {
-            const corner = [2]f32{ b[0], a[1] };
-            draw_list.addLine(.{ .p1 = a, .p2 = corner, .col = col, .thickness = 2 });
-            draw_list.addLine(.{ .p1 = corner, .p2 = b, .col = col, .thickness = 2 });
-        },
-        // Enough chords that the S reads as a curve at any plot width a
-        // clip lane gets; the value axis follows smoothstep, matching
-        // `automation.interpolate`, while x stays even.
-        .ease => {
-            const chords = 16;
-            var from = a;
-            for (1..chords + 1) |i| {
-                const t = @as(f32, @floatFromInt(i)) / @as(f32, chords);
-                const eased = t * t * (3.0 - 2.0 * t);
-                const to = [2]f32{ a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * eased };
-                draw_list.addLine(.{ .p1 = from, .p2 = to, .col = col, .thickness = 2 });
-                from = to;
-            }
-        },
-    }
-}
+const SegmentShape = union(enum) { kind: ws.dsp.automation.Curve, bend: f32 };
 
-/// `drawCurveSegment`'s counterpart for a continuous bend (see
-/// `Curve.bends`), chorded the same way `.ease` is so the two look alike.
-fn drawBentSegment(draw_list: anytype, a: [2]f32, b: [2]f32, bend: f32, col: u32, fill_col: ?u32, bottom: f32) void {
-    if (fill_col) |fill| {
-        const pixels: usize = @max(1, @as(usize, @intFromFloat(@ceil(@abs(b[0] - a[0])))));
-        for (0..pixels + 1) |i| {
-            const t = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(pixels));
+fn traceSegment(trace: *plot.Trace, a: [2]f32, b: [2]f32, shape: SegmentShape) void {
+    switch (shape) {
+        .kind => |kind| switch (kind) {
+            .linear => trace.to(b),
+            .hold => {
+                trace.to(.{ b[0], a[1] });
+                trace.to(b);
+            },
+            // The value axis follows smoothstep, matching
+            // `automation.interpolate`, while x stays even.
+            .ease => for (1..25) |i| {
+                const t = @as(f32, @floatFromInt(i)) / 24;
+                trace.to(.{ a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t * t * (3.0 - 2.0 * t) });
+            },
+        },
+        .bend => |bend| for (1..25) |i| {
+            const t = @as(f32, @floatFromInt(i)) / 24;
             const shaped = if (bend == 0) t else ws.dsp.synth.bendShape(t, bend);
-            const p = [2]f32{ a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * shaped };
-            draw_list.addLine(.{ .p1 = p, .p2 = .{ p[0], bottom }, .col = fill, .thickness = 1.1 });
-        }
-    }
-    const chords = 16;
-    var from = a;
-    for (1..chords + 1) |i| {
-        const t = @as(f32, @floatFromInt(i)) / @as(f32, chords);
-        const shaped = if (bend == 0) t else ws.dsp.synth.bendShape(t, bend);
-        const to = [2]f32{ a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * shaped };
-        draw_list.addLine(.{ .p1 = from, .p2 = to, .col = col, .thickness = 2 });
-        from = to;
+            trace.to(.{ a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * shaped });
+        },
     }
 }
 
 pub fn curveEditor(label: [:0]const u8, args: Curve) CurveResult {
-    const theme = &gui_style.palette;
     const width = args.width orelse zgui.getContentRegionAvail()[0];
     const height = args.height;
     const origin = zgui.getCursorScreenPos();
@@ -1169,16 +1175,24 @@ pub fn curveEditor(label: [:0]const u8, args: Curve) CurveResult {
     var result = CurveResult{};
     scroll.noteFocusRow(args.focused_index != null, origin[1], height);
 
-    if (!args.transparent) draw_list.addRectFilled(.{ .pmin = origin, .pmax = .{ origin[0] + width, origin[1] + height }, .col = gui_style.color(theme.bg1), .rounding = gui_style.panel_rounding });
-    if (args.grid_divisions > 1) plotGrid(draw_list, origin, width, height, args.grid_divisions, args.grid_divisions);
+    // A transparent curve overlays a caller's own canvas (the piano roll's
+    // rows), so its values map onto the full rect; a standalone one sits in
+    // a well and maps onto the well's padded inside.
+    const outer = plot.Rect{ .x = origin[0], .y = origin[1], .w = width, .h = height };
+    const area = if (args.transparent) outer else plot.well(draw_list, outer);
+    const o = [2]f32{ area.x, area.y };
+    if (args.grid_divisions > 1) plot.grid(draw_list, area, args.grid_divisions, args.grid_divisions);
     if (args.snap_beats > 0 and args.beat_hi > 0) {
-        const grid_step = curveGridStep(args.beat_hi, args.snap_beats, width);
-        var b: f64 = 0;
-        while (b <= args.beat_hi) : (b += grid_step) {
-            const x = origin[0] + @as(f32, @floatCast(b / args.beat_hi)) * width;
-            draw_list.addLine(.{ .p1 = .{ x, origin[1] }, .p2 = .{ x, origin[1] + height }, .col = gui_style.color(theme.line), .thickness = 1 });
-        }
+        const grid_step = curveGridStep(args.beat_hi, args.snap_beats, area.w);
+        var b: f64 = grid_step;
+        while (b < args.beat_hi) : (b += grid_step) plot.vline(draw_list, area, @floatCast(b / args.beat_hi));
     }
+    // A range that crosses zero fills toward zero, so a bipolar shape reads
+    // as swinging around its centre rather than rising from the floor.
+    const bipolar = args.value_lo < 0 and args.value_hi > 0;
+    const zero_t = if (bipolar) -args.value_lo / (args.value_hi - args.value_lo) else 0;
+    if (bipolar and !args.transparent) plot.axis(draw_list, area, zero_t);
+    const base_y: ?f32 = if (args.fill) area.at(0, zero_t)[1] else null;
 
     // Background hit-region first so the per-node buttons below (submitted
     // later) can still be interacted with despite overlapping it - a click
@@ -1192,47 +1206,44 @@ pub fn curveEditor(label: [:0]const u8, args: Curve) CurveResult {
     const bg_activated = zgui.isItemActivated();
     const bg_mouse = zgui.getMousePos();
 
+    const screen = struct {
+        fn f(a: plot.Rect, c: Curve, beat: f64, value: f32) [2]f32 {
+            return curveToScreen(.{ a.x, a.y }, a.w, a.h, c.beat_hi, c.value_lo, c.value_hi, beat, value);
+        }
+    }.f;
     if (args.points.len > 0) {
-        const first = curveToScreen(origin, width, height, args.beat_hi, args.value_lo, args.value_hi, 0, args.points[0].value);
-        const fill_col: ?u32 = if (args.fill) gui_style.color(.{
-            theme.bg1[0] * 0.82 + args.accent[0] * 0.18,
-            theme.bg1[1] * 0.82 + args.accent[1] * 0.18,
-            theme.bg1[2] * 0.82 + args.accent[2] * 0.18,
-            1,
-        }) else null;
-        draw_list.addLine(.{ .p1 = .{ origin[0], first[1] }, .p2 = first, .col = gui_style.color(args.accent), .thickness = 2 });
+        var trace = plot.Trace.begin(draw_list, args.accent, base_y);
+        const first = screen(area, args, 0, args.points[0].value);
+        trace.to(.{ area.x, first[1] });
+        trace.to(first);
         var prev = first;
         // The lead-in above is flat, so the shape of the run into the first
         // point never matters; from there on a segment is shaped by the
         // point it leaves.
-        var prev_shape: ws.dsp.automation.Curve = .linear;
-        var prev_bend: f32 = 0;
+        var prev_shape: SegmentShape = .{ .kind = .linear };
         for (args.points, 0..) |p, i| {
-            const cur = curveToScreen(origin, width, height, args.beat_hi, args.value_lo, args.value_hi, p.beat, p.value);
-            if (args.bends) |bends| {
-                drawBentSegment(draw_list, prev, cur, prev_bend, gui_style.color(args.accent), fill_col, origin[1] + height);
-                prev_bend = if (i < bends.len) bends[i] else 0;
-            } else {
-                drawCurveSegment(draw_list, prev, cur, prev_shape, gui_style.color(args.accent));
-                prev_shape = p.curve;
-            }
+            const cur = screen(area, args, p.beat, p.value);
+            traceSegment(&trace, prev, cur, prev_shape);
+            prev_shape = if (args.bends) |bends| .{ .bend = if (i < bends.len) bends[i] else 0 } else .{ .kind = p.curve };
             prev = cur;
         }
-        const last = args.points[args.points.len - 1];
-        const last_screen = curveToScreen(origin, width, height, args.beat_hi, args.value_lo, args.value_hi, last.beat, last.value);
-        draw_list.addLine(.{ .p1 = last_screen, .p2 = .{ origin[0] + width, last_screen[1] }, .col = gui_style.color(args.accent), .thickness = 2 });
+        trace.to(.{ area.x + area.w, prev[1] });
+        trace.end();
     } else if (args.default_value) |value| {
-        const y = curveToScreen(origin, width, height, args.beat_hi, args.value_lo, args.value_hi, 0, value)[1];
-        draw_list.addLine(.{ .p1 = .{ origin[0], y }, .p2 = .{ origin[0] + width, y }, .col = gui_style.color(args.accent), .thickness = 2 });
+        const y = screen(area, args, 0, value)[1];
+        var trace = plot.Trace.begin(draw_list, args.accent, base_y);
+        trace.to(.{ area.x, y });
+        trace.to(.{ area.x + area.w, y });
+        trace.end();
     }
+    if (args.live) |live| plot.playhead(draw_list, area, screen(area, args, live[0], live[1]), args.accent);
 
-    const handle_r: f32 = 6;
     for (args.points, 0..) |p, i| {
-        const center = curveToScreen(origin, width, height, args.beat_hi, args.value_lo, args.value_hi, p.beat, p.value);
-        zgui.setCursorScreenPos(.{ center[0] - handle_r, center[1] - handle_r });
+        const center = screen(area, args, p.beat, p.value);
+        zgui.setCursorScreenPos(.{ center[0] - handle_hit_r, center[1] - handle_hit_r });
         var id_buf: [96]u8 = undefined;
         const nid = std.fmt.bufPrintZ(&id_buf, "{s}-{d}", .{ label, i }) catch label;
-        _ = zgui.invisibleButton(nid, .{ .w = handle_r * 2, .h = handle_r * 2 });
+        _ = zgui.invisibleButton(nid, .{ .w = handle_hit_r * 2, .h = handle_hit_r * 2 });
         const node_active = zgui.isItemActive();
         const node_hovered = zgui.isItemHovered(.{});
         if (node_active or node_hovered) zgui.setMouseCursor(.resize_all);
@@ -1246,9 +1257,9 @@ pub fn curveEditor(label: [:0]const u8, args: Curve) CurveResult {
             const mouse = zgui.getMousePos();
             const lo_beat: f64 = if (i == 0) 0 else args.points[i - 1].beat + args.snap_beats;
             const hi_beat: f64 = if (i + 1 == args.points.len) args.beat_hi else args.points[i + 1].beat - args.snap_beats;
-            const raw_beat: f64 = if (args.beat_hi > 0) @as(f64, (mouse[0] - origin[0]) / width) * args.beat_hi else p.beat;
+            const raw_beat: f64 = if (args.beat_hi > 0) @as(f64, (mouse[0] - o[0]) / area.w) * args.beat_hi else p.beat;
             const new_beat = snappedCurveBeat(raw_beat, p.beat, lo_beat, hi_beat, args.snap_beats);
-            const new_value = curveValueAtY(mouse[1], origin[1], height, args.value_lo, args.value_hi, args.unbounded_values);
+            const new_value = curveValueAtY(mouse[1], o[1], area.h, args.value_lo, args.value_hi, args.unbounded_values);
             if (new_beat != p.beat or new_value != p.value) result.moved = .{ .index = i, .beat = new_beat, .value = new_value };
         }
         if (node_hovered and result.moved == null and gui_style.wheel_delta != 0) {
@@ -1265,19 +1276,17 @@ pub fn curveEditor(label: [:0]const u8, args: Curve) CurveResult {
             zgui.text("{d:.2} {s}  /  {s}", .{ p.beat, args.x_unit_label, knobFormatValue(&buf, "%.2f", p.value) });
             zgui.endTooltip();
         }
-        draw_list.addCircleFilled(.{ .p = center, .r = handle_r - 1, .col = gui_style.color(if (node_active or node_hovered) args.accent else theme.fg1) });
-        if (args.focused_index != null and args.focused_index.? == i) focusRing(draw_list, center, handle_r, args.accent);
+        pointHandle(draw_list, center, node_active or node_hovered, args.focused_index != null and args.focused_index.? == i, args.accent);
     }
 
     if (bg_activated and result.moved == null and result.removed == null and result.activated_index == null) {
-        const raw_beat: f64 = if (args.beat_hi > 0) @as(f64, (bg_mouse[0] - origin[0]) / width) * args.beat_hi else 0;
+        const raw_beat: f64 = if (args.beat_hi > 0) @as(f64, (bg_mouse[0] - o[0]) / area.w) * args.beat_hi else 0;
         const beat = snappedCurveBeat(raw_beat, 0, 0, args.beat_hi, args.snap_beats);
-        const norm = 1.0 - std.math.clamp((bg_mouse[1] - origin[1]) / height, 0, 1);
+        const norm = 1.0 - std.math.clamp((bg_mouse[1] - o[1]) / area.h, 0, 1);
         const value = args.value_lo + norm * (args.value_hi - args.value_lo);
         result.inserted = .{ .beat = beat, .value = value };
     }
 
-    if (!args.transparent) draw_list.addRect(.{ .pmin = origin, .pmax = .{ origin[0] + width, origin[1] + height }, .col = gui_style.color(theme.bg4), .rounding = gui_style.panel_rounding, .thickness = 1 });
     zgui.setCursorScreenPos(.{ origin[0], origin[1] + height });
     return result;
 }

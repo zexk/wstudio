@@ -8,6 +8,7 @@ const history = @import("../../ui/history.zig");
 const style = @import("../style.zig");
 const widgets = @import("../widgets.zig");
 const scroll = @import("../scroll.zig");
+const graph = @import("../plot.zig");
 const fx_eq = @import("fx_eq.zig");
 
 const color = style.color;
@@ -258,12 +259,7 @@ fn drawEffectPlot(app: anytype, target: spectrum_ed.EqTarget, draw_list: zgui.Dr
         const hi_w = zgui.calcTextSize(axes.x_hi, .{})[0];
         draw_list.addText(.{ plot.x + plot.w - hi_w, plot.y + plot.h + 4 }, color(theme.fg3), "{s}", .{axes.x_hi});
     }
-
-    for (1..4) |i| {
-        const t = @as(f32, @floatFromInt(i)) / 4;
-        draw_list.addLine(.{ .p1 = .{ plot.x + plot.w * t, plot.y }, .p2 = .{ plot.x + plot.w * t, plot.y + plot.h }, .col = color(theme.line), .thickness = 1 });
-        draw_list.addLine(.{ .p1 = .{ plot.x, plot.y + plot.h * t }, .p2 = .{ plot.x + plot.w, plot.y + plot.h * t }, .col = color(theme.line), .thickness = 1 });
-    }
+    graph.grid(draw_list, .{ .x = plot.x, .y = plot.y, .w = plot.w, .h = plot.h }, 4, 4);
 
     // Only the filter reads frequency across, so only the filter can put a
     // spectrum behind its curve. Over a transfer plot the trace shares an axis
@@ -316,11 +312,9 @@ fn drawEffectPlot(app: anytype, target: spectrum_ed.EqTarget, draw_list: zgui.Dr
         };
         point.* = .{ plot.x + t * plot.w, plot.y + (1.0 - y) * plot.h };
     }
-    draw_list.pathLineTo(.{ plot.x, plot.y + plot.h });
-    for (points) |point| draw_list.pathLineTo(point);
-    draw_list.pathLineTo(.{ plot.x + plot.w, plot.y + plot.h });
-    draw_list.pathFillConcave(color(.{ accent[0], accent[1], accent[2], 0.12 }));
-    draw_list.addPolyline(&points, .{ .col = color(accent), .thickness = 2.5 });
+    var trace = graph.Trace.begin(draw_list, accent, plot.y + plot.h);
+    for (points) |point| trace.to(point);
+    trace.end();
 }
 
 const PlotAxes = struct { x_lo: []const u8, x_hi: []const u8 = "", y: []const u8 };
@@ -1104,11 +1098,11 @@ fn drawBusMonitor(app: anytype, target: spectrum_ed.EqTarget) void {
 
     for (1..6) |i| {
         const x = origin[0] + available[0] * @as(f32, @floatFromInt(i)) / 6;
-        draw_list.addLine(.{ .p1 = .{ x, origin[1] + 36 }, .p2 = .{ x, origin[1] + height - 28 }, .col = color(theme.line), .thickness = 1 });
+        draw_list.addLine(.{ .p1 = .{ x, origin[1] + 36 }, .p2 = .{ x, origin[1] + height - 28 }, .col = color(theme.line_soft), .thickness = 1 });
     }
     for (1..4) |i| {
         const y = origin[1] + 36 + (height - 64) * @as(f32, @floatFromInt(i)) / 4;
-        draw_list.addLine(.{ .p1 = .{ origin[0], y }, .p2 = .{ origin[0] + available[0], y }, .col = color(theme.line), .thickness = 1 });
+        draw_list.addLine(.{ .p1 = .{ origin[0], y }, .p2 = .{ origin[0] + available[0], y }, .col = color(theme.line_soft), .thickness = 1 });
     }
 
     const snap = switch (target) {
@@ -1124,7 +1118,9 @@ fn drawBusMonitor(app: anytype, target: spectrum_ed.EqTarget) void {
             const norm = std.math.clamp((db + 90) / 90, 0, 1);
             points[i] = .{ x, origin[1] + 36 + (height - 64) * (1 - norm) };
         }
-        draw_list.addPolyline(&points, .{ .col = color(targetAccent(target)), .thickness = 2 });
+        var trace = graph.Trace.begin(draw_list, targetAccent(target), origin[1] + height - 28);
+        for (points) |point| trace.to(point);
+        trace.end();
     }
     if (!playing or snap == null) {
         const message = "Play the transport to monitor audio";

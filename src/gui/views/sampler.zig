@@ -179,7 +179,6 @@ fn drawAmpEnvelope(app: anytype, target: Target) void {
         2 => 5,
         else => 6,
     };
-    zgui.textDisabled("A {d:.3}s  D {d:.3}s  S {d:.2}  R {d:.3}s", .{ attack, decay, sustain, release });
 }
 
 fn setPadParam(app: anytype, target: Target, id: u8, value: f32) void {

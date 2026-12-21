@@ -11,6 +11,7 @@ const history = @import("../../ui/history.zig");
 const style = @import("../style.zig");
 const widgets = @import("../widgets.zig");
 const scroll = @import("../scroll.zig");
+const plot = @import("../plot.zig");
 const fx_view = @import("fx.zig");
 
 const color = style.color;
@@ -76,7 +77,7 @@ fn drawEqGraph(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, sel
     const db_ticks = [_]f32{ -18, -12, -6, 0, 6, 12, 18 };
     for (db_ticks) |db| {
         const y = eqDbY(origin[1], height, db);
-        draw_list.addLine(.{ .p1 = .{ origin[0], y }, .p2 = .{ origin[0] + width, y }, .col = color(if (db == 0) theme.bg5 else theme.line), .thickness = if (db == 0) 1.5 else 1 });
+        draw_list.addLine(.{ .p1 = .{ origin[0], y }, .p2 = .{ origin[0] + width, y }, .col = color(if (db == 0) theme.line else theme.line_soft), .thickness = 1 });
         if (db != 18 and db != -18) draw_list.addText(.{ origin[0] + 6, y - 9 }, color(theme.fg3), "{d:.0}", .{db});
     }
     const freq_ticks = [_]struct { hz: f32, label: []const u8 }{
@@ -86,7 +87,7 @@ fn drawEqGraph(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, sel
     };
     for (freq_ticks) |tick| {
         const x = eqFreqX(origin[0], width, tick.hz);
-        draw_list.addLine(.{ .p1 = .{ x, origin[1] }, .p2 = .{ x, origin[1] + height }, .col = color(if (tick.hz == 1000) theme.bg5 else theme.line), .thickness = 1 });
+        draw_list.addLine(.{ .p1 = .{ x, origin[1] }, .p2 = .{ x, origin[1] + height }, .col = color(theme.line_soft), .thickness = 1 });
         draw_list.addText(.{ x + 4, origin[1] + height - 20 }, color(theme.fg3), "{s}", .{tick.label});
     }
 
@@ -110,19 +111,13 @@ fn drawEqGraph(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, sel
         draw_list.addPolyline(&spectrum_points, .{ .col = color(.{ theme.audio[0], theme.audio[1], theme.audio[2], 0.72 }), .thickness = 1.5 });
     }
 
-    var response_points: [257][2]f32 = undefined;
-    for (&response_points, 0..) |*point, i| {
-        const norm = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(response_points.len - 1));
+    var trace = plot.Trace.begin(draw_list, theme.rhythm, eqDbY(origin[1], height, 0));
+    for (0..257) |i| {
+        const norm = @as(f32, @floatFromInt(i)) / 256;
         const freq = eq_freq_min * std.math.pow(f32, eq_freq_max / eq_freq_min, norm);
-        const db = combinedResponseDb(&unit.payload.eq, freq);
-        point.* = .{ origin[0] + norm * width, eqDbY(origin[1], height, db) };
+        trace.to(.{ origin[0] + norm * width, eqDbY(origin[1], height, combinedResponseDb(&unit.payload.eq, freq)) });
     }
-    const fill_color = color(.{ theme.rhythm[0], theme.rhythm[1], theme.rhythm[2], 0.10 });
-    const zero_y = eqDbY(origin[1], height, 0);
-    for (response_points[0 .. response_points.len - 1], response_points[1..]) |a, b| {
-        draw_list.addLine(.{ .p1 = .{ a[0], zero_y }, .p2 = a, .col = fill_color, .thickness = @max(1, b[0] - a[0] + 1) });
-    }
-    draw_list.addPolyline(&response_points, .{ .col = color(theme.rhythm), .thickness = 2.5 });
+    trace.end();
 
     for (unit.payload.eq.bands, 0..) |band, i| {
         const node = eqBandPoint(origin, .{ width, height }, band);
