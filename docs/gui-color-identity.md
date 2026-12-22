@@ -7,7 +7,8 @@ and a coral focus signal. Color is semantic rather than decorative:
 - coral marks focus and the primary interaction path;
 - dusty rose marks modulation and automation;
 - lichen marks rhythm, ranges, and timing;
-- mineral teal marks audio and signal flow;
+- mineral teal marks audio and signal flow, the master bus included;
+- faded violet marks routing: track groups and the dynamics effects;
 - red is reserved for destructive, error, mute, and playhead states.
 
 The green cast must remain present from the deepest canvas through raised
@@ -35,6 +36,24 @@ coral accent loses the identity.
 | audio | `#71b9ac` | waveforms, samples, signal flow |
 | danger | `#ff7779` | record, errors, mute, destructive action |
 | routing | `#9d9dce` | voice and routing, the terminal's blue slot |
+
+Effects take one accent per family, the same in the insert picker, the chain
+strip and the track rows: rhythm for EQ, filters and utilities, modulation for
+drive and saturation, focus for chorus-like and pitch effects, audio for delay
+and reverb, routing for dynamics.
+
+## Controls
+
+One treatment per role, so a control reads the same in every editor:
+
+- a group of controls is a card (`widgets.beginCard`) under a small capitals
+  title, and the cards in a row end on one line;
+- a knob is a stacked cell: dial, value, lower-case name. Its arc starts at
+  zero when the range crosses zero;
+- two options are a joined switch, longer lists a stepper box, both in the
+  view's accent;
+- a picker row marks the cursor with a bar on its left edge, never an outline;
+- an action button is in sentence case, and opens or runs something.
 
 When extending the GUI, reuse these semantic roles before adding a color. New
 colors should share Patina's moderate saturation and warm, weathered character.

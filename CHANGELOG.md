@@ -28,9 +28,24 @@ history lives in [FORMAT.md](FORMAT.md).
   with the parameter, and switched-off sections are marked in the tabs.
 - The arrangement footer names the selected track and says when `e` opens a new
   phrase. The piano roll footer shows the bar of the clip it edits.
+- GUI editors share one look for the same control. Every instrument and effect
+  panel uses the same cards, stacked knobs and lower-case names, picker lists
+  mark the cursor the same way, and the status bar names the track being
+  edited. Knobs with a zero in their range light up from zero.
+- Dynamics effects are violet instead of the red kept for errors and mute, and
+  effect chips in the track list carry their family's color. The arrangement
+  loop region uses the timing color.
 - Night Ferry (`demos/night-ferry.wsj`), a ten-track authored song,
   replaces the generated four-track `demo.wsj` in the repo and in release
   archives.
+
+### Fixed
+
+- The GUI slicer draws the waveform of a clip that has no slices yet.
+- The synth's FILTER 2 tab is clickable while that filter is off.
+- Drum clip labels no longer run over the next clip, and audio clips show
+  their length in seconds instead of frames.
+- Empty-state panels no longer cut off their button.
 
 ## v1.0.0-beta.11
 
