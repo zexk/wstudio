@@ -654,7 +654,7 @@ pub fn loadClipFromPath(app: *App, path: []const u8) void {
     if (app.session.song_mode) app.session.rebuildSongData();
 
     app.dirty = true;
-    app.setStatus("clip loaded: {s} ({d:.1} beats, bar {d})", .{ stem, length_beats, app.arr_cursor_bar +| 1 });
+    app.setStatus("clip loaded: {s} ({d:.1} beats, bar {d})", .{ stem, length_beats, app.session.project.barAtTick(app.arr_cursor_bar *| app.arr_grid.ticks()).bar +| 1 });
 }
 
 pub fn cmdLoadSlice(app: *App, args: []const u8) void {
@@ -1155,5 +1155,5 @@ fn placeImportedClip(
     if (app.session.song_mode) app.session.rebuildSongData();
     app.dirty = true;
     const secs = @as(f64, @floatFromInt(source_frames)) / @as(f64, @floatFromInt(@max(source_rate, 1)));
-    app.setStatus("imported {s} ({d:.1}s) at bar {d}", .{ stemOf(path), secs, app.arr_cursor_bar + 1 });
+    app.setStatus("imported {s} ({d:.1}s) at bar {d}", .{ stemOf(path), secs, app.session.project.barAtTick(start_tick).bar +| 1 });
 }
