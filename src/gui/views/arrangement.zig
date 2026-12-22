@@ -209,12 +209,18 @@ pub fn draw(app: anytype) void {
     // above: under an odd meter a bar can start between two grid steps (7/8
     // bars are 3.5 quarter notes), and every such bar went unlined and
     // unnumbered while the ruler filtered by tick.
+    // A long song on a narrow window has no room for every number.
+    var number_buf: [12]u8 = undefined;
+    const widest_number = zgui.calcTextSize(std.fmt.bufPrint(&number_buf, "{d}", .{bar_count}) catch "", .{})[0] + 8;
+    const mean_bar_w = timeline_w / @as(f32, @floatFromInt(bar_count));
+    var number_stride: u32 = 1;
+    while (number_stride < 64 and mean_bar_w * @as(f32, @floatFromInt(number_stride)) < widest_number) number_stride *= 2;
     var bar: u32 = 0;
     while (bar <= bar_count) : (bar += 1) {
         const x = timeline_x + @as(f32, @floatFromInt(proj.tickAtBar(bar))) * px_per_tick;
         if (x > origin[0] + canvas_w) break;
         draw_list.addLine(.{ .p1 = .{ x, origin[1] }, .p2 = .{ x, origin[1] + canvas_h }, .col = color(theme.bg5), .thickness = 1.5 });
-        if (bar < bar_count) draw_list.addText(.{ x + 7, label_y }, color(theme.fg2), "{d}", .{bar + 1});
+        if (bar < bar_count and bar % number_stride == 0) draw_list.addText(.{ x + 7, label_y }, color(theme.fg2), "{d}", .{bar + 1});
     }
 
     // Loop region: a solid band across the top of the ruler, a wash over the
@@ -291,7 +297,11 @@ pub fn draw(app: anytype) void {
 
     if (stamp_hint_y) |y| {
         // Over the grid, on its own patch of lane, or the lines strike it out.
-        const hint = "Press s to stamp at cursor";
+        const hint = switch (std.meta.activeTag(app.core.session.racks.items[app.core.cursor].instrument)) {
+            .empty => "No instrument yet",
+            .audio => "Record or :load a file here",
+            else => "Press enter to stamp at cursor",
+        };
         const size = zgui.calcTextSize(hint, .{});
         const at = [2]f32{ timeline_x + 12, y + @floor((lane_h - size[1]) * 0.5) };
         draw_list.addRectFilled(.{ .pmin = .{ at[0] - 6, at[1] - 3 }, .pmax = .{ at[0] + size[0] + 6, at[1] + size[1] + 3 }, .col = color(theme.bg3), .rounding = gui_style.item_rounding });
@@ -344,25 +354,31 @@ pub fn draw(app: anytype) void {
             const silent = track.muted or (any_soloed and !track.soloed);
             const clip_color: [4]f32 = .{ base[0], base[1], base[2], if (selected) 1 else if (silent) 0.26 else 0.68 };
             // Labels and previews sit on the darkened header strip / clip
-            // body, so their ink follows the fill instead of assuming a
-            // bright accent.
-            const ink = gui_style.legibleOn(base);
+            // body, so each ink follows what is really behind it: a mid-tone
+            // track color goes dark once the strip shades it.
+            const body_fill = gui_style.mixColor(theme.bg1, .{ base[0], base[1], base[2], 1 }, clip_color[3]);
+            const strip_alpha: f32 = if (selected) 0.58 else 0.38;
+            const ink = gui_style.legibleOn(body_fill);
+            const label_ink = gui_style.legibleOn(gui_style.mixColor(body_fill, theme.bg0, strip_alpha));
             draw_list.addRectFilled(.{ .pmin = pmin, .pmax = pmax, .col = color(clip_color), .rounding = 4 });
             draw_list.addRectFilled(.{
                 .pmin = pmin,
                 .pmax = .{ pmax[0], @min(pmax[1], pmin[1] + 22) },
-                .col = color(.{ theme.bg0[0], theme.bg0[1], theme.bg0[2], if (selected) 0.58 else 0.38 }),
+                .col = color(.{ theme.bg0[0], theme.bg0[1], theme.bg0[2], strip_alpha }),
                 .rounding = 4,
             });
             if (selected) {
                 widgets.focusRect(draw_list, .{ pmin[0] - 1, pmin[1] - 1 }, .{ pmax[0] + 1, pmax[1] + 1 }, 5, theme.focus);
                 widgets.accentMark(draw_list, pmin, .{ pmin[0] + 5, pmax[1] }, theme.focus);
             }
-            // A label longer than its clip stops at the clip's edge.
+            // A label drops its detail before its name, and stops at the
+            // clip's edge or the automation mark.
+            const label_right = if (automationPreviewTarget(app, &clip) != null) pmax[0] - 18 else pmax[0] - 4;
             draw_list.pushClipRect(.{ .pmin = pmin, .pmax = pmax, .intersect_with_current = true });
             switch (clip.content) {
                 .melodic => |melodic| {
-                    draw_list.addText(.{ pmin[0] + 7, pmin[1] + 4 }, color(ink), "MIDI  {d}", .{melodic.notes.len});
+                    var label_buf: [32]u8 = undefined;
+                    drawClipLabel(draw_list, pmin, label_right, label_ink, std.fmt.bufPrint(&label_buf, "MIDI  {d}", .{melodic.notes.len}) catch "MIDI", "MIDI");
                     var min_pitch: u7 = 127;
                     var max_pitch: u7 = 0;
                     for (melodic.notes) |note| {
@@ -400,9 +416,9 @@ pub fn draw(app: anytype) void {
                     const variant = ws.dsp.DrumMachine.variantLetter(drum.variant);
                     var label_buf: [48]u8 = undefined;
                     const full = std.fmt.bufPrint(&label_buf, "PATTERN {c}  {d} bars", .{ variant, @round(pattern_bars * 100) / 100 }) catch "";
-                    // The length goes before the name does.
-                    const fits = zgui.calcTextSize(full, .{})[0] + 14 <= pmax[0] - pmin[0];
-                    draw_list.addText(.{ pmin[0] + 7, pmin[1] + 4 }, color(ink), "{s}", .{if (fits) full else full[0..@min(full.len, "PATTERN A".len)]});
+                    const name = full[0..@min(full.len, "PATTERN A".len)];
+                    const name_fits = pmin[0] + 7 + zgui.calcTextSize(name, .{})[0] <= label_right;
+                    drawClipLabel(draw_list, pmin, label_right, label_ink, full, if (name_fits) name else &.{variant});
                     // step_px is fixed by beat_w/steps_per_beat, not the clip's box
                     // width, so a chopped (shortened) clip truncates the pattern
                     // instead of squeezing every step into the smaller box, and a
@@ -442,7 +458,8 @@ pub fn draw(app: anytype) void {
                 },
                 .audio => |region| {
                     const source_rate: f32 = if (proj.audioSource(region.source_id)) |source| @floatFromInt(@max(source.sample_rate, 1)) else @floatFromInt(@max(proj.sample_rate, 1));
-                    draw_list.addText(.{ pmin[0] + 7, pmin[1] + 4 }, color(ink), "AUDIO  {d:.2} s  {d:.1} dB  T{d}/{d}", .{ @as(f32, @floatFromInt(region.source_length_frames)) / source_rate, region.gain_db, region.takeNumber(), region.takeCount() });
+                    var label_buf: [64]u8 = undefined;
+                    drawClipLabel(draw_list, pmin, label_right, label_ink, std.fmt.bufPrint(&label_buf, "AUDIO  {d:.2} s  {d:.1} dB  T{d}/{d}", .{ @as(f32, @floatFromInt(region.source_length_frames)) / source_rate, region.gain_db, region.takeNumber(), region.takeCount() }) catch "AUDIO", "AUDIO");
                     const mid = (pmin[1] + 22 + pmax[1]) * 0.5;
                     drawClipWaveform(proj, draw_list, region, pmin[0], pmax[0], mid, (pmax[1] - pmin[1] - 22) * 0.5, ink);
                     // Fade ramps (`:clip-fade`, and the pair `:crossfade` writes)
@@ -596,8 +613,16 @@ test "arrangement ruler mouse position maps to project ticks" {
     try std.testing.expectEqual(ws.time_grid.ticks_per_beat * 2, mouseTickAt(180, 100, 40));
 }
 
-fn drawAutomationPreview(app: anytype, draw_list: anytype, clip: *const ws.Clip, pmin: [2]f32, pmax: [2]f32) void {
-    const target: automation_ed.AutomationFocus = if (automation_ed.curvePointsConst(clip, app.core.automation_focus).len > 0)
+fn drawClipLabel(draw_list: anytype, pmin: [2]f32, right: f32, ink: [4]f32, full: []const u8, short: []const u8) void {
+    const x = pmin[0] + 7;
+    const text = if (x + zgui.calcTextSize(full, .{})[0] <= right) full else short;
+    draw_list.pushClipRect(.{ .pmin = pmin, .pmax = .{ @max(pmin[0], right), pmin[1] + 22 }, .intersect_with_current = true });
+    draw_list.addText(.{ x, pmin[1] + 4 }, color(ink), "{s}", .{text});
+    draw_list.popClipRect();
+}
+
+fn automationPreviewTarget(app: anytype, clip: *const ws.Clip) ?automation_ed.AutomationFocus {
+    return if (automation_ed.curvePointsConst(clip, app.core.automation_focus).len > 0)
         app.core.automation_focus
     else if (clip.automation.gain.len > 0)
         .gain
@@ -609,7 +634,11 @@ fn drawAutomationPreview(app: anytype, draw_list: anytype, clip: *const ws.Clip,
             .param_id = clip.automation.synth_params.items[0].param_id,
         } }
     else
-        return;
+        null;
+}
+
+fn drawAutomationPreview(app: anytype, draw_list: anytype, clip: *const ws.Clip, pmin: [2]f32, pmax: [2]f32) void {
+    const target = automationPreviewTarget(app, clip) orelse return;
     const points = automation_ed.curvePointsConst(clip, target);
     const range = automation_ed.curveRange(&app.core, target);
     const width = pmax[0] - pmin[0];
