@@ -4273,7 +4273,7 @@ test "arrangement e on a drum stamp edits that stamp only" {
     app.arr_cursor_bar = second / app.arr_grid.ticks();
     app.handleKey(.{ .char = 'e' }, 0);
     try std.testing.expectEqual(AppView.drum_grid, app.view);
-    try std.testing.expect(app.drum_clip_link != null);
+    try std.testing.expect(app.stamp_link != null);
 
     app.drum_cursor = .{ 0, 0 };
     _ = drum_ed.handleKey(&app, .enter);
@@ -4286,6 +4286,40 @@ test "arrangement e on a drum stamp edits that stamp only" {
     history.doUndo(&app);
     app.tick(0);
     try std.testing.expectEqual(original, hits(lane.clipAt(second).?));
+}
+
+test "arrangement e on a slicer stamp opens its grid and edits that stamp only" {
+    var app = try testApp();
+    defer app.deinit();
+    try app.session.setInstrument(2, .slicer);
+    const sl = &app.session.racks.items[2].instrument.slicer;
+    sl.sliceInto(4);
+    sl.toggleStep(0, 0);
+    try app.session.stampClip(2, 0);
+    try app.session.stampClip(2, 4);
+    // The live grid has moved on to another pattern since the stamp.
+    try std.testing.expect(sl.addVariant());
+    _ = sl.clearGrid();
+
+    const lane = app.session.arrangement.lane(2).?;
+    const second = app.session.project.tickAtBar(4);
+    app.view = .arrangement;
+    app.cursor = 2;
+    app.arr_cursor_bar = second / app.arr_grid.ticks();
+    app.handleKey(.{ .char = 'e' }, 0);
+    try std.testing.expectEqual(AppView.slicer_grid, app.view);
+    try std.testing.expectEqual(@as(u16, 2), app.slicer_track);
+    try std.testing.expectEqual(@as(u8, 0), sl.variant);
+    try std.testing.expect(sl.stepActive(0, 0));
+
+    app.slicer_cursor = .{ 1, 0 };
+    app.handleKey(.enter, 0);
+    app.tick(0);
+    try std.testing.expect(lane.clipAt(second).?.content.drum.midi[1][0] != null);
+    try std.testing.expect(lane.clipAt(0).?.content.drum.midi[1][0] == null);
+
+    app.openStepEditor(2);
+    try std.testing.expect(app.stamp_link == null);
 }
 
 test "loop recording splits passes into alternate takes" {

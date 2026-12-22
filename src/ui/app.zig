@@ -24,6 +24,7 @@ const history = @import("history.zig");
 // Per-view input handlers; the render halves live in views/<name>.zig.
 const drum_ed = @import("editors/drum.zig");
 const slicer_ed = @import("editors/slicer.zig");
+const step_grid = @import("editors/step_grid.zig");
 const synth_ed = @import("editors/synth.zig");
 const sampler_ed = @import("editors/sampler.zig");
 const soundfont_ed = @import("editors/soundfont.zig");
@@ -955,10 +956,10 @@ pub const App = struct {
     /// (track, start_tick) the same way `piano_clip_link` is - set by `a` on
     /// a clip in the arrangement view. See editors/automation.zig.
     automation_clip: ?ClipLink = null,
-    /// The arrangement drum stamp the drum grid is editing, set by `e` on a
-    /// drum clip. `tick` copies the grid into the stamp while it is set; see
-    /// `drum_ed.syncLinkedStamp`.
-    drum_clip_link: ?ClipLink = null,
+    /// The arrangement stamp the drum or slicer grid is editing, set by `e` on
+    /// a step clip. `tick` copies the grid into the stamp while it is set; see
+    /// `step_grid.syncLinkedStamp`.
+    stamp_link: ?ClipLink = null,
     /// Track shown in the automation view - mirrors `piano_track`/
     /// `drum_track` etc. so `currentTrack()` can find it.
     automation_track: u16 = 0,
@@ -3455,12 +3456,13 @@ pub const App = struct {
             .drum_machine => {
                 self.drum_track = track;
                 self.drum_stamp = false;
-                self.drum_clip_link = null;
+                self.stamp_link = null;
                 self.view = .drum_grid;
                 self.autoSongMode(false);
             },
             .slicer => {
                 self.slicer_track = track;
+                self.stamp_link = null;
                 self.slicer_cursor[0] = @min(self.slicer_cursor[0], self.session.racks.items[track].instrument.slicer.slice_count -| 1);
                 self.view = .slicer_grid;
                 self.autoSongMode(false);
@@ -4317,7 +4319,7 @@ pub const App = struct {
         // it as playback.
         if (self.stem_job != null) return commands_mixer.pumpStems(self);
         commands_tracks.pollCcLearn(self);
-        drum_ed.syncLinkedStamp(self);
+        step_grid.syncLinkedStamp(self);
         const dropped_commands = self.session.engine.takeDroppedCommands();
         if (dropped_commands != 0) {
             self.setStatus("audio command queue full: {d} command{s} dropped", .{ dropped_commands, if (dropped_commands == 1) "" else "s" });
@@ -4598,9 +4600,9 @@ pub const App = struct {
             if (op.apply(link.track)) |t| self.automation_clip.?.track = t
             else self.automation_clip = null;
         }
-        if (self.drum_clip_link) |link| {
-            if (op.apply(link.track)) |t| self.drum_clip_link.?.track = t
-            else self.drum_clip_link = null;
+        if (self.stamp_link) |link| {
+            if (op.apply(link.track)) |t| self.stamp_link.?.track = t
+            else self.stamp_link = null;
         }
         // The A/B reference and its saved mix both follow structural edits.
         // The saved solos are positional, so remap the snapshot too or
@@ -4995,7 +4997,7 @@ pub const App = struct {
         self.cc_learn_seq = null;
         self.piano_clip_link = null;
         self.automation_clip = null;
-        self.drum_clip_link = null;
+        self.stamp_link = null;
         if (self.arr_range_clip) |clip| clip.deinit(self.allocator);
         self.arr_range_clip = null;
         self.last_edit = .none;

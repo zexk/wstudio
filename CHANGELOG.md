@@ -23,6 +23,8 @@ history lives in [FORMAT.md](FORMAT.md).
   shows its in and out levels. A first nudge starts from the level already
   playing instead of 0, and the last parameter stays open from clip to clip on
   one track.
+- `e` on a slicer clip in the arrangement opens that stamp in the slicer grid,
+  as it does for drums.
 - `:bounce-stems` shows progress while it renders, and escape cancels it.
 - Synth choice rows step one at a time and take a count. Section names appear
   with the parameter, and switched-off sections are marked in the tabs.

@@ -23,6 +23,7 @@
 //! `max_steps`.
 
 const std = @import("std");
+const DrumMachine = @import("wstudio").dsp.DrumMachine;
 
 /// Pads/slices per bank - the row-window unit every step grid pages by, in
 /// both frontends (the drum editor re-exports it as `pads_per_bank`, the
@@ -385,6 +386,67 @@ test "unit resize clamps large count prefixes and floors at one unit" {
     // back to one beat rather than zero.
     try std.testing.expectEqual(@as(u16, 128), barSteps(4.0, 32));
     try std.testing.expectEqual(@as(u16, 32), barSteps(0.0, 32));
+}
+
+/// Copy the drum or slicer grid into the arrangement stamp it was opened on
+/// (see `App.stamp_link`). Runs every `App.tick` rather than after each edit
+/// because grid edits arrive from keys, mouse, commands and undo alike; a
+/// stamp is at most a few thousand steps, so the compare is cheap. Drops the
+/// link once the grid moves to another pattern or the stamp is gone.
+pub fn syncLinkedStamp(app: anytype) void {
+    const link = app.stamp_link orelse return;
+    const track = switch (app.view) {
+        .drum_grid => app.drum_track,
+        .slicer_grid => app.slicer_track,
+        else => return,
+    };
+    if (link.track != track) return;
+    const lane = app.session.arrangement.lane(link.track) orelse {
+        app.stamp_link = null;
+        return;
+    };
+    const clip = lane.clipAt(link.start_tick) orelse {
+        app.stamp_link = null;
+        app.setStatus("stamp gone - editing the pattern now", .{});
+        return;
+    };
+    if (clip.start_tick != link.start_tick or std.meta.activeTag(clip.content) != .drum) {
+        app.stamp_link = null;
+        return;
+    }
+    const stamp = &clip.content.drum;
+    switch (app.session.racks.items[link.track].instrument) {
+        inline .drum_machine, .slicer => |*grid| {
+            if (grid.variant != stamp.variant) {
+                app.stamp_link = null;
+                app.setStatus("left the stamp - editing pattern {c}", .{DrumMachine.variantLetter(grid.variant)});
+                return;
+            }
+            if (stamp.step_count == grid.step_count and stamp.steps_per_beat == grid.steps_per_beat and midiEql(&stamp.midi, &grid.midi)) return;
+            const fresh = DrumMachine.dupeMidi(app.allocator, &grid.midi) catch return;
+            DrumMachine.freeMidi(app.allocator, &stamp.midi);
+            stamp.midi = fresh;
+            stamp.step_count = grid.step_count;
+            stamp.steps_per_beat = grid.steps_per_beat;
+        },
+        else => {
+            app.stamp_link = null;
+            return;
+        },
+    }
+    app.dirty = true;
+    if (app.session.song_mode) app.session.rebuildSongData();
+}
+
+fn midiEql(a: *const [DrumMachine.max_pads][]?DrumMachine.MidiNote, b: *const [DrumMachine.max_pads][]?DrumMachine.MidiNote) bool {
+    for (a, b) |row_a, row_b| {
+        if (row_a.len != row_b.len) return false;
+        for (row_a, row_b) |cell_a, cell_b| {
+            if ((cell_a == null) != (cell_b == null)) return false;
+            if (cell_a) |x| if (!std.meta.eql(x, cell_b.?)) return false;
+        }
+    }
+    return true;
 }
 
 /// Pull a cursor back onto the grid and inside `count` - for wherever the
