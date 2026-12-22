@@ -6559,6 +6559,57 @@ test "m points the first free matrix row at the param under the cursor" {
     try std.testing.expectEqual(@as(u16, 21), synth.mod_matrix[0].dest);
 }
 
+test "Tab back from the matrix returns to the param left behind" {
+    var app = try testApp();
+    defer app.deinit();
+    app.handleKey(.enter, 0);
+    app.synth_cursor = 47;
+    app.handleKey(.tab, 0);
+    app.handleKey(.{ .char = 'j' }, 0);
+    app.handleKey(.tab, 0);
+    try std.testing.expectEqual(synth_ed_mod.Subview.main, app.synth_subview);
+    try std.testing.expectEqual(@as(u16, 47), app.synth_cursor);
+
+    app.handleKey(.{ .char = 'm' }, 0);
+    app.handleKey(.tab, 0);
+    try std.testing.expectEqual(@as(u16, 47), app.synth_cursor);
+}
+
+test "synth choice params honour counts and H/L steps them singly" {
+    var app = try testApp();
+    defer app.deinit();
+    var block: [64]types.Sample = undefined;
+    app.handleKey(.enter, 0);
+    const synth = &app.session.racks.items[0].instrument.poly_synth;
+    synth.voice_mode = .poly;
+    app.synth_cursor = 32;
+    typeKeys(&app, "2l");
+    app.session.engine.process(&block);
+    try std.testing.expectEqual(.legato, synth.voice_mode);
+    typeKeys(&app, "2h");
+    app.session.engine.process(&block);
+    try std.testing.expectEqual(.poly, synth.voice_mode);
+    typeKeys(&app, "L");
+    app.session.engine.process(&block);
+    try std.testing.expectEqual(.mono, synth.voice_mode);
+}
+
+test "synth editor names the section and marks switched-off tabs" {
+    var app = try testApp();
+    defer app.deinit();
+    app.handleKey(.enter, 0);
+    app.session.racks.items[0].instrument.poly_synth.osc_c_on = true;
+    app.synth_cursor = 47;
+    var buf: [64 * 1024]u8 = undefined;
+    var w = std.Io.Writer.fixed(&buf);
+    try tui_mod.draw(&app, &w, .{ .cols = 240, .rows = 120 });
+    var plain_buf: [64 * 1024]u8 = undefined;
+    const plain = ansi.stripAnsi(w.buffered(), &plain_buf);
+    try std.testing.expect(std.mem.indexOf(u8, plain, "FILTER 2 cutoff: ") != null);
+    try std.testing.expect(std.mem.indexOf(u8, plain, "[A] B off  C  ") != null);
+    try std.testing.expect(std.mem.indexOf(u8, plain, " 1 [2] off ") != null);
+}
+
 test "matrix destination cycles through fields on existing FX instances" {
     var app = try testApp();
     defer app.deinit();
@@ -12645,7 +12696,7 @@ test "synth tab groups draw one card, and the strip follows the cursor" {
     var w = std.Io.Writer.fixed(&buf);
     try tui_mod.draw(&app, &w, .{ .cols = 160, .rows = 40 });
     var plain = ansi.stripAnsi(w.buffered(), &plain_buf);
-    try std.testing.expect(std.mem.indexOf(u8, plain, "OSC [A] B  C") != null);
+    try std.testing.expect(std.mem.indexOf(u8, plain, "OSC [A] B off  C off") != null);
     try std.testing.expect(std.mem.indexOf(u8, plain, "LFO [1] 2  3") != null);
 
     // `]` cycles to the next tab, keeping the cursor on the matching param.
@@ -12653,7 +12704,7 @@ test "synth tab groups draw one card, and the strip follows the cursor" {
     w = std.Io.Writer.fixed(&buf);
     try tui_mod.draw(&app, &w, .{ .cols = 160, .rows = 40 });
     plain = ansi.stripAnsi(w.buffered(), &plain_buf);
-    try std.testing.expect(std.mem.indexOf(u8, plain, "OSC  A [B] C") != null);
+    try std.testing.expect(std.mem.indexOf(u8, plain, "OSC  A [B] off  C off") != null);
 
     // Walking the cursor into a hidden card with j/k brings it forward.
     app.synth_cursor = 97; // LFO 3's shape

@@ -257,8 +257,9 @@ fn drawTabbedCardSized(app: anytype, synth: *ws.dsp.PolySynth, g: synth_layout.T
             if (i > 0) zgui.sameLine(.{ .spacing = 5 });
             const active = i == slot;
             var label_buf: [32]u8 = undefined;
-            const label = std.fmt.bufPrintZ(&label_buf, "{s}##{s}-{d}", .{ tab_section.title, child_id, i }) catch continue;
-            if (widgets.choiceButton(label, active, theme.focus, .{})) {
+            const off = synth_layout.sectionOff(tab_section, synth);
+            const label = std.fmt.bufPrintZ(&label_buf, "{s}{s}##{s}-{d}", .{ tab_section.title, if (off) " off" else "", child_id, i }) catch continue;
+            if (widgets.choiceButton(label, active, if (off) theme.fg2 else theme.focus, .{ .idle_ink = if (off) theme.fg3 else null })) {
                 tab.* = @intCast(i);
                 app.core.synth_cursor = tab_section.params[0].id;
             }
@@ -336,17 +337,9 @@ fn drawCardSized(
     zgui.popStyleColor(.{ .count = 2 });
 }
 
-/// A section's gate: the leading on/off param every switchable card starts
-/// with (OSC B/C, FILTER 2, ARP), hoisted into the header strip.
-fn sectionGate(section: synth_layout.SectionDef) ?u16 {
-    if (section.params.len == 0) return null;
-    const first = section.params[0].id;
-    return if (ws.dsp.PolySynth.isToggleParam(first)) first else null;
-}
-
 fn drawSectionCard(app: anytype, synth: *ws.dsp.PolySynth, section: synth_layout.SectionDef) void {
     const accent = instrument_accent.*;
-    const gate = sectionGate(section);
+    const gate = synth_layout.sectionGate(section);
     if (gate) |id| {
         var gate_buf: [32]u8 = undefined;
         const gate_id = std.fmt.bufPrintZ(&gate_buf, "synth-gate-{d}", .{id}) catch "synth-gate";
@@ -366,10 +359,10 @@ fn drawSectionBody(app: anytype, synth: *ws.dsp.PolySynth, section: synth_layout
     // a section's own colour stays on its display (wave, curve).
     const accent = instrument_accent.*;
     const tone = sectionColor(section.tone);
-    const gate = sectionGate(section);
+    const gate = synth_layout.sectionGate(section);
     // A gated-off module still shows its settings, greyed - the same
     // "these are here but doing nothing" cue the TUI's dimmed rows give.
-    const gated_off = if (gate) |id| (synth.paramValue(id) orelse 1) < 0.5 else false;
+    const gated_off = synth_layout.sectionOff(section, synth);
     if (gated_off) zgui.pushStyleVar1f(.{ .idx = .alpha, .v = 0.45 });
     defer if (gated_off) zgui.popStyleVar(.{});
 

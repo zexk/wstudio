@@ -541,6 +541,25 @@ comptime {
     }
 }
 
+/// The main-pane section that owns param `id`, or null for matrix and FX ids.
+pub fn mainSectionOf(id: u16) ?*const SectionDef {
+    for (&main_sections) |*section| if (sectionHasParam(section.*, id)) return section;
+    return null;
+}
+
+/// A section's gate: the leading on/off param every switchable card starts
+/// with (OSC B/C, FILTER 2, ARP).
+pub fn sectionGate(section: SectionDef) ?u16 {
+    const first = section.params[0].id;
+    return if (ws.dsp.PolySynth.isToggleParam(first)) first else null;
+}
+
+/// Whether `section` is switched off by its own gate in this patch.
+pub fn sectionOff(section: SectionDef, synth: *const ws.dsp.PolySynth) bool {
+    const gate = sectionGate(section) orelse return false;
+    return (synth.paramValue(gate) orelse 1) < 0.5;
+}
+
 /// Whether `section` owns the param `cursor` sits on (a multi-field entry
 /// counts across its whole span).
 pub fn sectionHasParam(section: SectionDef, cursor: u16) bool {

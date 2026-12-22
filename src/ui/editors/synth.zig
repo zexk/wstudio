@@ -98,6 +98,15 @@ pub fn paramLabelFor(synth: *const ws.dsp.PolySynth, id: u16, buf: []u8) []const
     return paramLabel(id, buf);
 }
 
+/// `paramLabelFor` with its main-pane section in front ("FILTER 2 cutoff"),
+/// since several sections share the same row names.
+pub fn sectionedLabel(synth: *const ws.dsp.PolySynth, id: u16, buf: []u8) []const u8 {
+    var label_buf: [24]u8 = undefined;
+    const label = paramLabelFor(synth, id, &label_buf);
+    const section = synth_layout.mainSectionOf(id) orelse return std.fmt.bufPrint(buf, "{s}", .{label}) catch "";
+    return std.fmt.bufPrint(buf, "{s} {s}", .{ section.title, label }) catch section.title;
+}
+
 pub fn paramLabel(id: u16, buf: []u8) []const u8 {
     for (synth_layout.main_sections) |sec| {
         for (sec.params) |p| {
@@ -692,6 +701,16 @@ fn stepModTarget(app: *App, row: u8, steps: i32) void {
     setModTarget(app, row, rack.modTargetAt(next).?, true);
 }
 
+/// Switch panes, remembering the main pane's param so returning from the
+/// matrix lands back on the knob being worked on.
+pub fn enterSubview(app: *App, subview: Subview) void {
+    if (app.synth_subview == subview) return;
+    if (app.synth_subview == .main) app.synth_main_cursor = app.synth_cursor;
+    app.synth_subview = subview;
+    app.synth_cursor = cursorFirst(app);
+    if (subview == .main and synth_layout.mainSectionOf(app.synth_main_cursor) != null) app.synth_cursor = app.synth_main_cursor;
+}
+
 /// `m` on any param in any subview: points the first free mod-matrix row
 /// at that param and jumps to the row's source field, so a route is made
 /// from where its destination lives instead of walking `mod_dest_ids` by
@@ -710,7 +729,7 @@ fn assignModFromCursor(app: *App) void {
     const Synth = ws.dsp.PolySynth;
     const dest = app.synth_cursor;
     var label_buf: [48]u8 = undefined;
-    const label = paramLabel(dest, &label_buf);
+    const label = sectionedLabel(synth, dest, &label_buf);
 
     // A row's own source/dest/depth fields are automatable but barred as
     // matrix destinations (see mod_dest_excluded_ids), so `m` on one would
@@ -733,10 +752,10 @@ fn assignModFromCursor(app: *App) void {
     history.flushParamNudge(app);
     setModTarget(app, @intCast(row), .{ .param_id = Synth.mod_dest_ids[target] }, true);
 
-    app.synth_subview = .mod;
+    enterSubview(app, .mod);
     app.synth_cursor = Synth.matrixParamId(row, 0);
     updateScroll(app);
-    app.setStatus("matrix row {d} -> {s}: h/l picks a source, w then h/l sets depth", .{ row + 1, label });
+    app.setStatus("matrix row {d} -> {s}: h/l picks a source, ww then h/l sets depth", .{ row + 1, label });
 }
 
 // zig fmt: off
@@ -758,10 +777,9 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
         .tab => {
             history.flushParamNudge(app);
             app.synth_section_focus = false;
-            app.synth_subview = switch (app.synth_subview) {
+            enterSubview(app, switch (app.synth_subview) {
                 .main => .mod, .mod => .main,
-            };
-            app.synth_cursor = cursorFirst(app);
+            });
             updateScroll(app);
             return true;
         },
@@ -935,7 +953,7 @@ test "modified synth envelope params select per-stage curves" {
 fn adjustModifiedParam(app: *App, steps: i32) void {
     const original = app.synth_cursor;
     app.synth_cursor = curveParam(original) orelse {
-        adjustParam(app, steps * 10);
+        adjustParam(app, if (ws.dsp.PolySynth.isCycleParam(original)) steps else steps * 10);
         return;
     };
     adjustParam(app, steps);

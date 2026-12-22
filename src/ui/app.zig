@@ -674,6 +674,9 @@ pub const App = struct {
     /// param-id space across both; only which ids are reachable/rendered
     /// changes with the subview.
     synth_subview: synth_ed.Subview = .main,
+    /// The main pane's param at the moment Tab or `m` last left it for the
+    /// matrix, so coming back lands on the knob being modulated.
+    synth_main_cursor: u16 = 2,
     /// Oscillator card shown by GUI's grouped oscillator tabs. View-only state.
     synth_osc_tab: u8 = 0,
     /// LFO card shown by GUI's grouped LFO tabs. View-only state.
@@ -4220,7 +4223,7 @@ pub const App = struct {
             const cand = candidates[idx];
             if (fuzzy.matches(pattern, synth_ed.paramLabel(cand.id, &lbuf))) {
                 history.flushParamNudge(self);
-                self.synth_subview = cand.subview;
+                synth_ed.enterSubview(self, cand.subview);
                 self.synth_cursor = cand.id;
                 synth_ed.updateScroll(self);
                 self.setStatus("/{s}  [{d}/{d}]", .{ pattern, idx + 1, candidates.len });

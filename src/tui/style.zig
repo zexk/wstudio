@@ -551,10 +551,10 @@ fn barLabel(step: u32, meter_denominator: u32, bar_units: u32) ?[2]u8 {
 }
 
 /// Tabbed section divider: `▌ OSC [A] B  C ─────`, the drawn card's tab in
-/// brackets and its siblings dim. Only the live card's body follows it, so
+/// brackets, its siblings dim, and any switched-off one marked. Only the live card's body follows it, so
 /// this is the TUI's read of the GUI's tab bar (`[`/`]` cycle them - see
 /// editors/synth.zig's cycleCursorTab).
-pub fn synthTabSection(w: *std.Io.Writer, group: []const u8, labels: []const []const u8, active: usize, color: []const u8) !void {
+pub fn synthTabSection(w: *std.Io.Writer, group: []const u8, labels: []const []const u8, off: []const bool, active: usize, color: []const u8) !void {
     try w.writeAll("  ");
     try w.writeAll(color);
     try w.writeAll(bold);
@@ -573,6 +573,12 @@ pub fn synthTabSection(w: *std.Io.Writer, group: []const u8, labels: []const []c
             try w.print(" {s} ", .{label});
         }
         used += label.len + 2;
+        if (off[i]) {
+            const mark: []const u8 = if (i == active) " off " else "off ";
+            try w.writeAll(rst ++ dim);
+            try w.writeAll(mark);
+            used += mark.len;
+        }
     }
     try w.writeAll(rst);
     try w.writeAll(dim);

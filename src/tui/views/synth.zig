@@ -58,14 +58,19 @@ fn drawSynthTitle(w: *std.Io.Writer, subview: synth_ed.Subview, name: []const u8
 /// bracketed. Only the live card is drawn (see drawSynthGrid), so the card
 /// drawing the strip is always the active tab. A title that names no tabbed
 /// section falls back to the plain divider.
-fn tabSection(w: *std.Io.Writer, title: []const u8, color: []const u8) !void {
+fn tabSection(w: *std.Io.Writer, synth: *const PolySynth, title: []const u8, color: []const u8) !void {
     const sections = &synth_layout.main_sections;
     for (sections, 0..) |sec, si| {
         if (!std.mem.eql(u8, sec.title, title)) continue;
         const range = synth_layout.tabGroupRange(sections, si) orelse break;
         var labels: [8][]const u8 = undefined;
-        for (range.start..range.end, 0..) |i, slot| labels[slot] = tabLabel(sections[i].title);
-        return style.synthTabSection(w, groupLabel(title), labels[0 .. range.end - range.start], si - range.start, color);
+        var off: [8]bool = undefined;
+        for (range.start..range.end, 0..) |i, slot| {
+            labels[slot] = tabLabel(sections[i].title);
+            off[slot] = synth_layout.sectionOff(sections[i], synth);
+        }
+        const n = range.end - range.start;
+        return style.synthTabSection(w, groupLabel(title), labels[0..n], off[0..n], si - range.start, color);
     }
     try synthSection(w, title, color);
 }
@@ -275,7 +280,7 @@ fn wtTableRow(w: *std.Io.Writer, is_sel: bool, dimmed: bool, kind: ?ws.dsp.synth
 
 fn secOscA(w: *std.Io.Writer, synth: *const PolySynth, c: u16) !void {
     var buf: [40]u8 = undefined;
-    try tabSection(w, "OSC A", acc);
+    try tabSection(w, synth, "OSC A", acc);
 
     // zig fmt: off
     // params 2–5: detune, unison, uni.det, spread
@@ -303,7 +308,7 @@ fn secOscA(w: *std.Io.Writer, synth: *const PolySynth, c: u16) !void {
 
 fn secOscB(w: *std.Io.Writer, synth: *const PolySynth, c: u16) !void {
     var buf: [40]u8 = undefined;
-    try tabSection(w, "OSC B", acc);
+    try tabSection(w, synth, "OSC B", acc);
 
     const b_on = synth.osc_b_on;
     try toggleRow(w, c == 6, false, acc, "enabled", b_on);
@@ -333,7 +338,7 @@ fn secOscB(w: *std.Io.Writer, synth: *const PolySynth, c: u16) !void {
 
 fn secEnv(w: *std.Io.Writer, synth: *const PolySynth, c: u16) !void {
     var buf: [40]u8 = undefined;
-    try tabSection(w, "ENV 1", grn);
+    try tabSection(w, synth, "ENV 1", grn);
 
     try barRow(w, c == 16, false, grn, "attack", synth.attack_s, 5.0,
         synth_ed.paramValueText(synth, 16, &buf));
@@ -349,7 +354,7 @@ const filter_type_names = [_][]const u8{ "lp", "hp", "bp", "ntch", "ladr", "diod
 
 fn secFilter(w: *std.Io.Writer, synth: *const PolySynth, c: u16) !void {
     var buf: [40]u8 = undefined;
-    try tabSection(w, "FILTER 1", yel);
+    try tabSection(w, synth, "FILTER 1", yel);
 
     try enumRow(w, c == 20, false, yel, "type", &filter_type_names, @intFromEnum(synth.filter_type));
 
@@ -370,7 +375,7 @@ fn secFilter(w: *std.Io.Writer, synth: *const PolySynth, c: u16) !void {
 
 fn secFenv(w: *std.Io.Writer, synth: *const PolySynth, c: u16) !void {
     var buf: [40]u8 = undefined;
-    try tabSection(w, "ENV 2", grn);
+    try tabSection(w, synth, "ENV 2", grn);
 
     try barRow(w, c == 24, false, grn, "attack", synth.fenv_attack_s, 5.0,
         synth_ed.paramValueText(synth, 24, &buf));
@@ -422,7 +427,7 @@ fn secLfoSlot(w: *std.Io.Writer, synth: *const PolySynth, c: u16, slot: u8, titl
     const ids = lfo_slot_ids[slot];
     const s = lfoSlotState(synth, slot);
     const synced = s.sync != .off;
-    try tabSection(w, title, mag);
+    try tabSection(w, synth, title, mag);
 
     try enumRow(w, c == ids[0], false, mag, "shape", &lfo_shape_names, @intFromEnum(s.shape));
     // Loading a wave overwrites the drawn points, so the row is inert (and
@@ -523,7 +528,7 @@ fn secArp(w: *std.Io.Writer, synth: *const PolySynth, c: u16) !void {
 /// same shape as FENV but not tied to the filter.
 fn secEnv3(w: *std.Io.Writer, synth: *const PolySynth, c: u16) !void {
     var buf: [40]u8 = undefined;
-    try tabSection(w, "ENV 3", grn);
+    try tabSection(w, synth, "ENV 3", grn);
 
     try barRow(w, c == 122, false, grn, "attack", synth.env3_attack_s, 5.0,
         synth_ed.paramValueText(synth, 122, &buf));
@@ -601,7 +606,7 @@ fn warpMax(mode: ws.dsp.synth.WarpMode) f32 {
 
 fn secFilter2(w: *std.Io.Writer, synth: *const PolySynth, c: u16) !void {
     var buf: [40]u8 = undefined;
-    try tabSection(w, "FILTER 2", yel);
+    try tabSection(w, synth, "FILTER 2", yel);
 
     try toggleRow(w, c == 45, false, yel, "enabled", synth.filter2_on);
 
@@ -629,7 +634,7 @@ fn secFilter2(w: *std.Io.Writer, synth: *const PolySynth, c: u16) !void {
 
 fn secOscC(w: *std.Io.Writer, synth: *const PolySynth, c: u16) !void {
     var buf: [40]u8 = undefined;
-    try tabSection(w, "OSC C", acc);
+    try tabSection(w, synth, "OSC C", acc);
 
     const c_on = synth.osc_c_on;
     try toggleRow(w, c == 50, false, acc, "enabled", c_on);

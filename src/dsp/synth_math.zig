@@ -237,16 +237,13 @@ pub fn bendShape(t: f32, curve: f32) f32 {
     return (@exp(k * t) - 1.0) / (@exp(k) - 1.0);
 }
 
-/// Wraps `cur` one variant forward (steps > 0) or backward - every
-/// `.cycle` `ParamSpec` kind below (and the mod matrix's source
-/// stepping) shares this instead of a bespoke forward/backward switch
-/// pair per enum: all of those pairs already reduced to a declaration-
-/// order wrap once written out, this just does that generically.
+/// Moves `cur` by `steps` variants in declaration order, wrapping at both
+/// ends. Shared by every `.cycle` `ParamSpec` kind and the mod matrix's
+/// source stepping.
 pub fn cycleEnum(comptime E: type, cur: E, steps: i32) E {
-    const n: i32 = @typeInfo(E).@"enum".fields.len;
-    const dir: i32 = if (steps > 0) 1 else -1;
-    const ord: i32 = @intFromEnum(cur);
-    return @enumFromInt(@as(u8, @intCast(@mod(ord + dir, n))));
+    const n: i64 = @typeInfo(E).@"enum".fields.len;
+    const ord: i64 = @intFromEnum(cur);
+    return @enumFromInt(@as(u8, @intCast(@mod(ord + steps, n))));
 }
 
 /// The per-sample step *in warped phase*, which is what `polyBlep` has to

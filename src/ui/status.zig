@@ -345,8 +345,8 @@ pub fn drawSynthStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Writer) !
     try writeModeBadge(w, app);
     try writeViewBadge(right, "SYNTH", app.modal.mode);
     try w.writeAll(dim ++ "  " ++ rst);
-    var label_buf: [24]u8 = undefined;
-    try w.writeAll(synth_ed.paramLabelFor(synth, app.synth_cursor, &label_buf));
+    var label_buf: [48]u8 = undefined;
+    try w.writeAll(synth_ed.sectionedLabel(synth, app.synth_cursor, &label_buf));
     try w.writeAll(dim ++ ": " ++ rst);
     try w.writeAll(acc);
     if (ws.dsp.PolySynth.matrixParamAddr(app.synth_cursor)) |addr| {

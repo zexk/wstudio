@@ -3228,6 +3228,18 @@ pub const PolySynth = struct {
         return false;
     }
 
+    /// True for params that step through a short list of named choices, where
+    /// a coarse ±10 nudge would only wrap to an arbitrary entry.
+    pub fn isCycleParam(id: u16) bool {
+        if (wtTableSlot(id) != null) return true;
+        if (id >= lfo_wave_id_base and id < lfo_wave_id_base + 3) return true;
+        if (matrixParamAddr(id)) |addr| return addr.field == 0;
+        inline for (param_specs) |spec| {
+            if (@hasField(PolySynth, spec.field) and spec.id == id) return spec.kind == .cycle;
+        }
+        return false;
+    }
+
     pub fn paramValue(self: *const PolySynth, id: u16) ?f32 {
         if (matrixParamAddr(id)) |addr| {
             const row = self.mod_matrix[addr.row];
