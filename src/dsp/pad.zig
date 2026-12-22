@@ -1445,21 +1445,21 @@ test "adjustParam uses the same bounds as absolute parameter assignment" {
     try testing.expectEqual(WarpMethod.tones, method.warp_method);
 
     var toggled = initial;
-    adjustParam(&toggled, reverse_id, 1);
+    adjustParam(&toggled, reverse_id, 1, 48_000);
     try testing.expect(toggled.reverse);
-    adjustParam(&toggled, reverse_id, 0);
+    adjustParam(&toggled, reverse_id, 0, 48_000);
     try testing.expect(toggled.reverse);
 
     // Play mode is a three-way cycle, not a toggle, and it wraps both ways.
-    adjustParam(&toggled, gate_id, 1);
+    adjustParam(&toggled, gate_id, 1, 48_000);
     try testing.expectEqual(PlayMode.gate, playMode(&toggled));
-    adjustParam(&toggled, gate_id, 0);
+    adjustParam(&toggled, gate_id, 0, 48_000);
     try testing.expectEqual(PlayMode.gate, playMode(&toggled));
-    adjustParam(&toggled, gate_id, 1);
+    adjustParam(&toggled, gate_id, 1, 48_000);
     try testing.expectEqual(PlayMode.retrigger, playMode(&toggled));
-    adjustParam(&toggled, gate_id, 1);
+    adjustParam(&toggled, gate_id, 1, 48_000);
     try testing.expectEqual(PlayMode.one_shot, playMode(&toggled));
-    adjustParam(&toggled, gate_id, -1);
+    adjustParam(&toggled, gate_id, -1, 48_000);
     try testing.expectEqual(PlayMode.retrigger, playMode(&toggled));
     // An absolute write round-trips through paramValue for every mode.
     for (0..play_mode_names.len) |i| {
