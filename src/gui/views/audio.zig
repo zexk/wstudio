@@ -31,29 +31,40 @@ pub fn draw(app: anytype) void {
     const source = core.session.project.audioSource(region.source_id) orelse return;
     const channels: u64 = @max(source.channel_count, 1);
     const range = audio_ed.peakSampleRange(region.source_start_frame, region.source_length_frames, source.samples.len / channels, channels);
+    widgets.sectionTitle("region", theme.audio);
+    zgui.sameLine(.{ .spacing = gui_style.space_md });
+    zgui.textDisabled("{d}/{d}", .{ core.audio_clip + 1, clips.len });
+    zgui.sameLine(.{ .spacing = gui_style.space_sm });
+    zgui.beginDisabled(.{ .disabled = clips.len < 2 });
+    if (widgets.iconButton(icons.left ++ "##audio-prev", "Previous region  k")) core.handleKey(.{ .char = 'k' }, core.now_ns);
+    zgui.sameLine(.{ .spacing = gui_style.space_xs });
+    if (widgets.iconButton(icons.right ++ "##audio-next", "Next region  j")) core.handleKey(.{ .char = 'j' }, core.now_ns);
+    zgui.endDisabled();
+    zgui.sameLine(.{ .spacing = gui_style.space_md });
+    zgui.textDisabled("take {d}/{d}", .{ region.takeNumber(), region.takeCount() });
+    zgui.sameLine(.{ .spacing = gui_style.space_sm });
+    zgui.beginDisabled(.{ .disabled = region.takeCount() < 2 });
+    if (widgets.iconButton(icons.left ++ "##audio-take-prev", "Previous take  [")) core.handleKey(.{ .char = '[' }, core.now_ns);
+    zgui.sameLine(.{ .spacing = gui_style.space_xs });
+    if (widgets.iconButton(icons.right ++ "##audio-take-next", "Next take  ]")) core.handleKey(.{ .char = ']' }, core.now_ns);
+    zgui.endDisabled();
+
     drawWaveform(app, source.samples[range.start..range.end]);
 
     const seconds = @as(f64, @floatFromInt(region.source_length_frames)) / @as(f64, @floatFromInt(@max(source.sample_rate, 1)));
-    zgui.text("Region {d}/{d}   {s}", .{ core.audio_clip + 1, clips.len, std.fs.path.basename(source.path) });
-    zgui.textDisabled("{d:.2}s   {d} Hz   {d} channels   peak {d:.1} dBFS   gain {s}{d:.1} dB   stretch {d:.2}x   take {d}/{d}", .{ seconds, source.sample_rate, source.channel_count, audio_ed.selectedPeakDb(core) orelse -120, if (region.gain_db >= 0) "+" else "", region.gain_db, region.stretch_ratio, region.takeNumber(), region.takeCount() });
+    zgui.text("{s}", .{std.fs.path.basename(source.path)});
+    zgui.sameLine(.{ .spacing = gui_style.space_md });
+    zgui.textDisabled("{d:.2} s  |  {d} Hz  |  {d} channel{s}  |  peak {d:.1} dBFS  |  gain {s}{d:.1} dB  |  stretch {d:.2}x{s}", .{ seconds, source.sample_rate, source.channel_count, if (source.channel_count == 1) "" else "s", audio_ed.selectedPeakDb(core) orelse -120, if (region.gain_db >= 0) "+" else "", region.gain_db, region.stretch_ratio, if (region.reverse) "  |  reversed" else "" });
     zgui.spacing();
-    if (widgets.iconButton(icons.left ++ "##audio-prev", "Previous region  k")) core.handleKey(.{ .char = 'k' }, core.now_ns);
-    zgui.sameLine(.{});
-    if (widgets.iconButton(icons.right ++ "##audio-next", "Next region  j")) core.handleKey(.{ .char = 'j' }, core.now_ns);
-    zgui.sameLine(.{});
-    if (zgui.button("Previous take  [", .{})) core.handleKey(.{ .char = '[' }, core.now_ns);
-    zgui.sameLine(.{});
-    if (zgui.button("Next take  ]", .{})) core.handleKey(.{ .char = ']' }, core.now_ns);
-    zgui.sameLine(.{});
-    if (zgui.button("Arrangement", .{})) core.handleKey(.{ .char = 'a' }, core.now_ns);
-    zgui.sameLine(.{});
-    if (zgui.button("Import audio", .{})) core.handleKey(.{ .char = 'i' }, core.now_ns);
-    zgui.sameLine(.{});
     if (zgui.button("Normalize", .{})) audio_ed.normalizeSelected(core);
-    zgui.sameLine(.{});
-    if (zgui.button(if (region.reverse) "Forward" else "Reverse", .{})) audio_ed.reverseSelected(core);
-    zgui.sameLine(.{});
-    if (zgui.button("Track FX", .{})) core.handleKey(.{ .char = 'x' }, core.now_ns);
+    zgui.sameLine(.{ .spacing = gui_style.space_sm });
+    if (zgui.button(if (region.reverse) "Play forward" else "Reverse", .{})) audio_ed.reverseSelected(core);
+    zgui.sameLine(.{ .spacing = gui_style.space_sm });
+    if (zgui.button("Import audio", .{})) core.handleKey(.{ .char = 'i' }, core.now_ns);
+    zgui.sameLine(.{ .spacing = gui_style.space_sm });
+    if (zgui.button("Track effects", .{})) core.handleKey(.{ .char = 'x' }, core.now_ns);
+    zgui.sameLine(.{ .spacing = gui_style.space_sm });
+    if (zgui.button("Show in arrangement", .{})) core.handleKey(.{ .char = 'a' }, core.now_ns);
 }
 
 fn drawWaveform(app: anytype, samples: []const f32) void {
