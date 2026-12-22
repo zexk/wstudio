@@ -101,6 +101,9 @@ fn drawTransportControls(app: anytype, snap: ws.engine.UiSnapshot) void {
     if (widgets.iconButton(icons.undo ++ "##transport-undo", "")) history.doUndo(&app.core);
     zgui.sameLine(.{ .spacing = 5 });
     if (widgets.iconButton(icons.redo ++ "##transport-redo", "")) history.doRedo(&app.core);
+    // The readouts beside this group align to its last line; a framed one
+    // would push all of their labels a frame padding down.
+    zgui.dummy(.{ .w = 0, .h = 0 });
     zgui.endGroup();
 }
 
@@ -338,7 +341,10 @@ pub fn drawStatus(app: anytype) void {
                 if (app.core.session.song_mode) theme.audio else theme.rhythm
             else
                 statusModeColor(app.core.modal.mode);
-            drawStatusSegmentRight(draw, pos[0] + size[0], pos[1], size[1], theme.bg2, right_color, text.right);
+            const chip_x = drawStatusSegmentRight(draw, pos[0] + size[0], pos[1], size[1], theme.bg2, right_color, text.right);
+            // Every editor names its track in the same place.
+            const subject = statusSubject(&app.core);
+            if (subject.len > 0) _ = drawStatusSegmentRight(draw, chip_x, pos[1], size[1], theme.bg3, theme.fg0, subject);
         }
     }
     zgui.end();
@@ -374,6 +380,24 @@ const StatusText = struct { left: []const u8, right: []const u8 };
 // ui/status.zig's renderers are the canonical footer content for both
 // frontends; the GUI strips their SGR codes and supplies its own
 // presentation so the two stay in sync.
+/// The track or bus an editor view is working on; empty where the view shows
+/// more than one, or names its target itself.
+fn statusSubject(core: anytype) []const u8 {
+    return switch (core.view) {
+        .synth_editor, .piano_roll, .drum_grid, .slicer_grid, .sampler_editor, .track_spectrum, .soundfont_editor, .audio_editor => {
+            const track = core.currentTrack();
+            const tracks = core.session.project.tracks.items;
+            return if (track < tracks.len) tracks[track].name else "";
+        },
+        .group_spectrum => if (core.eq_group < core.session.groups.len)
+            (if (core.session.groups[core.eq_group]) |group| group.name else "")
+        else
+            "",
+        .master_spectrum => "MASTER",
+        else => "",
+    };
+}
+
 fn tuiStatusText(app: anytype, left_out: []u8, right_out: []u8) StatusText {
     var left_ansi: [2048]u8 = undefined;
     var right_ansi: [256]u8 = undefined;
@@ -533,11 +557,12 @@ fn drawStatusSegment(draw: zgui.DrawList, x: f32, y: f32, height: f32, bg: [4]f3
     return x + width;
 }
 
-fn drawStatusSegmentRight(draw: zgui.DrawList, right: f32, y: f32, height: f32, bg: [4]f32, fg: [4]f32, label: []const u8) void {
+fn drawStatusSegmentRight(draw: zgui.DrawList, right: f32, y: f32, height: f32, bg: [4]f32, fg: [4]f32, label: []const u8) f32 {
     const padding: f32 = gui_style.space_md;
     const text_size = zgui.calcTextSize(label, .{});
     const width = text_size[0] + padding * 2;
     const x = right - width;
     draw.addRectFilled(.{ .pmin = .{ x, y }, .pmax = .{ right, y + height }, .col = color(bg) });
     draw.addText(.{ x + padding, y + (height - text_size[1]) / 2 }, color(fg), "{s}", .{label});
+    return x;
 }
