@@ -81,6 +81,38 @@ pub fn overlayWidth() f32 {
     return @min(zgui.getContentRegionAvail()[0], 884);
 }
 
+/// The title over a run of rows, in the caption capitals every card header
+/// uses. `detail` says what kind of rows they are, in quiet ink.
+pub fn groupHeader(name: []const u8, detail: []const u8) void {
+    zgui.alignTextToFramePadding();
+    var buf: [64]u8 = undefined;
+    const len = @min(name.len, buf.len);
+    style.pushFont(.caption);
+    zgui.textColored(theme.fg2, "{s}", .{std.ascii.upperString(buf[0..len], name[0..len])});
+    if (detail.len > 0) {
+        zgui.sameLine(.{});
+        zgui.textColored(theme.fg3, "{s}", .{detail});
+    }
+    style.popFont();
+}
+
+/// A picker row's surface, and the accent bar that marks the cursor's row.
+/// Only that row carries a bar: one on every row plus a frame on the chosen
+/// one gave the list competing edges.
+///
+/// The bar is the row's own rect clipped to its left edge, not a 4px rect of
+/// its own: ImGui clamps a corner radius to half the smaller side, so a
+/// narrow rect rounds tighter than the row behind it and its square corners
+/// poke past the row's rounded ones.
+pub fn rowSurface(draw_list: zgui.DrawList, origin: [2]f32, size: [2]f32, selected: bool, hovered: bool, accent: [4]f32) void {
+    const pmax = [2]f32{ origin[0] + size[0], origin[1] + size[1] };
+    draw_list.addRectFilled(.{ .pmin = origin, .pmax = pmax, .col = color(if (selected or hovered) theme.bg3 else theme.bg2), .rounding = style.item_rounding });
+    if (!selected) return;
+    draw_list.pushClipRect(.{ .pmin = origin, .pmax = .{ origin[0] + accent_bar_w, pmax[1] }, .intersect_with_current = true });
+    draw_list.addRectFilled(.{ .pmin = origin, .pmax = pmax, .col = color(accent), .rounding = style.item_rounding });
+    draw_list.popClipRect();
+}
+
 /// Every picker overlay opens the same way the TUI's does: what it does,
 /// what it acts on, how many rows survived the filter, the filter itself,
 /// and a one-line subtitle. `pub` so the file browser heads up the same way.
@@ -93,7 +125,7 @@ pub fn header(accent: [4]f32, title: []const u8, target: []const u8, subtitle: [
     // The count only says something once a filter narrows the list.
     if (filter.len > 0) {
         zgui.sameLine(.{ .spacing = 14 });
-        zgui.textColored(theme.modulation, "/{s}", .{filter});
+        zgui.textColored(theme.focus, "/{s}", .{filter});
         zgui.sameLine(.{});
         zgui.textDisabled("{d} match{s}", .{ count, if (count == 1) "" else "es" });
     }
@@ -138,7 +170,7 @@ pub fn drawInstrument(app: anytype) void {
     // same as the TUI's list - a multi-column card grid would make "down"
     // jump sideways instead.
     const width = overlayWidth();
-    zgui.textColored(theme.fg2, "INTERNAL", .{});
+    groupHeader("internal", "");
     for (items, 0..) |entry, i| {
         var id_buf: [48]u8 = undefined;
         const id = std.fmt.bufPrintZ(&id_buf, "instrument-card-{d}", .{i}) catch continue;
@@ -146,7 +178,7 @@ pub fn drawInstrument(app: anytype) void {
             .poly_synth => theme.focus,
             .sampler, .soundfont, .acoustic => theme.audio,
             .drum_machine => theme.rhythm,
-            .slicer => theme.modulation,
+            .slicer => theme.audio,
             else => theme.focus,
         };
         if (drawCard(id, entry.label, entry.description, accent, app.core.picker_cursor == i, width, filter)) {
@@ -154,9 +186,7 @@ pub fn drawInstrument(app: anytype) void {
         }
     }
     zgui.spacing();
-    zgui.textColored(theme.fg2, "EXTERNAL", .{});
-    zgui.sameLine(.{});
-    zgui.textDisabled("CLAP / VST3", .{});
+    groupHeader("external", "CLAP / VST3");
     drawPluginScanButton(app);
     const external_count = app.core.filteredInstrumentPluginCount();
     var clipper = zgui.ListClipper.init();
@@ -193,12 +223,12 @@ pub fn drawFx(app: anytype) void {
     if (total_count > 0) {
         app.core.fx_picker_cursor = @intCast(@min(app.core.fx_picker_cursor, total_count - 1));
     }
-    header(theme.modulation, icons.eq ++ "  INSERT EFFECT", app.core.pickerTargetName(), "", total_count, filter);
+    header(theme.focus, icons.eq ++ "  INSERT EFFECT", app.core.pickerTargetName(), "", total_count, filter);
     zgui.spacing();
     // Single column, matching the TUI list's flat j/k stepping - see
     // drawInstrument's comment above.
     const width = available;
-    zgui.textColored(theme.fg2, "INTERNAL", .{});
+    groupHeader("internal", "");
     for (0..count) |i| {
         const kind = kinds[i];
         var id_buf: [48]u8 = undefined;
@@ -211,9 +241,7 @@ pub fn drawFx(app: anytype) void {
         }
     }
     zgui.spacing();
-    zgui.textColored(theme.fg2, "EXTERNAL", .{});
-    zgui.sameLine(.{});
-    zgui.textDisabled("CLAP / VST3", .{});
+    groupHeader("external", "CLAP / VST3");
     drawPluginScanButton(app);
     const external_count = total_count - count;
     var clipper = zgui.ListClipper.init();
@@ -268,21 +296,9 @@ fn drawCard(id: [:0]const u8, label: []const u8, desc: ?[]const u8, accent: [4]f
     if (!zgui.isItemVisible()) return clicked;
     const hovered = zgui.isItemHovered(.{});
     const draw_list = zgui.getWindowDrawList();
-    draw_list.addRectFilled(.{ .pmin = origin, .pmax = .{ origin[0] + width, origin[1] + height }, .col = color(if (selected or hovered) theme.bg3 else theme.bg2), .rounding = style.item_rounding });
-    // Only the cursor card carries the accent bar. A bar on every card plus
-    // a focus frame on the chosen one and on the panel gave the list three
-    // competing edges, and in a single-kind list every bar was the same.
-    // The accent bar is the card's own rect clipped to its left edge, not a
-    // 4px rect of its own: ImGui clamps a corner radius to half the smaller
-    // side, so a narrow rect rounds tighter than the card behind it and its
-    // square corners poke past the card's rounded ones.
-    if (selected) {
-        draw_list.pushClipRect(.{ .pmin = origin, .pmax = .{ origin[0] + accent_bar_w, origin[1] + height }, .intersect_with_current = true });
-        draw_list.addRectFilled(.{ .pmin = origin, .pmax = .{ origin[0] + width, origin[1] + height }, .col = color(accent), .rounding = style.item_rounding });
-        draw_list.popClipRect();
-    }
+    rowSurface(draw_list, origin, .{ width, height }, selected, hovered, accent);
     const text_y = if (desc == null) (height - zgui.getTextLineHeight()) * 0.5 else style.space_sm;
-    drawFuzzyLabel(draw_list, .{ origin[0] + style.space_md, origin[1] + text_y }, label, filter, accent, if (selected) theme.fg0 else theme.fg1);
+    drawFuzzyLabel(draw_list, .{ origin[0] + style.space_md, origin[1] + text_y }, label, filter, if (selected) theme.fg0 else theme.fg1);
     if (desc) |text| draw_list.addText(.{ origin[0] + style.space_md, origin[1] + 29 }, color(theme.fg3), "{s}", .{text});
     return clicked;
 }
@@ -290,7 +306,7 @@ fn drawCard(id: [:0]const u8, label: []const u8, desc: ?[]const u8, accent: [4]f
 /// Paint `label`, tinting the bytes the `/` filter matched - the GUI's
 /// answer to the TUI's reverse-video match highlight (tui/views/browser.zig),
 /// off the same `ui/fuzzy.zig` positions. Shared with the file browser.
-pub fn drawFuzzyLabel(draw_list: anytype, origin: [2]f32, label: []const u8, filter: []const u8, accent: [4]f32, base: [4]f32) void {
+pub fn drawFuzzyLabel(draw_list: anytype, origin: [2]f32, label: []const u8, filter: []const u8, base: [4]f32) void {
     if (filter.len == 0 or label.len > 256) {
         draw_list.addText(origin, color(base), "{s}", .{label});
         return;
@@ -304,7 +320,7 @@ pub fn drawFuzzyLabel(draw_list: anytype, origin: [2]f32, label: []const u8, fil
         var end = start + 1;
         while (end < label.len and positions[end] == matched) : (end += 1) {}
         const run = label[start..end];
-        draw_list.addText(.{ x, origin[1] }, color(if (matched) accent else base), "{s}", .{run});
+        draw_list.addText(.{ x, origin[1] }, color(if (matched) theme.focus else base), "{s}", .{run});
         x += zgui.calcTextSize(run, .{})[0];
         start = end;
     }
@@ -342,8 +358,8 @@ pub fn drawPreset(app: anytype) void {
     var ordinal: usize = 0;
     for (rows, 0..) |row, row_index| switch (row) {
         .header => |section| {
-            zgui.textColored(theme.fg2, "{s}", .{section});
-            widgets.rule();
+            if (row_index > 0) zgui.spacing();
+            groupHeader(section, "");
         },
         .entry => |entry| {
             var id_buf: [48]u8 = undefined;

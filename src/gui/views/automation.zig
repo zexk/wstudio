@@ -56,13 +56,13 @@ fn curveTitle(core: anytype, clip: *const ws.Clip, buf: []u8) []const u8 {
 }
 
 fn drawEmptyState() void {
-    const width = zgui.getContentRegionAvail()[0];
-    const origin = zgui.getCursorScreenPos();
-    _ = zgui.invisibleButton("automation-empty", .{ .w = width, .h = 150 });
-    const draw_list = zgui.getWindowDrawList();
-    draw_list.addRectFilled(.{ .pmin = origin, .pmax = .{ origin[0] + width, origin[1] + 150 }, .col = color(theme.bg2), .rounding = style.panel_rounding });
-    draw_list.addText(.{ origin[0] + 22, origin[1] + 29 }, color(theme.fg0), "No clip selected", .{});
-    draw_list.addText(.{ origin[0] + 22, origin[1] + 59 }, color(theme.fg3), "Stamp a clip, then press a", .{});
+    _ = widgets.emptyState(.{
+        .id = "automation-empty",
+        .title = "NO CLIP SELECTED",
+        .explanation = "Automation lives on arrangement clips.",
+        .shortcut = "Stamp a clip, then press a",
+        .accent = theme.modulation,
+    });
 }
 
 fn drawTargetStrip(app: anytype, clip: *ws.Clip) void {
@@ -333,8 +333,7 @@ pub fn drawParamPicker(app: anytype) void {
     for (rows) |row| switch (row) {
         .header => |name| {
             zgui.spacing();
-            zgui.textColored(theme.fg3, "{s}", .{name});
-            widgets.rule();
+            picker.groupHeader(name, "");
         },
         .param => |i| {
             const p = params[i];
@@ -347,14 +346,13 @@ pub fn drawParamPicker(app: anytype) void {
             scroll.noteFocusRow(selected, origin[1], 36);
             const hovered = zgui.isItemHovered(.{});
             const draw_list = zgui.getWindowDrawList();
-            draw_list.addRectFilled(.{ .pmin = origin, .pmax = .{ origin[0] + width, origin[1] + 34 }, .col = color(if (selected) theme.bg4 else if (hovered) theme.bg3 else theme.bg2), .rounding = style.item_rounding });
-            if (selected) draw_list.addRect(.{ .pmin = .{ origin[0] + 1, origin[1] + 1 }, .pmax = .{ origin[0] + width - 1, origin[1] + 33 }, .col = color(theme.focus), .rounding = style.item_rounding, .thickness = 2 });
+            picker.rowSurface(draw_list, origin, .{ width, 36 }, selected, hovered, theme.focus);
             // Same dot the TUI puts on params the clip already automates -
             // without it there's no telling which rows would add a lane and
             // which would only jump to one.
             const has_lane = if (clip) |c| c.automation.findSynthParam(0, p.id) != null else false;
             if (has_lane) draw_list.addText(.{ origin[0] + 12, origin[1] + 8 }, color(theme.modulation), "\u{2022}", .{});
-            picker.drawFuzzyLabel(draw_list, .{ origin[0] + 26, origin[1] + 8 }, p.label, filter, theme.modulation, if (selected) theme.fg0 else theme.fg1);
+            picker.drawFuzzyLabel(draw_list, .{ origin[0] + 26, origin[1] + 8 }, p.label, filter, if (selected) theme.fg0 else theme.fg1);
             var range_buf: [48]u8 = undefined;
             const range = compactParamRange(&range_buf, p.label, p.range);
             const range_width = zgui.calcTextSize(range, .{})[0];

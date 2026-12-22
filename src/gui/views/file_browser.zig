@@ -17,14 +17,14 @@ const color = style.color;
 
 pub fn draw(app: anytype) void {
     if (app.core.browser_recent_mode) {
-        widgets.coloredTitle(theme.audio, icons.recent ++ "  RECENT PROJECTS", .{});
+        widgets.coloredTitle(theme.focus, icons.recent ++ "  RECENT PROJECTS", .{});
         widgets.rule();
         zgui.spacing();
         drawRecentProjects(app);
         return;
     }
     if (app.core.browser_bookmark_mode) {
-        widgets.coloredTitle(theme.audio, icons.bookmark ++ "  BOOKMARKS", .{});
+        widgets.coloredTitle(theme.focus, icons.bookmark ++ "  BOOKMARKS", .{});
         widgets.rule();
         zgui.spacing();
         drawBookmarks(app);
@@ -32,7 +32,7 @@ pub fn draw(app: anytype) void {
     }
 
     var purpose_buf: [64]u8 = undefined;
-    widgets.coloredTitle(theme.audio, icons.browse ++ "  BROWSE", .{});
+    widgets.coloredTitle(theme.focus, icons.browse ++ "  BROWSE", .{});
     zgui.sameLine(.{});
     zgui.textDisabled("{s}", .{app.core.browser_purpose.displayLabel(&purpose_buf)});
     if (app.core.browser_purpose == .load_pad) {
@@ -48,7 +48,7 @@ pub fn draw(app: anytype) void {
     // does not narrow the listing the way a picker's filter does.
     if (pattern.len > 0) {
         zgui.sameLine(.{ .spacing = 14 });
-        zgui.textColored(theme.modulation, "search: {s}", .{pattern});
+        zgui.textColored(theme.focus, "search: {s}", .{pattern});
     }
     zgui.textDisabled("{s}", .{app.core.browser_dir});
     widgets.rule();
@@ -159,29 +159,23 @@ fn drawEntry(name: []const u8, is_dir: bool, selected: bool, in_visual: bool, in
     scroll.noteFocusRow(selected, origin[1], height);
     const hovered = zgui.isItemHovered(.{});
     const draw_list = zgui.getWindowDrawList();
-    if (selected or hovered or in_visual) draw_list.addRectFilled(.{
-        .pmin = origin,
-        .pmax = .{ origin[0] + width, origin[1] + height },
-        .col = color(if (selected) theme.bg4 else theme.bg2),
-        .rounding = style.item_rounding,
-    });
-    // Hover paints a fill too - without this the cursor row and a hovered
-    // row read the same. A visual-range row gets the fg0 outline the tracks
-    // view already uses for its own visual rows.
-    if (selected or in_visual) draw_list.addRect(.{
+    picker.rowSurface(draw_list, origin, .{ width, height }, selected, hovered or in_visual, theme.focus);
+    // A visual-range row gets the fg0 outline the tracks view already uses
+    // for its own visual rows.
+    if (in_visual) draw_list.addRect(.{
         .pmin = .{ origin[0] + 1, origin[1] + 1 },
         .pmax = .{ origin[0] + width - 1, origin[1] + height - 1 },
-        .col = color(if (selected) theme.focus else theme.fg0),
+        .col = color(theme.fg0),
         .rounding = style.item_rounding,
-        .thickness = if (in_visual and !selected) 2 else 1,
+        .thickness = 2,
     });
     // A leading kind icon where the TUI listing puts a trailing "/": the
     // icon says what a file row is too, which the slash never did, and the
     // GUI has a glyph font to say it with where a terminal may not.
-    draw_list.addText(.{ origin[0] + 8, origin[1] + 4 }, color(if (is_dir) theme.audio else theme.fg3), "{s}", .{if (is_dir) icons.folder else icons.audio_file});
+    draw_list.addText(.{ origin[0] + 12, origin[1] + 4 }, color(if (is_dir) theme.audio else theme.fg3), "{s}", .{if (is_dir) icons.folder else icons.audio_file});
     // Same match highlight the TUI browser paints in reverse video: the `/`
     // search only moves the cursor, so without it there's nothing showing
     // *why* a row matched.
-    picker.drawFuzzyLabel(draw_list, .{ origin[0] + 30, origin[1] + 4 }, name, filter, theme.modulation, if (selected) theme.fg0 else theme.fg1);
+    picker.drawFuzzyLabel(draw_list, .{ origin[0] + 34, origin[1] + 4 }, name, filter, if (selected) theme.fg0 else theme.fg1);
     return clicked;
 }
