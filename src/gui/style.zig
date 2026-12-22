@@ -38,6 +38,7 @@ pub const Palette = struct {
     danger: [4]f32,
     rhythm: [4]f32,
     audio: [4]f32,
+    routing: [4]f32,
     tracks: [16][4]f32,
 };
 
@@ -69,6 +70,7 @@ fn fromIdentity(id: ws.theme_identity.Identity) Palette {
         .danger = rgb(id.danger),
         .rhythm = rgb(id.rhythm),
         .audio = rgb(id.audio),
+        .routing = rgb(id.blue),
         .tracks = tracks,
     };
 }
@@ -194,7 +196,7 @@ pub fn legibleOn(bg: [4]f32) [4]f32 {
 /// so a unit keeps its color from browse to edit.
 pub fn fxKindAccent(kind: ws.FxKind) [4]f32 {
     return switch (kind) {
-        .gate, .comp, .sidechain, .mb_comp, .ott, .limiter, .transient_shaper, .expander, .clipper => palette.danger,
+        .gate, .comp, .sidechain, .mb_comp, .ott, .limiter, .transient_shaper, .expander, .clipper => palette.routing,
         .eq, .filter, .crossover, .utility, .stereo_width => palette.rhythm,
         .sat, .amp, .crush, .tape => palette.modulation,
         .chorus, .flanger, .phaser, .freq_shift, .pitch_shift, .auto_pan => palette.focus,

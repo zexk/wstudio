@@ -496,7 +496,7 @@ fn drawGroupRow(app: anytype, group_index: u8, display_row: usize, height: f32) 
     const origin = chrome.origin;
     const width = chrome.width;
     const selected = chrome.selected;
-    const accent = theme.modulation;
+    const accent = theme.routing;
 
     drawSideStrip(draw_list, origin, height, accent, "{s}", .{if (group.folded) icons.fold_closed else icons.fold_open});
 
@@ -506,7 +506,7 @@ fn drawGroupRow(app: anytype, group_index: u8, display_row: usize, height: f32) 
     };
     const text_x = origin[0] + strip_w + gui_style.space_md;
     const label_y = labelTops(origin[1], height);
-    draw_list.addText(.{ text_x, label_y.name }, color(if (selected) theme.fg0 else theme.modulation), "{d:0>2}  {s}", .{ group_index + 1, group.name });
+    draw_list.addText(.{ text_x, label_y.name }, color(if (selected) theme.fg0 else theme.fg1), "{d:0>2}  {s}", .{ group_index + 1, group.name });
     drawDetail(draw_list, .{ text_x, label_y.detail }, "group \u{00b7} {d} track{s}", .{ member_count, if (member_count == 1) "" else "s" });
 
     const block_x0 = drawInfoBlockBg(draw_list, origin, width, height);
@@ -571,7 +571,7 @@ fn drawMasterRow(app: anytype, height: f32) void {
 
     const text_x = origin[0] + strip_w + gui_style.space_md;
     const label_y = labelTops(origin[1], height);
-    draw_list.addText(.{ text_x, label_y.name }, color(if (selected) theme.fg0 else theme.modulation), "MASTER", .{});
+    draw_list.addText(.{ text_x, label_y.name }, color(if (selected) theme.fg0 else theme.fg1), "MASTER", .{});
     drawDetail(draw_list, .{ text_x, label_y.detail }, "bus", .{});
 
     const block_x0 = drawInfoBlockBg(draw_list, origin, width, height);
@@ -685,7 +685,7 @@ fn drawFxChips(draw_list: zgui.DrawList, fx: *const ws.Fx, start_x: f32, y: f32,
         const chip_w = zgui.calcTextSize(label, .{})[0] + 2 * gui_style.space_sm;
         if (x + chip_w > max_x) break;
         draw_list.addRectFilled(.{ .pmin = .{ x, y }, .pmax = .{ x + chip_w, y + chip_h }, .col = color(theme.bg2), .rounding = gui_style.item_rounding });
-        draw_list.addText(.{ x + gui_style.space_sm, y + 2 }, color(if (unit.bypassed) theme.fg3 else theme.audio), "{s}", .{label});
+        draw_list.addText(.{ x + gui_style.space_sm, y + 2 }, color(if (unit.bypassed) theme.fg3 else gui_style.fxKindAccent(unit.kind())), "{s}", .{label});
         x += chip_w + gui_style.space_xs;
     }
 }
