@@ -1439,9 +1439,9 @@ test "adjustParam uses the same bounds as absolute parameter assignment" {
     // Starts on `tones` (the default), so a nudge either way lands on beats
     // and comes back.
     var method = initial;
-    adjustParam(&method, warp_method_id, 1);
+    adjustParam(&method, warp_method_id, 1, 48_000);
     try testing.expectEqual(WarpMethod.beats, method.warp_method);
-    adjustParam(&method, warp_method_id, -1);
+    adjustParam(&method, warp_method_id, -1, 48_000);
     try testing.expectEqual(WarpMethod.tones, method.warp_method);
 
     var toggled = initial;
@@ -1473,7 +1473,7 @@ test "time nudges expand short envelope and fade values" {
     pad.attack_s = 0.005;
     pad.release_s = 0.005;
     adjustParam(&pad, 3, 1, 48_000);
-    adjustParam(&pad, 6, 12);
+    adjustParam(&pad, 6, 12, 48_000);
     try std.testing.expect(pad.attack_s > 0.016 and pad.attack_s < 0.018);
     try std.testing.expectApproxEqAbs(@as(f32, 0.01), pad.release_s, 1e-6);
 }
