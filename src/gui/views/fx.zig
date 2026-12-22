@@ -138,15 +138,19 @@ fn drawEditor(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit) void
     const accent = kindAccent(unit.kind());
     zgui.alignTextToFramePadding();
     zgui.textColored(accent, "{s}", .{spectrum_ed.editorTitle(unit.kind())});
+    if (unit.bypassed) {
+        zgui.sameLine(.{ .spacing = style.space_md });
+        zgui.textColored(theme.danger, "BYPASSED", .{});
+    }
     // Window-control position: bypass and remove sit at the right edge, the
     // close-style x last, where a mouse user reaches for it.
     const button_w = zgui.getFrameHeight() + 2 * style.space_sm;
     zgui.sameLine(.{});
     zgui.setCursorPosX(zgui.getCursorPosX() + @max(0, zgui.getContentRegionAvail()[0] - (2 * button_w + 5)));
-    if (widgets.activeIconButton(icons.bypass ++ "##fx-bypass", "", unit.bypassed, theme.danger)) spectrum_ed.toggleBypass(&app.core, target);
+    if (widgets.activeIconButton(icons.bypass ++ "##fx-bypass", "Bypass  b", unit.bypassed, theme.danger)) spectrum_ed.toggleBypass(&app.core, target);
     zgui.sameLine(.{ .spacing = 5 });
     zgui.pushStyleColor4f(.{ .idx = .button_hovered, .c = theme.danger });
-    const removed = widgets.iconButton(icons.close ++ "##fx-remove", "");
+    const removed = widgets.iconButton(icons.close ++ "##fx-remove", "Remove effect  x");
     if (removed) spectrum_ed.removeFocused(&app.core, target);
     zgui.popStyleColor(.{});
     if (removed) return;
@@ -178,7 +182,6 @@ fn drawEditor(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit) void
         drawEffectDisplay(app, target, unit, gridCeiling(rows, grouped) + 2 * zgui.getStyle().item_spacing[1]);
         zgui.spacing();
         if (grouped) drawGroupedGrid(app, target, unit, plan, param_count) else drawParamGrid(app, target, unit, grid);
-        if (unit.bypassed) zgui.textColored(theme.danger, "BYPASSED  (b to re-enable)", .{});
     }
 }
 
@@ -196,7 +199,6 @@ fn drawEffectDisplay(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUni
     var text_buf: [3][20]u8 = undefined;
     var row_buf: [3]MeterRow = undefined;
     const rows = meterRows(unit, &row_buf, &text_buf);
-    const has_plot = showsEffectCurve(unit.kind());
     const title_h = zgui.getTextLineHeight() + 2 * display_pad;
     const meter_h: f32 = if (rows.len == 0) 0 else display_pad + @as(f32, @floatFromInt(rows.len)) * meter_row_h;
 
@@ -208,7 +210,9 @@ fn drawEffectDisplay(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUni
     // content-sized, and stretching the box around them just floats them in
     // the middle of an empty rectangle.
     const room: f32 = @max(size[1] - grid_reserve, 100);
-    const body_h: f32 = if (rows.len > 0) meter_h else zgui.getTextLineHeight() + display_pad;
+    // A window too short for a readable curve keeps the meters alone.
+    const has_plot = showsEffectCurve(unit.kind()) and room >= title_h + meter_h + 72;
+    const body_h: f32 = if (rows.len > 0) meter_h else 0;
     const height: f32 = if (has_plot) room else @min(room, title_h + body_h);
     const origin = zgui.getCursorScreenPos();
     _ = zgui.invisibleButton("fx-effect-display", .{ .w = size[0], .h = height });
@@ -216,7 +220,7 @@ fn drawEffectDisplay(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUni
     const accent = kindAccent(unit.kind());
     draw_list.addRectFilled(.{ .pmin = origin, .pmax = .{ origin[0] + size[0], origin[1] + height }, .col = color(theme.bg0), .rounding = style.panel_rounding });
 
-    draw_list.addText(.{ origin[0] + display_pad, origin[1] + display_pad }, color(theme.fg2), "{s}", .{spectrum_ed.effectSpec(unit.kind()).display_label});
+    draw_list.addText(.{ origin[0] + display_pad, origin[1] + display_pad }, color(theme.fg2), "{s}", .{if (has_plot or rows.len > 0) spectrum_ed.effectSpec(unit.kind()).display_label else spectrum_ed.effectSpec(unit.kind()).description});
     // The vertical axis is named on the title row rather than inside the plot:
     // a corner label lands on the curve itself for half the shapes drawn here
     // (a compressor's knee ends top-right, a reverb tail starts there).
@@ -244,11 +248,6 @@ fn drawEffectDisplay(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUni
             .h = if (has_plot) meter_h else height - title_h,
         };
         drawMeterStack(draw_list, box, rows, accent);
-    }
-    if (!has_plot and rows.len == 0) {
-        const label = spectrum_ed.effectSpec(unit.kind()).description;
-        const text_w = zgui.calcTextSize(label, .{})[0];
-        draw_list.addText(.{ origin[0] + (size[0] - text_w) * 0.5, origin[1] + title_h + (height - title_h - zgui.getTextLineHeight()) * 0.5 }, color(theme.fg3), "{s}", .{label});
     }
 }
 
@@ -719,6 +718,12 @@ const GroupPlan = struct {
     fn slice(self: *const GroupPlan) []const GroupRow {
         return self.rows[0..self.len];
     }
+
+    fn widest(self: *const GroupPlan) usize {
+        var cells: usize = 0;
+        for (self.slice()) |row| cells = @max(cells, row.cells);
+        return cells;
+    }
 };
 
 fn visibleInGroup(group: spectrum_ed.ParamGroup, count: usize) usize {
@@ -731,6 +736,18 @@ fn planGroups(k: ws.FxKind, count: usize) GroupPlan {
     const groups = spectrum_ed.paramGroups(k);
     const available = zgui.getContentRegionAvail()[0];
     const max_cells: usize = @intFromFloat(@max(1, @floor((available + param_row_gap) / groupCellMinW())));
+    // The fewest rows that fit, then the narrowest cap that still gives that
+    // many, so the last row is not one panel stretched across the window.
+    const widest = packGroups(groups, count, max_cells);
+    var cap = max_cells;
+    while (cap > 1) : (cap -= 1) {
+        const tighter = packGroups(groups, count, cap - 1);
+        if (tighter.len > widest.len or tighter.widest() > cap - 1) break;
+    }
+    return packGroups(groups, count, cap);
+}
+
+fn packGroups(groups: []const spectrum_ed.ParamGroup, count: usize, max_cells: usize) GroupPlan {
     var plan: GroupPlan = .{};
     var row: GroupRow = .{ .first = 0, .end = 0, .cells = 0 };
     for (groups, 0..) |group, gi| {
@@ -1138,4 +1155,11 @@ test "effect display uses truthful curve types" {
     // 3-bit crush: 2^2 = 4 steps, so 0.3 lands on 0.25.
     var crush = ws.dsp.Crusher{ .bits = 3 };
     try std.testing.expectApproxEqAbs(@as(f32, 0.25), crushDisplayValue(&crush, 0.3), 1e-6);
+}
+
+test "effect panels wrap into even rows" {
+    const groups = spectrum_ed.paramGroups(.mb_comp);
+    try std.testing.expectEqual(@as(usize, 2), packGroups(groups, 16, 13).len);
+    try std.testing.expectEqual(@as(usize, 2), packGroups(groups, 16, 9).len);
+    try std.testing.expectEqual(@as(usize, 9), packGroups(groups, 16, 9).widest());
 }

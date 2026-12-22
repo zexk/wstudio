@@ -78,7 +78,10 @@ fn drawEqGraph(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, sel
     for (db_ticks) |db| {
         const y = eqDbY(origin[1], height, db);
         draw_list.addLine(.{ .p1 = .{ origin[0], y }, .p2 = .{ origin[0] + width, y }, .col = color(if (db == 0) theme.line else theme.line_soft), .thickness = 1 });
-        if (db != 18 and db != -18) draw_list.addText(.{ origin[0] + 6, y - 9 }, color(theme.fg3), "{d:.0}", .{db});
+        // The frequency labels own the bottom strip, and a short graph has
+        // no room for every step.
+        const labelled = db != 18 and db != -18 and y + 9 < origin[1] + height - 20 and (height >= 160 or @rem(db, 12) == 0);
+        if (labelled) draw_list.addText(.{ origin[0] + 6, y - 9 }, color(theme.fg3), "{d:.0}", .{db});
     }
     const freq_ticks = [_]struct { hz: f32, label: []const u8 }{
         .{ .hz = 20, .label = "20" },     .{ .hz = 50, .label = "50" },     .{ .hz = 100, .label = "100" }, .{ .hz = 200, .label = "200" },

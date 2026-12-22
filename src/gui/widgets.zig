@@ -115,6 +115,16 @@ pub fn coloredTitle(col: [4]f32, comptime fmt: []const u8, args: anytype) void {
     gui_style.popFont();
 }
 
+/// Continue a `coloredTitle` line in body text, sharing its baseline:
+/// `sameLine` aligns tops, which leaves the smaller text riding high.
+pub fn besideTitle(spacing: f32) void {
+    gui_style.pushFont(.display);
+    const title_h = zgui.getTextLineHeight();
+    gui_style.popFont();
+    zgui.sameLine(.{ .spacing = spacing });
+    zgui.setCursorPosY(zgui.getCursorPosY() + @floor((title_h - zgui.getTextLineHeight()) * 0.8));
+}
+
 pub fn valueText(comptime fmt: []const u8, args: anytype) void {
     gui_style.pushFont(.heading);
     zgui.text(fmt, args);
@@ -883,10 +893,16 @@ pub fn segmentedBox(id: [:0]const u8, names: []const []const u8, chosen: usize, 
     const origin = zgui.getCursorScreenPos();
     scroll.noteFocusRow(focused, origin[1], box_h + zgui.getFontSize() + 6);
     draw_list.addRectFilled(.{ .pmin = origin, .pmax = .{ origin[0] + w, origin[1] + box_h }, .col = gui_style.color(theme.bg0), .rounding = gui_style.item_rounding });
-    const seg_w = w / @as(f32, @floatFromInt(@max(names.len, 1)));
+    // Options share the box's spare room, not its width: an even split cut
+    // the longer name of a pair that fits as a whole.
+    var names_w: f32 = 0;
+    for (names) |name| names_w += zgui.calcTextSize(name, .{})[0];
+    const share = (w - names_w) / @as(f32, @floatFromInt(@max(names.len, 1)));
+    var x = origin[0];
     var picked: ?usize = null;
     for (names, 0..) |name, i| {
-        const x = origin[0] + seg_w * @as(f32, @floatFromInt(i));
+        const seg_w = if (share >= 6) zgui.calcTextSize(name, .{})[0] + share else w / @as(f32, @floatFromInt(names.len));
+        defer x += seg_w;
         zgui.setCursorScreenPos(.{ x, origin[1] });
         zgui.pushIntId(@intCast(i));
         const clicked = zgui.invisibleButton(id, .{ .w = seg_w, .h = box_h });
