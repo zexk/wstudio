@@ -400,6 +400,10 @@ pub fn drawPianoRollStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Write
     try w.print("{s}", .{label});
     try w.writeAll(dim ++ "  pos " ++ rst);
     try w.print("{d}.{d}.{d}", .{ bar, beat, sub });
+    if (app.piano_clip_link) |link| {
+        try w.writeAll(dim ++ "  clip@bar " ++ rst);
+        try w.print("{d}", .{app.session.project.barAtTick(link.start_tick).bar + 1});
+    }
     if (note) |n| {
         const field = app.piano_note_field;
         var fbuf: [16]u8 = undefined;
@@ -576,9 +580,10 @@ pub fn drawArrangementStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Wri
         (cursor_tick - bar_pos.start_tick) / ws.time_grid.ticks_per_beat + 1,
     });
     try w.writeAll(dim ++ "  track " ++ rst);
-    try w.print("{d}/{d}", .{ app.cursor + 1, app.session.project.tracks.items.len });
-
     const p = &app.session.project;
+    try w.print("{d}/{d}", .{ app.cursor + 1, p.tracks.items.len });
+    if (app.cursor < p.tracks.items.len) try w.print(" " ++ bold ++ "{s}" ++ rst, .{p.tracks.items[app.cursor].name});
+
     if (p.loop_enabled and p.loop_end_bar > p.loop_start_bar) {
         try w.writeAll(dim ++ "  " ++ rst ++ yel);
         try w.writeAll(icons.iconOr(icons.loop ++ " ", ""));
@@ -619,6 +624,8 @@ pub fn drawArrangementStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Wri
                 .melodic => {},
                 .audio => |audio| try w.print(" audio T{d}/{d}", .{ audio.takeNumber(), audio.takeCount() }),
             }
+        } else if (app.cursor < app.session.racks.items.len and app.session.racks.items[app.cursor].pattern_player != null) {
+            try w.writeAll(dim ++ "  e " ++ rst ++ "new phrase here");
         }
     }
 

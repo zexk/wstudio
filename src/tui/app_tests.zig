@@ -33,6 +33,7 @@ const synth_ed_mod = @import("../ui/editors/synth.zig");
 const synth_layout = @import("../ui/synth_layout.zig");
 const preset_ed = @import("../ui/editors/preset_picker.zig");
 const icons = @import("../ui/icons.zig");
+const status_view = @import("../ui/status.zig");
 const ansi = @import("../ui/ansi.zig");
 const modal_mod = ws.input;
 
@@ -139,6 +140,18 @@ fn stampArrangementTestClip(app: *App) !void {
     const pp = &app.session.racks.items[0].pattern_player.?;
     pp.addNote(.{ .pitch = 60, .start_beat = 0.0, .duration_beat = 0.5 });
     try app.session.stampClip(0, 0);
+}
+
+var footer_buf: [2048]u8 = undefined;
+
+/// A status renderer's left half with its color codes stripped.
+fn footerText(app: *App, comptime render: anytype) []const u8 {
+    var raw: [2048]u8 = undefined;
+    var right: [256]u8 = undefined;
+    var w = std.Io.Writer.fixed(&raw);
+    var rw = std.Io.Writer.fixed(&right);
+    render(app, &w, &rw) catch return "";
+    return ansi.stripAnsi(w.buffered(), &footer_buf);
 }
 
 fn typeKeys(app: *App, keys: []const u8) void {
@@ -4051,6 +4064,24 @@ test "a linked piano roll names the clip's bar, not its tick" {
     // The link stores the clip's start tick; the header reads in bars, so
     // bar 2 (0-based) has to print as 3 - not as tick 1920 + 1.
     try std.testing.expect(std.mem.indexOf(u8, frame, "clip@bar 3") != null);
+
+    // The shared footer carries it too, for the GUI's roll.
+    try std.testing.expect(std.mem.indexOf(u8, footerText(&app, status_view.drawPianoRollStatus), "clip@bar 3") != null);
+}
+
+test "arrangement status names the lane and what e does on an empty bar" {
+    var app = try testApp();
+    defer app.deinit();
+    app.view = .arrangement;
+    app.cursor = 0;
+    const name = app.session.project.tracks.items[0].name;
+    const empty = footerText(&app, status_view.drawArrangementStatus);
+    try std.testing.expect(std.mem.indexOf(u8, empty, name) != null);
+    try std.testing.expect(std.mem.indexOf(u8, empty, "e new phrase here") != null);
+    try app.session.stampClip(0, 0);
+    try std.testing.expect(std.mem.indexOf(u8, footerText(&app, status_view.drawArrangementStatus), "new phrase") == null);
+    app.cursor = 2; // drums have no phrase to open
+    try std.testing.expect(std.mem.indexOf(u8, footerText(&app, status_view.drawArrangementStatus), "new phrase") == null);
 }
 
 test "undo of a linked clip edit restores the clip too" {
