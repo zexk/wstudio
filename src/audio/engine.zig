@@ -270,6 +270,12 @@ const TrackDelay = struct {
         return self.samples.load(.acquire) != null;
     }
 
+    fn clear(self: *TrackDelay) void {
+        const storage = self.samples.load(.acquire) orelse return;
+        @memset(storage, 0.0);
+        self.write_frame = 0;
+    }
+
     fn process(self: *TrackDelay, buf: []Sample, delay_frames: usize) void {
         const storage = self.samples.load(.acquire) orelse return;
         const frame_capacity = max_pdc_frames + 1;
@@ -940,6 +946,16 @@ pub const Engine = struct {
             const track = self.trackAt(@intCast(track_index));
             self.ensureDelay(&track.pdc);
             for (self.track_sends[track_index], 0..) |send_slot, slot| if (send_slot != null) self.ensureDelay(&track.send_pdc[slot]);
+        }
+    }
+
+    /// Silence the route-delay rings, which otherwise carry the end of one
+    /// offline render into the start of the next. Caller owns the engine.
+    pub fn clearDelays(self: *Engine) void {
+        for (0..self.track_count.load(.acquire)) |track_index| {
+            const track = self.trackAt(@intCast(track_index));
+            track.pdc.clear();
+            for (&track.send_pdc) |*delay| delay.clear();
         }
     }
 

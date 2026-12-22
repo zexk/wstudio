@@ -382,6 +382,12 @@ fn resetDevices(session: *Session) void {
     for (session.racks.items) |rack| {
         for (rack.chain(&buf)) |dev| dev.reset();
     }
+    var fx_buf: [@import("rack.zig").Fx.max_units]dsp.Device = undefined;
+    for (&session.groups) |*slot| if (slot.*) |*group| {
+        for (group.fx.chain(&fx_buf)) |dev| dev.reset();
+    };
+    for (session.master_fx.chain(&fx_buf)) |dev| dev.reset();
+    session.engine.clearDelays();
 }
 
 test "range uses longest pattern and preserves loop selection" {
@@ -607,6 +613,15 @@ test "rendering the same session twice gives the same audio" {
     defer std.testing.allocator.free(first);
     const second = try std.testing.allocator.alloc(types.Sample, count);
     defer std.testing.allocator.free(second);
+
+    // A reverb still ringing on a bus leaks into the next render just as
+    // audibly as one on a track.
+    _ = try session.master_fx.insert(std.testing.allocator, 0, .reverb, 48_000);
+    session.syncMasterChain();
+    const group = try session.addGroup("bus");
+    _ = try session.groups[group].?.fx.insert(std.testing.allocator, 0, .reverb, 48_000);
+    session.assignTrackGroup(0, group);
+    session.syncGroupChain(group);
 
     render(&session, first, bounce_range.start_frame);
     render(&session, second, bounce_range.start_frame);

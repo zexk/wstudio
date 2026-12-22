@@ -41,6 +41,8 @@ history lives in [FORMAT.md](FORMAT.md).
 
 ### Fixed
 
+- Every render of a song is identical. Group and master effects kept their
+  tails between bounces, so the second one in a session started differently.
 - GUI windows down to 960 pixels wide keep every readout on screen: the
   transport drops the sample rate and phase first, and bar numbers and clip
   labels shorten instead of overlapping.
