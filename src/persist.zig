@@ -2966,7 +2966,11 @@ test "every named macro changes the sound it claims to" {
     }
 }
 
-const example_songs = [_][]const u8{ "demos/night-ferry.wsj", "demos/shear-pin.wsj" };
+const example_songs = [_][]const u8{
+    "demos/night-ferry.wsj",
+    "demos/shear-pin.wsj",
+    "demos/curb-appeal.wsj",
+};
 
 // A field the load path drops, clamps or defaults differently from what the
 // save path wrote shows up here and nowhere else: every other round-trip test

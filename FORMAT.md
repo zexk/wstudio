@@ -108,9 +108,8 @@ supplies it. Removed fields are dropped and named on stderr. A rename, a
 renamed enum tag, or a value whose meaning changed shows up as a dropped
 field next to a defaulted one: handle it with an entry in `migrations` in
 `src/persist/convert.zig`, which edits the JSON from the old version's shape
-into the new one before it is parsed. A test sends both `demos/night-ferry.wsj`
-and `demos/shear-pin.wsj` through the converter and requires identical bytes
-on re-import.
+into the new one before it is parsed. A test sends the example songs in
+`demos/` through the converter and requires identical bytes on re-import.
 
 Version 79 makes saved per-note pitch-bend values unbounded. Version 78 adds
 a fixed-capacity per-note pitch-bend curve to melodic notes.

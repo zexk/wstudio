@@ -44,6 +44,11 @@ and take apart. [Shear Pin](demos/shear-pin.wsj) is a 174 BPM neurofunk
 track. Compare the Auger synth with Swarf, which slices a recording of
 the same patch.
 
+[Curb Appeal](demos/curb-appeal.wsj) is a 95 BPM G-funk track built around
+the slicer. At bar 37, Overlook turns a single sung note into chords. At
+bar 45, Brass Rail plays a new solo from 16 cuts of a tenor sax recording.
+The [sample credits](demos/curb-appeal.md) link to all seven CC0 sources.
+
 ## Configuration
 
 `init.lua` in the [user configuration directory](docs/user-config-storage.md)
