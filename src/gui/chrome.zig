@@ -47,14 +47,23 @@ pub fn drawTransport(app: anytype, audio_label: []const u8) void {
         drawTransportReadout(icons.tempo ++ "  BPM", tempo, false);
         drawTransportReadout(icons.position ++ "  POS", position, false);
         drawTransportReadout(icons.meter ++ "  METER", meter, false);
-        drawTransportReadout(icons.sample_rate ++ "  RATE", rate, false);
 
         const project_title: []const u8 = if (app.core.projectPath()) |path|
             std.fs.path.basename(path)
         else
             app.core.session.project.name;
+        // A narrow window sheds what is least watched, the sample rate and
+        // then the phase bar, before anything runs off the right edge.
+        const rate_label = icons.sample_rate ++ "  RATE";
+        zgui.sameLine(.{ .spacing = 0 });
+        var spare = zgui.getWindowSize()[0] - 20 - zgui.getCursorPosX() - group_gap - @min(min_project_w, measureValue(project_title)) -
+            group_gap - readoutWidth(icons.audio ++ "  AUDIO", audio_label) - group_gap - level_group_w - group_gap - loudness_group_w;
+        const show_phase = spare >= group_gap + phase_group_w;
+        if (show_phase) spare -= group_gap + phase_group_w;
+        if (spare >= group_gap + readoutWidth(rate_label, rate)) drawTransportReadout(rate_label, rate, false);
+
         const right_fixed_w = group_gap + readoutWidth(icons.audio ++ "  AUDIO", audio_label) + group_gap + level_group_w +
-            group_gap + phase_group_w + group_gap + loudness_group_w;
+            (if (show_phase) group_gap + phase_group_w else 0) + group_gap + loudness_group_w;
         zgui.sameLine(.{ .spacing = 0 });
         const left_end = zgui.getCursorPosX() + group_gap;
         const project_w = @max(readoutWidth(icons.project ++ "  PROJECT", ""), zgui.getWindowSize()[0] - 20 - left_end - right_fixed_w);
@@ -66,7 +75,7 @@ pub fn drawTransport(app: anytype, audio_label: []const u8) void {
         drawTransportReadout(icons.project ++ "  PROJECT", fitted_project_title, true);
         drawTransportReadout(icons.audio ++ "  AUDIO", audio_label, false);
         drawLevelMeters(app, snap);
-        drawPhaseMeter(snap.correlation);
+        if (show_phase) drawPhaseMeter(snap.correlation);
         drawLoudnessReadout(snap);
 
         const draw = zgui.getWindowDrawList();
@@ -289,6 +298,8 @@ test "transport ellipsis fits the width it was given" {
 /// dominates its "LEVEL" label.
 const level_group_w: f32 = 110;
 const group_gap: f32 = 18;
+/// A longer project name may shrink to this before a readout is dropped.
+const min_project_w: f32 = 110;
 /// `drawPhaseMeter`'s bar width, and its on-screen group width: the bar
 /// plus the signed two-decimal correlation value drawn beside it.
 const phase_bar_w: f32 = 70;

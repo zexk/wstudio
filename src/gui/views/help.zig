@@ -27,7 +27,7 @@ const color = style.color;
 const nav_w: f32 = 208;
 /// Below this workspace width the nav column costs more room than it earns,
 /// so the body gets everything (the `{`/`}` jumps still work).
-const nav_min_width: f32 = 720;
+const nav_min_width: f32 = 1100;
 const desc_col: f32 = 176;
 const row_pad: f32 = 12;
 

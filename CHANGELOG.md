@@ -41,6 +41,12 @@ history lives in [FORMAT.md](FORMAT.md).
 
 ### Fixed
 
+- GUI windows down to 960 pixels wide keep every readout on screen: the
+  transport drops the sample rate and phase first, and bar numbers and clip
+  labels shorten instead of overlapping.
+- The arrangement's empty-lane hint names the key that stamps a clip, and
+  `:load` reports the bar it used instead of the grid cell.
+- Clip labels stay readable on muted track colors.
 - The GUI slicer draws the waveform of a clip that has no slices yet.
 - The synth's FILTER 2 tab is clickable while that filter is off.
 - Drum clip labels no longer run over the next clip, and audio clips show
