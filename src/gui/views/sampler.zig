@@ -60,12 +60,15 @@ const Target = union(enum) {
         };
     }
 
-    fn durationSeconds(self: Target) f32 {
-        const pad: *const ws.dsp.Pad = switch (self) {
+    fn padPtr(self: Target) *const ws.dsp.Pad {
+        return switch (self) {
             .standalone => |t| &t.sampler.pad,
             .pad => |t| t.pad,
         };
-        return ws.dsp.pad.playDurationSeconds(pad, self.sampleRate());
+    }
+
+    fn durationSeconds(self: Target) f32 {
+        return ws.dsp.pad.playDurationSeconds(self.padPtr(), self.sampleRate());
     }
 };
 
@@ -311,7 +314,10 @@ fn drawTargetBank(app: anytype, track: u16, kind: PadTargetKind, selected: u8) v
         var label_buf: [48]u8 = undefined;
         const name: []const u8 = if (index >= count) "" else switch (kind) {
             .drum => app.core.session.racks.items[track].instrument.drum_machine.padName(index),
-            .slice => std.fmt.bufPrint(&label_buf, "{d:.0}-{d:.0}%", .{ app.core.session.racks.items[track].instrument.slicer.slices[index].start_norm * 100, app.core.session.racks.items[track].instrument.slicer.slices[index].end_norm * 100 }) catch "",
+            .slice => blk: {
+                const slicer = &app.core.session.racks.items[track].instrument.slicer;
+                break :blk std.fmt.bufPrint(&label_buf, "{d:.2}s", .{slicer.slices[index].seconds(slicer.slices[index].start_norm, slicer.sample_rate)}) catch "";
+            },
         };
         var id_buf: [24]u8 = undefined;
         const id = std.fmt.bufPrintZ(&id_buf, "##target-{d}", .{index}) catch continue;
@@ -358,10 +364,10 @@ fn drawTargetSummary(app: anytype, track: u16, kind: PadTargetKind, selected: u8
             const slicer = &app.core.session.racks.items[track].instrument.slicer;
             if (selected >= slicer.slice_count) return;
             const slice = slicer.slices[selected];
-            zgui.textDisabled("source {d:.1}-{d:.1}%  |  width {d:.1}%  |  choke ", .{
-                slice.start_norm * 100,
-                slice.end_norm * 100,
-                (slice.end_norm - slice.start_norm) * 100,
+            zgui.textDisabled("source {d:.3}-{d:.3}s  |  length {d:.3}s  |  choke ", .{
+                slice.seconds(slice.start_norm, slicer.sample_rate),
+                slice.seconds(slice.end_norm, slicer.sample_rate),
+                slice.seconds(slice.end_norm - slice.start_norm, slicer.sample_rate),
             });
             zgui.sameLine(.{ .spacing = 0 });
             if (slicer.choke_group[selected] == 0)
@@ -406,8 +412,15 @@ fn drawParam(app: anytype, target: Target, id: u8, label_text: []const u8, forma
     const label = std.fmt.bufPrintZ(&label_buf, "{s}##sampler-target-{d}", .{ label_text, id }) catch return;
     const focused = app.core.sampler_param == id;
     const is_time = id == 3 or id == 4 or id == 6 or id == 10 or id == 11;
+    // Region edges are stored as fractions of the clip but nudged in time.
+    var seconds_buf: [24]u8 = undefined;
+    const seconds: ?[]const u8 = if (id <= 1)
+        std.fmt.bufPrint(&seconds_buf, "{d:.3} s", .{target.padPtr().seconds(value, target.sampleRate())}) catch null
+    else
+        null;
     const result = widgets.stackedKnob(label_text, label, .{
         .v = &value,
+        .display = seconds,
         .modifier_v = if (curve_id != null) &curve else null,
         .min = range[0],
         .max = range[1],
@@ -504,15 +517,7 @@ fn drawWaveformRegion(app: anytype, target: Target, samples: []const f32) void {
     @memset(bands[0..count], .mid);
     const slicer = slicerForTarget(app, target);
     if (slicer) |sl| {
-        for (sl.slices[0..sl.slice_count]) |slice| waveform.fixedRegionBuckets(
-            samples,
-            overview[0..count],
-            bands[0..count],
-            sl.sample_rate,
-            slice.start_norm,
-            slice.end_norm,
-            waveform.timeScale(slice.pitch_semitones, slice.stretch_ratio),
-        );
+        sliceBuckets(sl, overview[0..count], bands[0..count]);
         updateSliceGlow(app, sl);
     } else {
         waveform.peakBucketsWarped(samples, overview[0..count], start, end, scale);
@@ -527,27 +532,15 @@ fn drawWaveformRegion(app: anytype, target: Target, samples: []const f32) void {
     for (overview[0..count], 0..) |peak, i| {
         const x = origin[0] + width * @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(count));
         const norm = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(count));
-        var in_region = x >= start_x - 0.5 and x <= played_end_x + 0.5;
+        const in_region = x >= start_x - 0.5 and x <= played_end_x + 0.5;
         var fade_gain = @min(
             ws.dsp.pad.curvedRamp(@floatCast(norm - start), fade_in_norm, fade_curve),
             ws.dsp.pad.curvedRamp(@floatCast(played_end - norm), fade_out_norm, fade_curve),
         );
         var line_color = if (in_region) bandColor(bands[i]) else [4]f32{ theme.fg3[0], theme.fg3[1], theme.fg3[2], 0.55 };
-        if (slicer) |sl| for (sl.slices[0..sl.slice_count], 0..) |slice, slice_index| {
-            if (norm < slice.start_norm or norm >= slice.end_norm) continue;
-            const slice_scale = waveform.timeScale(slice.pitch_semitones, slice.stretch_ratio);
-            const slice_end = @min(slice.end_norm, waveform.playedEndNorm(slice.start_norm, slice.end_norm, slice_scale));
-            const slice_fade_in = std.math.clamp(slice.fade_in_s * sr_f / total_f, 0, slice_end - slice.start_norm);
-            const slice_fade_out = std.math.clamp(slice.fade_out_s * sr_f / total_f, 0, slice_end - slice.start_norm);
-            fade_gain = @min(
-                ws.dsp.pad.curvedRamp(@floatCast(norm - slice.start_norm), slice_fade_in, slice.fade_curve),
-                ws.dsp.pad.curvedRamp(@floatCast(slice_end - norm), slice_fade_out, slice.fade_curve),
-            );
-            in_region = norm < slice_end;
-            line_color = if (in_region) bandColor(bands[i]) else .{ theme.fg3[0], theme.fg3[1], theme.fg3[2], 0.55 };
-            const glow = app.waveform_slice_glow[slice_index];
-            for (0..3) |channel| line_color[channel] += (theme.focus[channel] - line_color[channel]) * glow;
-            break;
+        if (slicer) |sl| if (sliceColumn(app, sl, norm, bands[i])) |column| {
+            fade_gain = column.gain;
+            line_color = column.color;
         };
         const h = @max(1, peak * fade_gain * height / 2 * 0.94);
         wave.column(x, column_w, h, line_color);
@@ -556,7 +549,7 @@ fn drawWaveformRegion(app: anytype, target: Target, samples: []const f32) void {
 
     if (slicer == null and start > 0) draw_list.addRectFilled(.{ .pmin = origin, .pmax = .{ start_x, origin[1] + height }, .col = style.color(.{ theme.bg0[0], theme.bg0[1], theme.bg0[2], 0.6 }) });
     if (slicer == null and played_end < 1) draw_list.addRectFilled(.{ .pmin = .{ played_end_x, origin[1] }, .pmax = .{ origin[0] + width, origin[1] + height }, .col = style.color(.{ theme.bg0[0], theme.bg0[1], theme.bg0[2], 0.6 }) });
-    drawSliceBoundaries(app, target, draw_list, origin, width, height);
+    if (slicer) |sl| drawSliceBoundaries(sl, target.pad.index, draw_list, origin, width, height);
 
     const fade_in_x = origin[0] + (start + fade_in_norm) * width;
     const fade_out_x = origin[0] + (played_end - fade_out_norm) * width;
@@ -607,7 +600,8 @@ fn drawWaveformRegion(app: anytype, target: Target, samples: []const f32) void {
         zgui.setMouseCursor(.resize_ew);
     }
 
-    zgui.textDisabled("region {d:.1}-{d:.1}% of {d} samples", .{ start * 100, end * 100, samples.len });
+    const clip_s = total_f / sr_f;
+    zgui.textDisabled("region {d:.3}-{d:.3}s of {d:.2}s", .{ start * clip_s, end * clip_s, clip_s });
     zgui.sameLine(.{});
     widgets.hoverHelp("Drag markers to trim; drag fade dots to shape fades");
 }
@@ -637,27 +631,108 @@ fn updateSliceGlow(app: anytype, slicer: *const ws.dsp.Slicer) void {
     }
 }
 
-fn drawSliceBoundaries(app: anytype, target: Target, draw_list: zgui.DrawList, origin: [2]f32, width: f32, height: f32) void {
-    const pad_target = switch (target) {
-        .pad => |pad| pad,
-        else => return,
-    };
-    if (pad_target.kind != .slice or pad_target.track >= app.core.session.racks.items.len) return;
-    const slicer = switch (app.core.session.racks.items[pad_target.track].instrument) {
-        .slicer => |*instrument| instrument,
-        else => return,
-    };
+fn sliceBuckets(sl: *const ws.dsp.Slicer, overview: []f32, bands: []waveform.Band) void {
+    for (sl.slices[0..sl.slice_count]) |slice| waveform.fixedRegionBuckets(
+        sl.samples,
+        overview,
+        bands,
+        sl.sample_rate,
+        slice.start_norm,
+        slice.end_norm,
+        waveform.timeScale(slice.pitch_semitones, slice.stretch_ratio),
+    );
+}
+
+const SliceColumn = struct { gain: f32, color: [4]f32 };
+
+/// Level and tint of a waveform column at `norm`, from the first slice that
+/// covers it: its fades, its warped length, and its glow while it plays.
+fn sliceColumn(app: anytype, sl: *const ws.dsp.Slicer, norm: f32, band: waveform.Band) ?SliceColumn {
+    const per_second = @as(f32, @floatFromInt(sl.sample_rate)) / @as(f32, @floatFromInt(@max(sl.samples.len, 1)));
+    for (sl.slices[0..sl.slice_count], 0..) |slice, index| {
+        if (norm < slice.start_norm or norm >= slice.end_norm) continue;
+        const scale = waveform.timeScale(slice.pitch_semitones, slice.stretch_ratio);
+        const end = @min(slice.end_norm, waveform.playedEndNorm(slice.start_norm, slice.end_norm, scale));
+        const fade_in = std.math.clamp(slice.fade_in_s * per_second, 0, end - slice.start_norm);
+        const fade_out = std.math.clamp(slice.fade_out_s * per_second, 0, end - slice.start_norm);
+        var tint = if (norm < end) bandColor(band) else [4]f32{ theme.fg3[0], theme.fg3[1], theme.fg3[2], 0.55 };
+        const glow = app.waveform_slice_glow[index];
+        for (0..3) |channel| tint[channel] += (theme.focus[channel] - tint[channel]) * glow;
+        return .{
+            .gain = @min(
+                ws.dsp.pad.curvedRamp(@floatCast(norm - slice.start_norm), fade_in, slice.fade_curve),
+                ws.dsp.pad.curvedRamp(@floatCast(end - norm), fade_out, slice.fade_curve),
+            ),
+            .color = tint,
+        };
+    }
+    return null;
+}
+
+/// The whole clip with its cuts, for the slicer grid. A click selects the
+/// slice under the mouse; clicking again walks through overlapping ones.
+pub fn drawSliceOverview(app: anytype, sl: *const ws.dsp.Slicer, height: f32) void {
+    const width = @max(1, zgui.getContentRegionAvail()[0]);
+    const origin = zgui.getCursorScreenPos();
+    const clicked = zgui.invisibleButton("##slice-overview", .{ .w = width, .h = height });
+    const draw_list = zgui.getWindowDrawList();
+    draw_list.addRectFilled(.{ .pmin = origin, .pmax = .{ origin[0] + width, origin[1] + height }, .col = style.color(theme.bg0), .rounding = style.panel_rounding });
+
+    var overview: [2048]f32 = @splat(0);
+    var bands: [2048]waveform.Band = @splat(.mid);
+    const count = @min(@min(sl.samples.len, overview.len), @as(usize, @intFromFloat(width)));
+    if (count == 0) return;
+    if (sl.slice_count > 0) {
+        sliceBuckets(sl, overview[0..count], bands[0..count]);
+        updateSliceGlow(app, sl);
+    } else {
+        waveform.peakBucketsWarped(sl.samples, overview[0..count], 0, 1, 1);
+        waveform.bandBuckets(sl.samples, bands[0..count], sl.sample_rate, 0, 1, 1);
+    }
+
+    const selected = app.core.slicer_cursor[0];
+    if (selected < sl.slice_count) {
+        const slice = sl.slices[selected];
+        draw_list.addRectFilled(.{
+            .pmin = .{ origin[0] + slice.start_norm * width, origin[1] },
+            .pmax = .{ origin[0] + slice.end_norm * width, origin[1] + height },
+            .col = style.color(.{ theme.focus[0], theme.focus[1], theme.focus[2], 0.14 }),
+        });
+    }
+    const mid_y = origin[1] + height / 2;
+    const column_w = width / @as(f32, @floatFromInt(count));
+    var wave = plot.Wave.begin(draw_list, mid_y);
+    for (overview[0..count], 0..) |peak, i| {
+        const norm = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(count));
+        const column = sliceColumn(app, sl, norm, bands[i]) orelse SliceColumn{ .gain = 1, .color = bandColor(bands[i]) };
+        wave.column(origin[0] + norm * width, column_w, @max(1, peak * column.gain * height / 2 * 0.94), column.color);
+    }
+    drawSliceBoundaries(sl, selected, draw_list, origin, width, height);
+
+    if (clicked and sl.slice_count > 0) {
+        const norm = std.math.clamp((zgui.getMousePos()[0] - origin[0]) / width, 0, 1);
+        for (1..@as(usize, sl.slice_count) + 1) |offset| {
+            const index = (selected + offset) % sl.slice_count;
+            const slice = sl.slices[index];
+            if (norm < slice.start_norm or norm >= slice.end_norm) continue;
+            app.core.slicer_cursor[0] = @intCast(index);
+            break;
+        }
+    }
+}
+
+fn drawSliceBoundaries(slicer: *const ws.dsp.Slicer, selected: usize, draw_list: zgui.DrawList, origin: [2]f32, width: f32, height: f32) void {
     const labels = sliceLabelsFit(width, slicer.slice_count);
     for (slicer.slices[0..slicer.slice_count], 0..) |slice, index| {
         const x = origin[0] + slice.start_norm * width;
-        const selected = index == pad_target.index;
+        const current = index == selected;
         draw_list.addLine(.{
             .p1 = .{ x, origin[1] },
             .p2 = .{ x, origin[1] + height },
-            .col = style.color(if (selected) theme.focus else .{ theme.fg2[0], theme.fg2[1], theme.fg2[2], 0.42 }),
-            .thickness = if (selected) 2 else 1,
+            .col = style.color(if (current) theme.focus else .{ theme.fg2[0], theme.fg2[1], theme.fg2[2], 0.42 }),
+            .thickness = if (current) 2 else 1,
         });
-        if (labels) draw_list.addText(.{ x + 4, origin[1] + 4 }, style.color(if (selected) theme.focus else theme.fg2), "{d}", .{index + 1});
+        if (labels) draw_list.addText(.{ x + 4, origin[1] + 4 }, style.color(if (current) theme.focus else theme.fg2), "{d}", .{index + 1});
     }
 }
 

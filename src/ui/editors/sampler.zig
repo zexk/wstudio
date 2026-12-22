@@ -36,8 +36,8 @@ pub const Section = struct { kind: SectionKind, title: [:0]const u8, rows: []con
 // zig fmt: off
 pub const pad_sections = [_]Section{
     .{ .kind = .sample, .title = "SAMPLE", .rows = &.{
-        .{ .id = 0,  .label = "Start",   .gui_format = "%.3f" },
-        .{ .id = 1,  .label = "End",     .gui_format = "%.3f" },
+        .{ .id = 0,  .label = "Start",   .gui_format = "%.4f" },
+        .{ .id = 1,  .label = "End",     .gui_format = "%.4f" },
         .{ .id = 2,  .label = "Pitch",   .gui_format = "%.0f st" },
         .{ .id = 12, .label = "Stretch", .gui_format = "%.2fx" },
         .{ .id = 20, .label = "Warp",    .gui_format = "%.0f" },

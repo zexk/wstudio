@@ -16,6 +16,8 @@ history lives in [FORMAT.md](FORMAT.md).
   bounce's decay tail out of the last slice.
 - `:chop [1-9] [ms]` keeps cuts at least `ms` apart, so a strummed chord or a
   scooped note stays one slice.
+- The GUI slicer grid shows the clip and its cuts above the steps. Click the
+  waveform to select a slice.
 - `f` in the automation editor puts a point at the track's fader or knob
   setting, which the graph marks with a dotted rule.
 
@@ -52,6 +54,9 @@ history lives in [FORMAT.md](FORMAT.md).
 - Utility's mono below setting is saved with the project. This is format 83:
   convert older projects with `wstudio convert`.
 - Nudging the edge of a slice shorter than 1% of its clip can no longer crash.
+- Alt + wheel over a step in the GUI grids turns the way it does in the
+  terminal, and in the slicer it no longer moves the cut instead of the tuning
+  or velocity.
 - Every render of a song is identical. Group and master effects kept their
   tails between bounces, so the second one in a session started differently.
 - GUI windows down to 960 pixels wide keep every readout on screen: the

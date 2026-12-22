@@ -5,6 +5,7 @@ const icons = @import("../../ui/icons.zig");
 const style = @import("../style.zig");
 const widgets = @import("../widgets.zig");
 const step_grid = @import("step_grid.zig");
+const sampler_view = @import("sampler.zig");
 const commands = @import("../../ui/commands.zig");
 
 const theme = &style.palette;
@@ -25,6 +26,12 @@ pub fn draw(app: anytype) void {
         return;
     }
     drawSliceState(app, slicer);
+    // Only the height the grid can spare: one bank of rows comes first.
+    const spare = zgui.getContentRegionAvail()[1] - step_grid.bank_h;
+    if (spare >= 40) {
+        zgui.spacing();
+        sampler_view.drawSliceOverview(app, slicer, @min(spare, 96));
+    }
     zgui.spacing();
     widgets.sectionTitle("SLICE SEQUENCE", theme.focus);
     const snap = app.core.session.engine.uiSnapshot();
@@ -75,7 +82,7 @@ fn drawSliceState(app: anytype, slicer: *const ws.dsp.Slicer) void {
     const slice = slicer.slices[index];
     widgets.coloredValue(theme.audio, "SLICE {d:0>2}", .{index + 1});
     zgui.sameLine(.{ .spacing = 18 });
-    zgui.text("region {d:.1}-{d:.1}%   pitch {d:.1} st   stretch {d:.2}x   gain {d:.2}   pan {d:.2}", .{ slice.start_norm * 100, slice.end_norm * 100, slice.pitch_semitones, slice.stretch_ratio, slice.gain, slice.pan });
+    zgui.text("cut {d:.3}-{d:.3}s   pitch {d:.1} st   stretch {d:.2}x   gain {d:.2}   pan {d:.2}", .{ slice.seconds(slice.start_norm, slicer.sample_rate), slice.seconds(slice.end_norm, slicer.sample_rate), slice.pitch_semitones, slice.stretch_ratio, slice.gain, slice.pan });
     zgui.sameLine(.{ .spacing = 18 });
     zgui.textColored(if (slice.reverse) theme.fg0 else theme.fg3, "{s}   choke {d}", .{ if (slice.reverse) "REVERSE" else "FORWARD", slicer.choke_group[index] });
 }

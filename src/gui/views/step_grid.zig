@@ -29,6 +29,10 @@ test "step grid gutter mouse bindings select audition and edit rows" {
 /// a panel can show at once (see `draw`'s `banks_fit`).
 const min_row_h: f32 = 32;
 const min_cell_w: f32 = 18;
+const ruler_h: f32 = 27;
+/// Height `draw` needs for one bank of rows, with its snap controls and the
+/// section title above them.
+pub const bank_h: f32 = min_row_h * shared_step_grid.rows_per_bank + ruler_h + 80;
 
 const CellRange = struct { first: usize, count: usize };
 
@@ -85,7 +89,6 @@ pub fn draw(
             if (pad.*) |*s| gutter_w = @max(gutter_w, margin + zgui.calcTextSize(s.clipName(), .{})[0]);
         }
     }
-    const ruler_h: f32 = 27;
     const snap = if (kind == .drum) app.core.drum_grid else app.core.slicer_grid;
     widgets.noteGridControls(&app.core, snap.label(), false);
     zgui.sameLine(.{ .spacing = 16 });
@@ -168,7 +171,7 @@ pub fn draw(
                 draw_list.addText(.{ origin[0] + 9, y + 8 }, color(if (selected) theme.fg2 else theme.fg3), "{d:0>2}  empty pad", .{row + 1});
         } else {
             const slice = instrument.slices[row];
-            draw_list.addText(.{ origin[0] + 9, y + 8 }, color(if (selected) theme.fg0 else theme.fg1), "{d:0>2}  {d:.0}-{d:.0}% C{d}", .{ row + 1, slice.start_norm * 100, slice.end_norm * 100, instrument.choke_group[row] });
+            draw_list.addText(.{ origin[0] + 9, y + 8 }, color(if (selected) theme.fg0 else theme.fg1), "{d:0>2}  {d:.2}s  C{d}", .{ row + 1, slice.seconds(slice.start_norm, instrument.sample_rate), instrument.choke_group[row] });
         }
         draw_list.addLine(.{ .p1 = .{ origin[0], y + row_h }, .p2 = .{ origin[0] + canvas_w, y + row_h }, .col = color(theme.line), .thickness = 1 });
     }
@@ -388,17 +391,17 @@ pub fn draw(
             if (style.wheel_delta != 0 and zgui.isKeyDown(.mod_alt) and head != null) {
                 style.wheel_consumed = true;
                 cursor.* = .{ lane, head.? };
-                const up = style.wheel_delta > 0;
                 // Same three-way split the mouse wheel gets over a step in
-                // the TUI (drum.zig/slicer.zig's handleMouse): ctrl = tune,
-                // shift = velocity, plain = micro-timing. `(`/`)`, `{`/`}`
-                // and `;`/`'` are those gestures' own keyboard shortcuts.
-                const key: u8 = if (zgui.isKeyDown(.mod_ctrl))
-                    (if (up) '(' else ')')
+                // the TUI (drum.zig/slicer.zig's handleMouse).
+                const delta: i32 = if (style.wheel_delta > 0) 1 else -1;
+                recordEdit(kind, app);
+                if (zgui.isKeyDown(.mod_ctrl))
+                    instrument.nudgeStepTune(lane, head.?, delta)
                 else if (zgui.isKeyDown(.mod_shift))
-                    (if (up) '{' else '}')
-                else if (up) ';' else '\'';
-                app.core.handleKey(.{ .char = key }, std.Io.Timestamp.now(app.core.io, .awake).nanoseconds);
+                    instrument.nudgeStepVel(lane, head.?, delta)
+                else
+                    instrument.nudgeStepMicro(lane, head.?, delta);
+                app.core.dirty = true;
             }
 
             if (activated) {
