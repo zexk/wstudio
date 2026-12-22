@@ -301,7 +301,8 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.key(":load",        "[file.wav]  load a WAV as the shared clip (opens the file browser with no path)");
     t.key(":chop",        "[1-9]  chop at detected transients (sensitivity, default 5 - higher finds more)");
     t.key(":chop-random", "[n]  roll the dice: n uneven slices, boundaries picked at random (default 8)");
-    t.key(":slice",       "<n>  equal-divide the loaded clip into n slices (1-64)");
+    t.key(":slice",       "<n> [beats]  equal-divide the loaded clip into n slices (1-64)");
+    t.key("",             "  with beats, only that much of the clip at project tempo: 8 16 skips a bounce's tail");
     t.key(":spread",      "[semitones]  ramp pitch across the slices, one step each (default 1)");
     t.key(":bpm-sync",    "[clip-bpm]  warp the clip to project tempo, tune it to the project key");
     t.key("B",            "fit the clip to project tempo and key (:bpm-sync)");

@@ -704,20 +704,25 @@ pub fn cmdSlice(app: *App, args: []const u8) void {
         app.setStatus("slice: load audio first", .{});
         return;
     }
-    const trimmed = std.mem.trim(u8, args, " ");
-    const n = std.fmt.parseInt(u16, trimmed, 10) catch {
-        app.setStatus("slice: usage :slice <1-{d}>", .{Slicer.max_slices});
-        return;
-    };
-    if (n == 0) {
-        app.setStatus("slice: usage :slice <1-{d}>", .{Slicer.max_slices});
+    var words = std.mem.tokenizeScalar(u8, args, ' ');
+    const n = std.fmt.parseInt(u16, words.next() orelse "", 10) catch 0;
+    const beats: ?f64 = if (words.next()) |text| parseFiniteFloat(f64, text) catch 0 else null;
+    if (n == 0 or words.next() != null or (beats != null and beats.? <= 0)) {
+        app.setStatus("slice: usage :slice <1-{d}> [beats]", .{Slicer.max_slices});
         return;
     }
+    const clip_beats = @as(f64, @floatFromInt(sl.samples.len)) / @as(f64, @floatFromInt(sl.sample_rate)) * app.session.project.tempo_bpm / 60.0;
+    // A render's length rounds to whole frames, so its own beat count can
+    // land a hair past the end.
+    if (beats) |b| if (b > clip_beats + 0.01) {
+        app.setStatus("slice: clip is only {d:.2} beats at {d:.1} BPM", .{ clip_beats, app.session.project.tempo_bpm });
+        return;
+    };
     history.recordSlicer(app, track);
-    sl.sliceInto(@intCast(@min(n, Slicer.max_slices)));
+    sl.sliceSpan(@intCast(@min(n, Slicer.max_slices)), if (beats) |b| @floatCast(b / clip_beats) else 1.0);
     clampSlicerCursor(app, sl);
     app.dirty = true;
-    app.setStatus("sliced into {d}", .{sl.slice_count});
+    if (beats) |b| app.setStatus("sliced the first {d} beats into {d}", .{ b, sl.slice_count }) else app.setStatus("sliced into {d}", .{sl.slice_count});
 }
 
 /// `:chop [1-9]` - re-chop the loaded clip at detected transients. The

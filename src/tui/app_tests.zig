@@ -1618,6 +1618,26 @@ test "gN adds a blank pattern on both step grids, undone in one step" {
     try std.testing.expect(dm.stepActive(0, 0));
 }
 
+test ":slice with a beat count leaves the clip's tail out" {
+    var app = try slicerGridApp();
+    defer app.deinit();
+    try installSlicerTestClip(&app);
+    const sl = app.slicerInst();
+    // Four beats of content and two of tail.
+    app.session.project.tempo_bpm = 60.0 * 6.0 * @as(f64, @floatFromInt(sl.sample_rate)) / @as(f64, @floatFromInt(sl.samples.len));
+    commands.run(&app, "slice 4 4");
+    try std.testing.expectEqual(@as(u8, 4), sl.slice_count);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), sl.slices[3].start_norm, 1e-5);
+    try std.testing.expectApproxEqAbs(@as(f32, 2.0 / 3.0), sl.slices[3].end_norm, 1e-5);
+    // Longer than the clip, or nonsense: the chop stays as it was.
+    commands.run(&app, "slice 2 7");
+    commands.run(&app, "slice 2 -1");
+    commands.run(&app, "slice 2 x");
+    try std.testing.expectEqual(@as(u8, 4), sl.slice_count);
+    commands.run(&app, "slice 2");
+    try std.testing.expectApproxEqAbs(@as(f32, 1.0), sl.slices[1].end_norm, 1e-6);
+}
+
 test "step grid length keys take a count" {
     var app = try slicerGridApp();
     defer app.deinit();

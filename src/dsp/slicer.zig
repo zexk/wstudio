@@ -450,11 +450,17 @@ pub const Slicer = struct {
     /// pattern bits for `slice_idx < slice_count`) so re-slicing to a larger
     /// `n` later doesn't lose earlier programming.
     pub fn sliceInto(self: *Slicer, n: u8) void {
+        self.sliceSpan(n, 1.0);
+    }
+
+    /// `sliceInto` over only the first `end_norm` of the clip, leaving what
+    /// follows (a bounce's decay tail) out of every slice.
+    pub fn sliceSpan(self: *Slicer, n: u8, end_norm: f32) void {
         const count = std.math.clamp(n, 1, max_slices);
         while (!self.sample_lock.tryLock()) std.atomic.spinLoopHint();
         defer self.sample_lock.unlock();
         const template: Pad = if (self.slice_count == 0 and self.samples.len > 0) self.slices[0] else .{ .samples = self.samples, .retrig = true };
-        const step_norm = 1.0 / @as(f32, @floatFromInt(count));
+        const step_norm = std.math.clamp(end_norm, 0.0, 1.0) / @as(f32, @floatFromInt(count));
         for (0..count) |i| {
             self.slices[i] = template;
             self.slices[i].samples = self.samples;
