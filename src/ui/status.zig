@@ -709,8 +709,8 @@ pub fn drawAutomationStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Writ
 }
 
 /// The level the lane brings into the clip, the one it leaves with, and the
-/// setting underneath. Plain enough for the GUI's footer to reuse.
-pub fn writeAutomationLevels(app: anytype, w: *std.Io.Writer, clip: *const ws.Clip) !void {
+/// setting underneath.
+fn writeAutomationLevels(app: anytype, w: *std.Io.Writer, clip: *const ws.Clip) !void {
     const target = app.automation_focus;
     if (automation_ed.curveValue(app, clip, target, 0)) |in| {
         try w.writeAll(dim ++ "  in " ++ rst);

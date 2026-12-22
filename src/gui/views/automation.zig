@@ -3,8 +3,6 @@ const ws = @import("wstudio");
 const zgui = @import("zgui");
 const icons = @import("../../ui/icons.zig");
 const automation_ed = @import("../../ui/editors/automation.zig");
-const ansi = @import("../../ui/ansi.zig");
-const status = @import("../../ui/status.zig");
 const history = @import("../../ui/history.zig");
 const style = @import("../style.zig");
 const widgets = @import("../widgets.zig");
@@ -40,7 +38,7 @@ pub fn draw(app: anytype) void {
     widgets.sectionTitle(curveTitle(&app.core, live_clip, &title_buf), theme.modulation);
     drawCurve(app, live_clip, @max(0.25, length_beats), value_range, playhead);
     const below_top = zgui.getCursorPosY();
-    drawEditor(app, live_clip);
+    drawEditor(automation_ed.curvePointsConst(live_clip, app.core.automation_focus));
     pane_fit.settle(below_top, 0);
 }
 
@@ -137,6 +135,9 @@ fn drawCurve(app: anytype, clip: *ws.Clip, length_beats: f32, value_range: [2]f3
     const curve_result = widgets.curveEditor("automation-curve", .{
         .points = points,
         .trace = trace,
+        // This view draws its own axes, cursor and rules over the same rect;
+        // the widget's own well would inset the curve against them.
+        .transparent = true,
         .beat_hi = length_beats,
         .value_lo = value_range[0],
         .value_hi = value_range[1],
@@ -279,17 +280,12 @@ fn curvePoint(origin: [2]f32, size: [2]f32, beat: f32, value: f32, length_beats:
     return .{ origin[0] + x_norm * size[0], origin[1] + (1.0 - y_norm) * size[1] };
 }
 
-/// The curve's own footer: point count, the levels at the clip's edges, and
-/// the two mouse gestures the curve widget answers to. Beat/value for the cursor are already on the
+/// The curve's own footer: point count plus the two mouse gestures the
+/// curve widget answers to. Beat/value for the cursor are already on the
 /// curve's readout badge, and setting/deleting a point is the click and
 /// double-click right there, so there is no second editor panel.
-fn drawEditor(app: anytype, clip: *const ws.Clip) void {
-    var ansi_buf: [256]u8 = undefined;
-    var plain_buf: [256]u8 = undefined;
-    var w = std.Io.Writer.fixed(&ansi_buf);
-    status.writeAutomationLevels(&app.core, &w, clip) catch w.undo(w.end);
-    const points = automation_ed.curvePointsConst(clip, app.core.automation_focus);
-    zgui.textDisabled("{d} points{s}", .{ points.len, ansi.stripAnsi(w.buffered(), &plain_buf) });
+fn drawEditor(points: []const ws.dsp.automation.AutomationPoint) void {
+    zgui.textDisabled("{d} points", .{points.len});
     zgui.sameLine(.{});
     widgets.hoverHelp("Click to add; double-click to delete");
 }
