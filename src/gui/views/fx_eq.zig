@@ -88,7 +88,9 @@ fn drawEqGraph(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, sel
     for (freq_ticks) |tick| {
         const x = eqFreqX(origin[0], width, tick.hz);
         draw_list.addLine(.{ .p1 = .{ x, origin[1] }, .p2 = .{ x, origin[1] + height }, .col = color(theme.line_soft), .thickness = 1 });
-        draw_list.addText(.{ x + 4, origin[1] + height - 20 }, color(theme.fg3), "{s}", .{tick.label});
+        // The last label has no room past the edge, so it sits before its line.
+        const label_x = if (tick.hz >= 20000) x - 4 - zgui.calcTextSize(tick.label, .{})[0] else x + 4;
+        draw_list.addText(.{ label_x, origin[1] + height - 20 }, color(theme.fg3), "{s}", .{tick.label});
     }
 
     const spectrum_snap = switch (target) {
@@ -192,9 +194,11 @@ fn drawEqBandStrip(app: anytype, unit: *ws.FxUnit, selected_band: usize) void {
         const accent = eqBandColor(i);
         var freq_buf: [12]u8 = undefined;
         const freq = spectrum_ed.compactHz(&freq_buf, band.freq);
-        var label_buf: [48]u8 = undefined;
-        const label = std.fmt.bufPrintZ(&label_buf, "{d} {s}\n{s}##eq-band-{d}", .{ i + 1, spectrum_ed.eq_kind_specs[@intFromEnum(band.kind)].short_label, freq, i }) catch continue;
-        if (widgets.choiceButton(label, selected, accent, .{ .w = width, .h = 44, .idle_ink = accent })) {
+        var name_buf: [24]u8 = undefined;
+        const name = std.fmt.bufPrint(&name_buf, "{d} {s}", .{ i + 1, spectrum_ed.eq_kind_specs[@intFromEnum(band.kind)].short_label }) catch continue;
+        var id_buf: [24]u8 = undefined;
+        const id = std.fmt.bufPrintZ(&id_buf, "##eq-band-{d}", .{i}) catch continue;
+        if (widgets.choiceButtonLines(id, .{ name, freq }, selected, accent, .{ .w = width, .h = 46, .idle_ink = accent })) {
             app.core.fx_param = i * spectrum_ed.eq_fields_per_band + spectrum_ed.eq_field_freq;
             app.core.eq_band_select = false;
         }
@@ -204,6 +208,7 @@ fn drawEqBandStrip(app: anytype, unit: *ws.FxUnit, selected_band: usize) void {
 fn drawEqBandControls(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, band_index: usize) void {
     const band = &unit.payload.eq.bands[band_index];
     const accent = eqBandColor(band_index);
+    zgui.alignTextToFramePadding();
     zgui.textColored(accent, "BAND {d}", .{band_index + 1});
     zgui.sameLine(.{});
     zgui.textDisabled("{s}", .{spectrum_ed.eq_kind_specs[@intFromEnum(band.kind)].title});
@@ -234,21 +239,25 @@ fn drawEqBandControls(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUn
     const freq_idx = band_index * spectrum_ed.eq_fields_per_band + spectrum_ed.eq_field_freq;
     const q_idx = band_index * spectrum_ed.eq_fields_per_band + spectrum_ed.eq_field_q;
     const gain_idx = band_index * spectrum_ed.eq_fields_per_band + spectrum_ed.eq_field_gain;
-    // One strip of three, the way an EQ band's controls sit on hardware.
-    // Stacked, they cost three rows the graph above had to give up - and at
-    // the smallest window the editor still scrolled.
-    drawEqSlider(app, target, unit, freq_idx, "Frequency", "%.0f Hz", true);
-    zgui.sameLine(.{ .spacing = 28 });
-    drawEqSlider(app, target, unit, q_idx, "Q", "%.2f", true);
-    zgui.sameLine(.{ .spacing = 28 });
-    if (ws.dsp.eq.usesGain(band.kind))
-        drawEqSlider(app, target, unit, gain_idx, "Gain", "%.1f dB", false)
-    else
-        drawEqSlope(app, target, unit, gain_idx);
+    // One strip, the way an EQ band's controls sit on hardware: a second row
+    // is height the graph above has to give up.
+    drawEqKnob(app, target, unit, freq_idx, "freq", "%.0f Hz", true);
+    zgui.sameLine(.{ .spacing = style.space_md });
+    drawEqKnob(app, target, unit, q_idx, "q", "%.2f", true);
+    zgui.sameLine(.{ .spacing = style.space_md });
+    if (ws.dsp.eq.usesGain(band.kind)) {
+        drawEqKnob(app, target, unit, gain_idx, "gain", "%.1f dB", false);
+        if (band.dyn_enabled) {
+            zgui.sameLine(.{ .spacing = style.space_md });
+            drawEqKnob(app, target, unit, band_index * spectrum_ed.eq_fields_per_band + spectrum_ed.eq_field_dyn_threshold, "dyn thresh", "%.1f dB", false);
+            zgui.sameLine(.{ .spacing = style.space_md });
+            drawEqKnob(app, target, unit, band_index * spectrum_ed.eq_fields_per_band + spectrum_ed.eq_field_dyn_amount, "dyn amount", "%.1f dB", false);
+        }
+    } else drawEqSlope(app, target, unit, gain_idx);
     zgui.spacing();
 
     const solo_idx = band_index * spectrum_ed.eq_fields_per_band + spectrum_ed.eq_field_solo;
-    if (widgets.choiceButton(if (band.solo) "solo: on" else "solo", band.solo, theme.rhythm, .{})) {
+    if (widgets.choiceButton("solo", band.solo, theme.rhythm, .{})) {
         history.recordFx(&app.core, target);
         spectrum_ed.setParam(&app.core, &unit.payload, solo_idx, if (band.solo) 0 else 1);
         app.core.fx_param = solo_idx;
@@ -270,42 +279,36 @@ fn drawEqBandControls(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUn
     if (ws.dsp.eq.usesGain(band.kind)) {
         const dyn_idx = band_index * spectrum_ed.eq_fields_per_band + spectrum_ed.eq_field_dyn_enabled;
         zgui.sameLine(.{ .spacing = 16 });
-        if (widgets.choiceButton(if (band.dyn_enabled) "dynamic: on" else "dynamic", band.dyn_enabled, theme.rhythm, .{})) {
+        if (widgets.choiceButton("dynamic", band.dyn_enabled, accent, .{})) {
             history.recordFx(&app.core, target);
             spectrum_ed.setParam(&app.core, &unit.payload, dyn_idx, if (band.dyn_enabled) 0 else 1);
             app.core.fx_param = dyn_idx;
             app.core.dirty = true;
         }
-        if (band.dyn_enabled) {
-            const thr_idx = band_index * spectrum_ed.eq_fields_per_band + spectrum_ed.eq_field_dyn_threshold;
-            const amt_idx = band_index * spectrum_ed.eq_fields_per_band + spectrum_ed.eq_field_dyn_amount;
-            drawEqSlider(app, target, unit, thr_idx, "Dyn Threshold", "%.1f dB", false);
-            zgui.sameLine(.{ .spacing = 28 });
-            drawEqSlider(app, target, unit, amt_idx, "Dyn Amount", "%.1f dB", false);
-        }
     }
 }
 
 fn drawEqSlope(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, index: usize) void {
-    var value = spectrum_ed.getParam(&unit.payload, index);
+    const value = spectrum_ed.getParam(&unit.payload, index);
     const range = spectrum_ed.paramRange(&app.core, &unit.payload, index);
     var label_buf: [48]u8 = undefined;
     const label = std.fmt.bufPrintZ(&label_buf, "slope##eq-control-{d}", .{index}) catch return;
     var display_buf: [24]u8 = undefined;
     const display = std.fmt.bufPrint(&display_buf, "{d:.0} dB/oct", .{value * 12.0}) catch return;
     const focused = !app.core.eq_band_select and app.core.fx_param == index;
-    const result = widgets.listStepper("Slope", label, .{ .v = &value, .min = range[0], .max = range[1], .display = display, .accent = eqBandColor(index / spectrum_ed.eq_fields_per_band), .focused = focused });
-    applyControl(app, target, unit, index, value, result);
+    const delta = widgets.stepperCell("slope", label, display, eqBandColor(index / spectrum_ed.eq_fields_per_band), focused, 0);
+    const next = std.math.clamp(value + @as(f32, @floatFromInt(delta)), range[0], range[1]);
+    applyControl(app, target, unit, index, next, .{ .changed = next != value });
 }
 
-fn drawEqSlider(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, index: usize, label_text: []const u8, format: [:0]const u8, logarithmic: bool) void {
+fn drawEqKnob(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, index: usize, label_text: []const u8, format: [:0]const u8, logarithmic: bool) void {
     var value = spectrum_ed.getParam(&unit.payload, index);
     const range = spectrum_ed.paramRange(&app.core, &unit.payload, index);
     var label_buf: [64]u8 = undefined;
     const label = std.fmt.bufPrintZ(&label_buf, "{s}##eq-control-{d}", .{ label_text, index }) catch return;
     const focused = !app.core.eq_band_select and app.core.fx_param == index;
     const accent = eqBandColor(index / spectrum_ed.eq_fields_per_band);
-    const result = widgets.paramKnob(label_text, label, .{ .v = &value, .min = range[0], .max = range[1], .cfmt = format, .accent = accent, .focused = focused, .logarithmic = logarithmic });
+    const result = widgets.stackedKnob(label_text, label, .{ .v = &value, .min = range[0], .max = range[1], .cfmt = format, .accent = accent, .focused = focused, .logarithmic = logarithmic }, widgets.knobCellW(), if (focused) accent else theme.fg2);
     applyControl(app, target, unit, index, value, result);
 }
 

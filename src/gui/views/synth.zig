@@ -98,13 +98,6 @@ var graph_grow: f32 = 0;
 const graph_rows = 2;
 const max_graph_grow: f32 = 160;
 
-fn panelWidth(cells: f32) f32 {
-    const pad = zgui.getStyle().window_padding[0];
-    // `Flow` fits a cell only with its trailing gap, and the border takes a
-    // pixel each side.
-    return cells * (widgets.knobCellW() + widgets.Flow.gap) + 2 * pad + 2;
-}
-
 fn drawMain(app: anytype, synth: *ws.dsp.PolySynth) void {
     const available = zgui.getContentRegionAvail();
     if (available[0] < 1080 or app.core.synth_section_focus) {
@@ -116,51 +109,33 @@ fn drawMain(app: anytype, synth: *ws.dsp.PolySynth) void {
     synth_ed.syncTabsToCursor(&app.core);
     app.core.last_cols = 160;
 
-    const gap: f32 = 6;
-    const pad = gui_style.space_sm;
+    const gap: f32 = 10;
     const body = zgui.getCursorPos();
-    const body_screen = zgui.getCursorScreenPos();
     var known_h: f32 = 0;
     for (row_heights) |h| known_h += h;
 
-    // The body is drawn first, sized from last frame's rows: the panels are
-    // child windows and always paint over their parent's draw list.
     if (known_h > 0) {
-        const header_h = zgui.getFontSize() * 1.6 + gui_style.space_xs;
-        const total = header_h + known_h + gap * @as(f32, @floatFromInt(main_rows.len - 1)) + 2 * pad;
+        const total = known_h + gap * @as(f32, @floatFromInt(main_rows.len - 1));
         const floor_total = total - graph_rows * graph_grow;
         // Whole pixels: ImGui rounds item positions, so a fractional share
         // never lands back on the same total and the rows jitter.
         graph_grow = @floor(std.math.clamp((available[1] - floor_total - gui_style.space_sm) / graph_rows, 0, max_graph_grow));
-        const pmax = [2]f32{ body_screen[0] + available[0], body_screen[1] + total };
-        const draw_list = zgui.getWindowDrawList();
-        draw_list.addRectFilled(.{ .pmin = body_screen, .pmax = pmax, .col = color(theme.bg2), .rounding = gui_style.item_rounding });
-        draw_list.addRect(.{ .pmin = body_screen, .pmax = pmax, .col = color(theme.line_soft), .rounding = gui_style.item_rounding });
     }
-    zgui.setCursorPos(.{ body[0] + pad + gui_style.space_xs, body[1] + pad });
-    const track_index = app.core.synth_track;
-    const name = if (track_index < app.core.session.project.tracks.items.len) app.core.session.project.tracks.items[track_index].name else "";
-    gui_style.pushFont(.heading);
-    zgui.textColored(theme.fg0, "{s}", .{name});
-    gui_style.popFont();
-    zgui.sameLine(.{ .spacing = gui_style.space_sm });
-    zgui.alignTextToFramePadding();
-    zgui.textColored(theme.fg3, "synth", .{});
 
-    const width = available[0] - 2 * pad;
-    var y = zgui.getCursorPosY() + gui_style.space_xs;
+    const width = available[0];
+    var y = body[1];
     for (main_rows, 0..) |row, r| {
         var fixed: f32 = 0;
         var weight: f32 = 0;
         for (row) |panel| {
-            fixed += if (panel.cells > 0) panelWidth(panel.cells) else 0;
+            fixed += if (panel.cells > 0) widgets.cardWidth(panel.cells) else 0;
             weight += panel.flex;
         }
         const spare = @max(0, width - fixed - gap * @as(f32, @floatFromInt(row.len - 1)));
-        var x = body[0] + pad;
+        var x = body[0];
         var tallest: f32 = 0;
         for (row) |panel| {
-            const w = if (panel.cells > 0) panelWidth(panel.cells) else spare * panel.flex / weight;
+            const w = if (panel.cells > 0) widgets.cardWidth(panel.cells) else spare * panel.flex / weight;
             zgui.setCursorPos(.{ x, y });
             tallest = @max(tallest, drawPanel(app, synth, panel, w, row_heights[r]));
             x += w + gap;
@@ -168,7 +143,7 @@ fn drawMain(app: anytype, synth: *ws.dsp.PolySynth) void {
         row_heights[r] = tallest;
         y += @max(tallest, row_heights[r]) + gap;
     }
-    zgui.setCursorPos(.{ body[0], y - gap + pad });
+    zgui.setCursorPos(.{ body[0], y - gap });
     zgui.dummy(.{ .w = 0, .h = 0 });
 }
 
@@ -245,18 +220,11 @@ fn drawTabbedCardSized(app: anytype, synth: *ws.dsp.PolySynth, g: synth_layout.T
     const slot = tab.*;
     const section = sections[slot];
     scroll.noteFocusRow(synth_layout.sectionHasParam(section, app.core.synth_cursor), zgui.getCursorScreenPos()[1], 0);
-    zgui.pushStyleColor4f(.{ .idx = .child_bg, .c = cardFill() });
-    zgui.pushStyleColor4f(.{ .idx = .border, .c = theme.line_soft });
-    if (zgui.beginChild(child_id, .{
-        .w = width,
-        .h = height,
-        .child_flags = .{ .border = true, .auto_resize_y = height == 0 },
-        .window_flags = .{ .no_scrollbar = true, .no_scroll_with_mouse = true },
-    })) {
+    if (widgets.beginCard(child_id, width, height)) {
         for (sections, 0..) |tab_section, i| {
             if (i > 0) zgui.sameLine(.{ .spacing = 5 });
             const active = i == slot;
-            var label_buf: [32]u8 = undefined;
+            var label_buf: [48]u8 = undefined;
             const off = synth_layout.sectionOff(tab_section, synth);
             const label = std.fmt.bufPrintZ(&label_buf, "{s}{s}##{s}-{d}", .{ tab_section.title, if (off) " off" else "", child_id, i }) catch continue;
             if (widgets.choiceButton(label, active, if (off) theme.fg2 else theme.focus, .{ .idle_ink = if (off) theme.fg3 else null })) {
@@ -264,24 +232,10 @@ fn drawTabbedCardSized(app: anytype, synth: *ws.dsp.PolySynth, g: synth_layout.T
                 app.core.synth_cursor = tab_section.params[0].id;
             }
         }
-        zgui.dummy(.{ .w = 0, .h = gui_style.space_xs });
         drawSectionBody(app, synth, section);
-        if (content_h) |h| h.* = contentHeight();
+        if (content_h) |h| h.* = widgets.cardContentHeight();
     }
-    zgui.endChild();
-    zgui.popStyleColor(.{ .count = 2 });
-}
-
-/// How tall a card's content is, read inside its child before `endChild`:
-/// a stretched card is taller than this, and the stretch is computed from it.
-fn contentHeight() f32 {
-    return zgui.getCursorPosY() + zgui.getStyle().window_padding[1];
-}
-
-/// Pressed into the instrument body, like the FX param groups: a step
-/// darker than the editor with a faint edge.
-fn cardFill() [4]f32 {
-    return gui_style.mixColor(theme.bg0, theme.bg1, 0.5);
+    widgets.endCard();
 }
 
 /// Which section owns `cursor`, for `z`'s isolate-one-card mode.
@@ -322,19 +276,11 @@ fn drawCardSized(
     // first so `j` past the fold still has somewhere to scroll to; a card
     // that does draw overwrites this with its focused row's real band.
     scroll.noteFocusRow(synth_layout.sectionHasParam(section, app.core.synth_cursor), zgui.getCursorScreenPos()[1], 0);
-    zgui.pushStyleColor4f(.{ .idx = .child_bg, .c = cardFill() });
-    zgui.pushStyleColor4f(.{ .idx = .border, .c = theme.line_soft });
-    if (zgui.beginChild(child_id, .{
-        .w = width,
-        .h = height,
-        .child_flags = .{ .border = true, .auto_resize_y = height == 0 },
-        .window_flags = .{ .no_scrollbar = true, .no_scroll_with_mouse = true },
-    })) {
+    if (widgets.beginCard(child_id, width, height)) {
         drawSectionCard(app, synth, section);
-        if (content_h) |h| h.* = contentHeight();
+        if (content_h) |h| h.* = widgets.cardContentHeight();
     }
-    zgui.endChild();
-    zgui.popStyleColor(.{ .count = 2 });
+    widgets.endCard();
 }
 
 fn drawSectionCard(app: anytype, synth: *ws.dsp.PolySynth, section: synth_layout.SectionDef) void {
@@ -373,14 +319,12 @@ fn drawSectionBody(app: anytype, synth: *ws.dsp.PolySynth, section: synth_layout
             drawLfoCustomCurve(app, synth, slot);
         }
     }
-    zgui.dummy(.{ .w = 0, .h = gui_style.space_xs });
 
     var cells: usize = 0;
     for (section.params) |entry| {
         if (gate != null and entry.id == gate.?) continue;
         if (entry.fields == 3 or isMatrixPolarity(entry.id)) continue;
-        const knob = ws.dsp.PolySynth.findAutomatableParam(entry.id) != null;
-        if (knob or !ws.dsp.PolySynth.isToggleParam(entry.id)) cells += 1;
+        cells += 1;
     }
     var flow = widgets.Flow.init(cells);
     for (section.params) |entry| {
@@ -404,7 +348,6 @@ fn drawSectionBody(app: anytype, synth: *ws.dsp.PolySynth, section: synth_layout
         var label_buf: [48]u8 = undefined;
         drawParam(app, synth, entry.id, synth_ed.paramLabelFor(synth, entry.id, &label_buf), accent, &flow);
     }
-    zgui.spacing();
 }
 
 // ENV 1 (16-19), ENV 2 (24-27), and ENV 3 (122-125) each pack
@@ -548,6 +491,7 @@ fn drawLfoCustomCurve(app: anytype, synth: *ws.dsp.PolySynth, slot: usize) void 
         .height = lfo_plot_h + graph_grow,
         .live = lfoLive(synth, slot),
     });
+    zgui.dummy(.{ .w = 0, .h = gui_style.space_xs });
 
     // The plot's drag axes are phase and value, so the focused point's
     // segment bend needs a control of its own to be reachable with a mouse.
@@ -852,7 +796,7 @@ fn drawOscDisplay(synth: *const ws.dsp.PolySynth, position_id: u16, accent: [4]f
         trace.to(area.at(x, 0.5 + 0.5 * std.math.clamp(sample, -1, 1)));
     }
     trace.end();
-    zgui.dummy(.{ .w = 0, .h = 4 });
+    zgui.dummy(.{ .w = 0, .h = gui_style.space_xs });
 }
 
 /// One cycle of the LFO's shape, at the top of its own card - the LFO
@@ -896,7 +840,7 @@ fn drawLfoDisplay(synth: *const ws.dsp.PolySynth, slot: usize, accent: [4]f32) v
     }
     trace.end();
     if (lfoLive(synth, slot)) |live| plot.playhead(draw_list, area, area.at(live[0], 0.5 + 0.5 * live[1]), accent);
-    zgui.dummy(.{ .w = 0, .h = 4 });
+    zgui.dummy(.{ .w = 0, .h = gui_style.space_xs });
 }
 
 /// The LFO graphs' floor height, shared so switching a slot between a drawn

@@ -69,37 +69,30 @@ const Target = union(enum) {
     }
 };
 
+/// Each card row's height from the last frame: the tallest card's content.
+var section_row_heights: [sampler_ed.pad_sections.len + 1]f32 = @splat(0);
+
 fn drawSharedSections(app: anytype, target: Target) void {
     const available = zgui.getContentRegionAvail()[0];
     const gap: f32 = 10;
-    const columns = sectionColumns(available, gap);
+    // Only the standalone sampler plays across the keyboard; a pad or slice
+    // has no root note.
+    const count = sampler_ed.pad_sections.len + @intFromBool(target == .standalone);
+    const columns = sectionColumns(available, gap, widgets.cardWidth(2), count);
     const column_width = (available - gap * @as(f32, @floatFromInt(columns - 1))) / @as(f32, @floatFromInt(columns));
-    for (sampler_ed.pad_sections, 0..) |section, index| {
+    var tallest: f32 = 0;
+    for (0..count) |index| {
+        const section = if (index < sampler_ed.pad_sections.len) sampler_ed.pad_sections[index] else sampler_ed.key_section;
         if (index % columns != 0) zgui.sameLine(.{ .spacing = gap });
         var child_buf: [32]u8 = undefined;
         const child_id = std.fmt.bufPrintZ(&child_buf, "sampler-module-{d}", .{index}) catch continue;
-        // Auto-height, not a fixed 205px: a panel shorter than its content
-        // grew an inner scrollbar, which turns one module of an instrument
-        // into a sublist to scroll through. The panel is a unit; it sizes to
-        // what it holds.
-        //
-        // Marked before `beginChild` because a panel entirely off the fold is
+        // Marked before the card because a panel entirely off the fold is
         // skipped wholesale - nothing inside runs, its focused row's own
         // `noteFocusRow` included, which is the one case cursor-following is
         // for. A panel that does draw overwrites this with the real band.
         scroll.noteFocusRow(sectionHasParam(section, app.core.sampler_param), zgui.getCursorScreenPos()[1], 0);
-        if (zgui.beginChild(child_id, .{
-            .w = column_width,
-            .h = 0,
-            .child_flags = .{ .border = true, .auto_resize_y = true },
-            .window_flags = .{ .no_scrollbar = true, .no_scroll_with_mouse = true },
-        })) {
-            const section_color = switch (section.kind) {
-                .envelope => theme.rhythm,
-                .output => theme.audio,
-                else => theme.focus,
-            };
-            widgets.sectionTitle(section.title, section_color);
+        if (widgets.beginCard(child_id, column_width, section_row_heights[index / columns])) {
+            widgets.sectionTitle(section.title, theme.focus);
             // The ADSR plot is the visual cue and the mouse surface; the four
             // knobs under it stay, same as the synth editor's envelopes -
             // that is where an exact value is read and where j/k land.
@@ -107,25 +100,34 @@ fn drawSharedSections(app: anytype, target: Target) void {
             var flow = widgets.Flow.init(section.rows.len);
             for (section.rows) |row| {
                 flow.cell();
-                const toggle_accent = if (target == .pad) theme.modulation else theme.focus;
-                if (row.id == ws.dsp.pad.reverse_id)
-                    drawListParam(app, target, row, &.{ "off", "on" }, toggle_accent)
-                else if (row.id == ws.dsp.pad.gate_id)
-                    drawListParam(app, target, row, &.{ "one-shot", "gate", "retrigger" }, toggle_accent)
-                else if (row.id == ws.dsp.pad.loop_id)
-                    drawListParam(app, target, row, &.{ "off", "forward", "ping-pong" }, toggle_accent)
-                else if (row.id == ws.dsp.pad.warp_method_id)
-                    drawListParam(app, target, row, &.{ "beats", "tones" }, toggle_accent)
-                else if (row.id == ws.dsp.pad.mod_shape_id)
-                    drawListParam(app, target, row, &.{ "sine", "triangle", "saw", "square" }, toggle_accent)
-                else if (row.id == ws.dsp.pad.mod_dest_id)
-                    drawListParam(app, target, row, &.{ "off", "pitch", "gain", "pan", "filter" }, toggle_accent)
+                if (listOptions(row.id)) |options|
+                    drawListParam(app, target, row, options)
                 else
                     drawParam(app, target, row.id, row.label, row.gui_format);
             }
+            tallest = @max(tallest, widgets.cardContentHeight());
         }
-        zgui.endChild();
+        widgets.endCard();
+        if (index % columns == columns - 1 or index == count - 1) {
+            // A row scrolled out of view measures nothing and keeps its height.
+            if (tallest > 0) section_row_heights[index / columns] = tallest;
+            tallest = 0;
+        }
     }
+}
+
+/// The named options of a list-valued row, or null for a continuous one.
+fn listOptions(id: u8) ?[]const []const u8 {
+    return switch (id) {
+        ws.dsp.pad.reverse_id => &.{ "off", "on" },
+        ws.dsp.pad.gate_id => &.{ "one-shot", "gate", "retrigger" },
+        ws.dsp.pad.loop_id => &.{ "off", "forward", "ping-pong" },
+        ws.dsp.pad.warp_method_id => &.{ "beats", "tones" },
+        ws.dsp.pad.mod_shape_id => &.{ "sine", "triangle", "saw", "square" },
+        ws.dsp.pad.mod_dest_id => &.{ "off", "pitch", "gain", "pan", "filter" },
+        ws.dsp.Sampler.mono_id => &.{ "poly", "mono" },
+        else => null,
+    };
 }
 
 fn sectionHasParam(section: sampler_ed.Section, cursor: u8) bool {
@@ -135,15 +137,15 @@ fn sectionHasParam(section: sampler_ed.Section, cursor: u8) bool {
     return false;
 }
 
-fn sectionColumns(available: f32, gap: f32) usize {
-    return @min(sampler_ed.pad_sections.len, @as(usize, @intFromFloat(@max(1, @floor((available + gap) / (270 + gap))))));
+fn sectionColumns(available: f32, gap: f32, min_w: f32, count: usize) usize {
+    return @min(count, @as(usize, @intFromFloat(@max(1, @floor((available + gap) / (min_w + gap))))));
 }
 
 test "sampler sections add columns as space becomes available" {
-    try std.testing.expectEqual(@as(usize, 1), sectionColumns(539, 10));
-    try std.testing.expectEqual(@as(usize, 2), sectionColumns(820, 10));
-    try std.testing.expectEqual(@as(usize, 3), sectionColumns(1079, 10));
-    try std.testing.expectEqual(@as(usize, 4), sectionColumns(1360, 10));
+    try std.testing.expectEqual(@as(usize, 1), sectionColumns(439, 10, 220, 5));
+    try std.testing.expectEqual(@as(usize, 2), sectionColumns(660, 10, 220, 5));
+    try std.testing.expectEqual(@as(usize, 3), sectionColumns(900, 10, 220, 5));
+    try std.testing.expectEqual(@as(usize, 5), sectionColumns(1400, 10, 220, 5));
 }
 
 fn drawAmpEnvelope(app: anytype, target: Target) void {
@@ -206,7 +208,7 @@ fn drawStandalone(app: anytype) void {
         },
     };
     const target: Target = .{ .standalone = .{ .sampler = sampler, .track = track } };
-    widgets.sectionTitle("SAMPLE WAVEFORM", theme.audio);
+    widgets.sectionTitle("WAVEFORM", theme.audio);
     while (!sampler.pad_lock.tryLock()) std.atomic.spinLoopHint();
     const has_sample = sampler.pad.samples.len > 0;
     if (has_sample) drawWaveformRegion(app, target, sampler.pad.samples);
@@ -218,7 +220,7 @@ fn drawStandalone(app: anytype) void {
             .title = "NO SAMPLE",
             .explanation = "Choose an audio file before editing trim, pitch, envelope, or output.",
             .shortcut = ":load",
-            .action = "LOAD AUDIO",
+            .action = "Load audio",
             .accent = theme.audio,
         })) widgets.openLoadCommand(app);
         return;
@@ -227,10 +229,6 @@ fn drawStandalone(app: anytype) void {
 
     const below_top = zgui.getCursorPosY();
     drawSharedSections(app, target);
-    widgets.sectionTitle(sampler_ed.key_section.title, theme.rhythm);
-    drawParam(app, target, sampler_ed.key_section.rows[0].id, sampler_ed.key_section.rows[0].label, sampler_ed.key_section.rows[0].gui_format);
-    zgui.sameLine(.{});
-    drawListParam(app, target, sampler_ed.key_section.rows[1], &.{ "poly", "mono" }, theme.focus);
     pane_fit.settle(below_top, 0);
 }
 
@@ -273,7 +271,7 @@ fn drawPadTarget(app: anytype, track: u16, kind: PadTargetKind) void {
         drawPadEmptyState(app, if (kind == .drum) "NO SAMPLE" else "NO AUDIO", if (kind == .drum) empty_drum_hint else "Choose an audio file before editing slice playback.");
         return;
     }
-    widgets.sectionTitle(if (full_sample) "FULL SAMPLE" else "PLAY REGION", theme.audio);
+    widgets.sectionTitle("WAVEFORM", theme.audio);
     drawWaveformRegion(app, target, pad.samples);
     zgui.spacing();
 
@@ -291,6 +289,7 @@ fn drawTargetBank(app: anytype, track: u16, kind: PadTargetKind, selected: u8) v
     const bank: u8 = @min(selected / 8, bank_count - 1);
     const bank_start: u8 = bank * 8;
     widgets.sectionTitle(if (kind == .drum) "PAD BANK" else "SLICE MAP", if (kind == .drum) theme.rhythm else theme.audio);
+    zgui.sameLine(.{ .spacing = style.space_md });
     zgui.textDisabled("bank {d}/{d}", .{ bank + 1, bank_count });
     zgui.sameLine(.{ .spacing = 8 });
     zgui.beginDisabled(.{ .disabled = bank == 0 });
@@ -310,19 +309,18 @@ fn drawTargetBank(app: anytype, track: u16, kind: PadTargetKind, selected: u8) v
             .slice => true,
         };
         var label_buf: [48]u8 = undefined;
-        const label = switch (kind) {
-            .drum => if (index < count)
-                std.fmt.bufPrintZ(&label_buf, "{d:0>2}\n{s}##target-{d}", .{ index + 1, app.core.session.racks.items[track].instrument.drum_machine.padName(index), index }) catch continue
-            else
-                std.fmt.bufPrintZ(&label_buf, "--##target-{d}", .{index}) catch continue,
-            .slice => if (index < count)
-                std.fmt.bufPrintZ(&label_buf, "{d:0>2}\n{d:.0}-{d:.0}%##target-{d}", .{ index + 1, app.core.session.racks.items[track].instrument.slicer.slices[index].start_norm * 100, app.core.session.racks.items[track].instrument.slicer.slices[index].end_norm * 100, index }) catch continue
-            else
-                std.fmt.bufPrintZ(&label_buf, "--##target-{d}", .{index}) catch continue,
+        const name: []const u8 = if (index >= count) "" else switch (kind) {
+            .drum => app.core.session.racks.items[track].instrument.drum_machine.padName(index),
+            .slice => std.fmt.bufPrint(&label_buf, "{d:.0}-{d:.0}%", .{ app.core.session.racks.items[track].instrument.slicer.slices[index].start_norm * 100, app.core.session.racks.items[track].instrument.slicer.slices[index].end_norm * 100 }) catch "",
         };
+        var id_buf: [24]u8 = undefined;
+        const id = std.fmt.bufPrintZ(&id_buf, "##target-{d}", .{index}) catch continue;
         const active = index == selected;
         zgui.beginDisabled(.{ .disabled = index >= count });
-        if (widgets.choiceButton(label, active, if (kind == .drum) theme.rhythm else theme.audio, .{ .w = width, .h = 46, .idle_ink = if (exists) theme.fg1 else theme.fg3 })) setTargetIndex(app, kind, index);
+        const accent = if (kind == .drum) theme.rhythm else theme.audio;
+        var number_buf: [8]u8 = undefined;
+        const lines = [2][]const u8{ std.fmt.bufPrint(&number_buf, "{d:0>2}", .{index + 1}) catch "", if (name.len > 0) name else "--" };
+        if (widgets.choiceButtonLines(id, lines, active, accent, .{ .w = width, .h = 46, .idle_ink = if (exists) theme.fg1 else theme.fg3 })) setTargetIndex(app, kind, index);
         zgui.endDisabled();
     }
     drawTargetSummary(app, track, kind, selected);
@@ -375,14 +373,14 @@ fn drawTargetSummary(app: anytype, track: u16, kind: PadTargetKind, selected: u8
 }
 
 fn drawPadEmptyState(app: anytype, title: []const u8, explanation: []const u8) void {
-    widgets.sectionTitle("PLAY REGION", theme.audio);
+    widgets.sectionTitle("WAVEFORM", theme.audio);
     zgui.spacing();
     if (widgets.emptyState(.{
         .id = "sampler-pad-empty-state",
         .title = title,
         .explanation = explanation,
         .shortcut = ":load",
-        .action = "LOAD SAMPLE",
+        .action = "Load sample",
         .accent = theme.audio,
     })) widgets.openLoadCommand(app);
 }
@@ -430,15 +428,15 @@ fn drawParam(app: anytype, target: Target, id: u8, label_text: []const u8, forma
 
 /// Two options show both as a switch; longer lists step through a box, the
 /// same split the synth and FX editors make.
-fn drawListParam(app: anytype, target: Target, row: sampler_ed.ParamRow, labels: []const []const u8, accent: [4]f32) void {
+fn drawListParam(app: anytype, target: Target, row: sampler_ed.ParamRow, labels: []const []const u8) void {
     const value = target.value(row.id) orelse return;
     const idx: usize = @min(@as(usize, @intFromFloat(@max(@round(value), 0))), labels.len - 1);
     var id_buf: [48]u8 = undefined;
     const id = std.fmt.bufPrintZ(&id_buf, "##sampler-list-{d}", .{row.id}) catch return;
     const focused = app.core.sampler_param == row.id;
     const next: usize = if (labels.len == 2)
-        widgets.segmentedCell(row.label, id, labels, idx, accent, focused, 0) orelse idx
-    else switch (widgets.stepperCell(row.label, id, labels[idx], accent, focused, 0)) {
+        widgets.segmentedCell(row.label, id, labels, idx, theme.focus, focused, 0) orelse idx
+    else switch (widgets.stepperCell(row.label, id, labels[idx], theme.focus, focused, 0)) {
         -1 => idx -| 1,
         1 => @min(idx + 1, labels.len - 1),
         else => idx,
@@ -565,7 +563,7 @@ fn drawWaveformRegion(app: anytype, target: Target, samples: []const f32) void {
     drawFadeLine(draw_list, start_x, fade_in_x, origin[1], mid_y, theme.focus, app.waveform_drag == .fade_in, fade_curve);
     drawFadeLine(draw_list, played_end_x, fade_out_x, origin[1], mid_y, theme.focus, app.waveform_drag == .fade_out, fade_curve);
 
-    drawRegionHandle(draw_list, start_x, origin[1], height, theme.focus, app.waveform_drag == .start);
+    drawRegionHandle(draw_list, start_x, origin[1], height, theme.rhythm, app.waveform_drag == .start);
     drawRegionHandle(draw_list, end_x, origin[1], height, theme.rhythm, app.waveform_drag == .end);
 
     const fade_y = origin[1] + 8;
@@ -621,7 +619,8 @@ fn slicerForTarget(app: anytype, target: Target) ?*const ws.dsp.Slicer {
     };
     if (pad_target.kind != .slice or pad_target.track >= app.core.session.racks.items.len) return null;
     return switch (app.core.session.racks.items[pad_target.track].instrument) {
-        .slicer => |*slicer| slicer,
+        // Unsliced, the pad is the whole sample and draws like a sampler's.
+        .slicer => |*slicer| if (slicer.slice_count > 0) slicer else null,
         else => null,
     };
 }

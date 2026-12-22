@@ -20,7 +20,7 @@ pub fn draw(app: anytype) void {
             .title = "NO AUDIO REGIONS",
             .explanation = "Import an audio file to place it on this track.",
             .shortcut = "i",
-            .action = "IMPORT AUDIO",
+            .action = "Import audio",
             .accent = theme.audio,
         })) core.handleKey(.{ .char = 'i' }, core.now_ns);
         return;

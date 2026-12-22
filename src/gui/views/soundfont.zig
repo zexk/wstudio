@@ -32,7 +32,6 @@ pub fn draw(app: anytype) void {
                 .title = "NO BANK LOADED",
                 .explanation = "The bundled instrument library could not be read from disk.",
                 .shortcut = "f",
-                .action = "",
                 .accent = theme.audio,
             });
             return;
@@ -42,32 +41,33 @@ pub fn draw(app: anytype) void {
             .title = "NO SOUNDFONT LOADED",
             .explanation = "Choose a .sf2 file to play its presets on this track.",
             .shortcut = ":load",
-            .action = "LOAD SOUNDFONT",
+            .action = "Load SoundFont",
             .accent = theme.audio,
         })) widgets.openLoadCommand(app);
         return;
     }
 
-    const available = zgui.getContentRegionAvail()[0];
-    const panel_width = @min(available, 900);
-    zgui.setCursorPosX(zgui.getCursorPos()[0] + @max(0, (available - panel_width) * 0.5));
-    if (zgui.beginChild("soundfont-panel", .{ .w = panel_width, .h = 0, .child_flags = .{ .border = true, .auto_resize_y = true }, .window_flags = .{ .no_scrollbar = true } })) {
-        // OUT before PROGRAM: the same order the TUI draws, which is also
-        // the order `soundfont_param` steps through under j/k (gain, pan,
-        // transpose, then preset).
+    // OUT before PROGRAM: the same order the TUI draws, which is also the
+    // order `soundfont_param` steps through under j/k (gain, pan, transpose,
+    // then preset).
+    if (widgets.beginCard("soundfont-out", widgets.cardWidth(3), 0)) {
         widgets.sectionTitle("OUT", theme.focus);
-        drawParam(app, track, sf, 0, "Gain", "%.2f");
-        zgui.sameLine(.{ .spacing = 28 });
-        drawParam(app, track, sf, 1, "Pan", format.pan_cfmt);
-        zgui.sameLine(.{ .spacing = 28 });
-        drawParam(app, track, sf, 2, "Transpose", "%.0f st");
-        zgui.spacing();
-
-        widgets.sectionTitle("PROGRAM", theme.rhythm);
-        drawPresetRow(app, track, sf);
-        zgui.spacing();
+        var flow = widgets.Flow.init(3);
+        flow.cell();
+        drawParam(app, track, sf, 0, "gain", "%.2f");
+        flow.cell();
+        drawParam(app, track, sf, 1, "pan", format.pan_cfmt);
+        flow.cell();
+        drawParam(app, track, sf, 2, "transpose", "%.0f st");
     }
-    zgui.endChild();
+    widgets.endCard();
+    const card_h = zgui.getItemRectSize()[1];
+    zgui.sameLine(.{ .spacing = 10 });
+    if (widgets.beginCard("soundfont-program", 0, card_h)) {
+        widgets.sectionTitle("PROGRAM", theme.focus);
+        drawPresetRow(app, track, sf);
+    }
+    widgets.endCard();
 }
 
 fn drawPresetRow(app: anytype, track: u16, sf: *ws.dsp.SoundfontPlayer) void {
@@ -127,7 +127,7 @@ fn drawParam(app: anytype, track: u16, sf: *ws.dsp.SoundfontPlayer, id: u8, labe
     var label_buf: [64]u8 = undefined;
     const label = std.fmt.bufPrintZ(&label_buf, "{s}##soundfont-{d}", .{ label_text, id }) catch return;
     const focused = app.core.soundfont_param == id;
-    const result = widgets.paramKnob(label_text, label, .{ .v = &value, .min = range[0], .max = range[1], .cfmt = cfmt, .accent = theme.focus, .focused = focused });
+    const result = widgets.stackedKnob(label_text, label, .{ .v = &value, .min = range[0], .max = range[1], .cfmt = cfmt, .accent = theme.focus, .focused = focused }, widgets.knobCellW(), if (focused) theme.focus else theme.fg2);
     if (result.changed) setParam(app, track, id, value);
     if (result.activated) app.core.soundfont_param = id;
     if (result.reset) {

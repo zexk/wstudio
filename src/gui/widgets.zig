@@ -178,6 +178,8 @@ pub fn sectionTitleGate(label: []const u8, accent: [4]f32, gate: ?SectionGate) b
     // the TUI shares, some written in lowercase.
     var caps_buf: [64]u8 = undefined;
     const caps = std.ascii.upperString(caps_buf[0..@min(label.len, caps_buf.len)], label[0..@min(label.len, caps_buf.len)]);
+    // On the line a gate pill or a neighbouring card's tabs sit on.
+    zgui.alignTextToFramePadding();
     gui_style.pushFont(.caption);
     zgui.textColored(theme.fg2, "{s}", .{caps});
     gui_style.popFont();
@@ -193,9 +195,44 @@ pub fn sectionTitleGate(label: []const u8, accent: [4]f32, gate: ?SectionGate) b
         const btn = std.fmt.bufPrintZ(&buf, "{s}##{s}", .{ text, g.id }) catch text;
         clicked = choiceButton(btn, g.on, accent, .{ .idle_ink = if (g.focused) accent else null });
     }
-
-    zgui.dummy(.{ .w = 0, .h = gui_style.space_xs });
     return clicked;
+}
+
+/// The bordered panel every group of controls sits in: pressed a step into
+/// the workspace, with a faint edge. `h` 0 sizes it to its content. Pair with
+/// `endCard` whatever this returns, like `beginChild`.
+pub fn beginCard(id: [:0]const u8, w: f32, h: f32) bool {
+    const theme = &gui_style.palette;
+    zgui.pushStyleColor4f(.{ .idx = .child_bg, .c = gui_style.mixColor(theme.bg0, theme.bg1, 0.5) });
+    zgui.pushStyleColor4f(.{ .idx = .border, .c = theme.line_soft });
+    const open = zgui.beginChild(id, .{
+        .w = w,
+        .h = h,
+        .child_flags = .{ .border = true, .auto_resize_y = h == 0 },
+        .window_flags = .{ .no_scrollbar = true, .no_scroll_with_mouse = true },
+    });
+    // The child has read its colors; popped here so a popup opened inside
+    // the card keeps the ordinary border.
+    zgui.popStyleColor(.{ .count = 2 });
+    return open;
+}
+
+pub fn endCard() void {
+    zgui.endChild();
+}
+
+/// Width of a card holding a row of `cells` knob cells. `Flow` fits a cell
+/// only with its trailing gap, and the border takes a pixel each side.
+pub fn cardWidth(cells: f32) f32 {
+    return cells * (knobCellW() + Flow.gap) + 2 * zgui.getStyle().window_padding[0] + 2;
+}
+
+/// How tall a card's content is, read inside it before `endCard`. A row of
+/// cards is drawn at the tallest one's height from the last frame, so the
+/// row ends on one line.
+pub fn cardContentHeight() f32 {
+    const style = zgui.getStyle();
+    return zgui.getCursorPosY() - style.item_spacing[1] + style.window_padding[1];
 }
 
 /// A pill switch plus its label, laid out as a single row - the drop-in
@@ -207,11 +244,15 @@ pub fn toggle(label: [:0]const u8, v: *bool) bool {
     const theme = &gui_style.palette;
     const track_w: f32 = 30;
     const track_h: f32 = 16;
-    const origin = zgui.getCursorScreenPos();
+    const row = zgui.getCursorScreenPos();
     const draw_list = zgui.getWindowDrawList();
+    // A frame tall, so the pill and its label centre on the buttons and
+    // combos a toolbar puts beside them.
+    const row_h = zgui.getFrameHeight();
+    const origin = [2]f32{ row[0], row[1] + @floor((row_h - track_h) * 0.5) };
 
     zgui.beginGroup();
-    _ = zgui.invisibleButton(label, .{ .w = track_w, .h = track_h });
+    _ = zgui.invisibleButton(label, .{ .w = track_w, .h = row_h });
     const hovered = zgui.isItemHovered(.{});
     if (hovered) zgui.setMouseCursor(.hand);
     var changed = false;
@@ -221,7 +262,7 @@ pub fn toggle(label: [:0]const u8, v: *bool) bool {
     }
     const on = v.*;
 
-    const track_col = if (on) theme.modulation else if (hovered) theme.bg5 else theme.bg4;
+    const track_col = if (on) theme.focus else if (hovered) theme.bg5 else theme.bg4;
     draw_list.addRectFilled(.{ .pmin = origin, .pmax = .{ origin[0] + track_w, origin[1] + track_h }, .col = gui_style.color(track_col), .rounding = track_h * 0.5 });
     const knob_r = track_h * 0.5 - 2;
     const knob_center = [2]f32{
@@ -231,6 +272,7 @@ pub fn toggle(label: [:0]const u8, v: *bool) bool {
     draw_list.addCircleFilled(.{ .p = knob_center, .r = knob_r, .col = gui_style.color(theme.fg0) });
 
     zgui.sameLine(.{ .spacing = 8 });
+    zgui.alignTextToFramePadding();
     zgui.textColored(if (on) theme.fg0 else theme.fg1, "{s}", .{label});
     zgui.endGroup();
     return changed;
@@ -262,12 +304,34 @@ pub fn choiceButton(label: [:0]const u8, active: bool, accent: [4]f32, args: Cho
     return clicked;
 }
 
+/// A `choiceButton` with two centred lines, for banks of pads, slices and
+/// bands: ImGui centres a two-line label as one block and leaves its lines
+/// flush left. `id` is the button's label, so it starts with "##".
+pub fn choiceButtonLines(id: [:0]const u8, lines: [2][]const u8, active: bool, accent: [4]f32, args: Choice) bool {
+    const clicked = choiceButton(id, active, accent, args);
+    const min = zgui.getItemRectMin();
+    const max = zgui.getItemRectMax();
+    const draw_list = zgui.getWindowDrawList();
+    const ink = if (active) accent else args.idle_ink orelse gui_style.palette.fg2;
+    const line_h = zgui.getTextLineHeight();
+    var y = @floor((min[1] + max[1]) * 0.5) - line_h;
+    draw_list.pushClipRect(.{ .pmin = .{ min[0] + gui_style.space_xs, min[1] }, .pmax = .{ max[0] - gui_style.space_xs, max[1] }, .intersect_with_current = true });
+    for (lines) |text| {
+        const x = @max(min[0] + gui_style.space_xs, (min[0] + max[0] - zgui.calcTextSize(text, .{})[0]) * 0.5);
+        draw_list.addText(.{ x, y }, gui_style.color(ink), "{s}", .{text});
+        y += line_h;
+    }
+    draw_list.popClipRect();
+    return clicked;
+}
+
 pub const EmptyState = struct {
     id: [:0]const u8,
     title: []const u8,
     explanation: []const u8,
     shortcut: []const u8,
-    action: [:0]const u8,
+    /// Empty when only a key gets the user out of this state.
+    action: [:0]const u8 = "",
     accent: [4]f32,
     width: f32 = 520,
 };
@@ -275,27 +339,24 @@ pub const EmptyState = struct {
 /// Shared actionable empty state used by editors with missing source data.
 /// The caller owns the action so command routing stays in the view.
 pub fn emptyState(args: EmptyState) bool {
-    const theme = &gui_style.palette;
     const available = zgui.getContentRegionAvail()[0];
     const width = @min(available, args.width);
     if (available > width) zgui.setCursorPosX(zgui.getCursorPos()[0] + (available - width) * 0.5);
     var clicked = false;
-    zgui.pushStyleColor4f(.{ .idx = .child_bg, .c = theme.bg2 });
-    if (zgui.beginChild(args.id, .{ .w = width, .h = 122, .child_flags = .{ .border = true }, .window_flags = .{ .no_scrollbar = true } })) {
+    if (beginCard(args.id, width, 0)) {
         gui_style.pushFont(.heading);
         zgui.textColored(args.accent, "{s}", .{args.title});
         gui_style.popFont();
-        rule();
-        gui_style.pushFont(.caption);
-        zgui.textDisabled("{s}", .{args.explanation});
-        gui_style.popFont();
-        zgui.spacing();
-        clicked = choiceButton(args.action, true, theme.focus, .{ .h = 32 });
-        zgui.sameLine(.{ .spacing = 12 });
+        zgui.textColored(gui_style.palette.fg2, "{s}", .{args.explanation});
+        zgui.dummy(.{ .w = 0, .h = gui_style.space_xs });
+        if (args.action.len > 0) {
+            clicked = zgui.button(args.action, .{});
+            zgui.sameLine(.{ .spacing = gui_style.space_sm });
+            zgui.alignTextToFramePadding();
+        }
         zgui.textDisabled("{s}", .{args.shortcut});
     }
-    zgui.endChild();
-    zgui.popStyleColor(.{});
+    endCard();
     return clicked;
 }
 
@@ -374,6 +435,12 @@ fn knobTToValue(min: f32, max: f32, t: f32, logarithmic: bool, skew: f32) f32 {
     if (logarithmic and min > 0 and max > 0) return min * std.math.pow(f32, max / min, t);
     const shaped = if (skew > 0 and skew != 1) std.math.pow(f32, t, skew) else t;
     return min + (max - min) * shaped;
+}
+
+/// Where the lit arc starts: zero on a range that crosses it, so a centred
+/// pan or an untouched detune shows no arc, and the low end otherwise.
+fn knobRestT(min: f32, max: f32, logarithmic: bool, skew: f32) f32 {
+    return if (min < 0 and max > 0) knobValueToT(min, max, 0, logarithmic, skew) else 0;
 }
 
 /// Splits a printf-style `"%.Nf<suffix>"` format (as used by the slider
@@ -544,12 +611,13 @@ pub fn knob(label: [:0]const u8, args: Knob) KnobResult {
 
     const t = knobValueToT(args.min, args.max, args.v.*, args.logarithmic, args.skew);
     const angle = knob_angle_min + (knob_angle_max - knob_angle_min) * t;
+    const rest = knob_angle_min + (knob_angle_max - knob_angle_min) * knobRestT(args.min, args.max, args.logarithmic, args.skew);
 
     draw_list.pathArcTo(.{ .p = center, .r = radius, .amin = knob_angle_min, .amax = knob_angle_max });
     const arc_w: f32 = if (radius >= 16) 4 else 3;
     draw_list.pathStroke(.{ .col = gui_style.color(theme.bg4), .thickness = arc_w });
-    if (t > 0.001) {
-        draw_list.pathArcTo(.{ .p = center, .r = radius, .amin = knob_angle_min, .amax = angle });
+    if (@abs(angle - rest) > 0.005) {
+        draw_list.pathArcTo(.{ .p = center, .r = radius, .amin = @min(rest, angle), .amax = @max(rest, angle) });
         draw_list.pathStroke(.{ .col = gui_style.color(args.accent), .thickness = arc_w });
     }
     draw_list.addCircleFilled(.{ .p = center, .r = radius - arc_w - 3, .col = gui_style.color(if (active or hovered) theme.bg4 else theme.bg3) });
@@ -589,17 +657,33 @@ pub fn paramKnob(label_text: []const u8, id: [:0]const u8, args: Knob) KnobResul
 }
 
 /// A knob as a stacked cell: dial, value, name, each centred in `cell_w`.
-/// The caller picks `name_ink`, which is how a panel marks the focused param
-/// and the ones moved off their default.
+/// `paramKnob`'s row form can only ever be one param wide; cells flow left to
+/// right and wrap, so a section reads as a block of controls. The value stays
+/// on screen, so a panel can be read without hovering each dial. The caller
+/// picks `name_ink`, which is how a panel marks the focused param and the
+/// ones moved off their default.
 pub fn stackedKnob(label_text: []const u8, id: [:0]const u8, args: Knob, cell_w: f32, name_ink: [4]f32) KnobResult {
     const theme = &gui_style.palette;
     zgui.beginGroup();
+    // Tight inside the cell only: popped before `endGroup`, so the gap from
+    // this cell to the next row stays the normal item spacing.
+    pushCellSpacing();
     zgui.setCursorPosX(zgui.getCursorPosX() + @max(0, (cell_w - args.diameter) * 0.5));
-    const result = knob(id, args);
+    var dial = args;
+    dial.tooltip = false;
+    const result = knob(id, dial);
     var value_buf: [48]u8 = undefined;
-    cellText(knobText(&value_buf, args), theme.fg1, cell_w);
-    cellText(label_text, name_ink, cell_w);
+    const value_text = if (result.hot and gui_style.modDown() and args.modifier_v != null)
+        std.fmt.bufPrint(&value_buf, "curve {d:.2}", .{args.modifier_v.?.*}) catch ""
+    else
+        knobText(&value_buf, args);
+    cellText(value_text, theme.fg1, cell_w);
+    cellName(label_text, name_ink, cell_w);
+    // Pins the group's width to the cell grid: without it the group is only
+    // as wide as its widest line, and a row of cells would creep left of
+    // where the caller's flow math expects the next one.
     zgui.dummy(.{ .w = cell_w, .h = 0 });
+    zgui.popStyleVar(.{});
     zgui.endGroup();
     return result;
 }
@@ -672,45 +756,31 @@ pub fn cellText(text: []const u8, col: [4]f32, cell_w: f32) void {
     zgui.textColored(col, "{s}", .{fitted});
 }
 
-/// A knob as a fixed-width grid cell: dial, then its value, then its name,
-/// centred. `paramKnob`'s row form (dial left, name+value stacked right)
-/// can only ever be one param wide, which turned a 12-param oscillator into
-/// a 12-row column; these cells flow left to right and wrap instead, so a
-/// section reads as a block of controls. The value stays on screen so a
-/// panel can be read without hovering each dial; the name sits in fg2 until
-/// `modified` lifts it, so the moved params stand out. `value_text` is
-/// passed in (not derived from `cfmt`) so it is the status bar's string.
+/// A control's name under its cell, lower-case in every editor: the param
+/// tables shared with the terminal write some names capitalised.
+pub fn cellName(name: []const u8, ink: [4]f32, cell_w: f32) void {
+    var buf: [64]u8 = undefined;
+    const len = @min(name.len, buf.len);
+    cellText(std.ascii.lowerString(buf[0..len], name[0..len]), ink, cell_w);
+}
+
 /// The gap between a cell's dial, value and name: a cell reads as one
 /// control, so its lines sit closer than the spacing between controls.
 pub const cell_line_gap: f32 = 2;
 
+/// Line spacing inside a cell. Pop with `popStyleVar` before the cell's group
+/// ends.
+pub fn pushCellSpacing() void {
+    zgui.pushStyleVar2f(.{ .idx = .item_spacing, .v = .{ zgui.getStyle().item_spacing[0], cell_line_gap } });
+}
+
+/// `stackedKnob` at the standard cell width. `value_text` is passed in (not
+/// derived from `cfmt`) so it is the status bar's string.
 pub fn knobCell(label_text: []const u8, id: [:0]const u8, value_text: []const u8, args: Knob) KnobResult {
     const theme = &gui_style.palette;
-    const cell_w = knobCellW();
-    zgui.beginGroup();
-    // Tight inside the cell only: popped before `endGroup`, so the gap from
-    // this cell to the next row stays the normal item spacing.
-    zgui.pushStyleVar2f(.{ .idx = .item_spacing, .v = .{ zgui.getStyle().item_spacing[0], cell_line_gap } });
-    const x = zgui.getCursorPos()[0];
-    zgui.setCursorPosX(x + @max(0, (cell_w - args.diameter) * 0.5));
-    var dial = args;
-    dial.tooltip = false;
-    const result = knob(id, dial);
-    var curve_buf: [24]u8 = undefined;
-    const shown = if (result.hot and gui_style.modDown() and args.modifier_v != null)
-        std.fmt.bufPrint(&curve_buf, "curve {d:.2}", .{args.modifier_v.?.*}) catch value_text
-    else
-        value_text;
-    var typeset_buf: [48]u8 = undefined;
-    cellText(setNumber(&typeset_buf, shown), theme.fg1, cell_w);
-    cellText(label_text, if (args.focused) args.accent else if (args.modified) theme.fg1 else theme.fg2, cell_w);
-    // Pins the group's width to the cell grid: without it the group is only
-    // as wide as its widest line, and a row of cells would creep left of
-    // where the caller's flow math expects the next one.
-    zgui.dummy(.{ .w = cell_w, .h = 0 });
-    zgui.popStyleVar(.{});
-    zgui.endGroup();
-    return result;
+    var shown = args;
+    shown.display = value_text;
+    return stackedKnob(label_text, id, shown, knobCellW(), if (args.focused) args.accent else if (args.modified) theme.fg1 else theme.fg2);
 }
 
 /// A list-valued param as a grid cell, so enums sit in the same knob grid
@@ -728,14 +798,14 @@ pub fn stepperCell(label_text: []const u8, id: [:0]const u8, display: []const u8
     // the dial's band puts its caption on the same line as theirs.
     const band = if (label_text.len > 0) knob_diameter + cell_line_gap + zgui.getFontSize() else 0;
     zgui.beginGroup();
-    zgui.pushStyleVar2f(.{ .idx = .item_spacing, .v = .{ zgui.getStyle().item_spacing[0], cell_line_gap } });
+    pushCellSpacing();
     const delta = stepperBox(id, display, accent, focused, cell_w, band);
     // An empty label is a cell with no caption (a matrix row, where the
     // column position already says which field this is), not a blank line
     // under the box - and with no caption the box itself already pins the
     // group width, so the spacer that does that job is skipped too.
     if (label_text.len > 0) {
-        cellText(label_text, if (focused) accent else theme.fg2, cell_w);
+        cellName(label_text, if (focused) accent else theme.fg2, cell_w);
         zgui.dummy(.{ .w = cell_w, .h = 0 });
     }
     zgui.popStyleVar(.{});
@@ -855,14 +925,15 @@ pub fn segmentedCell(label_text: []const u8, id: [:0]const u8, names: []const []
     const cell_w = if (width > 0) width else knobCellW();
     const band = knob_diameter + cell_line_gap + zgui.getFontSize();
     zgui.beginGroup();
-    zgui.pushStyleVar2f(.{ .idx = .item_spacing, .v = .{ zgui.getStyle().item_spacing[0], cell_line_gap } });
+    pushCellSpacing();
     const picked = segmentedBox(id, names, chosen, accent, focused, cell_w, band);
-    cellText(label_text, if (focused) accent else theme.fg2, cell_w);
+    cellName(label_text, if (focused) accent else theme.fg2, cell_w);
     zgui.dummy(.{ .w = cell_w, .h = 0 });
     zgui.popStyleVar(.{});
     zgui.endGroup();
     return picked;
 }
+
 /// A param whose values name discrete list entries (a track, a pad, a
 /// mode) rather than measuring a continuum - a knob's drag-to-scrub and
 /// filled-arc both imply "more/less of a quantity", which misreads for
@@ -1067,7 +1138,9 @@ pub fn adsrEditor(label: [:0]const u8, args: Adsr) AdsrResult {
     adsrNode(draw_list, label, "s", points[3], 2, args, args.sustain, null, &result);
     adsrNode(draw_list, label, "r", points[4], 3, args, args.release, args.release_range, &result);
 
+    // Clear of the focus ring around the dials below.
     zgui.setCursorScreenPos(.{ origin[0], origin[1] + height });
+    zgui.dummy(.{ .w = 0, .h = gui_style.space_sm });
     return result;
 }
 
@@ -1406,6 +1479,15 @@ test "curve value drag can continue beyond visible bounds" {
 test "curve grid bounds work while preserving snap intervals" {
     try std.testing.expectEqual(@as(f64, 0.25), curveGridStep(16, 0.25, 800));
     try std.testing.expectEqual(@as(f64, 4000), curveGridStep(1_000_000, 0.25, 1000));
+}
+
+test "a bipolar knob lights from zero" {
+    const testing = std.testing;
+    try testing.expectApproxEqAbs(@as(f32, 0.5), knobRestT(-1, 1, false, 1), 1e-6);
+    try testing.expectApproxEqAbs(@as(f32, 60.0 / 72.0), knobRestT(-60, 12, false, 1), 1e-6);
+    try testing.expectEqual(@as(f32, 0), knobRestT(0, 1, false, 1));
+    try testing.expectEqual(@as(f32, 0), knobRestT(-60, 0, false, 1));
+    try testing.expectEqual(@as(f32, 0), knobRestT(20, 20_000, true, 1));
 }
 
 test "knob mappings preserve values while expanding useful low ranges" {

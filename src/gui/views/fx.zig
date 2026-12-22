@@ -46,35 +46,30 @@ pub fn draw(app: anytype) void {
 fn targetAccent(target: spectrum_ed.EqTarget) [4]f32 {
     return switch (target) {
         .track => theme.focus,
-        .master => theme.modulation,
-        .group => theme.audio,
+        .master => theme.audio,
+        .group => theme.routing,
     };
 }
 
 fn drawSignalChain(app: anytype, target: spectrum_ed.EqTarget, fx: *ws.Fx) void {
-    zgui.textDisabled("IN", .{});
+    chainText("IN", theme.fg3);
     const gap: f32 = 4;
-    // Room for a four-character strip label (COMP, VERB) plus the bypass dot
-    // at the far edge - at 58 the two touched.
+    // Room for the family mark plus a four-character strip label (COMP, VERB).
     const slot_w: f32 = 68;
     var slot_action: ?SlotAction = null;
     for (fx.units.items, 0..) |unit, i| {
         zgui.sameLine(.{ .spacing = gap });
-        zgui.textDisabled(">", .{});
+        chainText(icons.next, theme.fg3);
         zgui.sameLine(.{ .spacing = gap });
         slot_action = drawSlot(app, target, unit, i, slot_w) orelse slot_action;
     }
     if (fx.units.items.len < ws.Fx.max_units) {
-        zgui.sameLine(.{ .spacing = gap });
-        zgui.textDisabled(">", .{});
-        zgui.sameLine(.{ .spacing = gap });
-        zgui.pushStyleColor4f(.{ .idx = .button, .c = theme.bg2 });
-        zgui.pushStyleColor4f(.{ .idx = .button_hovered, .c = theme.focus_soft });
+        zgui.sameLine(.{ .spacing = style.space_sm });
+        zgui.setCursorPosY(zgui.getCursorPosY() + @floor((slot_h - zgui.getFrameHeight()) * 0.5));
         if (widgets.iconButton(icons.plus ++ "##fx-chain-add", "")) spectrum_ed.openPicker(&app.core, target);
-        zgui.popStyleColor(.{ .count = 2 });
     }
-    zgui.sameLine(.{ .spacing = gap });
-    zgui.textDisabled("> OUT", .{});
+    zgui.sameLine(.{ .spacing = style.space_sm });
+    chainText("OUT", theme.fg3);
 
     if (slot_action) |action| {
         spectrum_ed.setFocus(&app.core, target, action.index);
@@ -85,21 +80,32 @@ fn drawSignalChain(app: anytype, target: spectrum_ed.EqTarget, fx: *ws.Fx) void 
     }
 }
 
+/// Height of one chain slot; everything else on the strip centres in it.
+const slot_h: f32 = 36;
+
+fn chainText(text: []const u8, ink: [4]f32) void {
+    const size = zgui.calcTextSize(text, .{});
+    const origin = zgui.getCursorScreenPos();
+    zgui.dummy(.{ .w = size[0], .h = slot_h });
+    zgui.getWindowDrawList().addText(.{ origin[0], origin[1] + @floor((slot_h - size[1]) * 0.5) }, color(ink), "{s}", .{text});
+}
+
 const SlotAction = struct { index: usize, kind: enum { bypass, remove } };
 
 fn drawSlot(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, index: usize, width: f32) ?SlotAction {
     const origin = zgui.getCursorScreenPos();
     var id_buf: [32]u8 = undefined;
     const id = std.fmt.bufPrintZ(&id_buf, "fx-slot-{d}", .{index}) catch return null;
-    const clicked = zgui.invisibleButton(id, .{ .w = width, .h = 36 });
+    const clicked = zgui.invisibleButton(id, .{ .w = width, .h = slot_h });
     const hovered = zgui.isItemHovered(.{});
     const selected = app.core.fx_focus == index;
     const draw_list = zgui.getWindowDrawList();
     const accent = if (unit.bypassed) theme.fg3 else kindAccent(unit.kind());
-    draw_list.addRectFilled(.{ .pmin = origin, .pmax = .{ origin[0] + width, origin[1] + 36 }, .col = color(if (selected) theme.bg4 else if (hovered) theme.bg3 else theme.bg2), .rounding = style.item_rounding });
-    draw_list.addRect(.{ .pmin = origin, .pmax = .{ origin[0] + width, origin[1] + 36 }, .col = color(if (selected) theme.focus else theme.line), .rounding = style.item_rounding, .thickness = if (selected) 2 else 1 });
-    draw_list.addText(.{ origin[0] + 8, origin[1] + 9 }, color(if (unit.bypassed) theme.fg3 else theme.fg0), "{s}", .{spectrum_ed.stripLabel(unit.kind())});
-    widgets.accentMark(draw_list, .{ origin[0] + width - 7, origin[1] + 9 }, .{ origin[0] + width - 4, origin[1] + 27 }, accent);
+    draw_list.addRectFilled(.{ .pmin = origin, .pmax = .{ origin[0] + width, origin[1] + slot_h }, .col = color(if (selected) theme.bg4 else if (hovered) theme.bg3 else theme.bg2), .rounding = style.item_rounding });
+    draw_list.addRect(.{ .pmin = origin, .pmax = .{ origin[0] + width, origin[1] + slot_h }, .col = color(if (selected) theme.focus else theme.line), .rounding = style.item_rounding, .thickness = if (selected) 2 else 1 });
+    draw_list.addText(.{ origin[0] + 14, origin[1] + @floor((slot_h - zgui.getTextLineHeight()) * 0.5) }, color(if (unit.bypassed) theme.fg3 else theme.fg0), "{s}", .{spectrum_ed.stripLabel(unit.kind())});
+    // On the leading edge, where the pickers and the tracks view mark a row.
+    widgets.accentMark(draw_list, .{ origin[0] + 5, origin[1] + 9 }, .{ origin[0] + 8, origin[1] + slot_h - 9 }, accent);
     if (clicked and !selected) spectrum_ed.setFocus(&app.core, target, index);
     var action: ?SlotAction = null;
     if (zgui.beginPopupContextItem()) {
@@ -148,13 +154,13 @@ fn drawEditor(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit) void
 
     if (unit.kind() == .eq) {
         const eq = &unit.payload.eq;
-        if (zgui.button(if (eq.auto_gain) "auto gain: on" else "auto gain: off", .{})) spectrum_ed.toggleAutoGain(&app.core, target);
+        if (widgets.choiceButton("auto gain", eq.auto_gain, accent, .{})) spectrum_ed.toggleAutoGain(&app.core, target);
         zgui.sameLine(.{ .spacing = 5 });
-        if (zgui.button(if (eq.analog) "bells: analog" else "bells: digital", .{})) spectrum_ed.toggleAnalog(&app.core, target);
+        if (widgets.choiceButton("analog bells", eq.analog, accent, .{})) spectrum_ed.toggleAnalog(&app.core, target);
         zgui.sameLine(.{ .spacing = 5 });
-        if (zgui.button(if (app.core.eq_spectrum_pre) "pre-EQ" else "post-EQ", .{})) spectrum_ed.toggleSpectrumPre(&app.core, target);
+        if (widgets.choiceButton("pre-EQ spectrum", app.core.eq_spectrum_pre, accent, .{})) spectrum_ed.toggleSpectrumPre(&app.core, target);
         zgui.sameLine(.{ .spacing = 5 });
-        if (widgets.choiceButton("freeze", app.core.eq_spectrum_frozen, theme.rhythm, .{})) spectrum_ed.toggleSpectrumFreeze(&app.core, target);
+        if (widgets.choiceButton("freeze", app.core.eq_spectrum_frozen, accent, .{})) spectrum_ed.toggleSpectrumFreeze(&app.core, target);
         widgets.rule();
         fx_eq.drawEqEditor(app, target, unit);
     } else {
@@ -764,20 +770,15 @@ fn drawGroupedGrid(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit,
             if (gi > row.first) zgui.sameLine(.{ .spacing = gap });
             var id_buf: [40]u8 = undefined;
             const id = std.fmt.bufPrintZ(&id_buf, "fx-group-{d}", .{gi}) catch continue;
-            // Pressed in: a step darker than the editor with a faint edge,
-            // so the groups read as parts of one effect, not separate boxes.
-            zgui.pushStyleColor4f(.{ .idx = .child_bg, .c = style.mixColor(theme.bg0, theme.bg1, 0.5) });
-            zgui.pushStyleColor4f(.{ .idx = .border, .c = theme.line_soft });
             zgui.pushStyleVar2f(.{ .idx = .window_padding, .v = .{ style.space_sm, style.space_sm } });
             const panel_w = cell_w * @as(f32, @floatFromInt(n));
-            if (zgui.beginChild(id, .{ .w = panel_w, .h = panel_h, .child_flags = .{ .border = true }, .window_flags = .{ .no_scrollbar = true } })) {
+            if (widgets.beginCard(id, panel_w, panel_h)) {
                 zgui.setCursorPosX(zgui.getCursorPosX() + style.space_xs);
                 widgets.sectionTitle(group.title, kindAccent(unit.kind()));
                 drawGroupCells(app, target, unit, group, count, n);
             }
-            zgui.endChild();
+            widgets.endCard();
             zgui.popStyleVar(.{ .count = 1 });
-            zgui.popStyleColor(.{ .count = 2 });
         }
         if (ri + 1 < rows.len) zgui.dummy(.{ .w = 0, .h = gap });
     }
@@ -786,8 +787,8 @@ fn drawGroupedGrid(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit,
 fn drawGroupCells(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, group: spectrum_ed.ParamGroup, count: usize, n: usize) void {
     const area = zgui.getContentRegionAvail();
     const cell_w = area[0] / @as(f32, @floatFromInt(n));
-    const spacing = zgui.getStyle().item_spacing[1];
-    const line = zgui.getFontSize();
+    const spacing = widgets.cell_line_gap;
+    const line = zgui.getTextLineHeight();
     const knob_diameter = std.math.clamp(area[1] - 2 * (line + spacing) - style.space_sm, 36, 52);
     const band = knob_diameter + spacing + line;
     var first = true;
@@ -798,15 +799,13 @@ fn drawGroupCells(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, 
         var id_buf: [40]u8 = undefined;
         const id = std.fmt.bufPrintZ(&id_buf, "fx-param-cell-{d}", .{index}) catch continue;
         const selected = app.core.fx_param == index;
-        zgui.pushStyleColor4f(.{ .idx = .child_bg, .c = if (selected) theme.bg2 else .{ 0, 0, 0, 0 } });
+        zgui.pushStyleColor4f(.{ .idx = .child_bg, .c = .{ 0, 0, 0, 0 } });
         scroll.noteFocusRow(selected, zgui.getCursorScreenPos()[1], area[1]);
         if (zgui.beginChild(id, .{ .w = cell_w, .h = area[1], .window_flags = .{ .no_scrollbar = true } })) {
-            if (selected) {
-                const p = zgui.getWindowPos();
-                zgui.getWindowDrawList().addRectFilled(.{ .pmin = p, .pmax = .{ p[0] + 2, p[1] + area[1] }, .col = color(kindAccent(unit.kind())) });
-            }
             zgui.setCursorPosY(@max(0, (area[1] - (band + spacing + line)) * 0.5));
+            widgets.pushCellSpacing();
             drawParam(app, target, unit, index, knob_diameter, .{ .w = zgui.getContentRegionAvail()[0], .band = band });
+            zgui.popStyleVar(.{});
         }
         zgui.endChild();
         zgui.popStyleColor(.{ .count = 1 });
@@ -915,7 +914,7 @@ fn drawStackedList(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit,
     zgui.beginGroup();
     const delta = widgets.stepperBox(id, display, accent, focused, box_w, cell.band);
     zgui.endGroup();
-    widgets.cellText(name, nameInk(app, unit, index, focused, accent), cell.w);
+    widgets.cellName(name, nameInk(app, unit, index, focused, accent), cell.w);
     if (delta != 0) {
         const range = spectrum_ed.paramRange(&app.core, &unit.payload, index);
         const value = std.math.clamp(@round(spectrum_ed.getParam(&unit.payload, index)) + @as(f32, @floatFromInt(delta)), range[0], range[1]);
@@ -991,7 +990,7 @@ fn drawParamToggle(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit,
     if (stacked) |cell| {
         zgui.setCursorScreenPos(cell_origin);
         zgui.dummy(.{ .w = cell.w, .h = cell.band });
-        widgets.cellText(name, nameInk(app, unit, index, focused, accent), cell.w);
+        widgets.cellName(name, nameInk(app, unit, index, focused, accent), cell.w);
         return;
     }
     zgui.setCursorScreenPos(origin);
@@ -1059,7 +1058,7 @@ fn drawEmptyState(app: anytype, target: spectrum_ed.EqTarget) void {
         .title = "EMPTY CHAIN",
         .explanation = "IN feeds OUT unchanged. Try EQ, Compressor, or Reverb.",
         .shortcut = "a",
-        .action = "ADD EFFECT",
+        .action = "Add effect",
         .accent = targetAccent(target),
     })) spectrum_ed.openPicker(&app.core, target);
     // The empty-state card is one fixed size whatever the bus is.
@@ -1073,7 +1072,7 @@ fn drawBusMonitor(app: anytype, target: spectrum_ed.EqTarget) void {
     _ = zgui.invisibleButton("empty-chain-monitor", .{ .w = available[0], .h = height });
     const draw_list = zgui.getWindowDrawList();
     draw_list.addRectFilled(.{ .pmin = origin, .pmax = .{ origin[0] + available[0], origin[1] + height }, .col = color(theme.bg0), .rounding = style.panel_rounding });
-    draw_list.addText(.{ origin[0] + 12, origin[1] + 10 }, color(targetAccent(target)), "{s} MONITOR", .{targetMonitorLabel(target)});
+    draw_list.addText(.{ origin[0] + 12, origin[1] + 10 }, color(theme.fg2), "{s}", .{targetMonitorLabel(target)});
 
     for (1..6) |i| {
         const x = origin[0] + available[0] * @as(f32, @floatFromInt(i)) / 6;
