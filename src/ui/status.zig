@@ -672,24 +672,12 @@ pub fn drawAutomationStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Writ
 
     const target = app.automation_focus;
     const points = automation_ed.curvePointsConst(clip, target);
-    if (automation_mod.interpolate(points, beat)) |v| {
+    const played = automation_ed.curveValue(app, clip, target, beat);
+    if (played) |v| {
         const explicit = automation_mod.hasPointAt(points, beat);
         try w.writeAll(dim ++ "  " ++ rst);
         if (explicit) try w.writeAll(bold);
-        switch (target) {
-            .gain => try w.print("{d:.1}dB", .{v}),
-            .pan => try w.print("{d:.2}", .{v}),
-            // Cutoff keeps its own kHz breakdown for parity with the synth
-            // editor's own readout; every other synth param gets a plain
-            // generic format (no per-param unit table needed for ~29 params).
-            .synth_param => |id| if (id.instance_id == 0 and id.param_id == 21) {
-                if (v >= 1_000.0) try w.print("{d:.2}kHz", .{v / 1_000.0}) else try w.print("{d:.0}Hz", .{v});
-            } else if (@abs(v) >= 10.0) {
-                try w.print("{d:.1}", .{v});
-            } else {
-                try w.print("{d:.2}", .{v});
-            },
-        }
+        try writeAutomationValue(w, target, v);
         if (explicit) {
             try w.writeAll(rst);
             // Linear is the absence of a shape, so only a `c`-set one is
@@ -699,14 +687,51 @@ pub fn drawAutomationStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Writ
                 .hold => try w.writeAll(dim ++ " (point, hold)" ++ rst),
                 .ease => try w.writeAll(dim ++ " (point, ease)" ++ rst),
             }
+        } else if (points.len == 0) {
+            try w.writeAll(dim ++ " (from other clips)" ++ rst);
         } else {
             try w.writeAll(dim ++ " (interpolated)" ++ rst);
         }
     } else {
-        try w.writeAll(dim ++ "  no points  j/k add one" ++ rst);
+        try w.writeAll(dim ++ "  not automated" ++ rst);
     }
 
     try writeStatus(w, app);
+    try writeAutomationLevels(app, w, clip);
+    if (played == null) try w.writeAll(dim ++ "  j/k add a point" ++ rst);
+}
+
+/// The level the lane brings into the clip, the one it leaves with, and the
+/// setting underneath. Plain enough for the GUI's footer to reuse.
+pub fn writeAutomationLevels(app: anytype, w: *std.Io.Writer, clip: *const ws.Clip) !void {
+    const target = app.automation_focus;
+    if (automation_ed.curveValue(app, clip, target, 0)) |in| {
+        try w.writeAll(dim ++ "  in " ++ rst);
+        try writeAutomationValue(w, target, in);
+        try w.writeAll(dim ++ "  out " ++ rst);
+        try writeAutomationValue(w, target, automation_ed.curveValue(app, clip, target, ws.time_grid.tickToBeat(clip.length_ticks)).?);
+    }
+    if (automation_ed.restValue(app, target)) |rest| {
+        try w.writeAll(if (target == .gain) dim ++ "  f fader " ++ rst else dim ++ "  f knob " ++ rst);
+        try writeAutomationValue(w, target, rest);
+    }
+}
+
+fn writeAutomationValue(w: *std.Io.Writer, target: automation_ed.AutomationFocus, v: f32) !void {
+    switch (target) {
+        .gain => try w.print("{d:.1}dB", .{v}),
+        .pan => try w.print("{d:.2}", .{v}),
+        // Cutoff keeps its own kHz breakdown for parity with the synth
+        // editor's own readout; every other synth param gets a plain
+        // generic format (no per-param unit table needed for ~29 params).
+        .synth_param => |id| if (id.instance_id == 0 and id.param_id == 21) {
+            if (v >= 1_000.0) try w.print("{d:.2}kHz", .{v / 1_000.0}) else try w.print("{d:.0}Hz", .{v});
+        } else if (@abs(v) >= 10.0) {
+            try w.print("{d:.1}", .{v});
+        } else {
+            try w.print("{d:.2}", .{v});
+        },
+    }
 }
 
 /// Status row keeps apply errors ahead of lower-priority key hints so narrow

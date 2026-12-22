@@ -24,6 +24,7 @@ pub fn playheadBeat(clip: *const ws.Clip, global: f64, playing: bool) ?f64 {
     return if (local >= 0 and local < length) local else null;
 }
 const history = @import("../history.zig");
+const fx_editor = @import("fx_editor.zig");
 const fuzzy = @import("../fuzzy.zig");
 const step_grid = @import("step_grid.zig");
 
@@ -69,16 +70,18 @@ pub fn switchTo(app: *App, track: u16, cursor_tick: u32) void {
         app.setStatus("no clip here - enter stamps one, then 'a' automates it", .{});
         return;
     };
+    const same_track = app.automation_track == track;
     app.automation_clip = .{ .track = track, .start_tick = clip.start_tick };
     app.automation_track = track;
-    // A previous clip may have left the editor on a synth param this one
-    // doesn't have a lane for yet - fall back to gain rather than opening on
-    // a curve this clip has no data for.
+    // The last param stays focused from clip to clip on one track, lane or
+    // no lane, so a phrase-by-phrase curve needs no trip through the picker.
+    // Another track's param ids mean something else, so there it only
+    // survives if this clip already automates it.
     if (std.meta.activeTag(app.automation_focus) == .synth_param) {
         const t = app.automation_focus.synth_param;
-        if (clip.automation.findSynthParam(t.instance_id, t.param_id) == null) {
-            app.automation_focus = .gain;
-        }
+        const known = if (t.instance_id == 0) findAutomatableParam(app, t.param_id) != null else findFxUnit(app, t.instance_id) != null;
+        const has_lane = clip.automation.findSynthParam(t.instance_id, t.param_id) != null;
+        if (!has_lane and !(same_track and known)) app.automation_focus = .gain;
     }
     app.automation_cursor_step = 0;
     app.automation_scroll = 0;
@@ -102,11 +105,9 @@ fn maxStep(_: *App, clip: *const ws.Clip) u32 {
 }
 
 /// The mutable points-slice pointer for `target`, creating an empty synth-
-/// param lane on demand if none exists yet. In practice a `.synth_param`
-/// focus is only ever reached via the picker (which creates the lane before
-/// switching focus) or `nextTarget` (which only offers params that already
-/// have one) - the on-demand create here is just defence in depth, not the
-/// primary path.
+/// param lane on demand if none exists yet: `switchTo` can focus a param this
+/// clip has no lane for. Reads go through `curvePointsConst`, so looking at a
+/// clip never adds one.
 pub fn curvePoints(app: *App, clip: *ws.Clip, target: AutomationFocus) !*[]AutomationPoint {
     return switch (target) {
         .gain => &clip.automation.gain,
@@ -121,6 +122,72 @@ pub fn curvePointsConst(clip: *const ws.Clip, target: AutomationFocus) []const A
         .pan => clip.automation.pan,
         .synth_param => |t| clip.automation.findSynthParam(t.instance_id, t.param_id) orelse &.{},
     };
+}
+
+/// What the track plays at clip-relative `beat`. A clip owns its points, but
+/// the curve between them runs across clip boundaries, so a clip with none
+/// still reads the ramp between its neighbours. Null when no clip on the lane
+/// automates `target` and the fader or knob is in charge.
+pub fn curveValue(app: anytype, clip: *const ws.Clip, target: AutomationFocus, beat: f64) ?f32 {
+    const eps = 1e-9;
+    for (curvePointsConst(clip, target)) |p| if (@abs(p.beat - beat) < eps) return p.value;
+    const lane = app.session.arrangement.lane(app.automation_track) orelse return null;
+    const at = ws.time_grid.tickToBeat(clip.start_tick) + beat;
+    var before: ?AutomationPoint = null;
+    var after: ?AutomationPoint = null;
+    // Same rules as `Session.flattenClipAutomation`: points past a clip's end
+    // don't play, and the later clip owns a shared boundary.
+    for (lane.clips.items) |*c| {
+        const start = ws.time_grid.tickToBeat(c.start_tick);
+        const span = ws.time_grid.tickToBeat(c.length_ticks);
+        for (curvePointsConst(c, target)) |source| {
+            if (source.beat > span) continue;
+            var p = source;
+            p.beat += start;
+            if (p.beat <= at + eps) {
+                if (before == null or p.beat >= before.?.beat - eps) before = p;
+            } else if (after == null or p.beat <= after.?.beat + eps) after = p;
+        }
+    }
+    const a = before orelse return if (after) |p| p.value else null;
+    const b = after orelse return a.value;
+    var pair = [_]AutomationPoint{ a, b };
+    // Gain is stored in dB but interpolated in linear amplitude.
+    if (target != .gain) return automation_mod.interpolate(&pair, at);
+    for (&pair) |*p| p.value = ws.types.dbToGain(p.value);
+    return ws.types.gainToDb(automation_mod.interpolate(&pair, at).?);
+}
+
+/// Where the fader or knob behind `target` is set: what plays with no
+/// automation on the lane. Null for a param with no readable value.
+pub fn restValue(app: *App, target: AutomationFocus) ?f32 {
+    const tracks = app.session.project.tracks.items;
+    if (app.automation_track >= tracks.len) return null;
+    return switch (target) {
+        .gain => tracks[app.automation_track].gain_db,
+        .pan => tracks[app.automation_track].pan,
+        .synth_param => |t| if (t.instance_id == 0)
+            history.liveParamValue(app, app.automation_track, std.math.cast(u16, t.param_id) orelse return null)
+        else if (findFxUnit(app, t.instance_id)) |unit|
+            fx_editor.getParam(&unit.payload, t.param_id)
+        else
+            null,
+    };
+}
+
+pub fn focusLabel(app: *App, target: AutomationFocus) []const u8 {
+    return switch (target) {
+        .gain => "GAIN",
+        .pan => "PAN",
+        .synth_param => |t| targetLabel(app, t),
+    };
+}
+
+/// First and last 1-based song bar `clip` covers. barAtTick, not a division
+/// by one bar length: a meter point cuts the bar it lands in short, so a
+/// fixed divisor drifts against the transport's own readout past it.
+pub fn clipBars(project: *const ws.Project, clip: *const ws.Clip) [2]u32 {
+    return .{ project.barAtTick(clip.start_tick).bar + 1, project.barAtTick(clip.endTick() -| 1).bar + 1 };
 }
 
 /// The current automation track's own `automatable_params` table - PolySynth,
@@ -328,6 +395,7 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
             // cursor (linear -> hold -> ease). The graph redraws through
             // `interpolate`, so the new shape is visible immediately.
             'c' => { cycleCurve(app, clip); return true; },
+            'f' => { pointAtRest(app, clip); return true; },
             // d/y are operators (see armOperator) - dd/yy act on the whole
             // curve.
             'd' => { armOperator(app, 'd'); return true; },
@@ -411,10 +479,7 @@ fn yankSelection(app: *App, clip: *ws.Clip) void {
     const r = selectionRange(app);
     const lo_beat = @as(f64, @floatFromInt(r.lo)) * 0.25;
     const hi_beat = @as(f64, @floatFromInt(r.hi)) * 0.25 + 0.25;
-    const points = (curvePoints(app, clip, app.automation_focus) catch {
-        app.setStatus("yank failed (out of memory)", .{});
-        return;
-    }).*;
+    const points = curvePointsConst(clip, app.automation_focus);
     var list: std.ArrayListUnmanaged(AutomationPoint) = .empty;
     for (points) |p| {
         if (p.beat < lo_beat or p.beat >= hi_beat) continue;
@@ -644,35 +709,45 @@ fn finishOperator(app: *App, clip: *ws.Clip, op: u8) void {
 }
 
 /// Nudge the curve's value at the cursor's exact beat by `steps`, creating a
-/// point there if none exists - starting from whatever the curve currently
-/// interpolates to at that beat (0 if the curve is empty), so the first nudge
-/// on a bare stretch moves relative to what's already playing, not an
-/// arbitrary default.
+/// point there if none exists - starting from what already plays at that beat
+/// (the fader or knob setting if nothing automates it), so the first nudge on
+/// a bare stretch never jumps.
 fn nudgeValue(app: *App, clip: *ws.Clip, steps: i32) void {
     if (steps == 0) return;
     const target = app.automation_focus;
     const beat = @as(f64, @floatFromInt(app.automation_cursor_step)) * 0.25;
-    const points = curvePoints(app, clip, target) catch {
-        app.setStatus("automation edit failed (out of memory)", .{});
+    const cur = curveValue(app, clip, target, beat) orelse restValue(app, target) orelse 0.0;
+    if (!putPoint(app, clip, beat, cur + @as(f32, @floatFromInt(steps)) * curveStep(app, target))) return;
+    app.last_edit = .{ .automation_nudge = .{ .delta = steps } };
+}
+
+/// `f`: put a point at the fader or knob setting, the level the track has
+/// with no automation at all.
+fn pointAtRest(app: *App, clip: *ws.Clip) void {
+    const rest = restValue(app, app.automation_focus) orelse {
+        app.setStatus("this parameter's setting can't be read", .{});
         return;
     };
-    const range = curveRange(app, target);
-    const cur = automation_mod.interpolate(points.*, beat) orelse 0.0;
-    const new_val = std.math.clamp(
-        cur + @as(f32, @floatFromInt(steps)) * curveStep(app, target),
-        // zig fmt: off
-        range[0], range[1],
-        // zig fmt: on
-    );
+    const beat = @as(f64, @floatFromInt(app.automation_cursor_step)) * 0.25;
+    if (putPoint(app, clip, beat, rest)) app.setStatus("point at the current setting", .{});
+}
+
+/// Undoable, clamped point write on the focused curve. False if it failed.
+fn putPoint(app: *App, clip: *ws.Clip, beat: f64, value: f32) bool {
+    const range = curveRange(app, app.automation_focus);
     // Captured before the mutation - the whole lane, same granularity the
     // arrangement's own clip edits (move/delete) undo at.
     history.recordLane(app, app.automation_track);
-    automation_mod.setPoint(app.allocator, points, beat, new_val) catch {
+    const points = curvePoints(app, clip, app.automation_focus) catch {
         app.setStatus("automation edit failed (out of memory)", .{});
-        return;
+        return false;
     };
-    app.last_edit = .{ .automation_nudge = .{ .delta = steps } };
+    automation_mod.setPoint(app.allocator, points, beat, std.math.clamp(value, range[0], range[1])) catch {
+        app.setStatus("automation edit failed (out of memory)", .{});
+        return false;
+    };
     if (app.session.song_mode) app.session.rebuildSongData();
+    return true;
 }
 
 /// `c`: walk the point under the cursor through the segment shapes. Needs an
@@ -680,12 +755,12 @@ fn nudgeValue(app: *App, clip: *ws.Clip, steps: i32) void {
 /// is already being drawn by the shape of the point behind it.
 fn cycleCurve(app: *App, clip: *ws.Clip) void {
     const beat = @as(f64, @floatFromInt(app.automation_cursor_step)) * 0.25;
-    const points = curvePoints(app, clip, app.automation_focus) catch {
-        app.setStatus("automation edit failed (out of memory)", .{});
+    const cur = automation_mod.curveAt(curvePointsConst(clip, app.automation_focus), beat) orelse {
+        app.setStatus("no point exactly here", .{});
         return;
     };
-    const cur = automation_mod.curveAt(points.*, beat) orelse {
-        app.setStatus("no point exactly here", .{});
+    const points = curvePoints(app, clip, app.automation_focus) catch {
+        app.setStatus("automation edit failed (out of memory)", .{});
         return;
     };
     const next: automation_mod.Curve = switch (cur) {
@@ -702,14 +777,14 @@ fn cycleCurve(app: *App, clip: *ws.Clip) void {
 fn deletePoint(app: *App, clip: *ws.Clip) void {
     const target = app.automation_focus;
     const beat = @as(f64, @floatFromInt(app.automation_cursor_step)) * 0.25;
+    if (!automation_mod.hasPointAt(curvePointsConst(clip, target), beat)) {
+        app.setStatus("no point exactly here", .{});
+        return;
+    }
     const points = curvePoints(app, clip, target) catch {
         app.setStatus("automation edit failed (out of memory)", .{});
         return;
     };
-    if (!automation_mod.hasPointAt(points.*, beat)) {
-        app.setStatus("no point exactly here", .{});
-        return;
-    }
     history.recordLane(app, app.automation_track);
     _ = automation_mod.removePoint(app.allocator, points, beat) catch {
         app.setStatus("automation edit failed (out of memory)", .{});

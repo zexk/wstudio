@@ -1176,6 +1176,10 @@ pub const Curve = struct {
     /// (axis labels, ruler, ...) instead of owning the full width.
     width: ?f32 = null,
     height: f32 = 220,
+    /// Values at even steps across the span, drawn as the curve in place of
+    /// the segments between `points`. For a line that depends on more than
+    /// the points being edited.
+    trace: ?[]const f32 = null,
     /// A playhead at this (beat, value), for a curve the engine is reading
     /// right now.
     live: ?[2]f32 = null,
@@ -1291,7 +1295,14 @@ pub fn curveEditor(label: [:0]const u8, args: Curve) CurveResult {
             return curveToScreen(.{ a.x, a.y }, a.w, a.h, c.beat_hi, c.value_lo, c.value_hi, beat, value);
         }
     }.f;
-    if (args.points.len > 0) {
+    if (args.trace) |values| {
+        var trace = plot.Trace.begin(draw_list, args.accent, base_y);
+        for (values, 0..) |value, i| {
+            const t = @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(@max(1, values.len - 1)));
+            trace.to(screen(area, args, t * args.beat_hi, value));
+        }
+        trace.end();
+    } else if (args.points.len > 0) {
         var trace = plot.Trace.begin(draw_list, args.accent, base_y);
         const first = screen(area, args, 0, args.points[0].value);
         trace.to(.{ area.x, first[1] });

@@ -510,6 +510,7 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.key("H / L",        "move cursor by a bar");
     t.key("j / k",        "nudge the value at cursor (fine step) - adds a point if none exists");
     t.key("J / K",        "nudge the value at cursor (coarse step)");
+    t.key("f",            "put a point at the track's fader or knob setting (the dotted rule)");
     t.key("x",            "delete the point at cursor exactly");
     t.key("c",            "cycle the ramp leaving the point at cursor: linear -> hold (step) -> ease (S-curve)");
     t.key("0 / gg / gG",   "jump cursor to start (0 or gg) / end (gG); counted 0 stays a digit");
@@ -521,6 +522,8 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.key("tab",          "cycle gain -> pan -> instrument params already on this clip -> gain");
     t.key("p",            "pick an instrument param to automate (synth ~30, sampler 9 continuous params)");
     t.key("P",            "paste the latest range yank at the cursor (p is taken by the param picker above)");
+    t.key("",             "  the curve runs across clips: in / out in the status row are this clip's edge levels");
+    t.key("",             "  on one track, 'a' on another clip reopens the last parameter");
     t.key("esc",          "back to the arrangement");
 
     t.taggedSection(.spectrum, "FX CHAIN  (same chain view for a track, the master bus, or a group)");

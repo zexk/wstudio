@@ -28,10 +28,10 @@ const level_glyphs = [_][]const u8{
 };
 
 /// Sub-cell levels a value fills, out of `graph_rows * 8` eighth-blocks -
-/// the bar graph's whole vertical resolution. A null value (no automation
-/// on the curve yet) sits on the baseline.
+/// the bar graph's whole vertical resolution. A null value (nothing on the
+/// lane automates this target) draws no bar at all.
 fn valueLevel(val: ?f32, range: [2]f32, graph_rows: usize) usize {
-    const v = val orelse return 1;
+    const v = val orelse return 0;
     const norm = std.math.clamp((v - range[0]) / (range[1] - range[0]), 0.0, 1.0);
     const total: f32 = @floatFromInt(graph_rows * 8);
     const lvl: usize = @intFromFloat(@round(norm * total));
@@ -74,22 +74,13 @@ pub fn drawAutomation(
     else
         "?";
     const target = app.automation_focus;
-    const target_label: []const u8 = switch (target) {
-        .gain => "GAIN",
-        .pan => "PAN",
-        .synth_param => |t| automation_ed.targetLabel(app, t),
-    };
+    const target_label = automation_ed.focusLabel(app, target);
 
     try w.writeAll(" ");
     try w.writeAll(icons.iconOr(icons.automation ++ " ", ""));
     try w.writeAll(bold ++ "AUTOMATION" ++ rst);
     try w.print("  \"{s}\"", .{track_name});
-    // barAtTick, not a division by one bar length: a meter point cuts the
-    // bar it lands in short, so a fixed divisor drifts against the
-    // transport's own bar readout from that point on.
-    const proj = &app.session.project;
-    const start_bar = proj.barAtTick(clip.start_tick).bar + 1;
-    const end_bar = proj.barAtTick(clip.endTick() -| 1).bar + 1;
+    const start_bar, const end_bar = automation_ed.clipBars(&app.session.project, clip);
     try w.writeAll(dim ++ "  bars " ++ rst);
     if (start_bar == end_bar) {
         try w.print("{d}", .{start_bar});
@@ -107,7 +98,8 @@ pub fn drawAutomation(
     const bar_units: u32 = @as(u32, @max(app.session.project.beats_per_bar, 1)) * 16;
     const meter_denominator: u32 = @max(app.session.project.meter_denominator, 1);
     const total_steps = @max(1, std.math.divCeil(u32, clip.length_ticks, 8) catch unreachable);
-    const visible: u32 = @intCast(@max(1, cols -| gutter));
+    var values: [1024]?f32 = undefined;
+    const visible: u32 = @intCast(std.math.clamp(cols -| gutter, 1, values.len));
 
     if (app.automation_cursor_step < app.automation_scroll) app.automation_scroll = app.automation_cursor_step;
     if (app.automation_cursor_step >= app.automation_scroll + visible)
@@ -141,9 +133,18 @@ pub fn drawAutomation(
     // visual-mode selection tints its range yellow (matching the piano
     // roll's `in_sel` convention).
     const graph_rows: usize = @max(1, @min(18, rows -| 7));
+    for (values[0..visible], 0..) |*value, i|
+        value.* = automation_ed.curveValue(app, clip, target, @as(f64, @floatFromInt(scroll + i)) * 0.25);
+    // A dotted rule marks the fader or knob setting: the level the track
+    // has wherever nothing automates it.
+    const rest_row: ?usize = if (automation_ed.restValue(app, target)) |rest|
+        (valueLevel(rest, range, graph_rows) - 1) / 8
+    else
+        null;
     for (0..graph_rows) |line| {
         const row_base = (graph_rows - 1 - line) * 8; // eighth-blocks below this row
-        try w.writeAll("   ");
+        const on_rest = rest_row != null and rest_row.? == graph_rows - 1 - line;
+        try w.writeAll(if (on_rest) dim ++ "\u{2504}\u{2504}\u{2504}" ++ rst else "   ");
         col = 0;
         while (col < visible and scroll + col <= total_steps) : (col += 1) {
             const step = scroll + col;
@@ -151,12 +152,11 @@ pub fn drawAutomation(
             const is_cursor = step == app.automation_cursor_step;
             const is_point = automation_mod.hasPointAt(points, beat);
             const in_sel = visual_active and step >= sel_lo and step <= sel_hi;
-            const val = automation_mod.interpolate(points, beat);
-            const rem = @min(valueLevel(val, range, graph_rows) -| row_base, 8);
+            const rem = @min(valueLevel(values[col], range, graph_rows) -| row_base, 8);
             if (rem == 0) {
                 // hairline above the cursor's bar so the column reads at
                 // any height; other empty cells stay blank
-                if (is_cursor) try w.writeAll(dim ++ "\u{2502}" ++ rst) else try w.writeByte(' ');
+                if (is_cursor) try w.writeAll(dim ++ "\u{2502}" ++ rst) else if (on_rest) try w.writeAll(dim ++ "\u{2504}" ++ rst) else try w.writeByte(' ');
                 continue;
             }
             if (is_cursor) {

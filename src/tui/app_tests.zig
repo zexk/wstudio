@@ -3146,6 +3146,73 @@ test "automation editor: c cycles the segment shape and the curve plays it back"
     try std.testing.expectEqual(automation_mod.Curve.linear, clip.automation.gain[0].curve);
 }
 
+test "automation starts from the fader and f puts a point there" {
+    var app = try testApp();
+    defer app.deinit();
+    app.session.project.tracks.items[0].gain_db = -13.0;
+    try app.session.stampClip(0, 0);
+    automation_ed.switchTo(&app, 0, 0);
+    const clip = automation_ed.currentClip(&app).?;
+    typeKeys(&app, "k");
+    try std.testing.expectApproxEqAbs(@as(f32, -12.0), clip.automation.gain[0].value, 1e-4);
+    typeKeys(&app, "4lf");
+    try std.testing.expectApproxEqAbs(@as(f32, -13.0), clip.automation.gain[1].value, 1e-6);
+
+    // An instrument param rests at its knob.
+    app.session.racks.items[0].instrument.poly_synth.filter_res = 0.4;
+    automation_ed.selectParam(&app, 22);
+    typeKeys(&app, "f");
+    try std.testing.expectApproxEqAbs(@as(f32, 0.4), clip.automation.findSynthParam(0, 22).?[0].value, 1e-6);
+}
+
+test "a clip with no points reads the ramp between its neighbours" {
+    var app = try testApp();
+    defer app.deinit();
+    for (0..3) |bar| try app.session.stampClip(0, @intCast(bar));
+    const lane = app.session.arrangement.lane(0).?;
+    try ws.dsp.automation.setPoint(app.allocator, &lane.clips.items[0].automation.gain, 0, 0);
+    try ws.dsp.automation.setPoint(app.allocator, &lane.clips.items[2].automation.gain, 0, -40);
+    automation_ed.switchTo(&app, 0, app.session.project.tickAtBar(1));
+    const clip = automation_ed.currentClip(&app).?;
+    // Gain ramps in linear amplitude, as the engine plays it.
+    const halfway = ws.types.gainToDb((1.0 + ws.types.dbToGain(-40)) / 2.0);
+    try std.testing.expectApproxEqAbs(halfway, automation_ed.curveValue(&app, clip, .gain, 0).?, 1e-3);
+    try std.testing.expectApproxEqAbs(@as(f32, -40), automation_ed.curveValue(&app, clip, .gain, 4).?, 1e-3);
+    try std.testing.expect(automation_ed.curveValue(&app, clip, .pan, 0) == null);
+
+    // The first nudge continues from that level instead of jumping.
+    typeKeys(&app, "j");
+    try std.testing.expectApproxEqAbs(halfway - 1.0, clip.automation.gain[0].value, 1e-3);
+}
+
+test "automation keeps its parameter from clip to clip on one track" {
+    var app = try testApp();
+    defer app.deinit();
+    try app.session.stampClip(0, 0);
+    try app.session.stampClip(0, 1);
+    try app.session.stampClip(1, 0);
+    automation_ed.switchTo(&app, 0, 0);
+    automation_ed.selectParam(&app, 99);
+    const second = app.session.project.tickAtBar(1);
+    automation_ed.switchTo(&app, 0, second);
+    const target = automation_ed.AutomationFocus{ .synth_param = .{ .param_id = 99 } };
+    try std.testing.expectEqual(target, app.automation_focus);
+
+    // Looking at the clip adds nothing to it; a nudge does.
+    var buf: [32 * 1024]u8 = undefined;
+    var w = std.Io.Writer.fixed(&buf);
+    try tui_mod.draw(&app, &w, .{ .cols = 120, .rows = 30 });
+    typeKeys(&app, "xyyc");
+    const clip = automation_ed.currentClip(&app).?;
+    try std.testing.expectEqual(@as(usize, 0), clip.automation.synth_params.items.len);
+    typeKeys(&app, "k");
+    try std.testing.expectEqual(@as(usize, 1), clip.automation.findSynthParam(0, 99).?.len);
+
+    // Another track's ids mean other things.
+    automation_ed.switchTo(&app, 1, 0);
+    try std.testing.expectEqual(automation_ed.AutomationFocus.gain, app.automation_focus);
+}
+
 test "automation editor: tab only cycles gain/pan until the picker adds a synth param" {
     var app = try testApp(); // synth(0), sampler(1), drums(2)
     defer app.deinit();

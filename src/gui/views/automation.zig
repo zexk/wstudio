@@ -3,6 +3,8 @@ const ws = @import("wstudio");
 const zgui = @import("zgui");
 const icons = @import("../../ui/icons.zig");
 const automation_ed = @import("../../ui/editors/automation.zig");
+const ansi = @import("../../ui/ansi.zig");
+const status = @import("../../ui/status.zig");
 const history = @import("../../ui/history.zig");
 const style = @import("../style.zig");
 const widgets = @import("../widgets.zig");
@@ -29,20 +31,30 @@ pub fn draw(app: anytype) void {
     const live_clip = clip.?;
     const length_beats: f32 = @floatCast(ws.time_grid.tickToBeat(live_clip.length_ticks));
     const value_range = automation_ed.curveRange(&app.core, app.core.automation_focus);
-    const points = automation_ed.curvePoints(&app.core, live_clip, app.core.automation_focus) catch {
-        drawEmptyState();
-        return;
-    };
     const snap = app.core.session.engine.uiSnapshot();
     const playhead = automation_ed.playheadBeat(live_clip, app.core.session.project.beatAtFrames(snap.position_frames), snap.playing);
 
     drawTargetStrip(app, live_clip);
     zgui.spacing();
-    widgets.sectionTitle("ENVELOPE", theme.modulation);
-    drawCurve(app, points, @max(0.25, length_beats), value_range, playhead);
+    var title_buf: [160]u8 = undefined;
+    widgets.sectionTitle(curveTitle(&app.core, live_clip, &title_buf), theme.modulation);
+    drawCurve(app, live_clip, @max(0.25, length_beats), value_range, playhead);
     const below_top = zgui.getCursorPosY();
-    drawEditor(points.*);
+    drawEditor(app, live_clip);
     pane_fit.settle(below_top, 0);
+}
+
+/// "Piston Sub / 61–64 / PAN": which track, bars and parameter a stroke on
+/// the graph is about to change.
+fn curveTitle(core: anytype, clip: *const ws.Clip, buf: []u8) []const u8 {
+    const project = &core.session.project;
+    const first, const last = automation_ed.clipBars(project, clip);
+    const name = if (core.automation_track < project.tracks.items.len) project.tracks.items[core.automation_track].name else "?";
+    var w = std.Io.Writer.fixed(buf);
+    w.print("{s} / {d}", .{ name, first }) catch return "ENVELOPE";
+    if (last != first) w.print("\u{2013}{d}", .{last}) catch return "ENVELOPE";
+    w.print(" / {s}", .{automation_ed.focusLabel(core, core.automation_focus)}) catch return "ENVELOPE";
+    return w.buffered();
 }
 
 fn drawEmptyState() void {
@@ -66,6 +78,14 @@ fn drawTargetStrip(app: anytype, clip: *ws.Clip) void {
             const target: automation_ed.SynthParamTarget = .{ .instance_id = lane.instance_id, .param_id = lane.param_id };
             const label = automation_ed.targetLabel(&app.core, target);
             drawTargetButton(app, label, .{ .synth_param = target }, i + 2);
+        }
+        switch (app.core.automation_focus) {
+            // Focused from the last clip, with no points here yet.
+            .synth_param => |t| if (clip.automation.findSynthParam(t.instance_id, t.param_id) == null) {
+                zgui.sameLine(.{ .spacing = 6 });
+                drawTargetButton(app, automation_ed.targetLabel(&app.core, t), app.core.automation_focus, clip.automation.synth_params.items.len + 2);
+            },
+            .gain, .pan => {},
         }
         zgui.sameLine(.{ .spacing = 8 });
         if (widgets.iconButton(icons.plus ++ "##automation-param", "Add automation parameter  p")) {
@@ -91,7 +111,7 @@ fn focusedPointIndex(app: anytype, points: []const ws.dsp.automation.AutomationP
     return null;
 }
 
-fn drawCurve(app: anytype, points: *[]ws.dsp.automation.AutomationPoint, length_beats: f32, value_range: [2]f32, playhead: ?f64) void {
+fn drawCurve(app: anytype, clip: *ws.Clip, length_beats: f32, value_range: [2]f32, playhead: ?f64) void {
     const width = zgui.getContentRegionAvail()[0];
     const height: f32 = pane_fit.height(180);
     const origin = zgui.getCursorScreenPos();
@@ -106,31 +126,42 @@ fn drawCurve(app: anytype, points: *[]ws.dsp.automation.AutomationPoint, length_
     // grid, connecting lines, and one node per point, all in one widget
     // (widgets.zig's curveEditor). The view-specific chrome below (bar
     // ruler, axis labels, zero line, cursor readout) draws on top of it.
+    const target = app.core.automation_focus;
+    const points = automation_ed.curvePointsConst(clip, target);
+    var trace_buf: [512]f32 = undefined;
+    const trace: ?[]const f32 = for (&trace_buf, 0..) |*value, i| {
+        const beat = @as(f64, @floatFromInt(i)) / (trace_buf.len - 1) * length_beats;
+        value.* = automation_ed.curveValue(&app.core, clip, target, beat) orelse break null;
+    } else &trace_buf;
     zgui.setCursorScreenPos(plot_origin);
     const curve_result = widgets.curveEditor("automation-curve", .{
-        .points = points.*,
+        .points = points,
+        .trace = trace,
         .beat_hi = length_beats,
         .value_lo = value_range[0],
         .value_hi = value_range[1],
         .snap_beats = 0.25,
         .accent = theme.modulation,
-        .focused_index = focusedPointIndex(app, points.*),
+        .focused_index = focusedPointIndex(app, points),
         .width = plot_size[0],
         .height = plot_size[1],
     });
     if (curve_result.moved) |m| {
         recordAutomationGesture(app);
-        points.*[m.index] = .{ .beat = m.beat, .value = m.value };
+        const lane = editablePoints(app, clip) orelse return;
+        lane.*[m.index].beat = m.beat;
+        lane.*[m.index].value = m.value;
         app.core.automation_cursor_step = @intFromFloat(@round(m.beat * 4));
         app.core.dirty = true;
     }
     if (curve_result.inserted) |ins| {
         app.core.automation_cursor_step = @intFromFloat(@round(ins.beat * 4));
-        setPointAt(app, points, ins.beat, ins.value);
+        setPointAt(app, clip, ins.beat, ins.value);
     }
     if (curve_result.removed) |beat| {
         recordAutomationGesture(app);
-        if (ws.dsp.automation.removePoint(app.core.allocator, points, beat) catch {
+        const lane = editablePoints(app, clip) orelse return;
+        if (ws.dsp.automation.removePoint(app.core.allocator, lane, beat) catch {
             app.core.setStatus("automation edit failed (out of memory)", .{});
             return;
         }) {
@@ -138,7 +169,8 @@ fn drawCurve(app: anytype, points: *[]ws.dsp.automation.AutomationPoint, length_
         }
     }
     if (curve_result.activated_index) |i| {
-        if (i < points.*.len) app.core.automation_cursor_step = @intFromFloat(@round(points.*[i].beat * 4));
+        const now = automation_ed.curvePointsConst(clip, target);
+        if (i < now.len) app.core.automation_cursor_step = @intFromFloat(@round(now[i].beat * 4));
     }
 
     // The widget above only reserved plot_size's worth of layout space
@@ -183,6 +215,16 @@ fn drawCurve(app: anytype, points: *[]ws.dsp.automation.AutomationPoint, length_
         draw_list.addLine(.{ .p1 = .{ plot_origin[0], zero[1] }, .p2 = .{ plot_end[0], zero[1] }, .col = color(.{ theme.fg3[0], theme.fg3[1], theme.fg3[2], 0.45 }), .thickness = 1.5 });
     }
 
+    const rest = automation_ed.restValue(&app.core, target);
+    if (rest) |value| {
+        const y = curvePoint(plot_origin, plot_size, 0, value, length_beats, value_range)[1];
+        const ink = color(.{ theme.rhythm[0], theme.rhythm[1], theme.rhythm[2], 0.7 });
+        var x = plot_origin[0];
+        while (x < plot_end[0]) : (x += 9) draw_list.addLine(.{ .p1 = .{ x, y }, .p2 = .{ @min(x + 5, plot_end[0]), y }, .col = ink, .thickness = 1.5 });
+        const label = if (target == .gain) "FADER" else "KNOB";
+        draw_list.addText(.{ plot_end[0] - zgui.calcTextSize(label, .{})[0] - 6, if (y - 18 < plot_origin[1]) y + 3 else y - 18 }, ink, "{s}", .{label});
+    }
+
     if (app.core.modal.mode == .visual) {
         const anchor = app.core.automation_visual_anchor orelse app.core.automation_cursor_step;
         const lo = @min(anchor, app.core.automation_cursor_step);
@@ -201,9 +243,9 @@ fn drawCurve(app: anytype, points: *[]ws.dsp.automation.AutomationPoint, length_
     // above; just the keyboard-cursor readout (a separate notion from
     // "a node is focused" - the cursor can sit between points) draws here.
     const cursor_beat = @as(f32, @floatFromInt(app.core.automation_cursor_step)) * 0.25;
-    const cursor_value = ws.dsp.automation.interpolate(points.*, cursor_beat) orelse 0;
+    const cursor_value = automation_ed.curveValue(&app.core, clip, target, cursor_beat) orelse rest orelse 0;
     const cursor = curvePoint(plot_origin, plot_size, cursor_beat, cursor_value, length_beats, value_range);
-    const stored_point = focusedPointIndex(app, points.*) != null;
+    const stored_point = focusedPointIndex(app, automation_ed.curvePointsConst(clip, target)) != null;
     draw_list.addLine(.{ .p1 = .{ cursor[0], plot_origin[1] }, .p2 = .{ cursor[0], plot_end[1] }, .col = color(theme.focus), .thickness = 2 });
     draw_list.addLine(.{ .p1 = .{ plot_origin[0], cursor[1] }, .p2 = .{ plot_end[0], cursor[1] }, .col = color(.{ theme.focus[0], theme.focus[1], theme.focus[2], 0.48 }), .thickness = 1 });
     if (stored_point) {
@@ -237,19 +279,35 @@ fn curvePoint(origin: [2]f32, size: [2]f32, beat: f32, value: f32, length_beats:
     return .{ origin[0] + x_norm * size[0], origin[1] + (1.0 - y_norm) * size[1] };
 }
 
-/// The curve's own footer: point count plus the two mouse gestures the
-/// curve widget answers to. Beat/value for the cursor are already on the
+/// The curve's own footer: point count, the levels at the clip's edges, and
+/// the two mouse gestures the curve widget answers to. Beat/value for the cursor are already on the
 /// curve's readout badge, and setting/deleting a point is the click and
 /// double-click right there, so there is no second editor panel.
-fn drawEditor(points: []const ws.dsp.automation.AutomationPoint) void {
-    zgui.textDisabled("{d} points", .{points.len});
+fn drawEditor(app: anytype, clip: *const ws.Clip) void {
+    var ansi_buf: [256]u8 = undefined;
+    var plain_buf: [256]u8 = undefined;
+    var w = std.Io.Writer.fixed(&ansi_buf);
+    status.writeAutomationLevels(&app.core, &w, clip) catch w.undo(w.end);
+    const points = automation_ed.curvePointsConst(clip, app.core.automation_focus);
+    zgui.textDisabled("{d} points{s}", .{ points.len, ansi.stripAnsi(w.buffered(), &plain_buf) });
     zgui.sameLine(.{});
     widgets.hoverHelp("Click to add; double-click to delete");
 }
 
-fn setPointAt(app: anytype, points: *[]ws.dsp.automation.AutomationPoint, beat: f64, value: f32) void {
+fn editablePoints(app: anytype, clip: *ws.Clip) ?*[]ws.dsp.automation.AutomationPoint {
+    return automation_ed.curvePoints(&app.core, clip, app.core.automation_focus) catch {
+        app.core.setStatus("automation edit failed (out of memory)", .{});
+        return null;
+    };
+}
+
+fn setPointAt(app: anytype, clip: *ws.Clip, beat: f64, value: f32) void {
     recordAutomationGesture(app);
-    ws.dsp.automation.setPoint(app.core.allocator, points, beat, value) catch return;
+    const lane = editablePoints(app, clip) orelse return;
+    ws.dsp.automation.setPoint(app.core.allocator, lane, beat, value) catch {
+        app.core.setStatus("automation edit failed (out of memory)", .{});
+        return;
+    };
     app.core.dirty = true;
 }
 
