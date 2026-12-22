@@ -631,9 +631,6 @@ fn drawVelocityLane(app: anytype, pp: *ws.dsp.PatternPlayer, width: f32, gutter_
     gui_style.pushFont(.caption);
     draw_list.addText(.{ origin[0] + 4, origin[1] + 8 }, color(theme.fg2), "{s}", .{head});
     gui_style.popFont();
-    // The status line already spells out that `f` cycles the field and that
-    // dragging edits it, so the gutter only has room to name the keys.
-    draw_list.addText(.{ origin[0] + 4, origin[1] + 30 }, color(theme.fg3), "</> f", .{});
     draw_list.popClipRect();
 
     const steps_per_beat = app.core.pianoStepsPerBeat();

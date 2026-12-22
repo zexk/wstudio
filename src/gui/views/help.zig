@@ -190,9 +190,9 @@ fn drawRow(draw_list: zgui.DrawList, raw: []const u8, row: Row) void {
         draw_list.addRectFilled(.{
             .pmin = .{ row.x, row.y },
             .pmax = .{ row.x + 3, row.y + row.h },
-            .col = color(theme.modulation),
+            .col = color(theme.focus),
         });
-        draw_list.addText(.{ row.x + row_pad, row.y + pad }, color(theme.modulation), "{s}", .{title});
+        draw_list.addText(.{ row.x + row_pad, row.y + pad }, color(theme.focus), "{s}", .{title});
         return;
     }
 

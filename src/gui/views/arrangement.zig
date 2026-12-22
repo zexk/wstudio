@@ -156,6 +156,7 @@ pub fn draw(app: anytype) void {
     const any_soloed = for (app.core.session.project.tracks.items) |t| {
         if (t.soloed) break true;
     } else false;
+    var stamp_hint_y: ?f32 = null;
     for (0..track_count) |ti| {
         const y = origin[1] + ruler_h + @as(f32, @floatFromInt(ti)) * lane_h;
         const selected = ti == app.core.cursor;
@@ -179,13 +180,11 @@ pub fn draw(app: anytype) void {
         // Mute/solo badges, same colours the tracks view gives them - a lane
         // the mix can't hear used to look exactly like one it can.
         if (track.muted) draw_list.addText(.{ origin[0] + 104, y + 11 }, color(theme.danger), "M", .{});
-        if (track.soloed) draw_list.addText(.{ origin[0] + 116, y + 11 }, color(theme.audio), "S", .{});
+        if (track.soloed) draw_list.addText(.{ origin[0] + 116, y + 11 }, color(theme.rhythm), "S", .{});
         // Only the cursor's lane gets a hint. Labelling every other empty
         // lane "Empty lane" says nothing the blank row didn't already.
         const lane = app.core.session.arrangement.lane(@intCast(ti));
-        if (selected and (lane == null or lane.?.clips.items.len == 0)) {
-            draw_list.addText(.{ timeline_x + 12, y + lane_h * 0.5 - 8 }, color(theme.fg2), "Press s to stamp at cursor", .{});
-        }
+        if (selected and (lane == null or lane.?.clips.items.len == 0)) stamp_hint_y = y;
         draw_list.addLine(.{ .p1 = .{ origin[0], y + lane_h }, .p2 = .{ origin[0] + canvas_w, y + lane_h }, .col = color(theme.line), .thickness = 1 });
     }
 
@@ -227,7 +226,7 @@ pub fn draw(app: anytype) void {
         const x1 = std.math.clamp(timeline_x + @as(f32, @floatFromInt(proj.tickAtBar(proj.loop_start_bar))) * px_per_tick, timeline_x, right_edge);
         const x2 = std.math.clamp(timeline_x + @as(f32, @floatFromInt(proj.tickAtBar(proj.loop_end_bar))) * px_per_tick, timeline_x, right_edge);
         if (x2 > x1) {
-            const hue = theme.modulation;
+            const hue = theme.rhythm;
             draw_list.addRectFilled(.{
                 .pmin = .{ x1, origin[1] + ruler_h - 5 },
                 .pmax = .{ x2, origin[1] + ruler_h },
@@ -253,7 +252,7 @@ pub fn draw(app: anytype) void {
         if (x >= timeline_x and x <= origin[0] + canvas_w) draw_list.addLine(.{
             .p1 = .{ x, origin[1] },
             .p2 = .{ x, origin[1] + canvas_h },
-            .col = color(.{ theme.modulation[0], theme.modulation[1], theme.modulation[2], 0.7 }),
+            .col = color(.{ theme.rhythm[0], theme.rhythm[1], theme.rhythm[2], 0.7 }),
             .thickness = 2,
         });
     }
@@ -288,6 +287,15 @@ pub fn draw(app: anytype) void {
             draw_list.addLine(.{ .p1 = .{ x, origin[1] }, .p2 = .{ x, origin[1] + canvas_h }, .col = color(.{ theme.rhythm[0], theme.rhythm[1], theme.rhythm[2], 0.35 }), .thickness = 1 });
             draw_list.addText(.{ @max(timeline_x, x - 32), origin[1] + 2 }, color(theme.rhythm), "{d}/{d}", .{ point.numerator, point.denominator });
         }
+    }
+
+    if (stamp_hint_y) |y| {
+        // Over the grid, on its own patch of lane, or the lines strike it out.
+        const hint = "Press s to stamp at cursor";
+        const size = zgui.calcTextSize(hint, .{});
+        const at = [2]f32{ timeline_x + 12, y + @floor((lane_h - size[1]) * 0.5) };
+        draw_list.addRectFilled(.{ .pmin = .{ at[0] - 6, at[1] - 3 }, .pmax = .{ at[0] + size[0] + 6, at[1] + size[1] + 3 }, .col = color(theme.bg3), .rounding = gui_style.item_rounding });
+        draw_list.addText(at, color(theme.fg2), "{s}", .{hint});
     }
 
     if (app.core.modal.mode == .visual and app.core.cursor < track_count) {
@@ -350,6 +358,8 @@ pub fn draw(app: anytype) void {
                 widgets.focusRect(draw_list, .{ pmin[0] - 1, pmin[1] - 1 }, .{ pmax[0] + 1, pmax[1] + 1 }, 5, theme.focus);
                 widgets.accentMark(draw_list, pmin, .{ pmin[0] + 5, pmax[1] }, theme.focus);
             }
+            // A label longer than its clip stops at the clip's edge.
+            draw_list.pushClipRect(.{ .pmin = pmin, .pmax = pmax, .intersect_with_current = true });
             switch (clip.content) {
                 .melodic => |melodic| {
                     draw_list.addText(.{ pmin[0] + 7, pmin[1] + 4 }, color(ink), "MIDI  {d}", .{melodic.notes.len});
@@ -387,7 +397,12 @@ pub fn draw(app: anytype) void {
                 },
                 .drum => |drum| {
                     const pattern_bars = @as(f32, @floatFromInt(drum.step_count)) * @as(f32, @floatFromInt(@max(app.core.session.project.meter_denominator, 1))) / (@as(f32, @floatFromInt(@max(drum.steps_per_beat, 1))) * @as(f32, @floatFromInt(@max(app.core.session.project.beats_per_bar, 1))) * 4.0);
-                    draw_list.addText(.{ pmin[0] + 7, pmin[1] + 4 }, color(ink), "PATTERN {c}  {d:.2} bars", .{ ws.dsp.DrumMachine.variantLetter(drum.variant), pattern_bars });
+                    const variant = ws.dsp.DrumMachine.variantLetter(drum.variant);
+                    var label_buf: [48]u8 = undefined;
+                    const full = std.fmt.bufPrint(&label_buf, "PATTERN {c}  {d} bars", .{ variant, @round(pattern_bars * 100) / 100 }) catch "";
+                    // The length goes before the name does.
+                    const fits = zgui.calcTextSize(full, .{})[0] + 14 <= pmax[0] - pmin[0];
+                    draw_list.addText(.{ pmin[0] + 7, pmin[1] + 4 }, color(ink), "{s}", .{if (fits) full else full[0..@min(full.len, "PATTERN A".len)]});
                     // step_px is fixed by beat_w/steps_per_beat, not the clip's box
                     // width, so a chopped (shortened) clip truncates the pattern
                     // instead of squeezing every step into the smaller box, and a
@@ -426,7 +441,8 @@ pub fn draw(app: anytype) void {
                     }
                 },
                 .audio => |region| {
-                    draw_list.addText(.{ pmin[0] + 7, pmin[1] + 4 }, color(ink), "AUDIO  {d}f  {d:.1}dB  T{d}/{d}", .{ region.source_length_frames, region.gain_db, region.takeNumber(), region.takeCount() });
+                    const source_rate: f32 = if (proj.audioSource(region.source_id)) |source| @floatFromInt(@max(source.sample_rate, 1)) else @floatFromInt(@max(proj.sample_rate, 1));
+                    draw_list.addText(.{ pmin[0] + 7, pmin[1] + 4 }, color(ink), "AUDIO  {d:.2} s  {d:.1} dB  T{d}/{d}", .{ @as(f32, @floatFromInt(region.source_length_frames)) / source_rate, region.gain_db, region.takeNumber(), region.takeCount() });
                     const mid = (pmin[1] + 22 + pmax[1]) * 0.5;
                     drawClipWaveform(proj, draw_list, region, pmin[0], pmax[0], mid, (pmax[1] - pmin[1] - 22) * 0.5, ink);
                     // Fade ramps (`:clip-fade`, and the pair `:crossfade` writes)
@@ -445,6 +461,7 @@ pub fn draw(app: anytype) void {
                     }
                 },
             }
+            draw_list.popClipRect();
             drawAutomationPreview(app, draw_list, &clip, pmin, pmax);
         }
     }

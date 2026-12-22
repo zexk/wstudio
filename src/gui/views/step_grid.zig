@@ -339,7 +339,7 @@ pub fn draw(
         draw_list.addLine(.{
             .p1 = .{ x, y },
             .p2 = .{ x, y + row_h },
-            .col = color(theme.modulation),
+            .col = color(theme.rhythm),
             .thickness = 2,
         });
     }
@@ -376,7 +376,7 @@ pub fn draw(
             const step = first_cell + display_step;
             const x = grid_x + @as(f32, @floatFromInt(display_step)) * cell_w;
             const y = grid_y + @as(f32, @floatFromInt(display_row)) * row_h;
-            draw_list.addRect(.{ .pmin = .{ x + 1, y + 1 }, .pmax = .{ x + cell_w - 1, y + row_h - 1 }, .col = color(theme.modulation), .thickness = 1.5 });
+            draw_list.addRect(.{ .pmin = .{ x + 1, y + 1 }, .pmax = .{ x + cell_w - 1, y + row_h - 1 }, .col = color(theme.fg3), .thickness = 1 });
             const step_t: u16 = @intCast(step * stride);
 
             const fine_step: u16 = @intCast(@min(
