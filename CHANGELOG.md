@@ -41,6 +41,8 @@ history lives in [FORMAT.md](FORMAT.md).
 
 ### Fixed
 
+- Utility's mono below setting is saved with the project. This is format 83:
+  convert older projects with `wstudio convert`.
 - Every render of a song is identical. Group and master effects kept their
   tails between bounces, so the second one in a session started differently.
 - GUI windows down to 960 pixels wide keep every readout on screen: the

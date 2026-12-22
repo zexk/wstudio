@@ -75,7 +75,7 @@ in place after the blobs land, since its value isn't known until then.
 
 ## Versioning policy
 
-`persist.zig`'s `file_version` (currently 82) is the only format version
+`persist.zig`'s `file_version` (currently 83) is the only format version
 this build writes or reads. Loading enforces one rule:
 
 - **A file whose `version` is not exactly `file_version` is hard-rejected**
@@ -118,6 +118,9 @@ Version 77 gives the guitar amp a MODEL and a TIGHT param, appended to
 `AmpSnap`. Version 76 makes an audio track its own instrument kind.
 Version 80 stores a frozen rack's serialized source state and source-track
 index so freeze survives save/load without retaining live DSP objects.
+Version 83 saves the Utility FX MONO BELOW crossover, which earlier versions
+dropped.
+
 Version 82 moves external detector routing from Compressor to a dedicated Sidechain FX.
 
 Version 81 records whether rendered audio loops outside song mode.

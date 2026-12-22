@@ -855,6 +855,62 @@ test "save/load round-trip restores a slicer's user-loaded sample audio" {
     try testing.expectEqual(@as(u8, 2), sl.slice_count); // saved slicing survives the audio reload
 }
 
+// Every parameter an effect or a pad exposes, moved off its default. A field
+// missing from a snapshot type saves and re-saves cleanly at the default, so
+// only a changed value shows the loss.
+test "save/load round-trip keeps every effect and pad parameter" {
+    const testing = std.testing;
+    const fx_params = @import("dsp/fx_params.zig");
+    var project_path = TestProjectPath.init();
+    defer project_path.deinit();
+    const wsj_path = try project_path.get();
+
+    var session = try Session.initDefault(testing.allocator);
+    defer session.deinit();
+    for (std.enums.values(rack_mod.FxKind)) |kind| {
+        if (kind == .clap or kind == .vst3) continue;
+        const unit = try session.master_fx.insert(testing.allocator, session.master_fx.units.items.len, kind, session.project.sample_rate);
+        for (0..fx_params.paramCount(kind)) |idx| {
+            if (!fx_params.isAutomatable(kind, idx)) continue;
+            const range = fx_params.paramRange(&unit.payload, idx);
+            const at_default = fx_params.getParam(&unit.payload, idx);
+            // Whichever third of the range the default is not in. Whole-number
+            // params round it, and a two-way switch still flips.
+            const low = range[0] + (range[1] - range[0]) * 0.3;
+            const high = range[0] + (range[1] - range[0]) * 0.7;
+            fx_params.setParamAbsolute(&unit.payload, idx, if (at_default > (low + high) / 2) low else high);
+        }
+    }
+    session.syncMasterChain();
+
+    try session.setInstrument(0, .sampler);
+    const samples = try testing.allocator.alloc(f32, 48_000);
+    @memset(samples, 0.25);
+    session.racks.items[0].instrument.sampler.setSamples(samples, "pad");
+    const pad = &session.racks.items[0].instrument.sampler.pad;
+    for (0..pad_mod.param_count) |id| {
+        const before = pad_mod.paramValue(pad, @intCast(id)).?;
+        pad_mod.setParamAbsolute(pad, @intCast(id), if (before > 0.5) before * 0.75 else before + 0.1);
+        if (pad_mod.paramValue(pad, @intCast(id)).? == before) pad_mod.setParamAbsolute(pad, @intCast(id), 1);
+    }
+
+    var loaded = try testRoundTrip(&session, wsj_path);
+    defer loaded.deinit();
+
+    for (session.master_fx.units.items, loaded.master_fx.units.items) |*saved, *read| {
+        const kind = saved.*.kind();
+        for (0..fx_params.paramCount(kind)) |idx| {
+            errdefer std.debug.print("{t} param {d} ({s}) did not survive\n", .{ kind, idx, fx_params.paramName(&saved.*.payload, idx) });
+            try testing.expectApproxEqAbs(fx_params.getParam(&saved.*.payload, idx), fx_params.getParam(&read.*.payload, idx), 1e-3);
+        }
+    }
+    const read_pad = &loaded.racks.items[0].instrument.sampler.pad;
+    for (0..pad_mod.param_count) |id| {
+        errdefer std.debug.print("pad param {d} did not survive\n", .{id});
+        try testing.expectApproxEqAbs(pad_mod.paramValue(pad, @intCast(id)).?, pad_mod.paramValue(read_pad, @intCast(id)).?, 1e-3);
+    }
+}
+
 test "save/load round-trip persists master FX" {
     const testing = std.testing;
     var project_path = TestProjectPath.init();
