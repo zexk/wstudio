@@ -33,11 +33,11 @@ pub fn draw(app: anytype) void {
 
     var purpose_buf: [64]u8 = undefined;
     widgets.coloredTitle(theme.focus, icons.browse ++ "  BROWSE", .{});
-    zgui.sameLine(.{});
+    widgets.besideTitle(style.space_sm);
     zgui.textDisabled("{s}", .{app.core.browser_purpose.displayLabel(&purpose_buf)});
     if (app.core.browser_purpose == .load_pad) {
-        zgui.sameLine(.{ .spacing = 14 });
-        if (zgui.smallButton("Factory drums [f]")) {
+        widgets.besideTitle(style.space_md);
+        if (zgui.smallButton("Factory drums")) {
             if (app.core.modal.mode == .search) app.core.handleKey(.escape, app.core.now_ns);
             app.core.handleBrowserKey(.{ .char = 'f' });
             return;
@@ -47,7 +47,7 @@ pub fn draw(app: anytype) void {
     // "search", not "filter": `/` here moves the cursor to the next match, it
     // does not narrow the listing the way a picker's filter does.
     if (pattern.len > 0) {
-        zgui.sameLine(.{ .spacing = 14 });
+        widgets.besideTitle(style.space_md);
         zgui.textColored(theme.focus, "search: {s}", .{pattern});
     }
     zgui.textDisabled("{s}", .{app.core.browser_dir});

@@ -119,14 +119,14 @@ pub fn rowSurface(draw_list: zgui.DrawList, origin: [2]f32, size: [2]f32, select
 pub fn header(accent: [4]f32, title: []const u8, target: []const u8, subtitle: []const u8, count: usize, filter: []const u8) void {
     widgets.coloredTitle(accent, "{s}", .{title});
     if (target.len > 0) {
-        zgui.sameLine(.{});
+        widgets.besideTitle(style.space_sm);
         zgui.textColored(theme.audio, "\"{s}\"", .{target});
     }
     // The count only says something once a filter narrows the list.
     if (filter.len > 0) {
-        zgui.sameLine(.{ .spacing = 14 });
+        widgets.besideTitle(style.space_md);
         zgui.textColored(theme.focus, "/{s}", .{filter});
-        zgui.sameLine(.{});
+        widgets.besideTitle(style.space_sm);
         zgui.textDisabled("{d} match{s}", .{ count, if (count == 1) "" else "es" });
     }
     if (subtitle.len > 0) zgui.textDisabled("{s}", .{subtitle});
