@@ -725,8 +725,9 @@ pub fn cmdSlice(app: *App, args: []const u8) void {
     if (beats) |b| app.setStatus("sliced the first {d} beats into {d}", .{ b, sl.slice_count }) else app.setStatus("sliced into {d}", .{sl.slice_count});
 }
 
-/// `:chop [1-9]` - re-chop the loaded clip at detected transients. The
-/// optional sensitivity defaults to 5; higher finds more (softer) hits.
+/// `:chop [1-9] [ms]` - re-chop the loaded clip at detected transients. The
+/// optional sensitivity defaults to 5; higher finds more (softer) hits. `ms`
+/// is the least time between two cuts.
 pub fn cmdChop(app: *App, args: []const u8) void {
     const track = cursorSlicerTrack(app) orelse {
         app.setStatus("chop: select a slicer track first", .{});
@@ -737,17 +738,20 @@ pub fn cmdChop(app: *App, args: []const u8) void {
         app.setStatus("chop: load audio first", .{});
         return;
     }
-    const trimmed = std.mem.trim(u8, args, " ");
-    const sensitivity: u8 = if (trimmed.len == 0) 5 else std.fmt.parseInt(u8, trimmed, 10) catch 0;
-    if (sensitivity < 1 or sensitivity > 9) {
-        app.setStatus("chop: usage :chop [1-9] (sensitivity, default 5)", .{});
+    var words = std.mem.tokenizeScalar(u8, args, ' ');
+    const sensitivity: u8 = if (words.next()) |text| std.fmt.parseInt(u8, text, 10) catch 0 else 5;
+    const gap_ms: f32 = if (words.next()) |text| parseFiniteFloat(f32, std.mem.trimEnd(u8, text, "ms")) catch -1 else 0;
+    if (sensitivity < 1 or sensitivity > 9 or gap_ms < 0 or words.next() != null) {
+        app.setStatus("chop: usage :chop [1-9] [min ms between cuts] (sensitivity, default 5)", .{});
         return;
     }
     history.recordSlicer(app, track);
-    const n = sl.chopTransients(sensitivity);
+    const n = sl.chopTransients(sensitivity, gap_ms / 1000.0);
     clampSlicerCursor(app, sl);
     app.dirty = true;
-    if (n <= 1)
+    if (n <= 1 and gap_ms > 0)
+        app.setStatus("chop: no second cut {d:.0} ms or more after the start", .{gap_ms})
+    else if (n <= 1)
         app.setStatus("chop: no transients found - try a higher sensitivity (:chop 1-9)", .{})
     else
         app.setStatus("chopped into {d} slices (sensitivity {d})", .{ n, sensitivity });

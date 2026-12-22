@@ -208,6 +208,11 @@ pub fn drawSlicerStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Writer) 
     try w.print("{c}", .{Slicer.variantLetter(sl.variant)});
     try w.writeAll(dim ++ "  slice " ++ rst);
     try w.print("{d}/{d}", .{ sIdx + 1, sl.slice_count });
+    {
+        const cut = &sl.slices[sIdx];
+        try w.writeAll(dim ++ "  cut " ++ rst);
+        try w.print("{d:.3}-{d:.3}s", .{ cut.seconds(cut.start_norm, sl.sample_rate), cut.seconds(cut.end_norm, sl.sample_rate) });
+    }
     try w.writeAll(dim ++ "  step " ++ rst);
     try w.print("{d}/{d}", .{ s + 1, sl.step_count });
     try w.writeAll(dim ++ "  bars " ++ rst);
@@ -480,8 +485,8 @@ pub fn drawSamplerStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Writer)
     try w.writeAll(dim ++ ": " ++ rst);
     try w.writeAll(acc);
     switch (app.sampler_param) {
-        0 => try w.print("{d:.2}", .{pad.start_norm}),
-        1 => try w.print("{d:.2}", .{pad.end_norm}),
+        0 => try w.print("{d:.3} s", .{pad.seconds(pad.start_norm, app.session.project.sample_rate)}),
+        1 => try w.print("{d:.3} s", .{pad.seconds(pad.end_norm, app.session.project.sample_rate)}),
         2 => try w.print("{s}{d:.0} st", .{ if (pad.pitch_semitones >= 0) "+" else "", pad.pitch_semitones }),
         3 => try w.print("{d:.3} s", .{pad.attack_s}),
         4 => try w.print("{d:.3} s", .{pad.decay_s}),

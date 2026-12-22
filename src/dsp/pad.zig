@@ -19,6 +19,11 @@ const Sample = types.Sample;
 pub const Pad = struct {
     pub const name_len = 24;
 
+    /// Where a `start_norm`/`end_norm` fraction falls in the clip, in seconds.
+    pub fn seconds(self: *const Pad, norm: f32, sample_rate: u32) f32 {
+        return norm * @as(f32, @floatFromInt(self.samples.len)) / @as(f32, @floatFromInt(@max(sample_rate, 1)));
+    }
+
     samples: []f32,
     name: [name_len]u8 = @splat(' '),
     /// Cache audio that the track's base kit cannot regenerate, including
@@ -279,10 +284,48 @@ test "fade range follows trimmed pitched playback duration" {
     try std.testing.expectApproxEqAbs(@as(f32, 0.05), pad.fade_out_s, 1e-6);
 }
 
+/// How far one step moves a region edge on a clip of a second or longer.
+/// A share of the clip would jump over the attack being aimed at.
+const region_step_s: f32 = 0.01;
+
+fn regionStep(pad: *const Pad, sample_rate: u32) f32 {
+    if (pad.samples.len == 0) return 0.01;
+    const clip_s = @as(f32, @floatFromInt(pad.samples.len)) / @as(f32, @floatFromInt(@max(sample_rate, 1)));
+    return @min(0.01, region_step_s / clip_s);
+}
+
+/// Shortest region the setters leave between start and end: 64 frames, or 1%
+/// of a clip too short for that. Chops of a long clip go far below 1%.
+fn minRegion(pad: *const Pad) f32 {
+    if (pad.samples.len == 0) return 0.01;
+    return @min(0.01, 64.0 / @as(f32, @floatFromInt(pad.samples.len)));
+}
+
+test "region edges move in time and stay ordered on short chops of a long clip" {
+    const samples = try std.testing.allocator.alloc(f32, 480_000); // 10 s
+    defer std.testing.allocator.free(samples);
+    var pad: Pad = .{ .samples = samples, .start_norm = 0.0, .end_norm = 0.004 };
+    adjustParam(&pad, 0, 1, 48_000);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.001), pad.start_norm, 1e-6);
+    adjustParam(&pad, 0, 100, 48_000);
+    try std.testing.expect(pad.start_norm < pad.end_norm);
+    adjustParam(&pad, 1, -100, 48_000);
+    try std.testing.expect(pad.start_norm < pad.end_norm);
+
+    pad.start_norm = 0.9999;
+    pad.end_norm = 1.0;
+    adjustParam(&pad, 1, -1, 48_000);
+    try std.testing.expect(pad.end_norm <= 1.0 and pad.start_norm < pad.end_norm);
+    pad.start_norm = 0;
+    pad.end_norm = 0.00005;
+    adjustParam(&pad, 0, 1, 48_000);
+    try std.testing.expectEqual(@as(f32, 0), pad.start_norm);
+}
+
 /// Nudge shared pad param `id` by `steps` (h/l = ±1, H/L = ±10). Shared
 /// by Sampler and Slicer, whose per-slice params were previously hand-copied
 /// switches over the same fields/ranges.
-pub fn adjustParam(pad: *Pad, id: u16, steps: i32) void {
+pub fn adjustParam(pad: *Pad, id: u16, steps: i32, sample_rate: u32) void {
     if (id == reverse_id) {
         if (steps != 0) pad.reverse = !pad.reverse;
         return;
@@ -335,7 +378,8 @@ pub fn adjustParam(pad: *Pad, id: u16, steps: i32) void {
         return;
     }
     const value = paramValue(pad, id) orelse return;
-    setParamAbsolute(pad, id, value + @as(f32, @floatFromInt(steps)) * paramStep(id));
+    const step = if (id == 0 or id == 1) regionStep(pad, sample_rate) else paramStep(id);
+    setParamAbsolute(pad, id, value + @as(f32, @floatFromInt(steps)) * step);
 }
 
 /// Amount a one-step nudge changes each continuous pad parameter. Keeping
@@ -343,7 +387,7 @@ pub fn adjustParam(pad: *Pad, id: u16, steps: i32) void {
 /// restore paths from drifting apart when a parameter range changes.
 fn paramStep(id: u16) f32 {
     return switch (id) {
-        0, 1, 5, 7 => 0.01,
+        5, 7 => 0.01,
         2 => 1.0,
         3 => 0.001,
         4, 6, 10, 11 => 0.005,
@@ -363,9 +407,9 @@ fn paramStep(id: u16) f32 {
 pub fn setParamAbsolute(pad: *Pad, id: u16, value: f32) void {
     if (!std.math.isFinite(value)) return;
     switch (id) {
-        0 => pad.start_norm = std.math.clamp(value, 0.0, pad.end_norm - 0.01),
+        0 => pad.start_norm = std.math.clamp(value, 0.0, @max(0.0, pad.end_norm - minRegion(pad))),
         // zig fmt: off
-        1 => pad.end_norm   = std.math.clamp(value, pad.start_norm + 0.01, 1.0),
+        1 => pad.end_norm   = std.math.clamp(value, @min(1.0, pad.start_norm + minRegion(pad)), 1.0),
         2 => pad.pitch_semitones = std.math.clamp(value, -24.0, 24.0),
         3 => pad.attack_s   = std.math.clamp(value, 0.0, 5.0),
         4 => pad.decay_s    = std.math.clamp(value, 0.0, 5.0),
@@ -1387,7 +1431,7 @@ test "adjustParam uses the same bounds as absolute parameter assignment" {
         const id: u8 = @intCast(raw_id);
         var nudged = initial;
         var assigned = initial;
-        adjustParam(&nudged, id, 3);
+        adjustParam(&nudged, id, 3, 48_000);
         setParamAbsolute(&assigned, id, paramValue(&initial, id).? + 3.0 * paramStep(id));
         try testing.expectApproxEqAbs(paramValue(&assigned, id).?, paramValue(&nudged, id).?, 1e-6);
     }
@@ -1428,7 +1472,7 @@ test "time nudges expand short envelope and fade values" {
     var pad: Pad = .{ .samples = &.{} };
     pad.attack_s = 0.005;
     pad.release_s = 0.005;
-    adjustParam(&pad, 3, 1);
+    adjustParam(&pad, 3, 1, 48_000);
     adjustParam(&pad, 6, 12);
     try std.testing.expect(pad.attack_s > 0.016 and pad.attack_s < 0.018);
     try std.testing.expectApproxEqAbs(@as(f32, 0.01), pad.release_s, 1e-6);

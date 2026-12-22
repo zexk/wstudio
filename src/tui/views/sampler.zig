@@ -151,9 +151,9 @@ pub fn drawSamplerEditor(
     try padSection(w, sampler_ed.pad_sections[0], acc);
     written += 1;
     try barRow(w, c == 0, false, acc, "start", pad.start_norm, 1.0,
-        try std.fmt.bufPrint(&buf, "{d:.2}", .{pad.start_norm}));
+        try std.fmt.bufPrint(&buf, "{d:.3} s", .{pad.seconds(pad.start_norm, app.session.project.sample_rate)}));
     try barRow(w, c == 1, false, acc, "end", pad.end_norm, 1.0,
-        try std.fmt.bufPrint(&buf, "{d:.2}", .{pad.end_norm}));
+        try std.fmt.bufPrint(&buf, "{d:.3} s", .{pad.seconds(pad.end_norm, app.session.project.sample_rate)}));
     {
         const semi = pad.pitch_semitones;
         try barRow(w, c == 2, false, acc, "pitch", semi + 24.0, 48.0,
@@ -286,7 +286,7 @@ fn drawSliceMap(app: anytype, w: *std.Io.Writer, cols: usize) !void {
             continue;
         }
         try w.writeAll(if (index == selected) sel else rst);
-        try w.print(" {d: >2} {d: >3}% ", .{ index + 1, sl.slices[index].start_norm * 100 });
+        try w.print(" {d: >2} {d: >5.2}", .{ index + 1, sl.slices[index].seconds(sl.slices[index].start_norm, sl.sample_rate) });
         try w.writeAll(rst);
     }
     try endLine(w);

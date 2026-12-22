@@ -128,7 +128,7 @@ pub const Sampler = struct {
     /// (same as when stretch landed at 12, and fades at 10/11 before it).
     pub fn adjustParam(self: *Sampler, id: u16, steps: i32) void {
         if (id < pad_dsp.param_count) {
-            pad_dsp.adjustParam(&self.pad, id, steps);
+            pad_dsp.adjustParam(&self.pad, id, steps, self.sample_rate);
             if (pad_dsp.affectsTimeRange(id)) pad_dsp.clampTimeParamsToDuration(&self.pad, self.sample_rate);
         } else if (id == root_note_id) {
             const r = @as(i32, self.root_note) + steps;

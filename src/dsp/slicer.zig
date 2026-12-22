@@ -476,11 +476,12 @@ pub const Slicer = struct {
     /// Re-chop at detected transients (the MPC "slice at attacks" workflow):
     /// contiguous fresh-params regions, one per onset, first always anchored
     /// at 0. `sensitivity` 1 (only the hardest hits) .. 9 (every flutter),
-    /// 5 = default. Returns the new slice count (1 = nothing detected, the
-    /// whole clip as one slice).
-    pub fn chopTransients(self: *Slicer, sensitivity: u8) u8 {
+    /// 5 = default. Cuts keep at least `min_gap_s` apart, so one note's later
+    /// transients don't split it. Returns the new slice count (1 = nothing
+    /// detected, the whole clip as one slice).
+    pub fn chopTransients(self: *Slicer, sensitivity: u8, min_gap_s: f32) u8 {
         var positions: [max_slices]f32 = undefined;
-        const n = detectOnsets(self.samples, self.sample_rate, sensitivity, &positions);
+        const n = detectOnsets(self.samples, self.sample_rate, sensitivity, min_gap_s, &positions);
         self.chopAt(positions[0..n]);
         return self.slice_count;
     }
@@ -703,7 +704,7 @@ pub const Slicer = struct {
         const slice_idx = id >> 5;
         const param: u8 = @intCast(id & 0x1F);
         if (slice_idx >= max_slices) return;
-        pad_mod.adjustParam(&self.slices[slice_idx], param, steps);
+        pad_mod.adjustParam(&self.slices[slice_idx], param, steps, self.sample_rate);
         if (pad_mod.affectsTimeRange(param)) pad_mod.clampTimeParamsToDuration(&self.slices[slice_idx], self.sample_rate);
     }
 
@@ -1333,7 +1334,7 @@ pub const Slicer = struct {
 /// backtracked to the valley the attack rose out of, so the transient itself
 /// lands inside its own slice instead of at the point the flux topped out,
 /// which is already past the attack.
-pub fn detectOnsets(samples: []const f32, sample_rate: u32, sensitivity: u8, out: *[Slicer.max_slices]f32) u8 {
+pub fn detectOnsets(samples: []const f32, sample_rate: u32, sensitivity: u8, min_gap_s: f32, out: *[Slicer.max_slices]f32) u8 {
     out[0] = 0.0;
     var count: u8 = 1;
 
@@ -1362,7 +1363,7 @@ pub fn detectOnsets(samples: []const f32, sample_rate: u32, sensitivity: u8, out
     const post_avg = win(0.07, onset.fps);
     // 30 ms refractory: two boundaries closer than that are one drum hit
     // seen twice, and a slice that short isn't playable anyway.
-    const min_gap = win(0.03, onset.fps);
+    const min_gap = win(@max(min_gap_s, 0.03), onset.fps);
     const max_backtrack = win(0.05, onset.fps);
 
     const s = std.math.clamp(sensitivity, 1, 9);
@@ -1660,7 +1661,7 @@ test "chopTransients finds the bursts and anchors slice 0 at the head" {
     s.samples = try burstClip(std.testing.allocator, 48_000);
     for (&s.slices) |*p| p.samples = s.samples;
 
-    const n = s.chopTransients(5);
+    const n = s.chopTransients(5, 0);
     try std.testing.expectEqual(@as(u8, 4), n);
     try std.testing.expectApproxEqAbs(@as(f32, 0.0), s.slices[0].start_norm, 1e-6);
     // Each detected boundary sits within 3% of its burst (one hop early).
@@ -1700,10 +1701,22 @@ test "chopTransients hears a tick masked by a sustained note" {
     s.samples = try maskedTickClip(std.testing.allocator, 48_000);
     for (&s.slices) |*p| p.samples = s.samples;
 
-    try std.testing.expectEqual(@as(u8, 4), s.chopTransients(5));
+    try std.testing.expectEqual(@as(u8, 4), s.chopTransients(5, 0));
     try std.testing.expectApproxEqAbs(@as(f32, 0.25), s.slices[1].start_norm, 0.03);
     try std.testing.expectApproxEqAbs(@as(f32, 0.50), s.slices[2].start_norm, 0.03);
     try std.testing.expectApproxEqAbs(@as(f32, 0.75), s.slices[3].start_norm, 0.03);
+}
+
+test "chopTransients keeps cuts a minimum distance apart" {
+    var transport = Transport{ .sample_rate = 48_000 };
+    var s = try testSlicer(&transport);
+    defer s.deinit();
+    std.testing.allocator.free(s.samples);
+    s.samples = try burstClip(std.testing.allocator, 48_000); // a burst every 250 ms
+    for (&s.slices) |*p| p.samples = s.samples;
+
+    try std.testing.expectEqual(@as(u8, 2), s.chopTransients(5, 0.4));
+    try std.testing.expectApproxEqAbs(@as(f32, 0.50), s.slices[1].start_norm, 0.03);
 }
 
 test "chopTransients on silence falls back to one whole-clip slice" {
@@ -1715,7 +1728,7 @@ test "chopTransients on silence falls back to one whole-clip slice" {
     @memset(s.samples, 0.0);
     for (&s.slices) |*p| p.samples = s.samples;
 
-    try std.testing.expectEqual(@as(u8, 1), s.chopTransients(9));
+    try std.testing.expectEqual(@as(u8, 1), s.chopTransients(9, 0));
     try std.testing.expectApproxEqAbs(@as(f32, 0.0), s.slices[0].start_norm, 1e-6);
     try std.testing.expectApproxEqAbs(@as(f32, 1.0), s.slices[0].end_norm, 1e-6);
 }

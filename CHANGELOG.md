@@ -14,6 +14,8 @@ history lives in [FORMAT.md](FORMAT.md).
   take a count.
 - `:slice <n> [beats]` divides only the first `beats` of the clip, leaving a
   bounce's decay tail out of the last slice.
+- `:chop [1-9] [ms]` keeps cuts at least `ms` apart, so a strummed chord or a
+  scooped note stays one slice.
 - `f` in the automation editor puts a point at the track's fader or knob
   setting, which the graph marks with a dotted rule.
 
@@ -27,6 +29,8 @@ history lives in [FORMAT.md](FORMAT.md).
   as it does for drums.
 - Digits in the pad and slice panels are counts like everywhere else (`64l`
   nudges 64 steps). `12gt` jumps to slot 12, replacing the 1-8 keys.
+- Region edges on pads and slices move 10 ms a step instead of 1% of the clip,
+  and read in seconds.
 - `:bounce-stems` shows progress while it renders, and escape cancels it.
 - Synth choice rows step one at a time and take a count. Section names appear
   with the parameter, and switched-off sections are marked in the tabs.
@@ -47,6 +51,7 @@ history lives in [FORMAT.md](FORMAT.md).
 
 - Utility's mono below setting is saved with the project. This is format 83:
   convert older projects with `wstudio convert`.
+- Nudging the edge of a slice shorter than 1% of its clip can no longer crash.
 - Every render of a song is identical. Group and master effects kept their
   tails between bounces, so the second one in a session started differently.
 - GUI windows down to 960 pixels wide keep every readout on screen: the
