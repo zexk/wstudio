@@ -208,6 +208,34 @@ const crossover_groups = [_]ParamGroup{
     .{ .title = "gain",  .params = &.{ 2, 3, 4 } },
     .{ .title = "solo",  .params = &.{ 5, 6, 7 } },
 };
+const mb_comp_groups = [_]ParamGroup{
+    .{ .title = "split",    .params = &.{ 0, 1 } },        // xover-lo, xover-hi
+    .{ .title = "envelope", .params = &.{ 2, 3, 4 } },     // attack, release, knee
+    .{ .title = "output",   .params = &.{ 5, 6 } },        // style, mix
+    .{ .title = "low",      .params = &.{ 7, 8, 9 } },     // thresh, ratio, makeup
+    .{ .title = "mid",      .params = &.{ 10, 11, 12 } },
+    .{ .title = "high",     .params = &.{ 13, 14, 15 } },
+};
+const transient_groups = [_]ParamGroup{
+    .{ .title = "shape",  .params = &.{ 0, 1 } },          // attack, sustain
+    .{ .title = "output", .params = &.{2} },
+};
+const width_groups = [_]ParamGroup{
+    .{ .title = "stereo", .params = &.{0} },               // width
+    .{ .title = "output", .params = &.{1} },
+};
+const crush_groups = [_]ParamGroup{
+    .{ .title = "crush",  .params = &.{ 0, 1 } },          // bits, downsmp
+    .{ .title = "output", .params = &.{2} },               // mix
+};
+const chorus_groups = [_]ParamGroup{
+    .{ .title = "modulation", .params = &.{ 0, 1 } },      // rate, depth
+    .{ .title = "output",     .params = &.{2} },           // mix
+};
+const freq_shift_groups = [_]ParamGroup{
+    .{ .title = "shift",  .params = &.{0} },
+    .{ .title = "output", .params = &.{1} },               // mix
+};
 const filter_groups = [_]ParamGroup{
     .{ .title = "filter", .params = &.{ 0, 1, 2 } },       // mode, cutoff, resonance
     .{ .title = "output", .params = &.{ 3, 4 } },          // drive, mix
@@ -264,6 +292,12 @@ pub fn paramGroups(k: FxKind) []const ParamGroup {
         .limiter => &limiter_groups,
         .clipper => &clipper_groups,
         .ott => &ott_groups,
+        .mb_comp => &mb_comp_groups,
+        .transient_shaper => &transient_groups,
+        .stereo_width => &width_groups,
+        .crush => &crush_groups,
+        .chorus => &chorus_groups,
+        .freq_shift => &freq_shift_groups,
         .crossover => &crossover_groups,
         .filter => &filter_groups,
         .utility => &utility_groups,
@@ -275,7 +309,8 @@ pub fn paramGroups(k: FxKind) []const ParamGroup {
         .pitch_shift => &pitch_shift_groups,
         .delay => &delay_groups,
         .reverb => &reverb_groups,
-        else => &.{},
+        // The EQ has its own editor; a plugin's params come unsorted.
+        .eq, .clap, .vst3 => &.{},
     };
 }
 
