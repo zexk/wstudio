@@ -74,7 +74,8 @@ inversion; the arming `c` stashes the count so the pair can read it).
 In the drum and slicer grids `4g]` lengthens the pattern by four steps, and
 on a synth's choice rows `3L` moves three choices along.
 Those read the raw count, so a bare press means zero inversions rather
-than one.
+than one. In the pad and slice panels `12gt` selects slot 12, and a bare
+`gt` the next slot.
 
 ## Motions
 

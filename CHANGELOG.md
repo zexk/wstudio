@@ -25,6 +25,8 @@ history lives in [FORMAT.md](FORMAT.md).
   one track.
 - `e` on a slicer clip in the arrangement opens that stamp in the slicer grid,
   as it does for drums.
+- Digits in the pad and slice panels are counts like everywhere else (`64l`
+  nudges 64 steps). `12gt` jumps to slot 12, replacing the 1-8 keys.
 - `:bounce-stems` shows progress while it renders, and escape cancels it.
 - Synth choice rows step one at a time and take a count. Section names appear
   with the parameter, and switched-off sections are marked in the tabs.

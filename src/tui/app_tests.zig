@@ -4288,6 +4288,32 @@ test "arrangement e on a drum stamp edits that stamp only" {
     try std.testing.expectEqual(original, hits(lane.clipAt(second).?));
 }
 
+test "digits are counts in the slice panel and gt picks a slice" {
+    var app = try testApp();
+    defer app.deinit();
+    try app.session.setInstrument(2, .slicer);
+    const sl = &app.session.racks.items[2].instrument.slicer;
+    sl.sliceInto(16);
+    app.slicer_track = 2;
+    app.sampler_target = .{ .slice = 2 };
+    app.view = .sampler_editor;
+    app.sampler_param = 7; // gain, 0.01 a step
+    const gain = sl.slices[0].gain;
+
+    for ("64h") |c| app.handleKey(.{ .char = c }, 0);
+    var buf: [256]f32 = undefined;
+    app.session.engine.process(&buf);
+    try std.testing.expectEqual(@as(u16, 0), app.slicer_cursor[0]);
+    try std.testing.expectApproxEqAbs(gain - 0.64, sl.slices[0].gain, 1e-4);
+
+    for ("12gt") |c| app.handleKey(.{ .char = c }, 0);
+    try std.testing.expectEqual(@as(u16, 11), app.slicer_cursor[0]);
+    for ("gt") |c| app.handleKey(.{ .char = c }, 0);
+    try std.testing.expectEqual(@as(u16, 12), app.slicer_cursor[0]);
+    for ("40gt") |c| app.handleKey(.{ .char = c }, 0);
+    try std.testing.expectEqual(@as(u16, 15), app.slicer_cursor[0]);
+}
+
 test "arrangement e on a slicer stamp opens its grid and edits that stamp only" {
     var app = try testApp();
     defer app.deinit();
@@ -4831,7 +4857,7 @@ test "e opens drum-pad sampler editor from drum grid; esc returns" {
 
     _ = sampler_ed.handleKey(&app, .{ .char = 'j' });
     try std.testing.expectEqual(@as(u8, 1), app.sampler_param);
-    _ = sampler_ed.handleKey(&app, .{ .char = '5' });
+    for ("5gt") |c| app.handleKey(.{ .char = c }, 0);
     try std.testing.expectEqual(@as(u8, 4), app.drum_cursor[0]);
 
     app.handleKey(.escape, 0);

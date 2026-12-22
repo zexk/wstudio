@@ -131,8 +131,8 @@ test "sampler targets map local params onto engine ids" {
 // zig fmt: off
 /// Sampler editor: j/k pick a param row, h/l nudge it, H/L curve envelope
 /// and fade durations (coarse-nudge other params). For a drum pad
-/// or a slice, [/] move between adjacent slots and 1–8 jump to that slot
-/// within the current bank (shared `drum_cursor[0]`/`slicer_cursor[0]`).
+/// or a slice, [/] move between adjacent slots and {n}gt jumps to slot n
+/// (shared `drum_cursor[0]`/`slicer_cursor[0]`). Digits are always counts.
 /// esc/e return to whichever view opened this one (`app.sampler_return`):
 /// the tracks view, or the grid that sequences the pad/slice. a auditions
 /// the current pad/slice / the sampler's root note (mirrors the piano
@@ -147,6 +147,15 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
         'g' => switch (key.char) {
             'g' => { history.flushParamNudge(app); app.sampler_param = edgeParam(app, false); return true; },
             'G' => { history.flushParamNudge(app); app.sampler_param = edgeParam(app, true); return true; },
+            // vim's tab pair: 12gt is slot 12, a bare gt the next one.
+            't' => {
+                if (!is_drum and !is_slice) return false;
+                history.flushParamNudge(app);
+                const current: i32 = if (is_slice) app.slicer_cursor[0] else app.drum_cursor[0];
+                const count = app.pending_prefix_count;
+                movePad(app, if (count == 0) 1 else @as(i32, @intCast(@min(count, 64))) - 1 - current);
+                return true;
+            },
             else => {},
         },
         else => {},
@@ -239,27 +248,6 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
                 if (!is_drum and !is_slice) return false;
                 history.flushParamNudge(app);
                 movePad(app, app.takeCount());
-                return true;
-            },
-            '1'...'8' => {
-                // Only a meaningful jump on a drum pad's or a slice's
-                // sampler - a standalone Sampler has no pads, so let the
-                // digit fall through to become a count prefix instead
-                // (matches j/k now honoring `app.takeCount()` above).
-                // Bank-relative: "1" always means the first pad of
-                // whichever bank of 8 is currently showing, not absolute
-                // pad 0.
-                if (!is_drum and !is_slice) return false;
-                history.flushParamNudge(app);
-                if (is_slice) {
-                    const bank = app.slicer_cursor[0] / 8;
-                    const slice: u8 = @intCast(bank * 8 + (c - '1'));
-                    if (slice < app.slicerInst().slice_count) app.slicer_cursor[0] = slice;
-                } else {
-                    const bank = app.drum_cursor[0] / 8;
-                    const pad: u8 = @intCast(bank * 8 + (c - '1'));
-                    if (pad < DrumMachine.max_pads) app.drum_cursor[0] = pad;
-                }
                 return true;
             },
             'a' => { preview(app); return true; },
