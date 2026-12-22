@@ -1425,9 +1425,9 @@ test "adjustParam uses the same bounds as absolute parameter assignment" {
     };
 
     for (0..param_count) |raw_id| {
-        // Toggles and perceptually-scaled time controls do not use additive
-        // `paramStep`; each gets focused assertions below.
-        if (raw_id == reverse_id or raw_id == gate_id or raw_id == 3 or raw_id == 4 or raw_id == 6 or raw_id == 10 or raw_id == 11 or raw_id == mod_shape_id or raw_id == mod_dest_id or raw_id == loop_id or raw_id == warp_method_id) continue;
+        // Region edges, toggles and perceptually-scaled time controls skip
+        // `paramStep`; each gets its own assertions.
+        if (raw_id == 0 or raw_id == 1 or raw_id == reverse_id or raw_id == gate_id or raw_id == 3 or raw_id == 4 or raw_id == 6 or raw_id == 10 or raw_id == 11 or raw_id == mod_shape_id or raw_id == mod_dest_id or raw_id == loop_id or raw_id == warp_method_id) continue;
         const id: u8 = @intCast(raw_id);
         var nudged = initial;
         var assigned = initial;
