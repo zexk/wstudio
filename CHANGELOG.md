@@ -10,9 +10,24 @@ history lives in [FORMAT.md](FORMAT.md).
 - `wstudio convert` writes a project as JSON and reads it back, so a project
   saved by one version can be exported there and imported into a newer one
   after a format change.
+- `gN` in the drum and slicer grids adds a blank pattern, and `g[` / `g]`
+  take a count.
+- `:slice <n> [beats]` divides only the first `beats` of the clip, leaving a
+  bounce's decay tail out of the last slice.
+- `f` in the automation editor puts a point at the track's fader or knob
+  setting, which the graph marks with a dotted rule.
 
 ### Changed
 
+- The automation editor draws what a clip inherits from its neighbours and
+  shows its in and out levels. A first nudge starts from the level already
+  playing instead of 0, and the last parameter stays open from clip to clip on
+  one track.
+- `:bounce-stems` shows progress while it renders, and escape cancels it.
+- Synth choice rows step one at a time and take a count. Section names appear
+  with the parameter, and switched-off sections are marked in the tabs.
+- The arrangement footer names the selected track and says when `e` opens a new
+  phrase. The piano roll footer shows the bar of the clip it edits.
 - Night Ferry (`demos/night-ferry.wsj`), a ten-track authored song,
   replaces the generated four-track `demo.wsj` in the repo and in release
   archives.

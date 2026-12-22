@@ -71,6 +71,8 @@ A few commands read the count as a quantity rather than a repeat: `p`
 pastes that many copies, `+`/`-` transpose by that many semitones, and the
 piano roll's `cc` chord stamp takes it as an inversion (`2cc` = second
 inversion; the arming `c` stashes the count so the pair can read it).
+In the drum and slicer grids `4g]` lengthens the pattern by four steps, and
+on a synth's choice rows `3L` moves three choices along.
 Those read the raw count, so a bare press means zero inversions rather
 than one.
 
