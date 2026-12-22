@@ -281,7 +281,7 @@ pub fn run(init: std.process.Init, init_path: ?[]const u8, runtime: *config_mod.
         glfw.pollEvents();
         if (window.shouldClose() and !app.core.requestQuit()) window.setShouldClose(false);
         app.core.tick(std.Io.Timestamp.now(init.io, .awake).nanoseconds);
-        app.core.pad_instrument.update(&app.core, gamepadInput(), window.getAttribute(.focused));
+        if (app.core.stem_job == null) app.core.pad_instrument.update(&app.core, gamepadInput(), window.getAttribute(.focused));
         app.core.reportAudioHealth(audio.takeHealth());
         if (app.core.preparePendingReload()) |prepared| {
             audio.stop();

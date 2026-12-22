@@ -210,6 +210,11 @@ pub const cmds: []const cmd_mod.Def = &.{
 /// Look up `text` in the command table and run it, reporting unknown commands
 /// in the status line.
 pub fn run(app: *App, text: []const u8) void {
+    // Only a script gets here: the job owns the engine until it ends.
+    if (app.stem_job != null) {
+        app.setStatus("not while stems are rendering: {s}", .{text});
+        return;
+    }
     if (!cmd_mod.dispatch(app.allCmds(), app, text)) {
         app.setStatus("not a command: {s}  (try :help)", .{text});
     }

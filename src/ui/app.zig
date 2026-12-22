@@ -16,6 +16,7 @@ const DrumMachine = ws.dsp.DrumMachine;
 const Slicer = ws.dsp.Slicer;
 const commands = @import("commands.zig");
 const commands_tracks = @import("commands/tracks.zig");
+const commands_mixer = @import("commands/mixer.zig");
 const cmd_mod = @import("cmd.zig");
 const config_mod = @import("../config.zig");
 const undo_mod = @import("undo.zig");
@@ -944,6 +945,8 @@ pub const App = struct {
     automation_mouse_edit: bool = false,
     automation_mouse_erase: bool = false,
     fx_drag_slot: ?usize = null,
+    /// `:bounce-stems` in progress, advanced by `tick`.
+    stem_job: ?commands_mixer.StemJob = null,
     /// The arrangement clip the piano roll is editing, or null when it edits
     /// the track's live pattern (see `ClipLink`). Set by `e` on a clip in the
     /// arrangement; cleared when the roll opens on a live pattern instead.
@@ -1210,6 +1213,7 @@ pub const App = struct {
     }
 
     pub fn deinit(self: *App) void {
+        commands_mixer.cancelStems(self);
         if (self.audio_input.active != .none) self.audio_input.stop();
         if (self.recording_take) |*take| take.finish();
         self.recording_accum.deinit(self.allocator);
@@ -1484,6 +1488,10 @@ pub const App = struct {
 
     pub fn handleKey(self: *App, key_in: modal_mod.Key, now_ns: i96) void {
         self.now_ns = now_ns;
+        if (self.stem_job != null) {
+            if (key_in == .escape or key_in == .ctrl_c) commands_mixer.cancelStems(self);
+            return;
+        }
         // Macros hook in ahead of user keymaps (like ctrl-c below: q/@ are
         // not remappable), both to record raw keys - replay then re-expands
         // keymaps identically - and so the register-naming key after q/@
@@ -2093,6 +2101,10 @@ pub const App = struct {
 
     /// Guard frontend-level quit gestures the same way as `:quit`.
     pub fn requestQuit(self: *App) bool {
+        if (self.stem_job != null) {
+            self.setStatus("stems are rendering - esc cancels", .{});
+            return false;
+        }
         if (self.dirty) {
             self.setStatus("unsaved changes - :write to save, :quit! to discard", .{});
             return false;
@@ -2483,7 +2495,7 @@ pub const App = struct {
     /// the `content_rows` App.draw computes for the same views).
     pub fn handleMouse(self: *App, ev: modal_mod.MouseEvent, cols: u16, rows: u16, now_ns: i96) void {
         self.now_ns = now_ns;
-        if (ev.y < content_top) return;
+        if (self.stem_job != null or ev.y < content_top) return;
         const row: usize = ev.y - content_top;
         const view_rows: usize = @max(if (self.last_content_rows > 0) self.last_content_rows else rows, 10);
         switch (self.view) {
@@ -4301,6 +4313,9 @@ pub const App = struct {
     pub fn tick(self: *App, now_ns: i96) void {
         self.now_ns = now_ns;
         self.servicePluginHosts();
+        // The render moves the live transport, so nothing below may react to
+        // it as playback.
+        if (self.stem_job != null) return commands_mixer.pumpStems(self);
         commands_tracks.pollCcLearn(self);
         drum_ed.syncLinkedStamp(self);
         const dropped_commands = self.session.engine.takeDroppedCommands();
@@ -5082,7 +5097,7 @@ pub const App = struct {
     /// Ownership of a returned session passes to `installPreparedReload`.
     pub fn preparePendingReload(self: *App) ?PreparedReload {
         const kind = self.pending_reload;
-        if (kind == .none) return null;
+        if (kind == .none or self.stem_job != null) return null;
         self.pending_reload = .none;
         const session = switch (kind) {
             .blank => ws.Session.initDefault(self.allocator) catch |err| {

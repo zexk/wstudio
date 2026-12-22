@@ -426,7 +426,7 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process
         // Capped at the decoder's free space (see StreamDecoder.free), or a
         // paste bigger than its pending buffer loses bytes.
         const want: usize = @min(input_buf.len, input_decoder.free());
-        const bytes = try term.readInput(input_buf[0..want], user_config.frame_poll_ms, pad.fd);
+        const bytes = try term.readInput(input_buf[0..want], if (app.stem_job == null) user_config.frame_poll_ms else 0, pad.fd);
         const now = std.Io.Timestamp.now(io, .awake).nanoseconds;
         const n = input_decoder.feed(bytes, &keys);
         for (keys[0..n]) |key| switch (key) {
@@ -437,7 +437,7 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process
             else => app.handleKey(key, now),
         };
         app.tick(now);
-        pad.poll(&app);
+        if (app.stem_job == null) pad.poll(&app);
         app.reportAudioHealth(audio.takeHealth());
 
         // zig fmt: off

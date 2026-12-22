@@ -176,69 +176,145 @@ pub fn cmdBounce(app: *App, args: []const u8) void {
     }
 }
 
+/// `:bounce-stems` in progress. The audio thread stays parked and input stays
+/// blocked (`App.handleKey`, `App.handleMouse`, the GUI's disabled workspace)
+/// from start to finish, because the render drives the live engine and its
+/// solo switches.
+pub const StemJob = struct {
+    dir: []const u8,
+    range: ws.bounce.Range,
+    bit_depth: ws.wav.BitDepth,
+    /// Tracks looked at so far; the one rendering is `track - 1`.
+    track: usize = 0,
+    total: usize,
+    rendered: usize = 0,
+    failed: usize = 0,
+    last_error: []const u8 = "",
+    render: ?*ws.bounce.WavRender = null,
+};
+
 /// `:bounce-stems [dir] [16|24]` - renders every non-empty track soloed in
 /// turn to `<dir>/<N>-<track-name>.wav` (default dir: `wstudio.o.default_stems_dir`),
 /// using the same length/range rules as `:bounce` (armed loop region, else
-/// full song/pattern). Solo state is restored exactly afterward, whatever it
-/// was before this ran.
+/// full song/pattern). `App.tick` drives it through `pumpStems`; only the
+/// engine's solo switches change, never the project's.
 pub fn cmdBounceStems(app: *App, args: []const u8) void {
     var path_buf: [path_buf_len]u8 = undefined;
     const parsed = parseBounceArgs(app, args);
     const requested = if (parsed.path.len > 0) parsed.path else app.default_stems_dir.slice();
     const dir = expandHome(&path_buf, requested);
-    const bit_depth = parsed.bit_depth;
 
-    const engine = app.session.engine;
-    const range = computeBounceRange(app);
+    var total: usize = 0;
+    for (app.session.racks.items) |rack| total += @intFromBool(rack.instrument != .empty);
+    if (total == 0) {
+        app.setStatus("bounce-stems: no non-empty tracks to render", .{});
+        return;
+    }
     std.Io.Dir.cwd().createDirPath(app.io, dir) catch |e| {
         app.setStatus("bounce-stems: {s}: {s}", .{ dir, @errorName(e) });
         return;
     };
-
-    const tracks = app.session.project.tracks.items;
-    const saved_solo = app.allocator.alloc(bool, tracks.len) catch {
+    const own_dir = app.allocator.dupe(u8, dir) catch {
         app.setStatus("bounce-stems: out of memory", .{});
         return;
     };
-    defer app.allocator.free(saved_solo);
-    for (tracks, 0..) |t, i| saved_solo[i] = t.soloed;
-    defer for (tracks, 0..) |*t, i| {
-        t.soloed = saved_solo[i];
-        _ = engine.send(.{ .set_track_solo = .{ .track = @intCast(i), .soloed = saved_solo[i] } });
-    };
+    const range = computeBounceRange(app);
+    if (!parkAudio(app)) {
+        app.allocator.free(own_dir);
+        app.setStatus("bounce-stems: audio thread did not park", .{});
+        return;
+    }
+    app.stem_job = .{ .dir = own_dir, .range = range, .bit_depth = parsed.bit_depth, .total = total };
+    app.setStatus("bounce-stems: 0/{d}  esc cancels", .{total});
+}
 
-    var stem_buf: [64]u8 = undefined;
-    var file_path_buf: [path_buf_len]u8 = undefined;
-    var rendered: usize = 0;
-    for (tracks, 0..) |t, i| {
-        if (std.meta.activeTag(app.session.racks.items[i].instrument) == .empty) continue;
+/// How long one `pumpStems` holds the UI thread: short enough that esc feels
+/// immediate, long enough that drawing costs the render little.
+const stem_slice_ns = 60 * std.time.ns_per_ms;
 
-        for (tracks, 0..) |*t2, j| {
-            t2.soloed = (j == i);
-            _ = engine.send(.{ .set_track_solo = .{ .track = @intCast(j), .soloed = t2.soloed } });
-        }
-
-        const stem_name = ws.bounce.stemName(&stem_buf, t.name, i);
-        const file_path = std.fmt.bufPrint(&file_path_buf, "{s}/{s}.wav", .{ dir, stem_name }) catch {
-            app.setStatus("bounce-stems: path too long for track {d}", .{i + 1});
-            continue;
-        };
-        writeParkedBounce(app, file_path, range, bit_depth) catch |e| {
-            if (e == error.RefusingToOverwriteProject) {
-                app.setStatus("bounce-stems: refusing to overwrite project file: {s}", .{file_path});
-                return;
+/// Render stems for one frame's worth of time.
+pub fn pumpStems(app: *App) void {
+    const job = &app.stem_job.?;
+    const start = std.Io.Timestamp.now(app.io, .awake).nanoseconds;
+    while (std.Io.Timestamp.now(app.io, .awake).nanoseconds - start < stem_slice_ns) {
+        const render = job.render orelse {
+            const more = startNextStem(app, job) catch |e| {
+                failStem(job, e);
+                continue;
+            };
+            if (more) continue;
+            const done = job.*;
+            if (done.failed > 0) {
+                app.setStatus("bounce-stems: {d} track(s) -> {s}/, {d} failed: {s}", .{ done.rendered, done.dir, done.failed, done.last_error });
+            } else {
+                app.setStatus("bounce-stems: {d} track(s) -> {s}/", .{ done.rendered, done.dir });
             }
-            app.setStatus("bounce-stems: write failed for {s}: {s}", .{ stem_name, @errorName(e) });
+            return endStems(app);
+        };
+        const more = render.step() catch |e| {
+            failStem(job, e);
             continue;
         };
-        rendered += 1;
+        if (more) continue;
+        render.commit() catch |e| {
+            failStem(job, e);
+            continue;
+        };
+        render.destroy();
+        job.render = null;
+        job.rendered += 1;
     }
+    const render = job.render orelse return;
+    app.setStatus("bounce-stems: {d}/{d} {s} {d:.0}%  esc cancels", .{
+        job.rendered + job.failed + 1,
+        job.total,
+        app.session.project.tracks.items[job.track - 1].name,
+        render.progress() * 100,
+    });
+}
 
-    if (rendered == 0) {
-        app.setStatus("bounce-stems: no non-empty tracks to render", .{});
-    } else {
-        app.setStatus("bounce-stems: {d} track(s) -> {s}/", .{ rendered, dir });
+/// Solo the next non-empty track and open its file. False past the last one.
+fn startNextStem(app: *App, job: *StemJob) !bool {
+    const tracks = app.session.project.tracks.items;
+    while (job.track < tracks.len) {
+        const i = job.track;
+        job.track += 1;
+        if (app.session.racks.items[i].instrument == .empty) continue;
+        for (0..tracks.len) |j|
+            _ = app.session.engine.send(.{ .set_track_solo = .{ .track = @intCast(j), .soloed = j == i } });
+        var stem_buf: [64]u8 = undefined;
+        var file_path_buf: [path_buf_len]u8 = undefined;
+        const file_path = try std.fmt.bufPrint(&file_path_buf, "{s}/{s}.wav", .{ job.dir, ws.bounce.stemName(&stem_buf, tracks[i].name, i) });
+        job.render = try ws.bounce.WavRender.create(app.allocator, app.io, file_path, &app.session, job.range, job.bit_depth);
+        return true;
     }
+    return false;
+}
+
+fn failStem(job: *StemJob, e: anyerror) void {
+    if (job.render) |render| render.destroy();
+    job.render = null;
+    job.failed += 1;
+    job.last_error = @errorName(e);
+}
+
+/// Drop the stem in progress and keep the finished ones.
+pub fn cancelStems(app: *App) void {
+    const job = app.stem_job orelse return;
+    app.setStatus("bounce-stems: cancelled, {d} of {d} written to {s}/", .{ job.rendered, job.total, job.dir });
+    endStems(app);
+}
+
+fn endStems(app: *App) void {
+    const job = app.stem_job.?;
+    if (job.render) |render| render.destroy();
+    app.allocator.free(job.dir);
+    app.stem_job = null;
+    const engine = app.session.engine;
+    for (app.session.project.tracks.items, 0..) |t, i|
+        _ = engine.send(.{ .set_track_solo = .{ .track = @intCast(i), .soloed = t.soloed } });
+    engine.bounce_active.store(false, .release);
+    engine.bounce_parked.store(false, .release);
 }
 
 /// Signal the realtime backend to park and wait until it confirms. Returns
@@ -252,10 +328,11 @@ pub fn parkAudio(app: *App) bool {
     const start = std.Io.Timestamp.now(app.io, .awake).nanoseconds;
     while (!engine.bounce_parked.load(.acquire)) {
         const elapsed = std.Io.Timestamp.now(app.io, .awake).nanoseconds - start;
-        if (elapsed > 100 * std.time.ns_per_ms) return false;
-        app.io.sleep(.fromMilliseconds(1), .awake) catch return false;
-    }
-    return true;
+        if (elapsed > 100 * std.time.ns_per_ms) break;
+        app.io.sleep(.fromMilliseconds(1), .awake) catch break;
+    } else return true;
+    engine.bounce_active.store(false, .release);
+    return false;
 }
 
 pub fn writeParkedBounce(app: *App, path: []const u8, range: ws.bounce.Range, bit_depth: ws.wav.BitDepth) !void {

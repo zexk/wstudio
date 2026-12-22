@@ -240,6 +240,95 @@ pub fn writeWav(session: *Session, writer: *std.Io.Writer, bounce_range: Range, 
     try wav_writer.finish();
 }
 
+/// A WAV render that advances one block per `step`, so a frontend can keep
+/// drawing while a long one runs. Streams to a sibling temporary file that
+/// `commit` moves into place; `destroy` without a commit leaves nothing
+/// behind. The caller owns the engine from `create` to `destroy`.
+pub const WavRender = struct {
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    path: []const u8,
+    tmp_path: []const u8,
+    file: std.Io.File,
+    file_buffer: [8192]u8,
+    file_writer: std.Io.File.Writer,
+    wav_writer: wav.StreamWriter,
+    run: RenderRun,
+    committed: bool = false,
+
+    /// On the heap: `wav_writer` and `file_writer` point into the struct.
+    pub fn create(
+        allocator: std.mem.Allocator,
+        io: std.Io,
+        path: []const u8,
+        session: *Session,
+        bounce_range: Range,
+        bit_depth: wav.BitDepth,
+    ) !*WavRender {
+        if (try persist_load.isProjectFile(io, path)) return error.RefusingToOverwriteProject;
+        const frame_count = std.math.cast(usize, bounce_range.total_frames) orelse return error.FileTooLarge;
+        const sample_count = std.math.mul(usize, frame_count, engine_mod.channels) catch return error.FileTooLarge;
+
+        const self = try allocator.create(WavRender);
+        errdefer allocator.destroy(self);
+        const own_path = try allocator.dupe(u8, path);
+        errdefer allocator.free(own_path);
+        const tmp_path = try std.fmt.allocPrint(allocator, "{s}.tmp", .{path});
+        errdefer allocator.free(tmp_path);
+        const file = try std.Io.Dir.cwd().createFile(io, tmp_path, .{});
+        errdefer {
+            file.close(io);
+            std.Io.Dir.cwd().deleteFile(io, tmp_path) catch {};
+        }
+
+        self.* = .{
+            .allocator = allocator,
+            .io = io,
+            .path = own_path,
+            .tmp_path = tmp_path,
+            .file = file,
+            .file_buffer = undefined,
+            .file_writer = undefined,
+            .wav_writer = undefined,
+            .run = undefined,
+        };
+        self.file_writer = file.writer(io, &self.file_buffer);
+        self.wav_writer = try .init(&self.file_writer.interface, session.project.sample_rate, engine_mod.channels, sample_count, bit_depth);
+        self.run = .begin(session, bounce_range);
+        return self;
+    }
+
+    /// Render one block. False once the whole range is written.
+    pub fn step(self: *WavRender) !bool {
+        var block: [types.default_block_frames * engine_mod.channels]types.Sample = undefined;
+        const samples = self.run.next(&block) orelse return false;
+        try self.wav_writer.writeSamples(samples);
+        return true;
+    }
+
+    /// 0 to 1.
+    pub fn progress(self: *const WavRender) f32 {
+        const total = self.run.frames_rendered + self.run.frames_left;
+        return @as(f32, @floatFromInt(self.run.frames_rendered)) / @as(f32, @floatFromInt(@max(total, 1)));
+    }
+
+    pub fn commit(self: *WavRender) !void {
+        try self.wav_writer.finish();
+        try self.file_writer.interface.flush();
+        try std.Io.Dir.cwd().rename(self.tmp_path, std.Io.Dir.cwd(), self.path, self.io);
+        self.committed = true;
+    }
+
+    pub fn destroy(self: *WavRender) void {
+        self.run.finish();
+        self.file.close(self.io);
+        if (!self.committed) std.Io.Dir.cwd().deleteFile(self.io, self.tmp_path) catch {};
+        self.allocator.free(self.path);
+        self.allocator.free(self.tmp_path);
+        self.allocator.destroy(self);
+    }
+};
+
 /// Stream to sibling temporary file, then replace destination atomically.
 /// The path's extension picks the format: `.flac` and `.ogg` go through
 /// libsndfile, anything else is a PCM WAV.
@@ -253,6 +342,13 @@ pub fn writeFile(
 ) !void {
     if (try persist_load.isProjectFile(io, path)) return error.RefusingToOverwriteProject;
 
+    const encoding = audio_file.Encoding.fromPath(path) orelse {
+        const render_job = try WavRender.create(allocator, io, path, session, bounce_range, bit_depth);
+        defer render_job.destroy();
+        while (try render_job.step()) {}
+        return render_job.commit();
+    };
+
     const tmp_path = try std.fmt.allocPrint(allocator, "{s}.tmp", .{path});
     defer allocator.free(tmp_path);
     errdefer std.Io.Dir.cwd().deleteFile(io, tmp_path) catch {};
@@ -261,25 +357,21 @@ pub fn writeFile(
     // libsndfile patches its headers by seeking backwards; the encoder holds
     // the compressed bitstream, not the render, so the cost is the size of
     // the output file.
-    const encoded: ?[]u8 = if (audio_file.Encoding.fromPath(path)) |encoding| blk: {
+    const encoded: []u8 = blk: {
         var encoder: audio_file.Encoder = undefined;
         try encoder.init(allocator, encoding, session.project.sample_rate, engine_mod.channels, @intFromEnum(bit_depth));
         errdefer encoder.deinit(allocator);
         try writeEncoded(session, &encoder, bounce_range);
         break :blk try encoder.finish(allocator);
-    } else null;
-    defer if (encoded) |bytes| allocator.free(bytes);
+    };
+    defer allocator.free(encoded);
 
     {
         const file = try std.Io.Dir.cwd().createFile(io, tmp_path, .{});
         defer file.close(io);
         var file_buffer: [8192]u8 = undefined;
         var file_writer = file.writer(io, &file_buffer);
-        if (encoded) |bytes| {
-            try file_writer.interface.writeAll(bytes);
-        } else {
-            try writeWav(session, &file_writer.interface, bounce_range, bit_depth);
-        }
+        try file_writer.interface.writeAll(encoded);
         try file_writer.interface.flush();
     }
     try std.Io.Dir.cwd().rename(tmp_path, std.Io.Dir.cwd(), path, io);

@@ -1651,6 +1651,65 @@ test ":slice with a beat count leaves the clip's tail out" {
     try std.testing.expectApproxEqAbs(@as(f32, 1.0), sl.slices[1].end_norm, 1e-6);
 }
 
+test ":bounce-stems renders across ticks, blocks edits and cancels cleanly" {
+    var threaded = std.Io.Threaded.init(std.testing.allocator, .{});
+    defer threaded.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try redirectHome(&tmp);
+    var app = try App.init(std.testing.allocator, threaded.io());
+    defer app.deinit();
+    const Render = struct {
+        fn call(ctx: *anyopaque, out: []types.Sample) void {
+            const engine: *ws.Engine = @ptrCast(@alignCast(ctx));
+            engine.renderRealtime(out);
+        }
+    };
+    var backend: ws.backend.NullBackend = .{
+        .config = .{ .sample_rate = app.session.project.sample_rate },
+        .render = Render.call,
+        .ctx = app.session.engine,
+    };
+    try backend.start(threaded.io());
+    defer backend.stop();
+    try app.session.setInstrument(0, .poly_synth);
+    _ = try app.session.addTrack("two");
+    try app.session.setInstrument(1, .poly_synth);
+    app.session.project.tracks.items[1].soloed = true;
+
+    var cmd_buf: [256]u8 = undefined;
+    const cmd = try std.fmt.bufPrint(&cmd_buf, "bounce-stems .zig-cache/tmp/{s}/stems", .{tmp.sub_path});
+    commands.run(&app, cmd);
+    try std.testing.expect(app.stem_job != null);
+    // Keys and scripted commands wait for the job, and so does quitting.
+    typeKeys(&app, "x");
+    commands.run(&app, "bounce x.wav");
+    try std.testing.expect(!app.requestQuit());
+    try std.testing.expect(app.stem_job != null);
+    try std.testing.expectEqual(@as(usize, 2), app.session.project.tracks.items.len);
+    while (app.stem_job != null) app.tick(0);
+    try std.testing.expect(!app.session.engine.bounce_active.load(.acquire));
+    try std.testing.expect(!app.session.project.tracks.items[0].soloed and app.session.project.tracks.items[1].soloed);
+    var first: [96]u8 = undefined;
+    var stem_buf: [64]u8 = undefined;
+    const name = try std.fmt.bufPrint(&first, "stems/{s}.wav", .{ws.bounce.stemName(&stem_buf, app.session.project.tracks.items[0].name, 0)});
+    try tmp.dir.access(threaded.io(), name, .{});
+    try tmp.dir.access(threaded.io(), "stems/2-two.wav", .{});
+
+    // Long enough that one tick can't finish it; esc drops the partial file.
+    app.bounce_tail_seconds = 60 * 60;
+    try tmp.dir.deleteFile(threaded.io(), name);
+    commands.run(&app, cmd);
+    app.tick(0);
+    try std.testing.expect(app.stem_job != null);
+    app.handleKey(.escape, 0);
+    try std.testing.expect(app.stem_job == null);
+    try std.testing.expect(!app.session.engine.bounce_active.load(.acquire));
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(threaded.io(), name, .{}));
+    var tmp_name: [104]u8 = undefined;
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(threaded.io(), try std.fmt.bufPrint(&tmp_name, "{s}.tmp", .{name}), .{}));
+}
+
 test "step grid length keys take a count" {
     var app = try slicerGridApp();
     defer app.deinit();

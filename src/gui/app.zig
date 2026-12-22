@@ -135,8 +135,10 @@ pub const App = struct {
             history.flushParamNudge(&self.core);
             self.instrument_edit_active = false;
         }
+        zgui.beginDisabled(.{ .disabled = self.core.stem_job != null });
         chrome.drawTransport(self, audio_label);
         drawWorkspace(self);
+        zgui.endDisabled();
         chrome.drawStatus(self);
         chrome.drawCommandPrompt(self);
         if (imgui_metrics_open) zgui.showMetricsWindow(&imgui_metrics_open);
