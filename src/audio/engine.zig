@@ -1838,13 +1838,17 @@ pub const Engine = struct {
             const spacing: u32 = @max(1, std.math.divCeil(u32, frames, @intCast(points_per_lane)) catch 1);
             const point_count: usize = @intCast(std.math.divCeil(u32, frames, spacing) catch 1);
             const beat_step = @as(f64, @floatFromInt(spacing)) / self.transport.framesPerBeat();
-            var active_lane: [max_sample_accurate_lanes]bool = .{false} ** max_sample_accurate_lanes;
+            var lane_points: [max_sample_accurate_lanes]usize = @splat(0);
             for (lanes[0..lane_count], 0..) |slot, lane| {
-                active_lane[lane] = slot.curve.fillValues(lane_values[lane][0..point_count], beat_pos, beat_step, 0);
+                const values = lane_values[lane][0..point_count];
+                if (!slot.curve.fillValues(values, beat_pos, beat_step, 0)) continue;
+                // Repeating a held value splits the synth's block and changes
+                // the update rate of its LFOs even when the knob never moves.
+                lane_points[lane] = if (values.len > 1 and std.mem.allEqual(f32, values[1..], values[0])) 1 else values.len;
             }
             for (0..point_count) |point| {
                 for (lanes[0..lane_count], 0..) |slot, lane| {
-                    if (!active_lane[lane]) continue;
+                    if (point >= lane_points[lane]) continue;
                     const offset: u32 = @intCast(point * spacing);
                     parameter_events[parameter_event_count] = .{
                         .offset = offset,
@@ -2933,6 +2937,30 @@ test "synth-param automation preserves held notes and onsets inside a block" {
     try std.testing.expectEqual(@as(u16, 1), player.sounding[64]);
     try std.testing.expectApproxEqAbs(@as(f32, 5_000), synth.filter_cutoff, 1);
     try std.testing.expect(engine.peak[0] > 0);
+}
+
+test "flat synth-param automation sounds like the same manual knob setting" {
+    const Run = struct {
+        fn render(points: []const AutomationPoint, block: []Sample) !void {
+            var synth = try PolySynth.init(std.testing.allocator, 48_000);
+            defer synth.deinit();
+            const engine = try testSynthEngine(&synth);
+            defer destroyTestEngine(engine);
+            synth.macro1 = 0.65;
+            synth.lfo_rate_hz = 10;
+            synth.mod_matrix[0] = .{ .source = .lfo, .dest = PolySynth.dest_amp, .depth = 0.75 };
+            engine.setTrackSynthParam(0, 0, 0, 99, points);
+            synth.noteOn(60, 1);
+            engine.process(block);
+            try std.testing.expect(engine.peak[0] > 0);
+        }
+    };
+
+    var manual: [512 * channels]Sample = undefined;
+    var automated: [512 * channels]Sample = undefined;
+    try Run.render(&.{}, &manual);
+    try Run.render(&.{.{ .beat = 0, .value = 0.65 }}, &automated);
+    try std.testing.expectEqualSlices(Sample, &manual, &automated);
 }
 
 test "renderTracks handles multiple simultaneous synth-param automation slots" {
