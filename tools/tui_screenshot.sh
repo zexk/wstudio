@@ -60,7 +60,7 @@ cmd_start() {
   rm -rf "$CLEAN_HOME"
   mkdir -p "$CLEAN_HOME/.config" "$CLEAN_HOME/.local/state"
 
-  local -a app_args=(-u "$TEMPLATE_INIT")
+  local -a app_args=(-u "$TEMPLATE_INIT" --tui)
   if [ -n "$project" ]; then
     local clean_project="$CLEAN_HOME/$(basename "$project")"
     cp "$project" "$clean_project"
