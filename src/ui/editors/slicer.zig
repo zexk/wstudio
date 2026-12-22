@@ -94,11 +94,13 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
         'g' => switch (key.char) {
             '[', ']' => {
                 const hit = cursorHit(app) orelse return true;
+                app.modal.count = app.pending_prefix_count;
                 const delta = @as(i32, @intCast(app.slicer_grid.ticks())) * app.takeCount();
                 step_grid.nudgeLength(hit.sl.midi[hit.slice], hit.step, if (key.char == '[') -delta else delta);
                 return true;
             },
             'g' => { step.* = 0; return true; },
+            'N' => { addBlankVariant(app); return true; },
             'G' => { step.* = @intCast(step_grid.lastGridStep(app.slicer_grid.ticks(), sl.step_count)); return true; },
             else => {},
         },
@@ -597,6 +599,15 @@ fn clearCursorStep(app: *App) void {
     const hit = cursorHit(app) orelse return;
     hit.sl.toggleStep(hit.slice, hit.step);
     app.setStatus("cleared step", .{});
+}
+
+/// `gN`: a new pattern of the same length with no hits, where `N` copies.
+fn addBlankVariant(app: *App) void {
+    const sl = app.slicerInst();
+    if (sl.variant_count < Slicer.max_variants) history.recordSlicer(app, app.slicer_track);
+    if (!sl.addVariant()) return app.setStatus("pattern bank full ({d} max)", .{Slicer.max_variants});
+    _ = sl.clearGrid();
+    app.setStatus("new pattern {c} (blank)", .{Slicer.variantLetter(sl.variant)});
 }
 
 /// `dd`: clear every step on the cursor slice's row (same clear as X).

@@ -112,11 +112,13 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
         'g' => switch (key.char) {
             '[', ']' => {
                 const hit = activeStep(app) orelse return true;
+                app.modal.count = app.pending_prefix_count;
                 const delta = @as(i32, @intCast(app.drum_grid.ticks())) * app.takeCount();
                 step_grid.nudgeLength(hit.drum.midi[hit.pad], hit.step, if (key.char == '[') -delta else delta);
                 return true;
             },
             'g' => { app.drum_cursor[1] = 0; return true; },
+            'N' => { addBlankVariant(app); return true; },
             '0' => {
                 if (app.modal.count > 0) return false;
                 app.drum_cursor[1] = 0;
@@ -558,6 +560,15 @@ fn clearCursorStep(app: *App) void {
     const hit = activeStep(app) orelse return;
     hit.drum.toggleStep(hit.pad, hit.step);
     app.setStatus("cleared step", .{});
+}
+
+/// `gN`: a new pattern of the same length with no hits, where `N` copies.
+fn addBlankVariant(app: *App) void {
+    const dm = app.drumMachine();
+    if (dm.variant_count < DrumMachine.max_variants) history.recordDrum(app, app.drum_track);
+    if (!dm.addVariant()) return app.setStatus("pattern bank full ({d} max)", .{DrumMachine.max_variants});
+    _ = dm.clearGrid();
+    app.setStatus("new pattern {c} (blank)", .{DrumMachine.variantLetter(dm.variant)});
 }
 
 /// `dd`: clear every step on the cursor pad's row - vim's line-delete,

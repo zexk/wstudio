@@ -1592,6 +1592,55 @@ test "slicer grid: variant bank keys [ ] N D, undoable as one stack" {
     try std.testing.expectEqual(@as(u8, 2), app.slicerInst().variant_count);
 }
 
+test "gN adds a blank pattern on both step grids, undone in one step" {
+    var slicer_app = try slicerGridApp();
+    defer slicer_app.deinit();
+    slicer_app.slicerInst().sliceInto(4);
+    slicer_app.slicerInst().toggleStep(1, 0);
+    typeKeys(&slicer_app, "gN");
+    try std.testing.expectEqual(@as(u8, 1), slicer_app.slicerInst().variant);
+    try std.testing.expect(!slicer_app.slicerInst().stepActive(1, 0));
+    typeKeys(&slicer_app, "[");
+    try std.testing.expect(slicer_app.slicerInst().stepActive(1, 0));
+
+    var drum_app = try drumGridApp();
+    defer drum_app.deinit();
+    const dm = drum_app.drumMachine();
+    dm.clearPad(0);
+    dm.toggleStep(0, 0);
+    const steps = dm.step_count;
+    typeKeys(&drum_app, "gN");
+    try std.testing.expectEqual(@as(u8, 2), dm.variant_count);
+    try std.testing.expectEqual(steps, dm.step_count);
+    try std.testing.expect(!dm.stepActive(0, 0));
+    typeKeys(&drum_app, "u");
+    try std.testing.expectEqual(@as(u8, 1), dm.variant_count);
+    try std.testing.expect(dm.stepActive(0, 0));
+}
+
+test "step grid length keys take a count" {
+    var app = try slicerGridApp();
+    defer app.deinit();
+    const sl = app.slicerInst();
+    sl.sliceInto(4);
+    app.slicer_cursor = .{ 0, 0 };
+    typeKeys(&app, "n");
+    app.slicer_cursor = .{ 0, 0 };
+    const before = sl.midi[0][0].?.duration_steps;
+    typeKeys(&app, "4g]");
+    try std.testing.expectEqual(before + 4 * app.slicer_grid.ticks(), sl.midi[0][0].?.duration_steps);
+
+    var drum_app = try drumGridApp();
+    defer drum_app.deinit();
+    const dm = drum_app.drumMachine();
+    dm.clearPad(0);
+    typeKeys(&drum_app, "n");
+    drum_app.drum_cursor = .{ 0, 0 };
+    const drum_before = dm.midi[0][0].?.duration_steps;
+    typeKeys(&drum_app, "3g]2g[");
+    try std.testing.expectEqual(drum_before + drum_app.drum_grid.ticks(), dm.midi[0][0].?.duration_steps);
+}
+
 test "slicer grid: C cycles the cursor slice's choke group" {
     var app = try slicerGridApp();
     defer app.deinit();

@@ -249,7 +249,7 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.key("0 / gg / gG",   "jump step cursor to start (0 or gg) / end (gG); counted 0 stays a digit");
     t.key("w / b",        "jump to the next / previous beat boundary");
     t.key("zg / zG",       "finer / coarser snap (1/4 to 1/128). Existing notes keep their timing");
-    t.key("g[ / g]",      "shorten / extend by snap. In visual edit use [ / ] for selected hits");
+    t.key("g[ / g]",      "shorten / extend by snap (4g] = four). In visual edit use [ / ] for selected hits");
     t.key("",             "  new notes last one cell. Gate follows length, one-shot plays through");
     t.key("",             "  = held note, + multiple hits. Ctrl-drag to size, right-drag to erase");
     t.key("enter / n",    "toggle in place / place a hit and advance (count sets spacing)");
@@ -287,6 +287,7 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.key("F",            "fill all steps on current pad");
     t.key("[ / ]",        "prev / next pattern variant (A–H)");
     t.key("N",            "new pattern variant (copy of current)");
+    t.key("gN",           "new blank pattern variant, same length");
     t.key("D",            "delete current pattern variant");
     t.key("d / y",        "operator: add a motion (h/l/H/L/0/w/b/g/G, counts work: d3l) to clear / yank that range");
     t.key("dd / yy",      "clear the cursor pad's row / yank the whole pattern");
@@ -320,7 +321,7 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.key("cv",           "cycle step velocity through presets (full/hard/mid/soft)");
     t.key("_ / =",        "step velocity down / up (fine, 1-127)");
     t.key("zg / zG",       "finer / coarser snap (1/4 to 1/128). Existing notes keep their timing");
-    t.key("g[ / g]",      "shorten / extend by snap. In visual edit use [ / ] for selected hits");
+    t.key("g[ / g]",      "shorten / extend by snap (4g] = four). In visual edit use [ / ] for selected hits");
     t.key("",             "  new notes last one cell. Gate follows length, one-shot plays through");
     t.key("",             "  = held note, + multiple hits. Ctrl-drag to size, right-drag to erase");
     t.key("t / T",        "tune the step under the cursor down / up a semitone (±24, count-scaled)");
@@ -347,6 +348,7 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.key("< / >",        "swing (50% straight ... 75% hardest shuffle)");
     t.key("[ / ]",        "prev / next pattern variant (A–H; the drum grid's same pair)");
     t.key("N / D",        "new pattern variant (copy of current) / delete current");
+    t.key("gN",           "new blank pattern variant, same length");
     t.key("C",            "cycle current slice's choke group (grouped slices cut each other)");
     t.key("R",            "rename the loaded slicer clip (opens :rename)");
     t.key("e",            "edit the cursor slice in the full sampler editor (pitch, ADSR, gain, pan)");
