@@ -49,6 +49,11 @@ the slicer. At bar 37, Overlook turns a single sung note into chords. At
 bar 45, Brass Rail plays a new solo from 16 cuts of a tenor sax recording.
 The [sample credits](demos/curb-appeal.md) link to all seven CC0 sources.
 
+[Fine Print](demos/fine-print.wsj) is a 90 BPM West Coast rap instrumental.
+Solo Deed and Escrow to hear how the finger bass and mono synth share
+the low end. The [track notes](demos/fine-print.md) trace the drum layers
+and the typewriter that counts the band in.
+
 ## Configuration
 
 `init.lua` in the [user configuration directory](docs/user-config-storage.md)

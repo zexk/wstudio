@@ -3026,6 +3026,7 @@ const example_songs = [_][]const u8{
     "demos/night-ferry.wsj",
     "demos/shear-pin.wsj",
     "demos/curb-appeal.wsj",
+    "demos/fine-print.wsj",
 };
 
 // A field the load path drops, clamps or defaults differently from what the
