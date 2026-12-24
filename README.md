@@ -54,6 +54,11 @@ Solo Deed and Escrow to hear how the finger bass and mono synth share
 the low end. The [track notes](demos/fine-print.md) trace the drum layers
 and the typewriter that counts the band in.
 
+[Paper Jam](demos/paper-jam.wsj) puts the same kit behind a two-bar bass
+riff at 92 BPM. Play [Rush](demos/paper-jam-rush.wsj) to hear the five
+instruments that went into the slicer. The [track notes](demos/paper-jam.md)
+follow the first cut from the hook to the stuck key at bar 53.
+
 ## Configuration
 
 `init.lua` in the [user configuration directory](docs/user-config-storage.md)
