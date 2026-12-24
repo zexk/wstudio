@@ -1246,18 +1246,22 @@ pub const Slicer = struct {
     }
 
     pub fn processBlock(self: *Slicer, buf: []Sample) void {
+        self.processBlockAt(buf, 0);
+    }
+
+    pub fn processBlockAt(self: *Slicer, buf: []Sample, frame_offset: u32) void {
         // Control-side sample/pattern swaps may hold lock. Skip block rather
         // than stall realtime thread behind allocation or cleanup.
         if (!self.sample_lock.tryLock()) return;
         defer self.sample_lock.unlock();
 
-        if (self.slice_count > 0) step_grid_ops.scanBlock(self, &self.slice_len, self.slice_count, buf);
+        if (self.slice_count > 0) step_grid_ops.scanBlock(self, &self.slice_len, self.slice_count, buf, frame_offset);
     }
 
-    pub fn renderLane(self: *Slicer, index: u8, buf: []Sample, sample_offset: usize) void {
+    pub fn renderLane(self: *Slicer, index: u8, buf: []Sample, _: usize, first: bool) void {
         const sr: f64 = @floatFromInt(self.sample_rate);
         const pad = &self.slices[index];
-        if (sample_offset == 0) pad_mod.tickModLfo(pad, sr);
+        if (first) pad_mod.tickModLfo(pad, sr);
         for (&self.voices[index]) |*sv| {
             if (!sv.active) continue;
             pad_mod.renderVoice(&sv.v, pad, buf, 2, @intCast(buf.len / 2), sr);

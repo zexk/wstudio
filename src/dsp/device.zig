@@ -178,6 +178,9 @@ pub const Device = struct {
         /// In-place on interleaved stereo. Instruments add their output
         /// into `buf`; effects transform what is already there.
         process: *const fn (ptr: *anyopaque, buf: []types.Sample) void,
+        /// Automation can split the block while the transport stays at its
+        /// first frame. Sequencers need the offset of each piece.
+        process_at: ?*const fn (ptr: *anyopaque, buf: []types.Sample, frame_offset: u32) void = null,
         /// Instruments receive note events; effects leave this null.
         event: ?*const fn (ptr: *anyopaque, ev: Event) void = null,
         /// Clear tails, voices, and envelopes (e.g. on transport stop).
@@ -196,6 +199,11 @@ pub const Device = struct {
 
     pub fn process(self: Device, buf: []types.Sample) void {
         self.vtable.process(self.ptr, buf);
+    }
+
+    pub fn processAt(self: Device, buf: []types.Sample, frame_offset: u32) void {
+        if (self.vtable.process_at) |f| return f(self.ptr, buf, frame_offset);
+        self.process(buf);
     }
 
     pub fn sendEvent(self: Device, ev: Event) void {
@@ -228,6 +236,10 @@ pub fn deviceOf(comptime T: type) fn (*T) Device {
             const self: *T = @ptrCast(@alignCast(ptr));
             self.processBlock(buf);
         }
+        fn processAtOpaque(ptr: *anyopaque, buf: []types.Sample, frame_offset: u32) void {
+            const self: *T = @ptrCast(@alignCast(ptr));
+            self.processBlockAt(buf, frame_offset);
+        }
         fn resetOpaque(ptr: *anyopaque) void {
             const self: *T = @ptrCast(@alignCast(ptr));
             self.reset();
@@ -245,6 +257,7 @@ pub fn deviceOf(comptime T: type) fn (*T) Device {
         }
         const vtable: Device.VTable = .{
             .process = processOpaque,
+            .process_at = if (@hasDecl(T, "processBlockAt")) processAtOpaque else null,
             .reset = resetOpaque,
             .event = if (@hasDecl(T, "handleEvent")) eventOpaque else null,
             .latency_frames = latencyOpaque,

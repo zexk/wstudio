@@ -477,26 +477,28 @@ fn rollPercent(step_k: u64, lane: u8) u8 {
 const Mix = struct {
     buf: []f32,
     lanes: usize,
+    frame_offset: u32,
     rendered: [DrumMachine.max_pads]u32 = @splat(0),
 
     fn through(self: *Mix, grid: anytype, lane: u8, end: u32) void {
         const start = self.rendered[lane];
         if (start >= end) return;
-        grid.renderLane(lane, self.buf[start * 2 .. end * 2], start * 2);
+        grid.renderLane(lane, self.buf[start * 2 .. end * 2], start * 2, self.frame_offset == 0 and start == 0);
         self.rendered[lane] = end;
     }
 };
 
 /// The caller holds the machine's sample lock for scheduling and mixing.
-pub fn scanBlock(self: anytype, lane_len: []const u16, lane_count: usize, buf: []f32) void {
+pub fn scanBlock(self: anytype, lane_len: []const u16, lane_count: usize, buf: []f32, frame_offset: u32) void {
     const frames: u32 = @intCast(buf.len / 2);
-    var mix: Mix = .{ .buf = buf, .lanes = lane_count };
+    var mix: Mix = .{ .buf = buf, .lanes = lane_count, .frame_offset = frame_offset };
     if (self.transport.playing) scanSteps(self, lane_len, lane_count, frames, &mix);
     for (0..lane_count) |l| mix.through(self, @intCast(l), frames);
 }
 
 fn scanSteps(self: anytype, lane_len: []const u16, lane_count: usize, frames: u32, mix: *Mix) void {
-    const pos_f = @as(f64, @floatFromInt(self.transport.position_frames));
+    const position = self.transport.position_frames +| mix.frame_offset;
+    const pos_f = @as(f64, @floatFromInt(position));
     const steps_per_beat = if (self.song_mode) self.song_steps_per_beat else self.steps_per_beat;
     const fps = self.transport.framesPerStep(steps_per_beat);
     const swing_pct = self.swing.load(.monotonic);
@@ -511,7 +513,7 @@ fn scanSteps(self: anytype, lane_len: []const u16, lane_count: usize, frames: u3
     // the playhead by up to half a beat.
     const expected = @as(f64, @floatFromInt(rank)) * fps;
     const resync_steps: u8 = if (self.song_mode) @max(2, self.song_steps_per_beat / 2) else 2;
-    if (self.transport.position_frames < self.last_pos_frames or
+    if (position < self.last_pos_frames or
         @abs(expected - pos_f) > fps * @as(f64, @floatFromInt(resync_steps)))
     {
         rank = @intFromFloat(@ceil(pos_f / fps));
@@ -519,7 +521,7 @@ fn scanSteps(self: anytype, lane_len: []const u16, lane_count: usize, frames: u3
         // longer runs; dropping them is what a seek does to a roll's tail.
         for (&self.rolls) |*r| r.* = null;
     }
-    self.last_pos_frames = self.transport.position_frames;
+    self.last_pos_frames = position;
 
     // "Could" rather than "does": a step's own `micro` can pull a hit up to
     // half a step ahead of its boundary, so a step whose boundary is still in

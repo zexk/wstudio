@@ -1776,7 +1776,7 @@ pub const Engine = struct {
                     const first: usize = cursor * channels;
                     const last: usize = next * channels;
                     if (sidechain) |sc_buf| dev.sendEvent(.{ .set_sidechain_buf = .{ .buf = sc_buf[first..last] } });
-                    dev.process(buf[first..last]);
+                    dev.processAt(buf[first..last], cursor);
                     cursor = next;
                 }
             }
@@ -2953,6 +2953,58 @@ test "synth-param automation preserves held notes and onsets inside a block" {
     try std.testing.expectEqual(@as(u16, 1), player.sounding[64]);
     try std.testing.expectApproxEqAbs(@as(f32, 5_000), synth.filter_cutoff, 1);
     try std.testing.expect(engine.peak[0] > 0);
+}
+
+test "FX automation preserves a slicer hit inside the block" {
+    const Slicer = @import("../dsp/slicer.zig").Slicer;
+    const engine = try testEngine();
+    defer destroyTestEngine(engine);
+    var slicer = try Slicer.init(std.testing.allocator, 48_000, &engine.transport);
+    defer slicer.deinit();
+    const samples = try std.testing.allocator.alloc(f32, 1024);
+    @memset(samples, 0.5);
+    slicer.setSamples(samples, "test");
+    slicer.slices[0].mod_dest = .gain;
+    slicer.slices[0].mod_rate_hz = 6;
+    slicer.toggleStep(0, 1);
+    engine.trackAt(0).* = .{ .active = true };
+    engine.setTrackChain(0, &.{slicer.device()});
+    // The FX curve splits the block even though the slicer ignores its events.
+    engine.setTrackSynthParam(0, 0, 7, 1, &.{
+        .{ .beat = 0, .value = 1000 },
+        .{ .beat = 1, .value = 8000 },
+    });
+    try expectGridOnset(engine);
+    // The slice LFO ticks once per block, independent of the number of splits.
+    try std.testing.expectApproxEqAbs(2 * slicer.slices[0].mod_rate_hz / 48_000, slicer.slices[0].mod_lfo.phase, 1e-8);
+}
+
+test "pad automation preserves a drum hit inside the block" {
+    const engine = try testEngine();
+    defer destroyTestEngine(engine);
+    var drums = try testDrumMachine(&engine.transport);
+    defer drums.deinit();
+    drums.toggleStep(0, 1);
+    engine.trackAt(0).* = .{ .active = true };
+    engine.setTrackChain(0, &.{drums.device()});
+    engine.setTrackSynthParam(0, 0, 0, DrumMachine.paramId(0, 7), &.{
+        .{ .beat = 0, .value = 1 },
+        .{ .beat = 1, .value = 0.5 },
+    });
+    try expectGridOnset(engine);
+}
+
+fn expectGridOnset(engine: *Engine) !void {
+    // At 120 BPM the first tick after zero falls on frame 750, in the
+    // middle of the second block. The grid schedules it in the first.
+    engine.transport.play();
+    var block: [512 * channels]Sample = undefined;
+    engine.processTrack(0, &block);
+    try std.testing.expect(std.mem.allEqual(Sample, &block, 0));
+    engine.processTrack(0, &block);
+    const onset = (750 - 512) * channels;
+    try std.testing.expect(std.mem.allEqual(Sample, block[0..onset], 0));
+    try std.testing.expect(!std.mem.allEqual(Sample, block[onset..][0 .. 8 * channels], 0));
 }
 
 test "flat synth-param automation sounds like the same manual knob setting" {

@@ -1218,6 +1218,10 @@ pub const DrumMachine = struct {
     // Audio thread processing
 
     pub fn processBlock(self: *DrumMachine, buf: []Sample) void {
+        self.processBlockAt(buf, 0);
+    }
+
+    pub fn processBlockAt(self: *DrumMachine, buf: []Sample, frame_offset: u32) void {
         // A missing pad or a skipped slice still takes up time. The engine
         // can reuse the detector buffer as soon as this block ends.
         defer for (&self.pad_captures) |*c| {
@@ -1237,10 +1241,10 @@ pub const DrumMachine = struct {
         if (!self.pad_lock.tryLock()) return;
         defer self.pad_lock.unlock();
 
-        step_grid_ops.scanBlock(self, &self.pad_len, max_pads, buf);
+        step_grid_ops.scanBlock(self, &self.pad_len, max_pads, buf, frame_offset);
     }
 
-    pub fn renderLane(self: *DrumMachine, pad_idx: u8, buf: []Sample, sample_offset: usize) void {
+    pub fn renderLane(self: *DrumMachine, pad_idx: u8, buf: []Sample, sample_offset: usize, first: bool) void {
         const s = if (self.pads[pad_idx]) |*sm| sm else return;
         for (&self.pad_captures) |*c| {
             const cap = c.* orelse continue;
@@ -1251,11 +1255,11 @@ pub const DrumMachine = struct {
             // each voice advances once without a full-block scratch copy.
             const dest = cap.buf[sample_offset..][0..buf.len];
             @memset(dest, 0);
-            s.processSlice(dest, sample_offset == 0);
+            s.processSlice(dest, first);
             for (buf, dest) |*out, sample| out.* += sample;
             return;
         }
-        s.processSlice(buf, sample_offset == 0);
+        s.processSlice(buf, first);
     }
 
     /// Schedule `note` on pad `p` - see `step_grid_ops.scheduleNote`.
