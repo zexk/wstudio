@@ -860,14 +860,15 @@ fn renderVoiceStretched(
     fc: FilterCoef,
 ) void {
     const region_len = hi - lo;
-    // Fit two overlapping grains even on a short, pitched-up cut. Shrink
-    // the search with the hop to keep work per output frame bounded.
-    const full_hop = hopFrames(sr, pad.warp_method);
-    const ha = @max(1.0, @min(full_hop, @floor(region_len / (4 * @max(1, rate)))));
-    const ha_i: u32 = @intFromFloat(@max(1.0, @round(ha)));
-    const search_r = searchRadiusFrames(sr, pad.warp_method) * @min(1.0, ha / full_hop);
     const stretch_ratio: f64 = @max(0.01, @as(f64, pad.stretch_ratio));
     const ideal_step = rate / stretch_ratio;
+    // Fit two overlapping grains even on a short, pitched-up cut. Leave
+    // time for an overlap in the compressed output as well as the input.
+    const full_hop = hopFrames(sr, pad.warp_method);
+    const ha = @max(1.0, @min(full_hop, @floor(region_len / @max(4, 4 * rate, 2 * ideal_step))));
+    const ha_i: u32 = @intFromFloat(@max(1.0, @round(ha)));
+    // Shrink the search with the hop to keep work per output frame bounded.
+    const search_r = searchRadiusFrames(sr, pad.warp_method) * @min(1.0, ha / full_hop);
 
     const st = &voice.stretch;
     const loop: LoopMode = if (pad.gate or voice.hold_frames >= 0.0) pad.loop else .off;
@@ -906,11 +907,19 @@ fn renderVoiceStretched(
             st.cur_src = ideal_src;
         } else if (st.out_in_grain >= ha_i) {
             st.prev_src = st.cur_src;
-            const match = searchBestAlign(pad.samples, st.prev_src, ideal_src, search_r, ha, dir, lo, hi, pad.warp_method, sr);
-            // Leave material for the next overlap, or just enough to play
-            // out the final partial grain without freezing on the last tap.
-            const span = @min(hi - lo, 2 * ha * rate, remaining_src * stretch_ratio);
-            st.cur_src = if (reverse) @max(match, lo + span - 1) else @min(match, hi - span);
+            const frames_left = @ceil(remaining_src / ideal_step - 1e-6);
+            if (stretch_ratio < 1 and frames_left <= 2 * @as(f64, @floatFromInt(ha_i))) {
+                // A compressed grain travels slower than the timeline. Work
+                // back from the final tap so the overlap reaches the turn.
+                const distance = (frames_left - 1) * rate;
+                st.cur_src = if (reverse) lo + distance else hi - 1 - distance;
+            } else {
+                const match = searchBestAlign(pad.samples, st.prev_src, ideal_src, search_r, ha, dir, lo, hi, pad.warp_method, sr);
+                // Leave material for the next overlap, or just enough to play
+                // out the final partial grain without freezing on the last tap.
+                const span = @min(hi - lo, 2 * ha * rate, remaining_src * stretch_ratio);
+                st.cur_src = if (reverse) @max(match, lo + span - 1) else @min(match, hi - span);
+            }
             st.has_prev = true;
             st.out_in_grain = 0;
         }
@@ -924,7 +933,10 @@ fn renderVoiceStretched(
         var s = sampleAt(pad.samples, std.math.clamp(st.cur_src, lo, hi - 1.0));
         if (st.has_prev and st.out_in_grain < ha_i) {
             const old = sampleAt(pad.samples, std.math.clamp(st.prev_src, lo, hi - 1.0));
-            const frac: f32 = @floatCast(@as(f64, @floatFromInt(st.out_in_grain)) / ha);
+            // Finish a compressed overlap on its last output frame. A
+            // single-frame hop has room only for the incoming grain.
+            const fade = if (stretch_ratio < 1) @as(f64, @floatFromInt(ha_i - 1)) else ha;
+            const frac: f32 = if (fade == 0) 1 else @floatCast(@as(f64, @floatFromInt(st.out_in_grain)) / fade);
             s = old * (1.0 - frac) + s * frac;
         }
 
@@ -1519,6 +1531,34 @@ test "stretch honors cuts shorter than two grains without pulling in neighbors" 
                     for (buf[0 .. 2 * expected]) |s| try std.testing.expectApproxEqAbs(@as(f32, 0.5), s, 1e-6);
                     try std.testing.expect(std.mem.allEqual(f32, buf[2 * expected ..], 0));
                 }
+            }
+        }
+    }
+}
+
+test "compressed short cuts carry the final transient through to the turn" {
+    for ([_]WarpMethod{ .beats, .tones }) |method| {
+        for ([_]bool{ false, true }) |reverse| {
+            for ([_]f32{ 0.25, 0.5, 0.75 }) |ratio| {
+                var samples = [_]f32{0} ** 20;
+                samples[if (reverse) 0 else samples.len - 1] = 1;
+                const pad = Pad{
+                    .samples = &samples,
+                    .attack_s = 0,
+                    .release_s = 0,
+                    .gate = true,
+                    .loop = .ping_pong,
+                    .reverse = reverse,
+                    .warp_method = method,
+                    .stretch_ratio = ratio,
+                };
+                var voice = Voice{ .active = true };
+                var buf = [_]Sample{0} ** 40;
+                renderVoice(&voice, &pad, &buf, 2, 20, 1000);
+                const end: usize = @intFromFloat(20 * ratio);
+                try std.testing.expectApproxEqAbs(@as(f32, 1), buf[(end - 1) * 2], 1e-5);
+                try std.testing.expectEqual(1, buf[end * 2]);
+                try std.testing.expectEqual(0, buf[(end + 1) * 2]);
             }
         }
     }
