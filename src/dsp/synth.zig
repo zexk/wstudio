@@ -995,8 +995,9 @@ pub const PolySynth = struct {
         filter_types: [2]FilterType = .{ .lp, .lp },
         // Glide: current log2(freq) sliding toward log2(noteToFreq(note)).
         glide_log: f32 = 0.0,
-        /// log2(freq) change per sample. 0 when glide is off or complete.
-        glide_rate: f32 = 0.0,
+        glide_start: f32 = 0,
+        /// A slow one-frame advance can be smaller than an f32 pitch ulp.
+        glide_progress: f64 = 1,
         // Sub oscillator
         sub_phase: f32 = 0.0,
         // Noise oscillator - xorshift32 (must never be 0)
@@ -1559,7 +1560,7 @@ pub const PolySynth = struct {
         self.retriggerLfos();
         self.mod_alternate = !self.mod_alternate;
         const target_log = self.noteLog2(note);
-        const start_log = if (was_active and self.glide_s > 0.0) prev_log else target_log;
+        const start_log = if (was_active) prev_log else target_log;
         const random = nextNoise(&self.mod_rand_state);
         const noise_seed = self.mod_rand_state | 1;
         // zig fmt: off
@@ -1571,10 +1572,9 @@ pub const PolySynth = struct {
             .stage            = .attack,
             .stage2           = .attack,
             .stage3           = .attack,
-            .glide_log   = start_log,
-            .glide_rate       = if (was_active and self.glide_s > 0.0)
-                (target_log - start_log) / @max(self.glide_s * self.sample_rate, 1.0)
-            else 0.0,
+            .glide_log        = if (self.glide_s > 0) start_log else target_log,
+            .glide_start      = start_log,
+            .glide_progress   = if (start_log != target_log) 0 else 1,
             .noise_rand_state = noise_seed,
             .random           = random,
             .alternate        = if (self.mod_alternate) 1.0 else -1.0,
@@ -1620,15 +1620,9 @@ pub const PolySynth = struct {
             v.art = art;
             v.per_note_bend = 0;
             v.poly_pressure = 0;
-            if (self.glide_s > 0.0) {
-                v.glide_rate = (target_log - v.glide_log) /
-                    @max(self.glide_s * self.sample_rate, 1.0);
-            } else {
-                v.glide_log = target_log;
-                // zig fmt: off
-                v.glide_rate     = 0.0;
-                // zig fmt: on
-            }
+            v.glide_start = v.glide_log;
+            v.glide_progress = if (v.glide_start != target_log) 0 else 1;
+            if (self.glide_s <= 0) v.glide_log = target_log;
         }
     }
 
@@ -2041,19 +2035,15 @@ pub const PolySynth = struct {
             const drive2_v = eff(&mods, 250, self.filter2_drive);
             // zig fmt: on
 
-            // Glide: advance current log-freq toward target at block rate.
+            // The matrix can turn glide on even with the knob at zero.
             const target_log = self.noteLog2(v.note);
-            if (eff(&mods, 33, self.glide_s) > 0.0 and v.glide_rate != 0.0) {
-                v.glide_log += v.glide_rate * @as(f32, @floatFromInt(frames));
-                // zig fmt: off
-                const overshot = (v.glide_rate > 0.0 and v.glide_log >= target_log) or
-                                 (v.glide_rate < 0.0 and v.glide_log <= target_log);
-                if (overshot) { v.glide_log = target_log; v.glide_rate = 0.0; }
-            } else {
-                v.glide_log = target_log;
-                v.glide_rate     = 0.0;
+            if (v.glide_progress < 1) {
+                const duration: f64 = eff(&mods, 33, self.glide_s) * self.sample_rate;
+                v.glide_progress = @min(1, v.glide_progress + @as(f64, @floatFromInt(frames)) / @max(1, duration));
             }
+            v.glide_log = if (v.glide_progress >= 1) target_log else @floatCast(v.glide_start + (target_log - v.glide_start) * v.glide_progress);
 
+            // zig fmt: off
             // Cutoff = base × 2^(4 × matrix amount): a full-depth row spans
             // ±4 octaves (what the retired fenv_amount spanned at ±4).
             const effective_cutoff = std.math.clamp(
@@ -4446,6 +4436,41 @@ test "osc_budget: unison capped when many voices active" {
     try expectStaysFinite(&synth, 4);
 }
 
+test "glide duration follows modulation from zero and mid-slide changes" {
+    var s = try testSynth();
+    defer s.deinit();
+    s.mod_matrix[0] = .{ .source = .velocity, .dest = 33, .depth = 0.1 };
+    for ([_]VoiceMode{ .mono, .legato }) |mode| {
+        s.resetAll();
+        s.voice_mode = mode;
+        s.noteOn(60, 1);
+        s.noteOn(72, 1);
+        var buf: [480 * 2]Sample = @splat(0);
+        s.processBlock(&buf);
+        const start = s.noteLog2(60);
+        try std.testing.expectApproxEqAbs(start + 0.01, s.voices[0].glide_log, 1e-5);
+        s.mod_matrix[0].depth = 0.05;
+        s.processBlock(&buf);
+        try std.testing.expectApproxEqAbs(start + 0.03, s.voices[0].glide_log, 1e-5);
+        s.mod_matrix[0].depth = 0;
+        s.processBlock(&buf);
+        try std.testing.expectEqual(s.noteLog2(72), s.voices[0].glide_log);
+        s.mod_matrix[0].depth = 0.1;
+    }
+}
+
+test "glide progresses on single frames even for a slow semitone" {
+    var s = try testSynth();
+    defer s.deinit();
+    s.voice_mode = .mono;
+    s.glide_s = 10;
+    s.noteOn(60, 1);
+    s.noteOn(61, 1);
+    var frame: [2]Sample = @splat(0);
+    for (0..256) |_| s.processBlock(&frame);
+    try std.testing.expectApproxEqAbs(s.noteLog2(60) + 256.0 / (12.0 * 480_000.0), s.voices[0].glide_log, 1e-6);
+}
+
 test "glide: pitch slides over time (log-linear)" {
     var synth = try testSynth();
     defer synth.deinit();
@@ -4714,7 +4739,8 @@ test "a background key release leaves the mono attack and legato glide alone" {
         s.noteOff(60);
         try std.testing.expectEqual(before.id, s.voices[0].id);
         try std.testing.expectEqual(before.env, s.voices[0].env);
-        try std.testing.expectEqual(before.glide_rate, s.voices[0].glide_rate);
+        try std.testing.expectEqual(before.glide_progress, s.voices[0].glide_progress);
+        try std.testing.expectEqual(before.glide_start, s.voices[0].glide_start);
         s.noteOff(67);
         try std.testing.expectEqual(.release, s.voices[0].stage);
     }
