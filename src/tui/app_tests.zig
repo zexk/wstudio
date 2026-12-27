@@ -5645,6 +5645,19 @@ test "failed undo of a track instrument change frees the snapshot just once" {
     try std.testing.expectEqual(0, app.history.redo_stack.items.len);
 }
 
+test "track delete undo restores a sidechain keyed by a later drum pad" {
+    var app = try testApp();
+    defer app.deinit();
+    const duck = try app.session.racks.items[0].fx.insert(app.allocator, 0, .sidechain, app.session.project.sample_rate);
+    duck.payload.sidechain.sidechain_source = .{ .track = 2, .pad = 3 };
+    app.session.syncTrackChain(0, app.session.racks.items[0]);
+    app.doTrackDel(0);
+    history.doUndo(&app);
+    const source = app.session.racks.items[0].fx.units.items[0].payload.sidechain.sidechain_source.?;
+    try std.testing.expectEqual(2, source.track);
+    try std.testing.expectEqual(3, source.pad.?);
+}
+
 test "track delete pushes its own undo entry that fully restores the track" {
     var app = try testApp();
     defer app.deinit();

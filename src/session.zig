@@ -820,10 +820,7 @@ pub const Session = struct {
     /// Takes ownership of `rack` and `clips`: they land directly in session
     /// structures with no further copy, since the caller (undo's
     /// `TrackFullState`) already holds a deep copy made specifically for
-    /// this restore. Mirrors `insertTrack`'s exact call shape - including
-    /// running `remapTrackReferences` only after the rack is already in
-    /// `self.racks`, so a sidechain reference living on the RESTORED rack's
-    /// own chain gets swept by the same pass as everyone else's.
+    /// this restore. Its sidechains already name post-insertion tracks.
     pub fn restoreTrack(self: *Session, at: u16, name: []const u8, meta: RestoredMeta, rack: *Rack, clips: []Clip) !void {
         const total: u16 = @intCast(self.project.tracks.items.len);
         const idx = @min(at, total);
@@ -1391,7 +1388,10 @@ pub const Session = struct {
                 };
             }
         }.go;
-        for (self.racks.items) |rack| remapFx(&rack.fx, op);
+        for (self.racks.items, 0..) |rack, i| {
+            if (op == .insert and i == op.insert) continue;
+            remapFx(&rack.fx, op);
+        }
         for (&self.groups) |*slot| if (slot.*) |*g| remapFx(&g.fx, op);
         remapFx(&self.master_fx, op);
 
