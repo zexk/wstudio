@@ -111,7 +111,9 @@ pub const FreqShifter = struct {
                 const dry = buf[i * 2 + ch];
                 const iq = self.ch[ch].process(dry);
                 const wet = iq.re * c - iq.im * s;
-                buf[i * 2 + ch] = dry * (1.0 - mix) + wet * mix;
+                // Both voices need the Hilbert bank's phase shift or a
+                // half blend can cancel entire bands near zero shift.
+                buf[i * 2 + ch] = if (mix == 0) dry else iq.re * (1.0 - mix) + wet * mix;
             }
             self.phase += phase_inc;
             if (self.phase >= 2.0 * std.math.pi) self.phase -= 2.0 * std.math.pi;
@@ -231,4 +233,21 @@ test "downshift (negative shift_hz) moves energy the other way" {
     const up = dftMag(&mono, 1200.0, sr);
     const down = dftMag(&mono, 800.0, sr);
     try std.testing.expect(down > up * 4.0);
+}
+
+test "zero shift preserves tone level across the blend" {
+    for ([_]f32{ 0, 0.5, 1 }) |mix| {
+        var fs = FreqShifter.init(48_000);
+        fs.mix = mix;
+        var buf: [16_384]Sample = undefined;
+        for (0..buf.len / 2) |i| {
+            const x = @sin(2 * std.math.pi * 2734.0 / 48_000.0 * @as(f32, @floatFromInt(i)));
+            buf[2 * i] = x;
+            buf[2 * i + 1] = x;
+        }
+        fs.processBlock(&buf);
+        var energy: f32 = 0;
+        for (buf[8192..]) |x| energy += x * x;
+        try std.testing.expectApproxEqAbs(@as(f32, 0.5), energy / 8192, 0.005);
+    }
 }
