@@ -91,7 +91,7 @@ pub const StereoDelay = struct {
             inline for (0..2) |ch| {
                 const dry = buf[i * 2 + ch];
                 const line = self.lines[ch];
-                const raw_tap = delay_line.readInterp(line, self.pos, delay_frames);
+                const raw_tap = delay_line.readFeedback(line, self.pos, delay_frames);
                 self.damp_state[ch] = raw_tap * (1.0 - damp) + self.damp_state[ch] * damp;
                 const tap = self.damp_state[ch];
                 line[self.pos] = dry + tap * feedback;
@@ -217,4 +217,37 @@ test "degenerate init args still produce a usable, finite delay" {
     var buf = [_]Sample{0.5} ** 32;
     delay.processBlock(&buf);
     for (buf) |sample| try std.testing.expect(std.math.isFinite(sample));
+}
+
+test "fractional feedback near the write head decays after one impulse" {
+    var delay = try StereoDelay.init(std.testing.allocator, 48_000, 2.0);
+    defer delay.deinit(std.testing.allocator);
+    delay.time_s = 1.5 / 48_000.0;
+    delay.feedback = 0.95;
+    delay.mix = 1;
+
+    var buf = [_]Sample{0} ** 1024;
+    buf[0] = 1;
+    for (0..32) |_| {
+        delay.processBlock(&buf);
+        for (buf) |s| try std.testing.expect(@abs(s) <= 1);
+        @memset(&buf, 0);
+    }
+    delay.processBlock(&buf);
+    for (buf) |s| try std.testing.expect(@abs(s) < 1e-6);
+}
+
+test "a fractional tap just short of maximum delay never echoes early" {
+    var delay = try StereoDelay.init(std.testing.allocator, 48_000, 0.01);
+    defer delay.deinit(std.testing.allocator);
+    delay.time_s = 479.5 / 48_000.0;
+    delay.feedback = 0;
+    delay.mix = 1;
+
+    var buf = [_]Sample{0} ** (481 * 2);
+    buf[0] = 1;
+    delay.processBlock(&buf);
+    for (buf[0 .. 479 * 2]) |s| try std.testing.expectEqual(@as(Sample, 0), s);
+    try std.testing.expectApproxEqAbs(@as(Sample, 0.5), buf[479 * 2], 1e-4);
+    try std.testing.expectApproxEqAbs(@as(Sample, 0.5), buf[480 * 2], 1e-4);
 }

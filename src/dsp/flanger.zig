@@ -75,7 +75,7 @@ pub const Flanger = struct {
                 // >= 1 sample of delay so the fractional read below never
                 // touches the frame being written this iteration.
                 const delay = 1.0 + lfo * depth * (max_delay - 1.0);
-                const tap = delay_line.readInterp(self.ring[ch], self.pos, delay);
+                const tap = delay_line.readFeedback(self.ring[ch], self.pos, delay);
                 const dry = buf[i + ch];
                 self.ring[ch][self.pos] = dry + tap * feedback;
                 buf[i + ch] = dry * (1.0 - mix) + tap * mix;
@@ -169,4 +169,18 @@ test "the sweep is the same length of time at every sample rate" {
         const ms = @as(f32, @floatFromInt(at)) * 1000.0 / @as(f32, @floatFromInt(sr));
         try std.testing.expectApproxEqAbs(Flanger.max_delay_ms, ms, 0.2);
     }
+}
+
+test "the bottom of the flanger sweep cannot replay a ring-old impulse" {
+    var flanger = try Flanger.init(std.testing.allocator, 48_000);
+    defer flanger.deinit(std.testing.allocator);
+    flanger.mix = 1;
+    flanger.feedback = 0;
+    flanger.rate_hz = 0.05;
+    flanger.depth = 1.0 / (Flanger.max_delay_ms * 48 - 1); // 1.5 frames at phase zero
+    var buf = [_]Sample{0} ** (1100 * 2);
+    buf[0] = 1;
+    flanger.processBlock(&buf);
+    try std.testing.expect(buf[2] > 0.4);
+    for (buf[8..]) |s| try std.testing.expectEqual(@as(Sample, 0), s);
 }
