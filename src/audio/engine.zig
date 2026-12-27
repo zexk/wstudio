@@ -490,6 +490,7 @@ pub const Engine = struct {
     resample_blocks: capture_types.Queue = .{},
     /// Audio-thread capture time never rewinds with the playhead.
     resample_next_frame: u64 = 0,
+    resample_end_position: u64 = 0,
     resample_source: ResampleSource = .off,
     /// Commands are realtime messages and cannot block their producer. Count
     /// queue saturation so the UI can report it instead of failing silently.
@@ -1316,9 +1317,17 @@ pub const Engine = struct {
         return self.resample_blocks.pop();
     }
 
+    pub fn finishResample(self: *Engine) struct { frame: u64, position: u64 } {
+        self.lockGraph();
+        defer self.unlockGraph();
+        self.resample_source = .off;
+        return .{ .frame = self.resample_next_frame, .position = self.resample_end_position };
+    }
+
     fn captureResample(self: *Engine, signal: []const Sample, frames: u32) void {
         // Keep dropped frames in the clock so the recovery WAV preserves gaps.
         defer self.resample_next_frame +|= frames;
+        self.resample_end_position = self.transport.position_frames +| frames;
         var offset: u32 = 0;
         while (offset < frames) {
             const count = @min(capture_types.chunk_frames, frames - offset);

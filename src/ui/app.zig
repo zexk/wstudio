@@ -3281,6 +3281,16 @@ pub const App = struct {
         self.recording_pending_len = 0;
     }
 
+    fn appendTake(self: *App, take: *RecordingTake, start: u64, samples: []const f32) !void {
+        if (self.recording_capture_base_frame == null) self.recording_capture_base_frame = start;
+        const relative = start -| self.recording_capture_base_frame.?;
+        if (self.resample_source != .off and relative > take.frames) {
+            if (self.recording_first_dropout_frame == null) self.recording_first_dropout_frame = take.frames;
+            self.recording_dropout_frames += relative - take.frames;
+        }
+        try take.appendAt(relative, samples, self.session.project.sample_rate);
+    }
+
     /// Drains whatever `audio_input` has queued into the recovery WAV -
     /// called every tick while a pass is active, and once more at the very
     /// end of `finishRecording` to pick up the tail.
@@ -3310,10 +3320,7 @@ pub const App = struct {
             }
             const samples = block.samples[first * block.channels .. last * block.channels];
             if (self.recording_take) |*take| {
-                const start = block.start_frame +| first;
-                if (self.recording_capture_base_frame == null) self.recording_capture_base_frame = start;
-                const relative_frame = start - self.recording_capture_base_frame.?;
-                take.appendAt(relative_frame, samples, self.session.project.sample_rate) catch {
+                self.appendTake(take, block.start_frame +| first, samples) catch {
                     self.setStatus("record: recovery take write failed", .{});
                     break;
                 };
@@ -3333,12 +3340,22 @@ pub const App = struct {
     pub fn finishRecording(self: *App) void {
         if (self.recording_active_len == 0) return;
         if (self.resample_source == .off and self.input_monitor != .on) self.audio_input.stop();
-        if (self.resample_source != .off) self.session.engine.setResampleSource(.off);
+        const resample_end = if (self.resample_source != .off) self.session.engine.finishResample() else null;
         self.drainRecording();
 
         var disk_samples: ?[]f32 = null;
         defer if (disk_samples) |samples| self.allocator.free(samples);
         if (self.recording_take) |*take| {
+            // A full queue at stop has no later block to reveal the gap.
+            if (resample_end) |end| {
+                const outside = if (self.punchBounds()) |bounds| end.position -| bounds.end else 0;
+                const last = end.frame -| outside;
+                if (self.recording_capture_base_frame) |base| {
+                    if (last -| base > take.frames) self.appendTake(take, last, &.{}) catch {
+                        self.setStatus("record: recovery take write failed", .{});
+                    };
+                }
+            }
             take.finish();
             const bytes = std.Io.Dir.cwd().readFileAlloc(self.io, take.pathSlice(), self.allocator, .limited(4 * 1024 * 1024 * 1024)) catch {
                 self.setStatus("record: recovery take kept at {s}", .{take.pathSlice()});

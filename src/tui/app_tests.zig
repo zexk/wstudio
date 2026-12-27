@@ -979,6 +979,35 @@ test "turning input monitor off silences frames still in the queue" {
     try std.testing.expectEqualSlices(f32, &.{ 0, 0, 0, 0 }, &out);
 }
 
+test "resample pads and reports a dropped final block in the recovery take" {
+    var app = try testApp();
+    defer app.deinit();
+    app.io = std.testing.io;
+    try app.session.setInstrument(1, .audio);
+    app.session.toggleArm(1);
+    app.resample_source = .master;
+    app.count_in_bars = 0;
+    const engine = app.session.engine;
+    app.applyAction(.toggle_play, 0);
+    var out: [2]f32 = undefined;
+    for (0..engine.resample_blocks.buffer.len + 3) |_| {
+        engine.monitorInput(&.{0.5});
+        engine.process(&out);
+    }
+    app.tick(0);
+    const take = app.recording_take orelse return error.MissingTake;
+    defer take.discard();
+    app.applyAction(.toggle_play, 1);
+    engine.process(&out);
+    app.tick(1);
+    const audio = app.session.arrangement.lane(1).?.clips.items[0].content.audio;
+    const source = app.session.project.audioSource(audio.source_id).?;
+    const kept = engine.resample_blocks.buffer.len * 2;
+    try std.testing.expectEqual(kept + 6, source.samples.len);
+    try std.testing.expectEqualSlices(f32, &.{ 0.5, 0.5, 0, 0, 0, 0, 0, 0 }, source.samples[kept - 2 ..]);
+    try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], "dropout 3 frames at frame 32") != null);
+}
+
 test "resample records the first playing block and excludes stopped callbacks" {
     var app = try testApp();
     defer app.deinit();
