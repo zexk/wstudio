@@ -4776,6 +4776,29 @@ test "audio panel keys turn selected region into slicer or sampler" {
     try std.testing.expectApproxEqAbs(@as(f32, 0.3), app.session.racks.items[0].instrument.sampler.pad.samples[0], 1e-6);
 }
 
+test "audio editor undo and both redo keys restore a region edit in place" {
+    var app = try testApp();
+    defer app.deinit();
+    try app.session.setInstrument(0, .audio);
+    const source = try app.session.project.addAudioSource("a", app.session.project.sample_rate, 1, &.{0.5});
+    const lane = app.session.arrangement.lane(0).?;
+    try lane.place(app.allocator, ws.Clip.initAudio(0, 32, .{
+        .source_id = source,
+        .source_start_frame = 0,
+        .source_length_frames = 1,
+    }));
+    app.openTrack(0);
+    typeKeys(&app, "v");
+    try std.testing.expect(lane.clips.items[0].content.audio.reverse);
+    for ([_]modal_mod.Key{ .{ .char = 'U' }, .ctrl_r }) |redo| {
+        typeKeys(&app, "u");
+        try std.testing.expect(!lane.clips.items[0].content.audio.reverse);
+        app.handleKey(redo, 0);
+        try std.testing.expect(lane.clips.items[0].content.audio.reverse);
+        try std.testing.expectEqual(AppView.audio_editor, app.view);
+    }
+}
+
 test "audio editor take key reports empty selection in its status row" {
     var app = try testApp();
     defer app.deinit();
