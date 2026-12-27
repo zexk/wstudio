@@ -4772,13 +4772,14 @@ pub const App = struct {
                 !kindIs(racks, self.soundfont_track, .acoustic)) { self.view = .tracks; },
             .track_spectrum => if (self.eq_track >= racks.len) {
                 _ = self.session.engine.send(.{ .set_spectrum_active = .{ .source = .none, .track = 0 } });
-                self.view = self.prev_view;
+                // The editor that opened the chain lost the same track.
+                self.view = .tracks;
             },
             // A deleted group's chain view can't linger either - same
             // bounce-out shape .track_spectrum uses for a deleted track.
             .group_spectrum => if (self.eq_group >= engine_mod.max_groups or self.session.groups[self.eq_group] == null) {
                 _ = self.session.engine.send(.{ .set_spectrum_active = .{ .source = .none, .track = 0 } });
-                self.view = self.prev_view;
+                self.view = .tracks;
             },
             // The picker inserts into eq_track's/eq_group's chain on accept -
             // if that target vanished, retreat all the way to tracks rather

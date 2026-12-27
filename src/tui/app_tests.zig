@@ -5317,6 +5317,27 @@ test "m key switches to master spectrum view" {
     try std.testing.expectEqual(AppView.master_spectrum, app.view);
 }
 
+test "FX chain: deleting a drum track never returns to its stale grid" {
+    var app = try testApp();
+    defer app.deinit();
+
+    typeKeys(&app, "2jps:track-del");
+    try std.testing.expectEqual(AppView.track_spectrum, app.view);
+    app.handleKey(.enter, 0);
+    try std.testing.expectEqual(AppView.tracks, app.view);
+}
+
+test "FX chain: leaving after an instrument change skips the old editor" {
+    var app = try testApp();
+    defer app.deinit();
+
+    typeKeys(&app, "2jps:track-instrument synth");
+    app.handleKey(.enter, 0);
+    try std.testing.expectEqual(InstrumentKind.poly_synth, std.meta.activeTag(app.session.racks.items[2].instrument));
+    app.handleKey(.escape, 0);
+    try std.testing.expectEqual(AppView.tracks, app.view);
+}
+
 test "spectrum view esc returns to tracks" {
     var app = try App.init(std.testing.allocator, std.Io.failing);
     defer app.deinit();

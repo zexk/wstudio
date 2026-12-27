@@ -1231,6 +1231,7 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
             history.flushFxNudge(app);
             _ = app.session.engine.send(.{ .set_spectrum_active = .{ .source = .none, .track = 0 } });
             app.view = app.prev_view;
+            app.exitStaleEditors();
             return true;
         },
         .enter => {
