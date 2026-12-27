@@ -555,9 +555,10 @@ fn pasteSelection(app: *App, clip: *ws.Clip) void {
     // there, silently collapsing the run to one unless it's called out.
     var placed: usize = 0;
     var last_beat: ?f64 = null;
+    const range = curveRange(app, app.automation_focus);
     for (rc.points) |p| {
         const beat = std.math.clamp(base_beat + p.beat, 0, max_beat);
-        automation_mod.setPoint(app.allocator, points, beat, p.value) catch {
+        automation_mod.setPoint(app.allocator, points, beat, std.math.clamp(p.value, range[0], range[1])) catch {
             app.setStatus("paste failed (out of memory)", .{});
             return;
         };

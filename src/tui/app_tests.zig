@@ -3147,6 +3147,19 @@ test "automation clipboard keeps the outgoing curve on new and replaced points" 
     for (clip.automation.gain) |point| try std.testing.expectEqual(.hold, point.curve);
 }
 
+test "automation clipboard clamps gain values when pasted into pan" {
+    var app = try testApp();
+    defer app.deinit();
+    try app.session.stampClip(0, 0);
+    automation_ed.switchTo(&app, 0, 0);
+    const clip = automation_ed.currentClip(&app).?;
+    typeKeys(&app, "12jvy");
+    app.handleKey(.tab, 0);
+    typeKeys(&app, "P");
+    try std.testing.expectEqual(@as(f32, -1), clip.automation.pan[0].value);
+    try std.testing.expectEqual(@as(f32, -12), clip.automation.gain[0].value);
+}
+
 test "automation editor: nudge, `.` repeat, and visual range yank/delete/paste" {
     var app = try testApp();
     defer app.deinit();
