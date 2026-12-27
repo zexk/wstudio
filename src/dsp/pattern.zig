@@ -137,6 +137,13 @@ test "PitchBendCurve sorts, keeps unbounded values, interpolates, and removes po
     try std.testing.expectEqualDeep(curve, curve.sanitized());
 }
 
+/// A bar can be shorter than a quarter note. Reject lengths below the
+/// smallest playable tick so the playback loop always makes progress.
+pub fn sanitizeLoopLength(beats: f64, nonfinite: f64) f64 {
+    if (!std.math.isFinite(beats)) return nonfinite;
+    return if (beats >= @import("../time_grid.zig").tickToBeat(1)) beats else 1.0;
+}
+
 /// A step position (already multiplied out to `beats * steps_per_beat`) as
 /// the u16 every piano-roll step index uses, saturated instead of cast raw.
 /// `length_beats` has no ceiling - a held `+` in the roll adds a bar per
@@ -450,7 +457,7 @@ pub const PatternPlayer = struct {
         const count = @min(notes.len, @as(usize, max_notes));
         for (notes[0..count], self.notes[0..count]) |n, *dst| dst.* = sanitizeNote(n);
         self.note_count = @intCast(count);
-        self.length_beats = if (std.math.isFinite(length_beats)) @max(1.0, length_beats) else 4.0;
+        self.length_beats = sanitizeLoopLength(length_beats, 4.0);
     }
 
     /// Control thread only. Copy musical data into a fresh player without

@@ -803,13 +803,14 @@ fn stepEnter(app: *App, max_step: u16, place_note: bool) void {
 fn resizeOrLen(app: *App, delta: f64) void {
     const pp = currentPatternPlayer(app) orelse return;
     app.last_edit = .{ .piano_resize = .{ .delta = delta } };
+    const min_duration = @min(1.0 / stepsPerBeatF(app), pp.length_beats);
     if (noteAtCursor(app, pp)) |n| {
         history.push(app, history.captureMelodic(app, app.piano_track));
-        n.duration_beat = std.math.clamp(n.duration_beat + delta, 1.0 / stepsPerBeatF(app), pp.length_beats);
+        n.duration_beat = std.math.clamp(n.duration_beat + delta, min_duration, pp.length_beats);
         app.setStatus("note len: {d:.2} beats", .{n.duration_beat});
         syncLinkedClip(app);
     } else {
-        app.piano_note_len = std.math.clamp(app.piano_note_len + delta, 1.0 / stepsPerBeatF(app), pp.length_beats);
+        app.piano_note_len = std.math.clamp(app.piano_note_len + delta, min_duration, pp.length_beats);
         app.setStatus("default len: {d:.2} beats", .{app.piano_note_len});
     }
 }
@@ -906,7 +907,7 @@ pub fn setDrawnLength(app: *App, pitch: u7, start_step: u16, duration_steps: u16
     const pp = currentPatternPlayer(app) orelse return;
     const note = pp.noteAt(pitch, stepToBeat(app, start_step)) orelse return;
     const step_beats = 1.0 / stepsPerBeatF(app);
-    note.duration_beat = std.math.clamp(@as(f64, @floatFromInt(@max(duration_steps, 1))) * step_beats, step_beats, pp.length_beats);
+    note.duration_beat = @min(@as(f64, @floatFromInt(@max(duration_steps, 1))) * step_beats, pp.length_beats);
     app.setStatus("drew {d:.2} beats", .{note.duration_beat});
     syncLinkedClip(app);
 }
@@ -1341,7 +1342,8 @@ fn commitSelectionEdit(app: *App, entry: anytype, changed: anytype) bool {
 
 fn shapeSelection(app: *App, pp: *pattern_mod.PatternPlayer, duration_delta: f64, velocity_delta: f32) void {
     const entry = history.captureMelodic(app, app.piano_track);
-    const changed = pp.shapeNotesInRange(selection(app), duration_delta, 1.0 / stepsPerBeatF(app), app.piano_note_field, velocity_delta);
+    const min_duration = @min(1.0 / stepsPerBeatF(app), pp.length_beats);
+    const changed = pp.shapeNotesInRange(selection(app), duration_delta, min_duration, app.piano_note_field, velocity_delta);
     if (!commitSelectionEdit(app, entry, changed)) return;
     app.setStatus("edited {d} selected notes", .{changed});
     syncLinkedClip(app);

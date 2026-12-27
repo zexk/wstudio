@@ -2,7 +2,8 @@
 //! See docs/arrangement-playback.md for the ownership and playback design.
 
 const std = @import("std");
-const Note = @import("dsp/pattern.zig").Note;
+const pattern_mod = @import("dsp/pattern.zig");
+const Note = pattern_mod.Note;
 const DrumMachine = @import("dsp/drum_sampler.zig").DrumMachine;
 const step_grid_ops = @import("dsp/step_grid_ops.zig");
 const time_grid = @import("time_grid.zig");
@@ -267,10 +268,7 @@ pub const Clip = struct {
         const owned = try allocator.dupe(Note, notes);
         const safe_start = @min(start_tick, std.math.maxInt(u32) - 1);
         const safe_length = boundedLength(safe_start, length_ticks);
-        const safe_length_beats = if (std.math.isFinite(length_beats))
-            @max(1.0, length_beats)
-        else
-            1.0;
+        const safe_length_beats = pattern_mod.sanitizeLoopLength(length_beats, 1.0);
         return .{
             .start_tick = safe_start,
             .length_ticks = safe_length,

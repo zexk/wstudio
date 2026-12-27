@@ -2011,6 +2011,26 @@ test "buildSession: clamps out-of-range pad and note values" {
     session.racks.items[0].instrument.drum_machine.adjustParam(DrumMachine.paramId(0, 1), -1);
 }
 
+test "save/load keeps melodic loops shorter than a beat" {
+    const testing = std.testing;
+    var path = TestProjectPath.init();
+    defer path.deinit();
+    var session = try Session.initDefault(testing.allocator);
+    defer session.deinit();
+    session.project.beats_per_bar = 1;
+    session.project.meter_denominator = 8;
+    try session.setInstrument(0, .poly_synth);
+    const pp = &session.racks.items[0].pattern_player.?;
+    pp.length_beats = session.project.quarterBeatsPerBar();
+    pp.addNote(.{ .pitch = 60, .start_beat = 0, .duration_beat = 0.25 });
+    try session.stampClip(0, 0);
+
+    var loaded = try testRoundTrip(&session, try path.get());
+    defer loaded.deinit();
+    try testing.expectEqual(0.5, loaded.racks.items[0].pattern_player.?.length_beats);
+    try testing.expectEqual(0.5, loaded.arrangement.lane(0).?.clips.items[0].content.melodic.length_beats);
+}
+
 test "buildSession: clamps a zero or negative pattern loop length" {
     const testing = std.testing;
 

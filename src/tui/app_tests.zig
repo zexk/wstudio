@@ -4040,6 +4040,23 @@ test "paste with an empty clipboard is a no-op" {
     try std.testing.expectEqual(@as(u16, 0), app.session.racks.items[0].pattern_player.?.note_count);
 }
 
+test "undo and redo keep melodic loops shorter than a beat" {
+    var app = try pianoRollApp();
+    defer app.deinit();
+    const pp = &app.session.racks.items[0].pattern_player.?;
+    pp.addNote(.{ .pitch = 60, .start_beat = 0, .duration_beat = 0.125 });
+    commands.run(&app, "signature 1/32");
+    commands.run(&app, "fit");
+    try std.testing.expectEqual(0.125, pp.length_beats);
+    history.doUndo(&app);
+    try std.testing.expectEqual(4, pp.length_beats);
+    history.doRedo(&app);
+    try std.testing.expectEqual(0.125, pp.length_beats);
+    app.piano_cursor_pitch = 60;
+    _ = piano_ed.handleKey(&app, .{ .char = ']' });
+    try std.testing.expectEqual(0.125, pp.notes[0].duration_beat);
+}
+
 test "undo/redo round-trips a piano-roll edit" {
     var app = try testApp();
     defer app.deinit();
