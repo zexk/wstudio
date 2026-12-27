@@ -456,7 +456,7 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.key("C",             "stamp a 7th chord at cursor (also seeds the co/cO quality cycle)");
     t.key("co / cO",       "cycle chord quality (triad, 6th, 7th, 9th, 11th, 13th, sus2, sus4, add9, dim, aug), re-stamped in place");
     t.key("cr / cR",       "cycle chord voicing (closed, drop2, open), re-stamped in place");
-    t.key("T",            "toggle grid: straight 1/16 <-> 1/16 triplet");
+    t.key("T",            "toggle between the current straight snap and 1/16 triplets");
     t.key("zg / zG",       "finer / coarser snap (1/4 to 1/128). Existing notes keep their timing");
     t.key(":clear",       "erase all notes in the pattern");
     t.key(":scale",       "[<root> [<type>]|off]  scale highlight + chord-stamp key");

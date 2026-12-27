@@ -117,7 +117,7 @@ pub fn drawPianoRoll(app: anytype, w: *std.Io.Writer, rows: usize, cols: usize, 
     if (app.piano_grid == .triplet) {
         try w.writeAll("  " ++ yel ++ "triplet" ++ rst);
     }
-    try w.print("  " ++ bcyn ++ "{s}" ++ rst, .{app.piano_division.label()});
+    try w.print("  " ++ bcyn ++ "{s}" ++ rst, .{app.pianoGridLabel()});
     if (app.piano_ghost) {
         try w.writeAll("  " ++ dim ++ "ghost" ++ rst);
     }

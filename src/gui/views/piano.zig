@@ -238,7 +238,7 @@ fn drawToolbar(app: anytype) void {
     }
 
     zgui.sameLine(.{ .spacing = 8 });
-    widgets.noteGridControls(&app.core, if (triplet) "1/16T" else app.core.piano_division.label(), true);
+    widgets.noteGridControls(&app.core, app.core.pianoGridLabel(), true);
 }
 
 pub fn draw(app: anytype) void {

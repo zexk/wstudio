@@ -2790,6 +2790,25 @@ test "piano roll char/word tiers: x deletes the note under the cursor, w/b jump 
     try std.testing.expectEqual(@as(u16, 1), pp.note_count);
 }
 
+test "triplet piano grid and command feedback name the active snap after zoom" {
+    var app = try pianoRollApp();
+    defer app.deinit();
+    typeKeys(&app, "zgT");
+    try std.testing.expectEqual(@as(u16, 6), app.pianoStepsPerBeat());
+    app.status_len = 0;
+    var buf: [64 * 1024]u8 = undefined;
+    var w = std.Io.Writer.fixed(&buf);
+    try tui_mod.draw(&app, &w, .{ .cols = 120, .rows = 32 });
+    try std.testing.expect(std.mem.count(u8, w.buffered(), "1/16T") >= 2);
+
+    typeKeys(&app, "n");
+    commands.run(&app, "quantize");
+    try std.testing.expectStringStartsWith(app.status_buf[0..app.status_len], "quantized to 1/16T");
+    typeKeys(&app, "T");
+    try std.testing.expectEqual(@as(u16, 8), app.pianoStepsPerBeat());
+    try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], "1/32") != null);
+}
+
 test "T toggles the piano roll grid between straight and triplet" {
     var app = try pianoRollApp();
     defer app.deinit();

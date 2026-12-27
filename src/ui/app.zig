@@ -1474,6 +1474,10 @@ pub const App = struct {
         return if (self.piano_grid == .triplet) 6 else @as(u16, self.piano_division.denominator()) / 4;
     }
 
+    pub fn pianoGridLabel(self: *const App) []const u8 {
+        return if (self.piano_grid == .triplet) "1/16T" else self.piano_division.label();
+    }
+
     /// Terminal columns per step, from `wstudio.o.tui_piano_cell_width`.
     /// Every column-width computation in editors/piano.zig and
     /// views/piano.zig goes through this.

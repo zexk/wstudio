@@ -400,7 +400,7 @@ pub fn drawPianoRollStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Write
 
     // zig fmt: off
     try writeModeBadge(w, app);
-    try right.print(bcyn ++ "{s}" ++ rst ++ "  ", .{app.piano_division.label()});
+    try right.print(bcyn ++ "{s}" ++ rst ++ "  ", .{app.pianoGridLabel()});
     try writeViewBadge(right, "PIANO", app.modal.mode);
     try w.writeAll(dim ++ "  " ++ rst);
     try w.print("{s}", .{label});

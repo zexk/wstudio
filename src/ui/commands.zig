@@ -555,7 +555,7 @@ fn cmdQuantize(app: *App, args: []const u8) void {
     history.recordMelodic(app, @intCast(m.track));
     const step_beats = 1.0 / @as(f64, @floatFromInt(app.pianoStepsPerBeat()));
     m.pp.quantize(step_beats, strength);
-    app.setStatus("quantized to {s} ({d:.0}%)", .{ app.piano_division.label(), strength });
+    app.setStatus("quantized to {s} ({d:.0}%)", .{ app.pianoGridLabel(), strength });
     piano_ed.syncLinkedClip(app);
 }
 

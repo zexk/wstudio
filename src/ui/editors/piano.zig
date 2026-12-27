@@ -570,7 +570,7 @@ fn toggleGrid(app: *App) void {
     app.piano_cursor_step = pattern_mod.clampStep(@round(old_beat * stepsPerBeatF(app)));
     app.piano_note_len = 1.0 / stepsPerBeatF(app);
     ensureVisible(app);
-    app.setStatus("grid: {s}", .{if (app.piano_grid == .triplet) "triplet (6/beat)" else "straight (4/beat)"});
+    app.setStatus("grid: {s}", .{app.pianoGridLabel()});
 }
 
 /// `z`/`Z`: enlarge/compact horizontal cells without moving step indices.
@@ -581,7 +581,7 @@ fn zoom(app: *App, delta: i8) void {
     app.piano_cursor_step = pattern_mod.clampStep(@round(old_beat * stepsPerBeatF(app)));
     app.piano_note_len = 1.0 / stepsPerBeatF(app);
     ensureVisible(app);
-    app.setStatus("grid: {s}", .{app.piano_division.label()});
+    app.setStatus("grid: {s}", .{app.pianoGridLabel()});
 }
 
 // zig fmt: off

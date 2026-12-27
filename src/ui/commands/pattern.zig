@@ -327,11 +327,11 @@ pub fn cmdChopNotes(app: *App, _: []const u8) void {
     };
     if (added == 0) {
         if (entry) |*e| e.deinit(app.allocator);
-        app.setStatus("chop-notes: every note is already one {s} or shorter", .{app.piano_division.label()});
+        app.setStatus("chop-notes: every note is already one {s} or shorter", .{app.pianoGridLabel()});
         return;
     }
     history.push(app, entry);
-    app.setStatus("chopped into {s}: {d} new notes", .{ app.piano_division.label(), added });
+    app.setStatus("chopped into {s}: {d} new notes", .{ app.pianoGridLabel(), added });
     piano_ed.syncLinkedClip(app);
 }
 
@@ -469,7 +469,7 @@ pub fn cmdArpeggiate(app: *App, args: []const u8) void {
         return;
     }
     history.push(app, entry);
-    app.setStatus("arpeggiated {d} notes ({s}, {s})", .{ moved, if (down) "down" else "up", app.piano_division.label() });
+    app.setStatus("arpeggiated {d} notes ({s}, {s})", .{ moved, if (down) "down" else "up", app.pianoGridLabel() });
     piano_ed.syncLinkedClip(app);
 }
 
