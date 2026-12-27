@@ -609,6 +609,22 @@ pub const Slicer = struct {
         self.clearVoices();
     }
 
+    /// The chop layout is shared by the bank. Only the active variant's
+    /// live rows contain its latest edits.
+    fn variantRows(self: *Slicer, v: usize) *[max_slices][]?MidiNote {
+        return if (v == self.variant) &self.midi else &self.variants[v].midi;
+    }
+
+    fn moveRow(self: *Slicer, from: usize, to: usize) void {
+        for (0..self.variant_count) |v| {
+            const rows = self.variantRows(v);
+            std.mem.swap([]?MidiNote, &rows[from], &rows[to]);
+            for (rows[to]) |*slot| {
+                if (slot.*) |*note| note.pitch = @intCast(to);
+            }
+        }
+    }
+
     /// Split the cursor slice at its region midpoint: the new right half is
     /// inserted at `idx + 1` (inheriting the left half's params), and every
     /// later slice - including its pattern/velocity rows - shifts down one.
@@ -620,10 +636,7 @@ pub const Slicer = struct {
         var i: usize = self.slice_count;
         while (i > idx + 1) : (i -= 1) {
             self.slices[i] = self.slices[i - 1];
-            // Rows move by swapping the slice headers, not by copying cells:
-            // every row is the same `step_count` length, so a swap is both
-            // cheaper and allocation-free.
-            std.mem.swap([]?MidiNote, &self.midi[i], &self.midi[i - 1]);
+            self.moveRow(i - 1, i);
             self.slice_len[i] = self.slice_len[i - 1];
             self.choke_group[i] = self.choke_group[i - 1];
         }
@@ -635,7 +648,7 @@ pub const Slicer = struct {
         self.slices[idx + 1] = right;
         // The new right half starts silent - it inherited its sound from the
         // left (params and choke group), not its programming.
-        self.clearRow(idx + 1);
+        for (0..self.variant_count) |v| @memset(self.variantRows(v)[idx + 1], null);
         self.slice_len[idx + 1] = 0;
         self.choke_group[idx + 1] = self.choke_group[idx];
         self.slice_count += 1;
@@ -652,23 +665,25 @@ pub const Slicer = struct {
         while (!self.sample_lock.tryLock()) std.atomic.spinLoopHint();
         defer self.sample_lock.unlock();
         self.slices[idx].end_norm = self.slices[idx + 1].end_norm;
-        for (self.midi[idx], self.midi[idx + 1]) |*dst, src| {
-            const incoming = src orelse continue;
-            if (dst.*) |kept| {
-                if (incoming.velocity <= kept.velocity) continue;
+        for (0..self.variant_count) |v| {
+            const rows = self.variantRows(v);
+            for (rows[idx], rows[idx + 1]) |*dst, src| {
+                const incoming = src orelse continue;
+                if (dst.*) |kept| {
+                    if (incoming.velocity <= kept.velocity) continue;
+                }
+                dst.* = incoming;
+                dst.*.?.pitch = @intCast(idx);
             }
-            var moved = incoming;
-            moved.pitch = @intCast(idx); // the note now belongs to this row
-            dst.* = moved;
         }
         var i: usize = idx + 1;
         while (i + 1 < self.slice_count) : (i += 1) {
             self.slices[i] = self.slices[i + 1];
-            std.mem.swap([]?MidiNote, &self.midi[i], &self.midi[i + 1]);
+            self.moveRow(i + 1, i);
             self.slice_len[i] = self.slice_len[i + 1];
             self.choke_group[i] = self.choke_group[i + 1];
         }
-        self.clearRow(self.slice_count - 1);
+        for (0..self.variant_count) |v| @memset(self.variantRows(v)[self.slice_count - 1], null);
         self.slice_len[self.slice_count - 1] = 0;
         self.choke_group[self.slice_count - 1] = 0;
         self.slice_count -= 1;
@@ -676,8 +691,7 @@ pub const Slicer = struct {
         return true;
     }
 
-    /// Blank one slice's row in place (no reallocation) - the shared tail of
-    /// `clearSlice` and every row-shifting edit above.
+    /// Blank one slice's row in the active pattern only.
     fn clearRow(self: *Slicer, slice: u8) void {
         if (slice >= max_slices) return;
         @memset(self.midi[slice], null);
@@ -1841,6 +1855,7 @@ test "splitSlice halves the region and shifts later pattern rows down" {
     try std.testing.expect(!s.stepActive(2, 5));
     // Old slice 2's programming followed it to row 3.
     try std.testing.expect(s.stepActive(3, 5));
+    try std.testing.expectEqual(3, s.midi[3][5].?.pitch);
 }
 
 test "mergeSliceRight ORs patterns and shifts later rows up" {
@@ -1866,7 +1881,38 @@ test "mergeSliceRight ORs patterns and shifts later rows up" {
     try std.testing.expect(s.stepActive(1, 7));
     // Old slice 3 shifted up to row 2.
     try std.testing.expect(s.stepActive(2, 3));
+    try std.testing.expectEqual(2, s.midi[2][3].?.pitch);
     try std.testing.expect(!s.mergeSliceRight(2)); // last slice: nothing to its right
+}
+
+test "slice edits keep hits with their regions in every variant" {
+    var transport = Transport{ .sample_rate = 48_000 };
+    var s = try testSlicer(&transport);
+    defer s.deinit();
+    s.sliceInto(3);
+    s.toggleStep(2, 60);
+    s.setStepTune(2, 60, 7);
+    try std.testing.expect(s.addVariant());
+    s.setStepCount(8);
+    s.toggleStep(2, 3);
+
+    try std.testing.expect(s.splitSlice(0));
+    s.selectVariant(0);
+    try std.testing.expect(s.stepActive(3, 60));
+    try std.testing.expectEqual(3, s.midi[3][60].?.pitch);
+    try std.testing.expectEqual(7, s.stepTune(3, 60));
+    try std.testing.expect(!s.stepActive(2, 60));
+
+    s.selectVariant(1);
+    try std.testing.expectEqual(3, s.midi[3][3].?.pitch);
+    s.toggleStep(1, 5);
+    s.selectVariant(0);
+    try std.testing.expect(s.mergeSliceRight(0));
+    s.selectVariant(1);
+    try std.testing.expect(s.stepActive(0, 5));
+    try std.testing.expect(!s.stepActive(1, 5));
+    try std.testing.expectEqual(2, s.midi[2][3].?.pitch);
+    try std.testing.expect(!s.stepActive(3, 3));
 }
 
 test "mergeSliceRight rejects the maximum sentinel index" {
