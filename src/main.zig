@@ -302,6 +302,10 @@ fn convertProject(allocator: std.mem.Allocator, io: std.Io, input_path: []const 
     try output.replace(io);
 }
 
+fn diskQuotaOnSync(_: ?*anyopaque, _: std.Io.File) std.Io.File.SyncError!void {
+    return error.DiskQuota;
+}
+
 test "in-place conversion keeps the original on a late disk error" {
     const testing = std.testing;
     var tmp = testing.tmpDir(.{});
@@ -313,11 +317,7 @@ test "in-place conversion keeps the original on a late disk error" {
     try ws.persist.save(testing.allocator, &session, testing.io, path);
     var io = testing.io;
     var vtable = io.vtable.*;
-    vtable.fileSync = struct {
-        fn fail(_: ?*anyopaque, _: std.Io.File) std.Io.File.SyncError!void {
-            return error.DiskQuota;
-        }
-    }.fail;
+    vtable.fileSync = diskQuotaOnSync;
     io.vtable = &vtable;
     try testing.expectError(error.DiskQuota, convertProject(testing.allocator, io, path, path));
     try testing.expect(try ws.persist.isProjectFile(testing.io, path));
@@ -513,18 +513,24 @@ fn renderDemo(allocator: std.mem.Allocator, io: std.Io) !void {
 
 fn writeDemoWav(io: std.Io, path: []const u8, samples: []const ws.types.Sample, sample_rate: u32) !void {
     if (try ws.persist.isProjectFile(io, path)) return error.RefusingToOverwriteProject;
-    var tmp_path_buf: [std.fs.max_path_bytes + ".tmp".len]u8 = undefined;
-    const tmp_path = try std.fmt.bufPrint(&tmp_path_buf, "{s}.tmp", .{path});
-    errdefer std.Io.Dir.cwd().deleteFile(io, tmp_path) catch {};
-    {
-        const file = try std.Io.Dir.cwd().createFile(io, tmp_path, .{});
-        defer file.close(io);
-        var file_buffer: [4096]u8 = undefined;
-        var writer = file.writer(io, &file_buffer);
-        try ws.wav.write(&writer.interface, sample_rate, ws.engine.channels, samples, .pcm16);
-        try writer.interface.flush();
-    }
-    try std.Io.Dir.cwd().rename(tmp_path, std.Io.Dir.cwd(), path, io);
+    var output = try std.Io.Dir.cwd().createFileAtomic(io, path, .{ .replace = true });
+    defer output.deinit(io);
+    var file_buffer: [4096]u8 = undefined;
+    var writer = output.file.writer(io, &file_buffer);
+    try ws.wav.write(&writer.interface, sample_rate, ws.engine.channels, samples, .pcm16);
+    try writer.interface.flush();
+    try output.file.sync(io);
+    try output.replace(io);
+}
+
+test "demo render leaves an existing .tmp sibling intact" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [128]u8 = undefined;
+    const path = try std.fmt.bufPrint(&buf, ".zig-cache/tmp/{s}/demo.wav", .{&tmp.sub_path});
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "demo.wav.tmp", .data = "another writer" });
+    try writeDemoWav(std.testing.io, path, &.{ 0.1, 0.2 }, 48_000);
+    try std.testing.expectEqualStrings("another writer", try tmp.dir.readFile(std.testing.io, "demo.wav.tmp", &buf));
 }
 
 test "demo render refuses to overwrite a project" {
@@ -541,10 +547,11 @@ test "demo render refuses to overwrite a project" {
 
     const existing_path = try std.fmt.bufPrint(&path_buf, ".zig-cache/tmp/{s}/existing.wav", .{&tmp.sub_path});
     try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = existing_path, .data = "existing" });
-    var tmp_path_buf: [260]u8 = undefined;
-    const tmp_path = try std.fmt.bufPrint(&tmp_path_buf, "{s}.tmp", .{existing_path});
-    try std.Io.Dir.cwd().createDirPath(std.testing.io, tmp_path);
-    if (writeDemoWav(std.testing.io, existing_path, &.{}, 48_000)) |_| return error.TestUnexpectedResult else |_| {}
+    var io = std.testing.io;
+    var vtable = io.vtable.*;
+    vtable.fileSync = diskQuotaOnSync;
+    io.vtable = &vtable;
+    try std.testing.expectError(error.DiskQuota, writeDemoWav(io, existing_path, &.{}, 48_000));
     const existing = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, existing_path, std.testing.allocator, .limited(9));
     defer std.testing.allocator.free(existing);
     try std.testing.expectEqualStrings("existing", existing);
