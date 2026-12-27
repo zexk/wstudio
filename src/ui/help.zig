@@ -243,7 +243,7 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.taggedSection(.drum_grid, "DRUM GRID");
     t.group("BASICS");
     t.key("h / l",        "move cursor left / right (one step)");
-    t.key("H / L",        "move cursor left / right (one beat, coarse)");
+    t.key("H / L",        "move left / right by 4 cells at the current snap");
     t.key("j / k",        "move cursor down / up (pad)");
     t.key("J / K",        "jump a whole bank of 8 pads (64 pads total, paged 8 at a time)");
     t.key("0 / gg / gG",   "jump step cursor to start (0 or gg) / end (gG); counted 0 stays a digit");
@@ -311,7 +311,7 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.key("A",            "cycle every slice: retrigger / one-shot / GATE");
     t.key("s / m",        "split cursor slice in half / merge it into the next (patterns follow)");
     t.key("h / l",        "move cursor left / right (one step)");
-    t.key("H / L",        "move cursor left / right (one beat, coarse)");
+    t.key("H / L",        "move left / right by 4 cells at the current snap");
     t.key("w / b",        "jump to next / previous beat boundary");
     t.key("j / k",        "move cursor down / up (slice)");
     t.key("J / K",        "jump a whole bank of 8 slices");
@@ -508,7 +508,7 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
 
     t.taggedSection(.automation, "AUTOMATION  (per-clip breakpoints - opened via 'a' in the arrangement)");
     t.key("h / l",        "move cursor along the clip's beat axis");
-    t.key("H / L",        "move cursor by a bar");
+    t.key("H / L",        "move cursor by one beat (4 steps)");
     t.key("j / k",        "nudge the value at cursor (fine step) - adds a point if none exists");
     t.key("J / K",        "nudge the value at cursor (coarse step)");
     t.key("f",            "put a point at the track's fader or knob setting (the dotted rule)");
@@ -648,6 +648,16 @@ test "help describes drum and slicer loop resize in musical bars" {
     for ([_]Section{ .drum_grid, .slicer_grid }) |section| {
         try expectBinding(&t, section, "+ / -", "one bar");
     }
+}
+
+test "help distinguishes snap cells from beats in coarse cursor motions" {
+    var t = HelpText{};
+    buildHelp(&t, &.{}, &.{});
+    for ([_]Section{ .drum_grid, .slicer_grid }) |section| {
+        try expectBinding(&t, section, "H / L", "4 cells");
+    }
+    try expectBinding(&t, .automation, "H / L", "one beat");
+    try expectBinding(&t, .piano_roll, "H / L", "one beat");
 }
 
 test "help section jumps land on each section's spacer line" {
