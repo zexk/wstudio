@@ -81,35 +81,21 @@ test "save paths default to wsj extension" {
 }
 
 pub fn cmdSave(app: *App, args: []const u8) void {
-    var path_buf: [path_buf_len]u8 = undefined;
-    const path = savePath(app, args, &path_buf);
-    app.emitEvent(.{ .ProjectSavePre = .{ .path = path } });
-    ws.persist.save(app.allocator, &app.session, app.io, path) catch |e| {
-        app.setStatus("save: {s}: {s}", .{ path, @errorName(e) });
-        return;
-    };
-    app.deleteBackupIfPresent(); // stale for the path we just moved off of
-    app.setProjectPath(path);
-    app.dirty = false;
-    app.setStatus("saved: {s}", .{path});
-    app.emitEvent(.{ .ProjectSavePost = .{ .path = path } });
+    saveProject(app, args, false);
 }
 
-/// Vim-style write-and-quit: save the project, then exit. Only quits when
-/// the save succeeds so a failed write leaves the session intact.
 pub fn cmdWriteQuit(app: *App, args: []const u8) void {
+    saveProject(app, args, true);
+}
+
+fn saveProject(app: *App, args: []const u8, quit: bool) void {
     var path_buf: [path_buf_len]u8 = undefined;
     const path = savePath(app, args, &path_buf);
-    app.emitEvent(.{ .ProjectSavePre = .{ .path = path } });
-    ws.persist.save(app.allocator, &app.session, app.io, path) catch |e| {
+    app.apiProjectSave(path) catch |e| {
         app.setStatus("save: {s}: {s}", .{ path, @errorName(e) });
         return;
     };
-    app.deleteBackupIfPresent(); // stale for the path we just moved off of
-    app.setProjectPath(path);
-    app.dirty = false;
-    app.emitEvent(.{ .ProjectSavePost = .{ .path = path } });
-    app.should_quit = true;
+    if (quit) app.should_quit = true;
 }
 
 /// Splits a `:bounce`-family arg string into the leading path/dir (possibly

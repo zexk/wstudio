@@ -771,6 +771,30 @@ test "command validation for FX register paste clears an unusable source only on
     try std.testing.expectEqual(@as(u16, 0), copied.track);
 }
 
+test "command validation protects a save to the previous backup name" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try redirectHome(&tmp);
+    var app = try App.init(std.testing.allocator, std.testing.io);
+    defer app.deinit();
+    var path_buf: [128]u8 = undefined;
+    const project = try std.fmt.bufPrint(&path_buf, ".zig-cache/tmp/{s}/song.wsj", .{&tmp.sub_path});
+    var command: [192]u8 = undefined;
+    for ([_][]const u8{ "write", "wq" }) |verb| {
+        app.setProjectPath(project);
+        app.dirty = true;
+        commands.run(&app, try std.fmt.bufPrint(&command, "{s} .zig-cache/tmp/{s}/./song.wsj~", .{ verb, &tmp.sub_path }));
+        try std.testing.expect(!app.dirty);
+        var saved = try ws.persist.load(std.testing.allocator, std.testing.io, app.projectPath().?);
+        defer saved.deinit();
+        try std.testing.expectEqual(app.session.racks.items.len, saved.racks.items.len);
+        try std.testing.expectEqual(std.mem.eql(u8, verb, "wq"), app.should_quit);
+    }
+    app.setProjectPath(project);
+    commands.run(&app, "write");
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(std.testing.io, "song.wsj~", .{}));
+}
+
 test ":export-midi protects project and failed-write destinations" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

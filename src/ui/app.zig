@@ -2146,7 +2146,7 @@ pub const App = struct {
             self.setStatus("unsaved changes - :write to save, :quit! to discard", .{});
             return false;
         }
-        self.deleteBackupIfPresent();
+        self.deleteBackupIfPresent(null);
         self.should_quit = true;
         return true;
     }
@@ -5270,9 +5270,15 @@ pub const App = struct {
     /// Delete the `<path>~` autosave backup now that it's stale: either its
     /// content just got saved for real, or the session cleanly matched disk
     /// already. Best-effort - a missing or unremovable backup is a no-op.
-    pub fn deleteBackupIfPresent(self: *App) void {
+    pub fn deleteBackupIfPresent(self: *App, saved_path: ?[]const u8) void {
         var buf: [reload_path_buf_len]u8 = undefined;
         const backup = self.backupPath(&buf) orelse return;
+        // A Save As target can be the backup itself, under a different spelling.
+        if (saved_path) |path| {
+            const stale = std.Io.Dir.cwd().statFile(self.io, backup, .{}) catch return;
+            const saved = std.Io.Dir.cwd().statFile(self.io, path, .{}) catch return;
+            if (stale.inode == saved.inode) return;
+        }
         std.Io.Dir.cwd().deleteFile(self.io, backup) catch {};
     }
 

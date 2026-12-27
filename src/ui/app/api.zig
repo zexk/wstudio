@@ -508,7 +508,7 @@ pub fn apiProjectSave(self: *App, requested_path: []const u8) !void {
     const path = path_buf[0..source.len];
     self.emitEvent(.{ .ProjectSavePre = .{ .path = path } });
     try ws.persist.save(self.allocator, &self.session, self.io, path);
-    self.deleteBackupIfPresent();
+    self.deleteBackupIfPresent(path);
     self.setProjectPath(path);
     self.dirty = false;
     self.setStatus("saved: {s}", .{path});
