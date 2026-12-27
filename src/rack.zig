@@ -179,9 +179,8 @@ pub const FxPayload = union(enum) {
         }
     }
 
-    /// Deep-copies one payload: chorus/pitch_shift/delay/reverb get fresh lines (only
-    /// their params carry over - matches what project save/load already
-    /// does); the rest are plain value state and copy directly.
+    /// Match save/load: keep the settings without carrying input audio
+    /// or borrowed detector buffers into another chain.
     pub fn dupe(self: *const FxPayload, allocator: std.mem.Allocator, sr: u32) !FxPayload {
         switch (self.*) {
             .chorus => |c| {
@@ -274,7 +273,11 @@ pub const FxPayload = union(enum) {
                 try copy.loadState(component, controller orelse &.{});
                 return .{ .vst3 = copy };
             },
-            else => return self.*,
+            else => {
+                var copy = self.*;
+                copy.device().reset();
+                return copy;
+            },
         }
     }
 };
@@ -1391,4 +1394,20 @@ test "a long bypass cannot postpone an echo until the effect returns" {
         unit.device().process(&silence);
         for (silence) |x| try std.testing.expectEqual(@as(f32, 0), x);
     }
+}
+
+test "copying tape copies its settings without past audio" {
+    var fx: Fx = .{};
+    defer fx.deinit(std.testing.allocator);
+    const unit = try fx.insert(std.testing.allocator, 0, .tape, 48_000);
+    unit.payload.tape.wow_depth = 0;
+    unit.payload.tape.flutter_depth = 0;
+    var hit = [_]f32{ 1, -0.5 };
+    unit.device().process(&hit);
+    const copy = try fx.insertDupe(std.testing.allocator, 1, unit, 48_000);
+    var silence = [_]f32{0} ** (Tape.len * 2);
+    copy.device().process(&silence);
+    for (silence) |x| try std.testing.expectEqual(@as(f32, 0), x);
+    unit.device().process(&silence);
+    try std.testing.expectEqual(@as(f32, 1), silence[Tape.len - 2]);
 }
