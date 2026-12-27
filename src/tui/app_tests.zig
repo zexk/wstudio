@@ -13439,6 +13439,21 @@ test "every wstudio.api function survives hostile Lua arguments" {
     );
 }
 
+fn savedProject(app: *App) ![]u8 {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [128]u8 = undefined;
+    const path = try std.fmt.bufPrint(&buf, ".zig-cache/tmp/{s}/state.wsj", .{&tmp.sub_path});
+    try ws.persist.save(std.testing.allocator, &app.session, std.testing.io, path);
+    return tmp.dir.readFileAlloc(std.testing.io, "state.wsj", std.testing.allocator, .limited(64 << 20));
+}
+
+fn expectSavedProject(app: *App, expected: []const u8) !void {
+    const actual = try savedProject(app);
+    defer std.testing.allocator.free(actual);
+    try std.testing.expectEqualSlices(u8, expected, actual);
+}
+
 test "undo restores the project byte for byte" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -13464,25 +13479,26 @@ test "undo restores the project byte for byte" {
         var app = try App.init(std.testing.allocator, std.testing.io);
         defer app.deinit();
 
-        var before_buf: [128]u8 = undefined;
-        var after_buf: [128]u8 = undefined;
-        const before_path = try std.fmt.bufPrint(&before_buf, ".zig-cache/tmp/{s}/before.wsj", .{&tmp.sub_path});
-        const after_path = try std.fmt.bufPrint(&after_buf, ".zig-cache/tmp/{s}/after.wsj", .{&tmp.sub_path});
-
-        try ws.persist.save(std.testing.allocator, &app.session, std.testing.io, before_path);
-        for (case.keys) |k| app.handleKey(.{ .char = k }, 0);
-        app.handleKey(.{ .char = 'u' }, 1);
-        try ws.persist.save(std.testing.allocator, &app.session, std.testing.io, after_path);
-
-        const before = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, before_path, std.testing.allocator, .limited(4 << 20));
+        _ = try app.session.addTrack("other");
+        errdefer std.debug.print("keys {s}\n", .{case.keys});
+        const before = try savedProject(&app);
         defer std.testing.allocator.free(before);
-        const after = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, after_path, std.testing.allocator, .limited(4 << 20));
+        for (case.keys) |k| app.handleKey(.{ .char = k }, 0);
+        const edited = try savedProject(&app);
+        defer std.testing.allocator.free(edited);
+        try std.testing.expect(!std.mem.eql(u8, before, edited));
+        app.handleKey(.{ .char = 'u' }, 1);
+        const after = try savedProject(&app);
         defer std.testing.allocator.free(after);
 
         const restored = std.mem.eql(u8, before, after);
         if (restored != case.restores) {
             std.debug.print("undo of \"{s}\": restored={} expected={}\n", .{ case.keys, restored, case.restores });
             return error.UndoContractChanged;
+        }
+        if (restored) {
+            app.handleKey(.{ .char = 'U' }, 2);
+            try expectSavedProject(&app, edited);
         }
     }
 }
@@ -13810,13 +13826,6 @@ test "every no-arg command that edits the project is undoable" {
     defer tmp.cleanup();
     try redirectHome(&tmp);
 
-    var before_buf: [128]u8 = undefined;
-    var mid_buf: [128]u8 = undefined;
-    var after_buf: [128]u8 = undefined;
-    const before_path = try std.fmt.bufPrint(&before_buf, ".zig-cache/tmp/{s}/b.wsj", .{&tmp.sub_path});
-    const mid_path = try std.fmt.bufPrint(&mid_buf, ".zig-cache/tmp/{s}/m.wsj", .{&tmp.sub_path});
-    const after_path = try std.fmt.bufPrint(&after_buf, ".zig-cache/tmp/{s}/a.wsj", .{&tmp.sub_path});
-
     // Groups are the one structural edit history does not cover: a group is
     // addressed by index from every track assigned to it, so a snapshot would
     // need the same remap-or-drop pass the mix-automation lanes are excluded
@@ -13859,33 +13868,34 @@ test "every no-arg command that edits the project is undoable" {
         pp.addNote(.{ .pitch = 67, .start_beat = 2.0, .duration_beat = 0.5 });
         app.history.clear(app.allocator);
 
-        try ws.persist.save(std.testing.allocator, &app.session, std.testing.io, before_path);
+        errdefer std.debug.print("command {s}\n", .{name});
+        const before = try savedProject(&app);
+        defer std.testing.allocator.free(before);
         app.handleKey(.{ .char = 0x3a }, 0); // command mode
         for (name) |c| app.handleKey(.{ .char = c }, 0);
         app.handleKey(.enter, 0);
-        try ws.persist.save(std.testing.allocator, &app.session, std.testing.io, mid_path);
-        app.handleKey(.{ .char = 'u' }, 1);
-        try ws.persist.save(std.testing.allocator, &app.session, std.testing.io, after_path);
-
-        const before = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, before_path, std.testing.allocator, .limited(4 << 20));
-        defer std.testing.allocator.free(before);
-        const mid = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, mid_path, std.testing.allocator, .limited(4 << 20));
+        const mid = try savedProject(&app);
         defer std.testing.allocator.free(mid);
-        const after = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, after_path, std.testing.allocator, .limited(4 << 20));
+        if (std.mem.eql(u8, before, mid)) continue;
+        app.handleKey(.{ .char = 'u' }, 1);
+        const after = try savedProject(&app);
         defer std.testing.allocator.free(after);
 
-        const changed = !std.mem.eql(u8, before, mid);
         const restored = std.mem.eql(u8, before, after);
         const excluded = for (not_undoable) |x| {
             if (std.mem.eql(u8, x, name)) break true;
         } else false;
-        if (changed and !restored and !excluded) {
+        if (!restored and !excluded) {
             std.debug.print(":{s} changed the project and u did not put it back\n", .{name});
             return error.CommandNotUndoable;
         }
-        if (changed and restored and excluded) {
+        if (restored and excluded) {
             std.debug.print(":{s} is undoable now - take it out of not_undoable\n", .{name});
             return error.ExclusionIsUndoable;
+        }
+        if (restored) {
+            app.handleKey(.{ .char = 'U' }, 2);
+            try expectSavedProject(&app, mid);
         }
     }
 }
