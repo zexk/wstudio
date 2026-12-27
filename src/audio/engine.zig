@@ -1950,6 +1950,50 @@ pub const Engine = struct {
         }
     }
 
+    /// A controller takes precedence over a lane on the same knob.
+    /// The delay pass targets only devices with variable latency.
+    fn applyControllers(self: *Engine, ti: u16, beat_pos: f64, only: ?dsp.Device) void {
+        for (&self.controllers) |maybe| {
+            const ctrl = maybe orelse continue;
+            const level = ctrl.valueAt(beat_pos);
+            for (ctrl.targets) |maybe_target| {
+                const target = maybe_target orelse continue;
+                if (target.track != ti) continue;
+                const event: dsp.Event = .{ .automation_param = .{
+                    .id = @intCast(target.param_id),
+                    .value = target.valueFor(level),
+                    .instance_id = target.instance_id,
+                } };
+                if (only) |dev| dev.sendEvent(event) else self.sendTrackEvent(ti, event);
+            }
+        }
+    }
+
+    /// The longest route must be known before summing even the first
+    /// track. Sample only the built-ins that opt in, leaving instrument
+    /// and hosted plugin event queues to the normal rendering pass.
+    pub fn prepareLatencyAutomation(self: *Engine, beat_pos: f64) void {
+        const count = self.track_count.load(.acquire);
+        for (self.tracks[0..count], 0..) |*entry, ti| {
+            const track = entry.load(.acquire);
+            if (!track.active) continue;
+            for (track.chain.slice()) |dev| {
+                const target = dev.vtable.latency_target orelse continue;
+                const id = target(dev.ptr) orelse continue;
+                for (&self.automation[ti].synth_slots) |*slot| {
+                    if (!slot.active.load(.acquire) or slot.instance_id.load(.acquire) != id) continue;
+                    const value = slot.curve.valueAt(beat_pos) orelse continue;
+                    dev.sendEvent(.{ .automation_param = .{
+                        .id = slot.param_id.load(.acquire),
+                        .instance_id = id,
+                        .value = value,
+                    } });
+                }
+                self.applyControllers(@intCast(ti), beat_pos, dev);
+            }
+        }
+    }
+
     /// Render one track's instrument+FX chain and, unless muted/soloed-out,
     /// mix it into `out` or its group's accumulator. Extracted from
     /// `renderTracks` so the sidechain pre-pass (below) and the main loop
@@ -2033,25 +2077,7 @@ pub const Engine = struct {
             }
         }
 
-        // Modulation controllers ride the same event path, evaluated after
-        // the curves above so a controller wired to a param that also has an
-        // automation lane visibly does something - a silent no-op because
-        // some clip still holds a stale lane would be the harder behaviour
-        // to explain. Stateless (phase comes from `beat_pos`), so this is a
-        // read of the bank plus one event per bound target.
-        for (&self.controllers) |maybe| {
-            const ctrl = maybe orelse continue;
-            const level = ctrl.valueAt(beat_pos);
-            for (ctrl.targets) |maybe_target| {
-                const target = maybe_target orelse continue;
-                if (target.track != ti) continue;
-                self.sendTrackEvent(ti, .{ .automation_param = .{
-                    .id = @intCast(target.param_id),
-                    .value = target.valueFor(level),
-                    .instance_id = target.instance_id,
-                } });
-            }
-        }
+        self.applyControllers(ti, beat_pos, null);
 
         const scratch = self.scratch[0 .. frames * channels];
         @memset(scratch, 0.0);
@@ -2360,6 +2386,7 @@ pub const Engine = struct {
                 beat.* = cursor.at(@as(f64, @floatFromInt(transport.position_frames +| i)) / rate);
         } else @memset(beats, transport.positionBeats());
         const beat_pos = beats[0];
+        self.prepareLatencyAutomation(beat_pos);
         const max_route_latency = self.maxGraphRouteLatency();
 
         // Zero every active group's submix accumulator before tracks sum
@@ -4960,4 +4987,25 @@ test "spectrum discards the previous tap when switching units or pre and post" {
         try std.testing.expectEqual(@as(usize, 0), analyzer.accumulated);
         try std.testing.expectEqual(@as(f32, -120), analyzer.snapshot().?.bins[1]);
     }
+}
+
+test "FX automation sets delay compensation before the first track renders" {
+    const rack = @import("../rack.zig");
+    const engine = try testEngine();
+    defer destroyTestEngine(engine);
+    var dry = LatentImpulse{ .latency = 0 };
+    var wet = LatentImpulse{ .latency = 0 };
+    var unit = rack.FxUnit{ .instance_id = 7, .payload = try rack.Fx.initPayload(std.testing.allocator, .limiter, 48_000) };
+    defer unit.payload.deinit(std.testing.allocator);
+    engine.trackAt(0).* = .{ .active = true };
+    engine.trackAt(1).* = .{ .active = true };
+    engine.setTrackChain(0, &.{dry.device()});
+    engine.setTrackChain(1, &.{ wet.device(), unit.device() });
+    engine.setTrackSynthParam(1, 0, 7, 2, &.{.{ .beat = 0, .value = 1 }});
+    var out: [128 * channels]Sample = undefined;
+    engine.transport.play();
+    engine.process(&out);
+    try std.testing.expectEqual(@as(u64, 48), engine.mixLatencyFrames());
+    try std.testing.expectEqual(@as(Sample, 0), out[0]);
+    try std.testing.expect(out[48 * channels] > 0.3);
 }

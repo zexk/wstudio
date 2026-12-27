@@ -473,15 +473,20 @@ pub const FxUnit = struct {
         self.payload.device().reset();
     }
 
+    fn latencyTarget(self: *const FxUnit) ?u32 {
+        return switch (self.payload) {
+            .pitch_shift, .limiter, .sat, .tape => self.instance_id,
+            else => null,
+        };
+    }
+
     fn latencyFrames(self: *FxUnit) u32 {
         // A settled bypass is a wire: it neither delays nor processes, so
         // it must not claim the payload's latency and have the engine
         // compensate for a unit that is not running.
         if (self.bypassed and self.wet == 0.0) return 0;
-        if (self.mod_bus != null and self.mod_bus.?.count != 0) switch (self.payload) {
-            .pitch_shift, .limiter, .sat, .tape => return self.withModulation(.latency, &.{}),
-            else => {},
-        };
+        if (self.mod_bus != null and self.mod_bus.?.count != 0 and self.latencyTarget() != null)
+            return self.withModulation(.latency, &.{});
         return self.payload.device().latencyFrames();
     }
 
@@ -524,6 +529,12 @@ pub const FxUnit = struct {
     }
 
     const vtable: dsp.Device.VTable = .{
+        .latency_target = struct {
+            fn call(ptr: *anyopaque) ?u32 {
+                const self: *FxUnit = @ptrCast(@alignCast(ptr));
+                return self.latencyTarget();
+            }
+        }.call,
         .sample_offset_events = struct {
             fn call(ptr: *anyopaque) bool {
                 const self: *FxUnit = @ptrCast(@alignCast(ptr));

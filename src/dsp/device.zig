@@ -190,6 +190,9 @@ pub const Device = struct {
                 return 0;
             }
         }.zero,
+        /// A built-in whose delay depends on its controls can opt in to
+        /// receiving its block-start values before route compensation.
+        latency_target: ?*const fn (ptr: *anyopaque) ?u32 = null,
         sample_offset_events: *const fn (ptr: *anyopaque) bool = struct {
             fn no(_: *anyopaque) bool {
                 return false;

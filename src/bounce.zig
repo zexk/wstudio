@@ -142,7 +142,7 @@ const RenderRun = struct {
         engine.drainControls();
         resetDevices(session);
         engine.limiter.reset();
-        const run: RenderRun = .{
+        var run: RenderRun = .{
             .session = session,
             .isolated_track = isolated_track,
             .was_playing = engine.transport.playing,
@@ -150,11 +150,13 @@ const RenderRun = struct {
             .was_looping = engine.transport.loop_enabled,
             .frames_left = bounce_range.total_frames,
             .content_left = bounce_range.content_frames,
-            .discard_frames = if (isolated_track) |track| engine.trackLatencyFrames(track) else engine.mixLatencyFrames(),
+            .discard_frames = 0,
         };
         engine.transport.loop_enabled = false;
         engine.transport.seekFrames(bounce_range.start_frame);
         engine.transport.play();
+        engine.prepareLatencyAutomation(engine.transport.positionBeats());
+        run.discard_frames = if (isolated_track) |track| engine.trackLatencyFrames(track) else engine.mixLatencyFrames();
         return run;
     }
 
@@ -778,4 +780,38 @@ test "offline render leaves an armed count-in and live playhead untouched" {
     try std.testing.expectEqual(remaining, engine.pre_roll_frames_remaining);
     try std.testing.expectEqual(321, engine.uiSnapshot().position_frames);
     try std.testing.expect(std.mem.allEqual(types.Sample, &buffer, 0));
+}
+
+test "FX automation at the bounce start determines how many frames to discard" {
+    const allocator = std.testing.allocator;
+    var session = try Session.initDefaultWithSampleRate(allocator, 48_000);
+    defer session.deinit();
+    const engine = session.engine;
+    const rack = session.racks.items[0];
+    const unit = try rack.fx.insert(allocator, 0, .limiter, 48_000);
+    session.syncTrackChain(0, rack);
+    const start = engine.transport.framesAtBeats(1);
+    var source = [_]types.Sample{0} ** 128;
+    source[0] = 0.25;
+    source[source.len - 1] = 0.5;
+    engine.trackAt(0).pan = -1;
+    engine.setTrackAudioRegions(0, &.{.{
+        .start_frame = start,
+        .end_frame = start + source.len,
+        .source_start_frame = 0,
+        .source_length_frames = source.len,
+        .source_sample_rate = 48_000,
+        .channel_count = 1,
+        .samples = &source,
+    }});
+    engine.setTrackSynthParam(0, 0, unit.instance_id, 2, &.{
+        .{ .beat = 0, .value = 0 },
+        .{ .beat = 1, .value = 1 },
+    });
+    var out: [source.len * engine_mod.channels]types.Sample = undefined;
+    render(&session, &out, start);
+    for (source, 0..) |sample, i| try std.testing.expectEqual(sample, out[i * engine_mod.channels]);
+    unit.payload.limiter.lookahead_ms = 0;
+    renderTrack(&session, 0, &out, .{ .start_frame = start, .content_frames = source.len, .total_frames = source.len, .has_loop_region = false });
+    for (source, 0..) |sample, i| try std.testing.expectEqual(sample, out[i * engine_mod.channels]);
 }
