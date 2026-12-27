@@ -173,10 +173,8 @@ pub const Region = struct {
     /// Cents per MIDI key of pitch change (100 = normal chromatic tracking,
     /// 0 = the whole region plays at one fixed pitch regardless of key).
     scale_tuning_cents: f32,
-    /// Total fixed tuning offset in semitones - `coarseTune` +
-    /// `fineTune`/100 + the sample's own `pitchCorrection`/100, pre-summed
-    /// so playback only does one addition per voice trigger.
-    tune_semitones: f32,
+    /// Fixed tuning including pitch correction and any native-rate offset.
+    tune_semitones: f64,
 
     /// -1..1, linear pan law (matches dsp/pad.zig's renderVoice).
     pan: f32,
@@ -247,10 +245,8 @@ pub const Preset = struct {
 /// their source format into this playback model.
 pub const SampleBank = struct {
     allocator: std.mem.Allocator,
-    /// Every sample's PCM, concatenated, resampled to the engine's sample
-    /// rate at load time (see `parse`'s `target_sample_rate` - matches
-    /// dsp/pad.zig's decodeWav, which resamples on load rather than the
-    /// audio thread doing dual-rate math per voice). f32 in roughly [-1, 1].
+    /// Concatenated PCM. Single-rate SF2 banks are resampled on load.
+    /// Mixed-rate banks and SFZ use each region's tuning for playback.
     sample_data: []f32,
     presets: []Preset,
 
@@ -583,12 +579,7 @@ fn parseImpl(allocator: std.mem.Allocator, bytes: []const u8, target_sample_rate
     if (raw_sample_data.len == 0) return error.NoSamples;
     if (raw_sample_data.len & 1 != 0) return error.MalformedChunk;
 
-    // Raw sample data is 16-bit signed PCM mono, per spec. Convert once to
-    // f32 and resample to the engine's rate up front (see SoundFont.
-    // sample_data's doc comment) - every region's start/end/loop indices
-    // below are rewritten from the shdr's native-rate frame numbers to this
-    // resampled array's own indices in lock step, so the ratio must be
-    // computed the same way here as in `resample`.
+    if (target_sample_rate == 0) return error.InvalidSampleRate;
     const raw_frames = raw_sample_data.len / 2;
     const native = try allocator.alloc(f32, raw_frames);
     defer allocator.free(native);
@@ -597,20 +588,19 @@ fn parseImpl(allocator: std.mem.Allocator, bytes: []const u8, target_sample_rate
         s.* = @as(f32, @floatFromInt(v)) / 32768.0;
     }
 
-    // Instruments and samples are typically each recorded at one common
-    // rate; resampling the whole pool once (rather than per sample header)
-    // keeps every region's index math a single shared ratio. A shdr whose
-    // own dwSampleRate differs from the pool's dominant rate is rare enough
-    // (and the spec doesn't mandate a single file-wide rate) that this
-    // accepts a small pitch error for such an outlier sample - same
-    // documented-tradeoff spirit as skipping modulators.
-    const src_rate = if (h.shdr.len > 0 and h.shdr[0].sample_rate > 0) h.shdr[0].sample_rate else target_sample_rate;
+    // Sample headers can share PCM with different tunings. Keep native
+    // indices when no single resampling ratio fits the entire pool.
+    const mixed = for (h.shdr[1..]) |header| {
+        if (header.sample_rate != h.shdr[0].sample_rate) break true;
+    } else false;
+    const src_rate = if (mixed or h.shdr[0].sample_rate == 0) target_sample_rate else h.shdr[0].sample_rate;
     const sample_data = if (src_rate == target_sample_rate)
         try allocator.dupe(f32, native)
     else
         try pad_dsp.resample(allocator, native, src_rate, target_sample_rate);
     errdefer allocator.free(sample_data);
-    const rate_ratio: f64 = @as(f64, @floatFromInt(target_sample_rate)) / @as(f64, @floatFromInt(@max(src_rate, 1)));
+    const target: f64 = @floatFromInt(target_sample_rate);
+    const rate_ratio = target / @as(f64, @floatFromInt(src_rate));
 
     const scaleIdx = struct {
         fn f(v: u32, ratio: f64, len: usize) u32 {
@@ -690,7 +680,10 @@ fn parseImpl(allocator: std.mem.Allocator, bytes: []const u8, target_sample_rate
                 const vel_hi = @min(pvr.hi, iz.vel_hi);
                 if (key_lo > key_hi or vel_lo > vel_hi) continue; // ranges don't overlap - this pairing never plays
 
-                const region = try resolveRegion(iz.gens, pset, h.shdr[iz.sample_id], key_lo, key_hi, vel_lo, vel_hi, sample_data.len, rate_ratio, scaleIdx);
+                const header = h.shdr[iz.sample_id];
+                var region = try resolveRegion(iz.gens, pset, header, key_lo, key_hi, vel_lo, vel_hi, sample_data.len, rate_ratio, scaleIdx);
+                if (mixed and header.sample_rate > 0)
+                    region.tune_semitones += 12.0 * std.math.log2(@as(f64, @floatFromInt(header.sample_rate)) / target);
                 try regions.append(allocator, region);
             }
         }
@@ -892,6 +885,10 @@ const TestBuilder = struct {
 /// dsp/soundfont_player.zig's - can build a real, spec-legal fixture
 /// without duplicating this ~150 lines of hand-rolled RIFF writing.
 pub fn buildTestSf2(allocator: std.mem.Allocator, loop: bool, sample_rate: u32) ![]u8 {
+    return testSf2WithRates(allocator, loop, &.{sample_rate});
+}
+
+fn testSf2WithRates(allocator: std.mem.Allocator, loop: bool, rates: []const u32) ![]u8 {
     // 200 frames of a simple ramp so playback tests can assert non-silence
     // and loop wrap-around cheaply.
     const frame_count: usize = 200;
@@ -906,19 +903,21 @@ pub fn buildTestSf2(allocator: std.mem.Allocator, loop: bool, sample_rate: u32) 
     defer sdta.deinit();
     try sdta.leaf("smpl", pcm);
 
-    // shdr: one real sample + one terminal ("EOS") record.
+    // The last header is the one the instrument actually selects.
     var shdr: TestBuilder = .{ .allocator = allocator };
     defer shdr.deinit();
-    try shdr.writeName20("testsample");
-    try shdr.writeU32(0);
-    try shdr.writeU32(frame_count);
-    try shdr.writeU32(20);
-    try shdr.writeU32(180);
-    try shdr.writeU32(sample_rate);
-    try shdr.buf.append(allocator, 60); // originalPitch = C4
-    try shdr.buf.append(allocator, 0); // pitchCorrection
-    try shdr.writeU16(0); // sampleLink
-    try shdr.writeU16(1); // sfSampleType = mono
+    for (rates) |sample_rate| {
+        try shdr.writeName20("testsample");
+        try shdr.writeU32(0);
+        try shdr.writeU32(frame_count);
+        try shdr.writeU32(20);
+        try shdr.writeU32(180);
+        try shdr.writeU32(sample_rate);
+        try shdr.buf.append(allocator, 60); // originalPitch = C4
+        try shdr.buf.append(allocator, 0); // pitchCorrection
+        try shdr.writeU16(0); // sampleLink
+        try shdr.writeU16(1); // sfSampleType = mono
+    }
     try shdr.writeName20("EOS");
     try shdr.buf.appendNTimes(allocator, 0, 26);
 
@@ -930,7 +929,7 @@ pub fn buildTestSf2(allocator: std.mem.Allocator, loop: bool, sample_rate: u32) 
     try igen.writeU16(gen_sample_modes);
     try igen.writeI16(if (loop) 1 else 0);
     try igen.writeU16(gen_sample_id);
-    try igen.writeU16(0);
+    try igen.writeU16(@intCast(rates.len - 1));
 
     // ibag: zone 0 starts at igen offset 0; terminal record marks the end.
     var ibag: TestBuilder = .{ .allocator = allocator };
@@ -1050,6 +1049,26 @@ test "parse: minimal single-sample soundfont resolves one preset and region" {
     try std.testing.expectApproxEqAbs(@as(f32, 0.0), r.pan, 1e-6);
     try std.testing.expectApproxEqAbs(@as(f32, 0.0), r.tune_semitones, 1e-6);
     try std.testing.expectApproxEqAbs(@as(f32, 1.0), r.attenuation_gain, 1e-6);
+}
+
+test "mixed-rate SoundFont samples keep their own pitch and duration at 48 kHz" {
+    const Player = @import("soundfont_player.zig").SoundfontPlayer;
+    for ([_][2]u32{ .{ 44_100, 96_000 }, .{ 96_000, 44_100 } }) |rates| {
+        const bytes = try testSf2WithRates(std.testing.allocator, false, &rates);
+        defer std.testing.allocator.free(bytes);
+        var player = Player.init(std.testing.allocator, 48_000);
+        defer player.deinit();
+        try player.loadSf2(bytes);
+        player.trigger(60, 1, 0);
+        const v = &player.voices[0];
+        const playback_frames = @as(f64, @floatFromInt(v.region.end - v.region.start)) / v.playback_rate;
+        const expected = 200.0 * 48_000.0 / @as(f64, @floatFromInt(rates[1]));
+        try std.testing.expectApproxEqAbs(expected, playback_frames, 1e-6);
+        var out = [_]f32{0} ** (256 * 2);
+        player.processBlock(&out);
+        try std.testing.expect(!v.active);
+        try std.testing.expectEqual(@ceil(expected), v.elapsed_frames);
+    }
 }
 
 test "parse: loop flag and loop points survive resampling" {
