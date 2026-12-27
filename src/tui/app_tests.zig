@@ -8279,6 +8279,24 @@ test "track delete remaps alternate audio editor context" {
     try std.testing.expectEqual(@as(u16, 1), app.audio_track);
 }
 
+test "macros: blocked recursive calls consume the register name without editing" {
+    var app = try pianoRollApp();
+    defer app.deinit();
+    const pp = &app.session.racks.items[0].pattern_player.?;
+    app.piano_cursor_step = 0;
+    app.piano_cursor_pitch = 60;
+
+    typeKeys(&app, "qn@nq@n");
+    try std.testing.expect(pp.noteAt(60, 0) == null);
+    try std.testing.expectEqual(app_mod.MacroPending.none, app.macro_pending);
+
+    // a calls b twice and b calls a. Only a's own movement should run.
+    typeKeys(&app, "qal2@bqqb@aq");
+    app.piano_cursor_step = 0;
+    typeKeys(&app, "@a");
+    try std.testing.expectEqual(1, app.piano_cursor_step);
+}
+
 test "macros: a self-replaying register terminates via the depth cap" {
     var app = try pianoRollApp();
     defer app.deinit();

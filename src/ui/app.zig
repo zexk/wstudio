@@ -789,6 +789,7 @@ pub const App = struct {
     /// re-recorded, and nesting is capped so a register that (indirectly)
     /// replays itself terminates instead of recursing forever.
     macro_replay_depth: u8 = 0,
+    macro_replay_stack: [max_macro_depth]u8 = undefined,
     /// The `` ` `` (backtick) alternate: the workspace context the last
     /// view-switching key departed from. Captured by a single hook in
     /// handleKey, so every switch path feeds it - editor keys, `:`
@@ -1598,7 +1599,7 @@ pub const App = struct {
                 self.setStatus("record macro: name it a-z", .{});
                 return true;
             }
-            if (key.char == '@' and self.macro_replay_depth < max_macro_depth) {
+            if (key.char == '@') {
                 self.macro_pending = .play;
                 self.macro_pending_count = @intCast(@max(1, self.takeCount()));
                 return true;
@@ -1626,6 +1627,13 @@ pub const App = struct {
     /// 0), so the stream is read in place; nested `@` in a replayed take
     /// works up to max_macro_depth and then goes inert.
     fn replayMacro(self: *App, reg: u8, count: u32, now_ns: i96) void {
+        // Check after consuming both keys so a blocked @n can't insert
+        // a note. Counted cycles would multiply at every nesting level.
+        const active = self.macro_replay_stack[0..self.macro_replay_depth];
+        if (active.len == max_macro_depth or std.mem.indexOfScalar(u8, active, reg) != null) {
+            self.setStatus("macro nesting stopped at @{c}", .{'a' + reg});
+            return;
+        }
         const len = self.macro_reg_lens[reg];
         if (len == 0) {
             self.setStatus("register @{c} is empty", .{'a' + reg});
@@ -1638,6 +1646,7 @@ pub const App = struct {
             return;
         }
         self.macro_last_played = reg;
+        self.macro_replay_stack[self.macro_replay_depth] = reg;
         self.macro_replay_depth += 1;
         defer self.macro_replay_depth -= 1;
         var n: u32 = 0;
