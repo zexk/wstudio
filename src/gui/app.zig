@@ -36,7 +36,7 @@ pub const App = struct {
     arrangement_drag: ?arrangement_view.ClipDrag = null,
     piano_mouse_edit: ?piano_view.MouseEdit = null,
     eq_drag_band: ?u8 = null,
-    eq_analyzer_key: ?struct { source: u32, unit: ?*ws.FxUnit } = null,
+    eq_analyzer_key: ?struct { source: u32, unit: ?*ws.FxUnit, request_id: u32 = 0 } = null,
     waveform_drag: ?sampler_view.RegionHandle = null,
     waveform_slice_glow: [ws.dsp.Slicer.max_slices]f32 = @splat(0),
     waveform_glow_last_ns: i128 = 0,
@@ -598,4 +598,26 @@ test {
     _ = @import("views/step_grid.zig");
     _ = @import("views/synth.zig");
     _ = @import("views/tracks.zig");
+}
+
+test "spectrum resumes when returning to the same filter after another effect" {
+    var app: App = .{ .core = try app_mod.App.init(std.testing.allocator, std.Io.failing) };
+    defer app.deinit();
+    const fx = &app.core.session.racks.items[0].fx;
+    const filter = try fx.insert(app.core.session.allocator, 0, .filter, app.core.session.project.sample_rate);
+    _ = try fx.insert(app.core.session.allocator, 1, .comp, app.core.session.project.sample_rate);
+    app.core.view = .track_spectrum;
+    const editor = @import("../ui/editors/fx_editor.zig");
+    const fx_eq = @import("views/fx_eq.zig");
+    const engine = app.core.session.engine;
+    fx_eq.ensureEqAnalyzer(&app, .track, filter);
+    engine.drainControls();
+    try std.testing.expectEqual(@as(?*anyopaque, filter), engine.active_spectrum_target);
+    editor.setFocus(&app.core, .track, 1);
+    engine.drainControls();
+    try std.testing.expectEqual(ws.engine.SpectrumSource.none, engine.active_spectrum_source);
+    editor.setFocus(&app.core, .track, 0);
+    fx_eq.ensureEqAnalyzer(&app, .track, filter);
+    engine.drainControls();
+    try std.testing.expectEqual(@as(?*anyopaque, filter), engine.active_spectrum_target);
 }

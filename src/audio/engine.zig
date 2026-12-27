@@ -478,6 +478,9 @@ pub const Engine = struct {
     transport: Transport,
     commands: Spsc(Command, 256) = .{},
     requested_loop: ?LoopRegion = null,
+    /// Control thread only. Shared editor actions can park the analyzer
+    /// between two draws of the same graphical effect panel.
+    spectrum_request_id: u32 = 0,
     /// `Spsc` is single-producer only, but the control/UI thread isn't the
     /// only one calling `send` - a live MIDI input device dispatches from
     /// its own reader thread (see `MidiIn.dispatch`/`sendMidi` below). A
@@ -1250,6 +1253,7 @@ pub const Engine = struct {
     pub fn send(self: *Engine, cmd: Command) bool {
         if (self.commands.push(cmd)) {
             if (cmd == .set_loop) self.requested_loop = cmd.set_loop;
+            if (cmd == .set_spectrum_active) self.spectrum_request_id +%= 1;
             return true;
         }
         _ = self.dropped_commands.fetchAdd(1, .monotonic);
