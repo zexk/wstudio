@@ -843,14 +843,15 @@ pub fn doUndo(app: *App) void {
     // A still-open coalescing batch (param nudge / FX nudge) hasn't reached
     // the undo stack yet - flush it first so `u` right after nudging (with
     // no intervening cursor move) undoes the edit just made, not an older
-    // one. Same "a fresh edit clears redo" rule as any other flush; doRedo
-    // does NOT do this, since flushing there would wipe the very redo
-    // entry it's about to pop.
+    // one.
     flushParamNudge(app);
     flushFxNudge(app);
     applyAndPark(app, true);
 }
 
 pub fn doRedo(app: *App) void {
+    // A nudge since the last undo has already started a new edit.
+    flushParamNudge(app);
+    flushFxNudge(app);
     applyAndPark(app, false);
 }

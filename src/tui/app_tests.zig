@@ -7257,6 +7257,41 @@ test "param undo restores the exact value even when a nudge hit the clamp" {
     try std.testing.expectApproxEqAbs(@as(f32, 1.0), synth.sustain, 1e-6);
 }
 
+test "a fresh synth nudge invalidates redo before the cursor moves" {
+    var app = try synthEditorApp();
+    defer app.deinit();
+    var block: [64]types.Sample = undefined;
+    app.synth_cursor = 18;
+    const synth = &app.session.racks.items[0].instrument.poly_synth;
+    synth.sustain = 0.5;
+    app.session.engine.process(&block);
+    typeKeys(&app, "l");
+    app.session.engine.process(&block);
+    typeKeys(&app, "u");
+    app.session.engine.process(&block);
+    try std.testing.expectEqual(0.5, synth.sustain);
+    typeKeys(&app, "hU");
+    app.session.engine.process(&block);
+    try std.testing.expect(synth.sustain < 0.5);
+    typeKeys(&app, "u");
+    app.session.engine.process(&block);
+    try std.testing.expectEqual(0.5, synth.sustain);
+}
+
+test "a fresh FX nudge invalidates redo before the cursor moves" {
+    var app = try testApp();
+    defer app.deinit();
+    spectrum_ed.switchToTrack(&app, 0);
+    const fx = &app.session.racks.items[0].fx;
+    _ = try fx.insert(app.allocator, 0, .comp, app.session.project.sample_rate);
+    app.session.syncTrackChain(0, app.session.racks.items[0]);
+    const before = spectrum_ed.getParam(&fx.units.items[0].payload, 0);
+    typeKeys(&app, "luhU");
+    try std.testing.expect(spectrum_ed.getParam(&fx.units.items[0].payload, 0) < before);
+    typeKeys(&app, "u");
+    try std.testing.expectEqual(before, spectrum_ed.getParam(&fx.units.items[0].payload, 0));
+}
+
 test "param undo keeps opposite nudges when the first hit the clamp" {
     var app = try synthEditorApp();
     defer app.deinit();
