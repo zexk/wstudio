@@ -9459,6 +9459,29 @@ test "editor command state keeps a browser pad selection visible after / search"
     }
 }
 
+test "editor command state cancels a pending delete when the mouse changes tracks" {
+    var app = try testApp();
+    defer app.deinit();
+    typeKeys(&app, "d");
+    app.handleMouse(.{ .x = 5, .y = app_mod.content_top, .button = .none, .kind = .scroll_down }, 80, 24, 0);
+    typeKeys(&app, "d");
+    try std.testing.expectEqual(@as(usize, 3), app.session.racks.items.len);
+    try std.testing.expect(app.tracks_del_pending);
+}
+
+test "editor command state clears track visual selection when a click opens another view" {
+    var app = try testApp();
+    defer app.deinit();
+    var buf: [8 * 1024]u8 = undefined;
+    var w = std.Io.Writer.fixed(&buf);
+    try tui_mod.draw(&app, &w, .{ .cols = 80, .rows = 24 });
+    typeKeys(&app, "v");
+    app.handleMouse(.{ .x = 5, .y = app_mod.content_top + 3, .button = .left, .kind = .press }, 80, 24, 0);
+    try std.testing.expectEqual(AppView.sampler_editor, app.view);
+    try std.testing.expectEqual(ws.input.Mode.normal, app.modal.mode);
+    try std.testing.expect(app.tracks_visual_anchor == null);
+}
+
 test "pendingCmdText renders operator, count, and visual width" {
     var app = try testApp();
     defer app.deinit();

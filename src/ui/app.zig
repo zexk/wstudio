@@ -2589,6 +2589,8 @@ pub const App = struct {
     /// but never truncates), so a mute/solo column click zone can't be
     /// derived reliably from the track index alone.
     fn tracksMouse(self: *App, ev: modal_mod.MouseEvent, row: usize) void {
+        if (ev.kind == .press or ev.kind == .scroll_up or ev.kind == .scroll_down) self.cancelPendingCommand();
+        defer if (self.view != .tracks and self.tracks_visual_anchor != null) self.exitTracksVisual();
         switch (ev.kind) {
             .press => {
                 self.tracksRowSync();
