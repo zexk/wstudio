@@ -1165,6 +1165,7 @@ pub const App = struct {
             app.session.deinit();
             app.session = loaded;
             app.setProjectPath(path);
+            app.warnMissingBanks("");
         }
         app.applyUserConfig(user_config, init_path == null);
         app.promptIfBackupNewer(if (init_path) |path| path else app.defaultProjectPath());
@@ -5124,6 +5125,26 @@ pub const App = struct {
         return .{ .kind = kind, .session = session };
     }
 
+    fn warnMissingBanks(self: *App, prefix: []const u8) void {
+        const library = ws.dsp.builtin_library;
+        var missing = std.EnumSet(library.Id).initEmpty();
+        for (self.session.racks.items) |rack| switch (rack.instrument) {
+            .soundfont, .acoustic => |*sf| if (sf.font == null) {
+                if (sf.builtin) |id| missing.insert(id);
+            },
+            else => {},
+        };
+        if (missing.count() == 0) return;
+        var buf: [library.id_names.len]u8 = undefined;
+        var names = std.Io.Writer.fixed(&buf);
+        var it = missing.iterator();
+        while (it.next()) |id| {
+            if (names.end > 0) names.writeByte(',') catch unreachable;
+            names.writeAll(@tagName(id)) catch unreachable;
+        }
+        self.setStatus("{s}missing acoustic banks: {s}", .{ prefix, names.buffered() });
+    }
+
     pub fn installPreparedReload(self: *App, prepared: PreparedReload) void {
         self.session.deinit();
         self.session = prepared.session;
@@ -5132,10 +5153,12 @@ pub const App = struct {
             .load => {
                 self.setProjectPath(self.pendingReloadPath());
                 self.setStatus("loaded: {s}", .{self.projectPath().?});
+                self.warnMissingBanks("");
             },
             .restore_backup => {
                 self.dirty = true;
                 self.setStatus("restored from autosave backup; :write to keep it", .{});
+                self.warnMissingBanks("restored backup, :write to keep it. ");
             },
             .blank => {
                 self.clearProjectPath();

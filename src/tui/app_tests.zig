@@ -11712,6 +11712,45 @@ test "acoustic load failure keeps recovery status" {
     try std.testing.expect(std.mem.endsWith(u8, status, "; reinstall wstudio"));
 }
 
+test "unavailable acoustic banks are reported on open and reload and survive saving" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try redirectHome(&tmp);
+    var path_buf: [96]u8 = undefined;
+    const path = try std.fmt.bufPrint(&path_buf, ".zig-cache/tmp/{s}/bank.wsj", .{&tmp.sub_path});
+    {
+        var session = try ws.Session.initDefault(std.testing.allocator);
+        defer session.deinit();
+        try session.setInstrument(0, .acoustic);
+        try session.racks.items[0].instrument.acoustic.loadBuiltin(std.testing.io, .harpsichord);
+        try ws.persist.save(std.testing.allocator, &session, std.testing.io, path);
+    }
+
+    // Hide only the library from this App, leaving the project and cwd alone.
+    var io = std.testing.io;
+    var vtable = io.vtable.*;
+    vtable.dirOpenDir = struct {
+        fn open(ctx: ?*anyopaque, dir: std.Io.Dir, name: []const u8, opts: std.Io.Dir.OpenOptions) std.Io.Dir.OpenError!std.Io.Dir {
+            if (std.mem.eql(u8, std.fs.path.basename(name), "library")) return error.FileNotFound;
+            return std.testing.io.vtable.dirOpenDir(ctx, dir, name, opts);
+        }
+    }.open;
+    io.vtable = &vtable;
+    var app = try App.initConfigured(std.testing.allocator, io, path, .{});
+    defer app.deinit();
+    try std.testing.expectEqual(0, app.session.racks.items[0].instrument.acoustic.presetCount());
+    const warned_open = std.mem.indexOf(u8, app.status_buf[0..app.status_len], "harpsichord") != null;
+    app.requestReload(path);
+    app.installPreparedReload(app.preparePendingReload().?);
+    const warned_reload = std.mem.indexOf(u8, app.status_buf[0..app.status_len], "harpsichord") != null;
+    try ws.persist.save(std.testing.allocator, &app.session, io, path);
+    var restored = try ws.persist.load(std.testing.allocator, std.testing.io, path);
+    defer restored.deinit();
+    try std.testing.expectEqualStrings("Italian Harpsichord", restored.racks.items[0].instrument.acoustic.presetName());
+    try std.testing.expect(warned_open);
+    try std.testing.expect(warned_reload);
+}
+
 test "soundfont is a separate instrument: its picker lists the loaded font, not the bundled banks" {
     var app = try testApp();
     defer app.deinit();
