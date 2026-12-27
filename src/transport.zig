@@ -69,8 +69,20 @@ pub const Transport = struct {
         return self.barBeatAtFrames(self.position_frames);
     }
 
+    // framesAtBeats floors fractional frames. A change later in this
+    // sample already belongs to it, even if its continuous beat is ahead.
+    fn beatForPoints(self: *const Transport, frame: u64, points: anytype) f64 {
+        var beat = self.beatsAtFrames(frame);
+        for (points) |point| {
+            if (point.beat <= beat) continue;
+            if (self.framesAtBeats(point.beat) != frame) break;
+            beat = point.beat;
+        }
+        return beat;
+    }
+
     pub fn barBeatAtFrames(self: *const Transport, position_frames: u64) BarBeat {
-        const target = self.beatsAtFrames(position_frames);
+        const target = self.beatForPoints(position_frames, self.meterPoints());
         if (!std.math.isFinite(target)) {
             const beats_per_bar: u64 = @max(self.time_signature.beats_per_bar, 1);
             return .{ .bar = std.math.maxInt(u64) / beats_per_bar, .beat = std.math.maxInt(u64) % beats_per_bar };
@@ -88,12 +100,15 @@ pub const Transport = struct {
             meter = point;
         }
         const bar_beats = meter.quarterBeatsPerBar();
-        const within_segment = @max(target - segment_beat, 0.0);
+        const beat_unit_quarters = 4.0 / @as(f64, @floatFromInt(meter.denominator));
+        var within_segment = @max(target - segment_beat, 0.0);
+        const next = @ceil(within_segment / beat_unit_quarters) * beat_unit_quarters;
+        if (next > within_segment and self.framesAtBeats(segment_beat + next) == position_frames)
+            within_segment = next;
         const segment_bars = @floor(within_segment / bar_beats);
         if (segment_bars >= @as(f64, @floatFromInt(std.math.maxInt(u64) - bars))) return .{ .bar = std.math.maxInt(u64), .beat = 0 };
         bars += @intFromFloat(segment_bars);
         const within_bar = @mod(within_segment, bar_beats);
-        const beat_unit_quarters = 4.0 / @as(f64, @floatFromInt(meter.denominator));
         return .{ .bar = bars, .beat = @intFromFloat(@floor(within_bar / beat_unit_quarters)) };
     }
 
@@ -106,11 +121,11 @@ pub const Transport = struct {
     }
 
     pub fn currentTempo(self: *const Transport) f64 {
-        return time_map.tempoAt(self.tempoPoints(), self.tempo_bpm, self.positionBeats());
+        return time_map.tempoAt(self.tempoPoints(), self.tempo_bpm, self.beatForPoints(self.position_frames, self.tempoPoints()));
     }
 
     pub fn currentMeter(self: *const Transport) time_map.MeterPoint {
-        return time_map.meterAt(self.meterPoints(), self.baseMeter(), self.positionBeats());
+        return time_map.meterAt(self.meterPoints(), self.baseMeter(), self.beatForPoints(self.position_frames, self.meterPoints()));
     }
 
     pub fn beatAtBar(self: *const Transport, target_bar: u64) f64 {
@@ -209,6 +224,31 @@ test "musical time at 120 bpm" {
     const pos = t.positionBarBeat();
     try std.testing.expectEqual(@as(u64, 1), pos.bar);
     try std.testing.expectEqual(@as(u64, 2), pos.beat);
+}
+
+test "a seek to the mapped downbeat selects the new tempo and meter" {
+    var t: Transport = .{ .sample_rate = 48_000, .tempo_bpm = 95 };
+    t.setTempoPoint(.{ .beat = 4, .bpm = 60 });
+    t.setMeterPoint(.{ .beat = 4, .numerator = 3, .denominator = 8 });
+    const boundary = t.framesAtBeats(4);
+    t.seekFrames(boundary - 1);
+    try std.testing.expectEqual(95, t.currentTempo());
+    try std.testing.expectEqual(4, t.currentMeter().numerator);
+    try std.testing.expectEqual(BarBeat{ .bar = 0, .beat = 3 }, t.positionBarBeat());
+    t.seekFrames(boundary);
+    try std.testing.expectEqual(60, t.currentTempo());
+    try std.testing.expectEqual(3, t.currentMeter().numerator);
+    try std.testing.expectEqual(BarBeat{ .bar = 1, .beat = 0 }, t.positionBarBeat());
+    try std.testing.expectEqual(BarBeat{ .bar = 1, .beat = 1 }, t.barBeatAtFrames(t.framesAtBeats(4.5)));
+}
+
+test "bar and beat readout switches at fractional frame boundaries" {
+    var t: Transport = .{ .sample_rate = 44_100, .tempo_bpm = 121 };
+    for (1..17) |i| {
+        const frame = t.framesAtBeats(@floatFromInt(i));
+        try std.testing.expectEqual(BarBeat{ .bar = (i - 1) / 4, .beat = (i - 1) % 4 }, t.barBeatAtFrames(frame - 1));
+        try std.testing.expectEqual(BarBeat{ .bar = i / 4, .beat = i % 4 }, t.barBeatAtFrames(frame));
+    }
 }
 
 test "beat conversion saturates extreme lengths" {
