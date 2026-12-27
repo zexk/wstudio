@@ -382,7 +382,8 @@ fn combinedResponseDb(eq: *const ws.dsp.eq.ParametricEq, freq: f32) f32 {
     for (&eq.bands) |*band| if (band.enabled) {
         total_mag *= ws.dsp.eq.bandMagnitude(band, freq, eq.sr);
     };
-    return 20.0 * std.math.log10(@max(1.0e-6, total_mag));
+    const makeup = if (eq.auto_gain) eq.auto_gain_db else 0;
+    return 20.0 * std.math.log10(@max(1.0e-6, total_mag)) + makeup;
 }
 
 test "every EQ band gets a distinct color in every theme" {
@@ -424,4 +425,22 @@ test "EQ pixel mapping round-trips a frequency and a gain" {
     // Out of range clamps to an edge rather than drawing off the curve.
     try testing.expectApproxEqAbs(origin[0], eqFreqX(origin[0], size[0], 1), 0.01);
     try testing.expectApproxEqAbs(origin[1] + size[1], eqDbY(origin[1], size[1], -40), 0.01);
+}
+
+test "effect plot combines EQ bands with the applied auto gain" {
+    var eq = ws.dsp.eq.ParametricEq.init(48_000);
+    eq.setType(3, .lowshelf, 1);
+    eq.setGain(3, 12);
+    eq.setAutoGain(true);
+    var buf: [4800 * 2]ws.types.Sample = undefined;
+    for (0..4800) |i| {
+        const x = 0.1 * @sin(2 * std.math.pi * @as(f32, @floatFromInt(i % 48)) / 48);
+        buf[i * 2] = x;
+        buf[i * 2 + 1] = x;
+    }
+    eq.processBlock(&buf);
+    var energy: f32 = 0;
+    for (buf[4800..]) |x| energy += x * x;
+    const measured = 10 * @log10(energy / (2400 * 0.01));
+    try std.testing.expectApproxEqAbs(measured, combinedResponseDb(&eq, 1000), 0.02);
 }
