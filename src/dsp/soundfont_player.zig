@@ -539,10 +539,13 @@ fn renderVoice(
     master_pan: f32,
 ) void {
     const region = &v.region;
+    const start_f: f64 = @floatFromInt(region.start);
     const end_f: f64 = @floatFromInt(region.end);
     const loop_start_f: f64 = @floatFromInt(region.loop_start);
     const loop_end_f: f64 = @floatFromInt(region.loop_end);
     const can_loop = region.loops and loop_end_f > loop_start_f;
+    const body = samples[region.start..if (can_loop) region.loop_end else region.end];
+    const loop = if (can_loop) samples[region.loop_start..region.loop_end] else &.{};
 
     const pan = std.math.clamp(region.pan + master_pan, -1.0, 1.0);
     const level: f32 = master_gain * region.attenuation_gain * v.vel;
@@ -571,7 +574,15 @@ fn renderVoice(
             break;
         }
 
-        var s = pad_dsp.sampleAtCubic(samples, v.read_pos);
+        // Cubic taps must not reach into the next sample in the bank.
+        // On the seam the next tap is the first frame of the loop.
+        var s = if (can_loop and v.read_pos >= loop_start_f) blk: {
+            if (v.read_pos > loop_end_f - 1) {
+                const t: f32 = @floatCast(v.read_pos - (loop_end_f - 1));
+                break :blk loop[loop.len - 1] * (1 - t) + loop[0] * t;
+            }
+            break :blk pad_dsp.sampleAtCubic(loop, v.read_pos - loop_start_f);
+        } else pad_dsp.sampleAtCubic(body, v.read_pos - start_f);
         if (v.use_filter) s = v.filt.process(s, &v.filt_state);
 
         const env: f32 = blk: {
@@ -708,6 +719,38 @@ test "loaded soundfont is audible at the mapped note and silent for note-off aft
     var any_active = false;
     for (p.voices) |v| any_active = any_active or v.active;
     try std.testing.expect(!any_active);
+}
+
+test "fractional SoundFont reads stay inside the selected region" {
+    var p = try testPlayer();
+    defer p.deinit();
+    var region = p.font.?.presets[0].regions[0];
+    region.start = 1;
+    region.end = 6;
+    const pool = [_]f32{ 1, 0, 0, 0, 0, 0, 1, 1 };
+    var v = SoundfontPlayer.Voice{ .active = true, .region = region, .read_pos = 1.5, .playback_rate = 0.5, .elapsed_frames = 44100 };
+    var buf = [_]Sample{0} ** 20;
+    renderVoice(&v, &pool, &buf, 2, 10, 44_100, 1, 0);
+    for (buf) |s| try std.testing.expectEqual(0, s);
+}
+
+test "fractional SoundFont loop reads wrap between the two loop endpoints" {
+    var p = try testPlayer();
+    defer p.deinit();
+    var region = p.font.?.presets[0].regions[0];
+    region.start = 0;
+    region.end = 6;
+    region.loops = true;
+    region.loop_start = 2;
+    region.loop_end = 5;
+    region.attenuation_gain = 1;
+    region.sustain = 1;
+    const pool = [_]f32{ 1, 1, 0, 0, 1, 1 };
+    var v = SoundfontPlayer.Voice{ .active = true, .region = region, .read_pos = 4.5, .playback_rate = 1, .elapsed_frames = 44100 };
+    var buf = [_]Sample{0} ** 4;
+    renderVoice(&v, &pool, &buf, 2, 2, 44_100, 1, 0);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), buf[0], 1e-6);
+    try std.testing.expectEqual(0, buf[2]);
 }
 
 test "higher note plays back faster (chromatic transpose from the region's root key)" {
