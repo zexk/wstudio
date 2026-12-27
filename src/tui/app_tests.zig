@@ -2098,6 +2098,21 @@ test "gN adds a blank pattern on both step grids, undone in one step" {
     try std.testing.expect(dm.stepActive(0, 0));
 }
 
+test ":slice with a beat count follows tempo changes and rejects excess beats" {
+    var app = try slicerGridApp();
+    defer app.deinit();
+    const sl = app.slicerInst();
+    const samples = try app.allocator.alloc(f32, 96_000);
+    @memset(samples, 0.1);
+    sl.setSamples(samples, "loop");
+    try app.session.project.setTempoPoint(.{ .beat = 1, .bpm = 60 });
+    commands.run(&app, "slice 4 2");
+    try std.testing.expectEqual(4, sl.slice_count);
+    try std.testing.expectEqual(0.75, sl.slices[3].end_norm);
+    commands.run(&app, "slice 2 3");
+    try std.testing.expectEqual(4, sl.slice_count);
+}
+
 test ":slice with a beat count leaves the clip's tail out" {
     var app = try slicerGridApp();
     defer app.deinit();
