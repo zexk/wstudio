@@ -114,7 +114,11 @@ pub const PitchShift = struct {
         c.rubberband_live_set_pitch_scale(state, 1.0 / max_scale);
         const down = c.rubberband_live_get_start_delay(state);
         c.rubberband_live_set_pitch_scale(state, max_scale);
-        const dry_frames = block_size + @max(down, c.rubberband_live_get_start_delay(state));
+        // The resampler delays are measured on the first shift and kept
+        // through later pitch changes. Allow a block at each end, with
+        // the input delay stretched by the largest downward ratio.
+        const extra = @as(usize, @intFromFloat(@ceil(max_scale))) + 1;
+        const dry_frames = block_size * (1 + extra) + @max(down, c.rubberband_live_get_start_delay(state));
         c.rubberband_live_set_pitch_scale(state, 1.0);
 
         var self: PitchShift = .{
@@ -540,6 +544,28 @@ test "the initial latency accounts for the requested pitch" {
     var silence = [_]Sample{0} ** 4096;
     shifter.processBlock(&silence);
     try std.testing.expectEqual(before, shifter.device().latencyFrames());
+}
+
+test "a full downward pitch sweep keeps enough history for the dry voice" {
+    for ([_]u32{ 48_000, 192_000 }) |sr| {
+        var shifter = try PitchShift.init(std.testing.allocator, sr);
+        defer shifter.deinit(std.testing.allocator);
+        shifter.mix = 0.5;
+        shifter.semitones = 19;
+        var silence = [_]Sample{0} ** 2048;
+        shifter.processBlock(&silence);
+        shifter.semitones = -24;
+        shifter.cents = -100;
+        shifter.processBlock(&silence);
+
+        const delay = shifter.latencyFrames();
+        const buf = try std.testing.allocator.alloc(Sample, (delay + 1) * 2);
+        defer std.testing.allocator.free(buf);
+        @memset(buf, 0);
+        buf[0] = 1;
+        shifter.processBlock(buf);
+        try std.testing.expectEqual(@as(usize, delay), std.mem.indexOfMax(Sample, buf) / 2);
+    }
 }
 
 test "the original voice in a harmony follows the shifter delay" {
