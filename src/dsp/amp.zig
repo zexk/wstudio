@@ -444,6 +444,10 @@ pub const Amp = struct {
         self.hp_y1 = .{[_]f32{0} ** max_couplings} ** 2;
         self.tone.clear();
         self.shelf.clear();
+        self.clearCab();
+    }
+
+    fn clearCab(self: *Amp) void {
         self.cab_hp.clear();
         self.cab_notch.clear();
         self.cab_presence.clear();
@@ -547,7 +551,14 @@ pub const Amp = struct {
         // A presence control is a treble lift in the power amp's feedback
         // loop; a high shelf at the same corner is what that comes out as.
         self.shelf.set(.peak, self.sample_rate, 2800.0, 0.8, set.presence * 10.0);
-        self.designCab(set.v);
+        if (set.cab_on) self.designCab(set.v) else self.clearCab();
+
+        // Shorter preamps leave the extra coupling capacitors idle.
+        // A later model switch must not pick up their last note.
+        inline for (0..2) |ch| {
+            @memset(self.hp_x1[ch][set.v.stages + 1 ..], 0);
+            @memset(self.hp_y1[ch][set.v.stages + 1 ..], 0);
+        }
 
         const pre = types.dbToGain(drive_db);
         const makeup = types.dbToGain(set.v.makeup_db);
@@ -858,6 +869,33 @@ test "the plotted response matches the shape the amp actually has" {
         const expected = amp.responseDb(hz) - amp.responseDb(1000.0);
         try std.testing.expectApproxEqAbs(expected, toneRms(&measured, hz, 0.01) - rms_ref, 1.5);
     }
+}
+
+fn expectSilentAmpSwitch(cabinet: bool) !void {
+    var amp = Amp.init(48_000);
+    amp.model = 2;
+    amp.cab = if (cabinet) 1 else 0;
+    var buf: [1024]Sample = undefined;
+    for (&buf, 0..) |*x, i| x.* = 0.1 * @sin(@as(f32, @floatFromInt(i / 2)) * 0.1);
+    amp.processBlock(&buf);
+
+    if (cabinet) amp.cab = 0 else amp.model = 0;
+    for (0..96) |_| {
+        @memset(&buf, 0);
+        amp.processBlock(&buf);
+    }
+    if (cabinet) amp.cab = 1 else amp.model = 2;
+    @memset(&buf, 0);
+    amp.processBlock(&buf);
+    for (buf) |x| try std.testing.expectApproxEqAbs(@as(Sample, 0), x, 1e-5);
+}
+
+test "switching the amp cabinet back on after silence does not replay a note" {
+    try expectSilentAmpSwitch(true);
+}
+
+test "returning to the lead amp after silence does not revive idle gain stages" {
+    try expectSilentAmpSwitch(false);
 }
 
 test "amp stays finite under hostile input" {
