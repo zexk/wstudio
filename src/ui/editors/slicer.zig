@@ -799,7 +799,10 @@ fn deleteSelection(app: *App) void {
     history.recordSlicer(app, app.slicer_track);
     step_grid.clearRange(sl, sliceRange(app), r);
     const width: u16 = r.hi - r.lo + 1;
-    app.last_edit = .{ .slicer_range_delete = .{ .width = width } };
+    app.last_edit = .{ .slicer_range_delete = .{
+        .width = width,
+        .row_offset = step_grid.rowOffset(app.slicer_visual_slice_anchor, app.slicer_cursor[0]),
+    } };
     app.setStatus("cleared {d} steps", .{width});
     exitVisual(app);
 }
@@ -834,6 +837,7 @@ fn repeatLastEdit(app: *App) void {
             const sl = app.slicerInst();
             const hi: u16 = @min(sl.step_count -| 1, app.slicer_cursor[1] +| (v.width -| 1));
             app.slicer_visual_anchor = hi;
+            app.slicer_visual_slice_anchor = step_grid.repeatRow(u8, v.row_offset, app.slicer_cursor[0], sl.slice_count);
             deleteSelection(app);
         },
         .slicer_range_paste => pasteSelection(app),

@@ -615,7 +615,10 @@ fn deleteSelection(app: *App) void {
         };
         cut += 1;
     }
-    app.last_edit = .{ .arr_range_delete = .{ .width = width } };
+    app.last_edit = .{ .arr_range_delete = .{
+        .width = width,
+        .row_offset = step_grid.rowOffset(app.arr_visual_lane_anchor, app.cursor),
+    } };
     app.setStatus("cut {d} bar(s) on {d} lane(s)", .{ width, cut });
     if (app.session.song_mode) app.session.rebuildSongData();
     exitVisual(app);
@@ -785,6 +788,7 @@ fn repeatLastEdit(app: *App) void {
         .arr_range_delete => |v| {
             app.arr_visual_anchor = app.arr_cursor_bar +| (v.width - 1);
             app.arr_visual_anchor.? = @min(app.arr_visual_anchor.?, maxCursorBar(app));
+            app.arr_visual_lane_anchor = step_grid.repeatRow(usize, v.row_offset, app.cursor, app.session.project.tracks.items.len);
             deleteSelection(app);
         },
         .arr_range_paste => |v| pasteSelection(app, v.insert),

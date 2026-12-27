@@ -530,6 +530,7 @@ fn repeatLastEdit(app: *App, pp: *pattern_mod.PatternPlayer, max_step: u16) void
         .piano_range_delete => |v| {
             const hi: u16 = @min(max_step -| 1, app.piano_cursor_step +| (v.width -| 1));
             app.piano_visual_anchor = hi;
+            app.piano_visual_pitch_anchor = step_grid.repeatRow(u7, v.row_offset, app.piano_cursor_pitch, 128);
             deleteSelection(app, pp);
         },
         .piano_range_paste => pasteSelection(app, pp, 1),
@@ -1449,7 +1450,10 @@ fn deleteSelection(app: *App, pp: *pattern_mod.PatternPlayer) void {
     const r = selectionRange(app);
     history.push(app, history.captureMelodic(app, app.piano_track));
     const removed = pp.removeNotesInRange(selection(app));
-    app.last_edit = .{ .piano_range_delete = .{ .width = r.hi - r.lo + 1 } };
+    app.last_edit = .{ .piano_range_delete = .{
+        .width = r.hi - r.lo + 1,
+        .row_offset = step_grid.rowOffset(app.piano_visual_pitch_anchor, app.piano_cursor_pitch),
+    } };
     app.setStatus("deleted {d} notes", .{removed});
     syncLinkedClip(app);
     exitVisual(app);

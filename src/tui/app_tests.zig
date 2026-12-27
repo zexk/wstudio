@@ -8670,6 +8670,54 @@ test "GUI piano adapters move and resize through editor history" {
     try std.testing.expect(pp.noteAt(60, 0.0) != null);
 }
 
+test "dot delete: piano roll keeps the pitch band relative to the cursor" {
+    var app = try pianoRollApp();
+    defer app.deinit();
+    const pp = &app.session.racks.items[0].pattern_player.?;
+    for (60..64) |pitch| {
+        for ([_]f64{ 0, 1 }) |beat| {
+            pp.addNote(.{ .pitch = @intCast(pitch), .start_beat = beat, .duration_beat = 0.25 });
+        }
+    }
+
+    typeKeys(&app, "vkdk4l.");
+    try std.testing.expect(pp.noteAt(61, 1) == null);
+    try std.testing.expect(pp.noteAt(62, 1) == null);
+    try std.testing.expect(pp.noteAt(60, 1) != null);
+    try std.testing.expect(pp.noteAt(63, 1) != null);
+    typeKeys(&app, "0Vd4l.");
+    try std.testing.expectEqual(@as(u16, 0), pp.note_count);
+}
+
+test "dot delete: step grids keep a one-row cut on the new pad or slice" {
+    inline for (.{ drumGridApp, slicerGridApp }) |makeApp| {
+        var app = try makeApp();
+        defer app.deinit();
+        const grid = if (makeApp == drumGridApp) app.drumMachine() else app.slicerInst();
+        if (makeApp == slicerGridApp) grid.sliceInto(2);
+        grid.toggleStep(0, 0);
+        grid.toggleStep(0, 8);
+        grid.toggleStep(1, 8);
+        typeKeys(&app, "vdjl.");
+        try std.testing.expect(!grid.stepActive(1, 8));
+        try std.testing.expect(grid.stepActive(0, 8));
+    }
+}
+
+test "dot delete: arrangement operator cuts stay on one lane" {
+    var app = try arrangementApp();
+    defer app.deinit();
+    for (0..2) |track| {
+        const pp = &app.session.racks.items[track].pattern_player.?;
+        pp.addNote(.{ .pitch = 60, .start_beat = 0, .duration_beat = 0.5 });
+        try app.session.stampClip(@intCast(track), 0);
+    }
+
+    typeKeys(&app, "dll.");
+    try std.testing.expect(app.session.arrangement.lane(0).?.clipAt(64) == null);
+    try std.testing.expect(app.session.arrangement.lane(1).?.clipAt(64) != null);
+}
+
 test "piano/drum/arrangement . repeats a visual range delete/paste at the new cursor" {
     var app = try testApp();
     defer app.deinit();

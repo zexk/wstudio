@@ -299,6 +299,19 @@ pub fn rowRange(comptime T: type, anchor: ?T, cursor: T, max_rows: usize) RowRan
     return .{ .lo = @min(lo, top), .hi = @min(hi, top) };
 }
 
+/// Dot keeps the other corner relative to the cursor. Only a linewise
+/// selection has no anchor at all.
+pub fn rowOffset(anchor: anytype, cursor: usize) ?i32 {
+    const row = anchor orelse return null;
+    return @as(i32, @intCast(row)) - @as(i32, @intCast(cursor));
+}
+
+pub fn repeatRow(comptime T: type, offset: ?i32, cursor: usize, count: usize) ?T {
+    var row: u16 = @intCast(cursor);
+    moveClamped(&row, offset orelse return null, count);
+    return @intCast(row);
+}
+
 /// Which row a range clipboard's first row pastes onto. A linewise yank
 /// (every row) keeps its absolute rows - pasting a whole-grid copy must not
 /// slide the pattern down just because the cursor sits on pad 3. A blockwise
