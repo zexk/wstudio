@@ -1110,6 +1110,40 @@ test "reference mix survives track deletion without retargeting saved solos" {
     try std.testing.expect(app.session.project.tracks.items[0].soloed);
 }
 
+test "deleted group slot does not inherit a restored track's membership, sends or sidechains" {
+    var app = try testApp();
+    defer app.deinit();
+    const group = try app.session.addGroup("old bus");
+    app.session.assignTrackGroup(0, group);
+    app.session.setTrackSend(0, 0, .{ .group = group }, -6, false);
+    const duck = try app.session.racks.items[1].fx.insert(app.allocator, 0, .sidechain, app.session.project.sample_rate);
+    duck.payload.sidechain.sidechain_source = .{ .track = group, .is_group = true };
+    app.doTrackDel(0);
+    app.doTrackDel(0);
+    commands.run(&app, "group-del 1");
+    try std.testing.expectEqual(group, try app.session.addGroup("new bus"));
+    history.doUndo(&app);
+    history.doUndo(&app);
+
+    try std.testing.expectEqual(null, app.session.project.tracks.items[0].group);
+    try std.testing.expectEqual(null, app.session.project.tracks.items[0].sends[0]);
+    try std.testing.expectEqual(null, app.session.racks.items[1].fx.units.items[0].payload.sidechain.sidechain_source);
+}
+
+test "deleted group slot does not inherit a sidechain through FX undo" {
+    var app = try testApp();
+    defer app.deinit();
+    const group = try app.session.addGroup("old bus");
+    const duck = try app.session.master_fx.insert(app.allocator, 0, .sidechain, app.session.project.sample_rate);
+    duck.payload.sidechain.sidechain_source = .{ .track = group, .is_group = true };
+    history.recordFx(&app, .master);
+    duck.payload.sidechain.sidechain_source = null;
+    commands.run(&app, "group-del 1");
+    try std.testing.expectEqual(group, try app.session.addGroup("new bus"));
+    history.doUndo(&app);
+    try std.testing.expectEqual(null, app.session.master_fx.units.items[0].payload.sidechain.sidechain_source);
+}
+
 test "deleted group slot does not inherit saved reference solo" {
     var app = try testApp();
     defer app.deinit();
@@ -1528,6 +1562,27 @@ test "slicer grid: split shifts programming down, merge folds it back" {
     // Both are one undo step each.
     _ = slicer_ed.handleKey(&app, .{ .char = 'u' });
     try std.testing.expectEqual(@as(u8, 3), app.slicerInst().slice_count);
+}
+
+test "slicer grid: split undo and redo keep choke groups with their slices" {
+    var app = try slicerGridApp();
+    defer app.deinit();
+    const sl = app.slicerInst();
+    sl.sliceInto(2);
+    app.slicer_cursor = .{ 1, 0 };
+    _ = slicer_ed.handleKey(&app, .{ .char = 'C' });
+    app.slicer_cursor = .{ 0, 0 };
+    _ = slicer_ed.handleKey(&app, .{ .char = 's' });
+    try std.testing.expectEqualSlices(u8, &.{ 1, 1, 2 }, sl.choke_group[0..sl.slice_count]);
+    history.doUndo(&app);
+    try std.testing.expectEqualSlices(u8, &.{ 1, 2 }, sl.choke_group[0..sl.slice_count]);
+    history.doRedo(&app);
+    try std.testing.expectEqualSlices(u8, &.{ 1, 1, 2 }, sl.choke_group[0..sl.slice_count]);
+
+    _ = slicer_ed.handleKey(&app, .{ .char = 'F' });
+    _ = slicer_ed.handleKey(&app, .{ .char = 'C' });
+    history.doUndo(&app);
+    try std.testing.expectEqual(2, sl.choke_group[0]);
 }
 
 test "slicer grid: visual-line range yank/paste and dot-repeat" {
@@ -4167,6 +4222,36 @@ test "undo of a linked clip edit restores the clip too" {
     try std.testing.expectEqual(@as(usize, 2), lane.clipAt(0).?.content.melodic.notes.len);
 }
 
+test "redo of a linked clip edit survives reopening the live piano roll" {
+    var app = try arrangementApp();
+    defer app.deinit();
+    try stampArrangementTestClip(&app);
+    const pp = &app.session.racks.items[0].pattern_player.?;
+    pp.addNote(.{ .pitch = 72, .start_beat = 1, .duration_beat = 0.5 });
+    app.cursor = 0;
+    typeKeys(&app, "e");
+    app.piano_cursor_pitch = 64;
+    app.piano_cursor_step = 4;
+    app.handleKey(.enter, 0);
+    const clip = app.session.arrangement.lane(0).?.clipAt(0).?;
+    try std.testing.expectEqual(2, clip.content.melodic.notes.len);
+    app.handleKey(.escape, 0);
+    if (app.view == .piano_roll) app.handleKey(.escape, 0);
+    try std.testing.expectEqual(AppView.tracks, app.view);
+    typeKeys(&app, "p");
+    try std.testing.expectEqual(null, app.piano_clip_link);
+    for (0..2) |_| {
+        typeKeys(&app, "uu");
+        try std.testing.expectEqual(1, clip.content.melodic.notes.len);
+        try std.testing.expectEqual(2, pp.note_count);
+        try std.testing.expectEqual(72, pp.notes[1].pitch);
+        typeKeys(&app, "UU");
+        try std.testing.expectEqual(2, clip.content.melodic.notes.len);
+        try std.testing.expectEqual(64, clip.content.melodic.notes[1].pitch);
+        try std.testing.expectEqual(null, app.piano_clip_link);
+    }
+}
+
 test "arrangement e edits a melodic clip in place" {
     var app = try testApp();
     defer app.deinit();
@@ -5618,6 +5703,46 @@ test ":track-instrument <n> <kind> targets track n, leaving the cursor track alo
     try std.testing.expectEqual(@as(usize, 0), app.cursor);
 }
 
+test "failed undo of a track delete frees the snapshot just once" {
+    var app = try testApp();
+    defer app.deinit();
+    app.doTrackDel(1);
+    var failing = std.testing.FailingAllocator.init(app.allocator, .{ .fail_index = 0 });
+    app.session.project.allocator = failing.allocator();
+    defer app.session.project.allocator = app.allocator;
+    history.doUndo(&app);
+    try std.testing.expect(failing.has_induced_failure);
+    try std.testing.expectEqual(2, app.session.project.tracks.items.len);
+    try std.testing.expectEqual(2, app.session.racks.items.len);
+    try std.testing.expectEqual(0, app.history.redo_stack.items.len);
+}
+
+test "failed undo of a track instrument change frees the snapshot just once" {
+    var app = try App.init(std.testing.allocator, std.Io.failing);
+    defer app.deinit();
+    history.push(&app, history.captureTrackKindSwap(&app, 0));
+    var failing = std.testing.FailingAllocator.init(app.allocator, .{ .fail_index = 0 });
+    app.session.allocator = failing.allocator();
+    defer app.session.allocator = app.allocator;
+    history.doUndo(&app);
+    try std.testing.expect(failing.has_induced_failure);
+    try std.testing.expectEqual(1, app.session.racks.items.len);
+    try std.testing.expectEqual(0, app.history.redo_stack.items.len);
+}
+
+test "track delete undo restores a sidechain keyed by a later drum pad" {
+    var app = try testApp();
+    defer app.deinit();
+    const duck = try app.session.racks.items[0].fx.insert(app.allocator, 0, .sidechain, app.session.project.sample_rate);
+    duck.payload.sidechain.sidechain_source = .{ .track = 2, .pad = 3 };
+    app.session.syncTrackChain(0, app.session.racks.items[0]);
+    app.doTrackDel(0);
+    history.doUndo(&app);
+    const source = app.session.racks.items[0].fx.units.items[0].payload.sidechain.sidechain_source.?;
+    try std.testing.expectEqual(2, source.track);
+    try std.testing.expectEqual(3, source.pad.?);
+}
+
 test "track delete pushes its own undo entry that fully restores the track" {
     var app = try testApp();
     defer app.deinit();
@@ -5678,6 +5803,22 @@ test "track delete undo entries stay correctly ordered across two deletes and tw
     try std.testing.expectEqual(InstrumentKind.poly_synth, std.meta.activeTag(app.session.racks.items[0].instrument));
     try std.testing.expectEqual(InstrumentKind.sampler, std.meta.activeTag(app.session.racks.items[1].instrument));
     try std.testing.expectEqual(InstrumentKind.drum_machine, std.meta.activeTag(app.session.racks.items[2].instrument));
+}
+
+test "track delete undo and redo preserve order when deleting adjacent tracks backwards" {
+    var app = try testApp();
+    defer app.deinit();
+    app.doTrackDel(2);
+    app.doTrackDel(1);
+    for (0..2) |_| {
+        history.doUndo(&app);
+        history.doUndo(&app);
+        try std.testing.expectEqualStrings("samp", app.session.project.tracks.items[1].name);
+        try std.testing.expectEqualStrings("drums", app.session.project.tracks.items[2].name);
+        history.doRedo(&app);
+        history.doRedo(&app);
+        try std.testing.expectEqual(1, app.session.racks.items.len);
+    }
 }
 
 test "track delete undo and redo emit committed Lua track events" {
@@ -7146,6 +7287,61 @@ test "param undo restores the exact value even when a nudge hit the clamp" {
     try std.testing.expectApproxEqAbs(@as(f32, 1.0), synth.sustain, 1e-6);
 }
 
+test "a fresh synth nudge invalidates redo before the cursor moves" {
+    var app = try synthEditorApp();
+    defer app.deinit();
+    var block: [64]types.Sample = undefined;
+    app.synth_cursor = 18;
+    const synth = &app.session.racks.items[0].instrument.poly_synth;
+    synth.sustain = 0.5;
+    app.session.engine.process(&block);
+    typeKeys(&app, "l");
+    app.session.engine.process(&block);
+    typeKeys(&app, "u");
+    app.session.engine.process(&block);
+    try std.testing.expectEqual(0.5, synth.sustain);
+    typeKeys(&app, "hU");
+    app.session.engine.process(&block);
+    try std.testing.expect(synth.sustain < 0.5);
+    typeKeys(&app, "u");
+    app.session.engine.process(&block);
+    try std.testing.expectEqual(0.5, synth.sustain);
+}
+
+test "a fresh FX nudge invalidates redo before the cursor moves" {
+    var app = try testApp();
+    defer app.deinit();
+    spectrum_ed.switchToTrack(&app, 0);
+    const fx = &app.session.racks.items[0].fx;
+    _ = try fx.insert(app.allocator, 0, .comp, app.session.project.sample_rate);
+    app.session.syncTrackChain(0, app.session.racks.items[0]);
+    const before = spectrum_ed.getParam(&fx.units.items[0].payload, 0);
+    typeKeys(&app, "luhU");
+    try std.testing.expect(spectrum_ed.getParam(&fx.units.items[0].payload, 0) < before);
+    typeKeys(&app, "u");
+    try std.testing.expectEqual(before, spectrum_ed.getParam(&fx.units.items[0].payload, 0));
+}
+
+test "param undo keeps opposite nudges when the first hit the clamp" {
+    var app = try synthEditorApp();
+    defer app.deinit();
+    var block: [64]types.Sample = undefined;
+    app.synth_cursor = 18;
+    const synth = &app.session.racks.items[0].instrument.poly_synth;
+    synth.sustain = 1;
+    app.session.engine.process(&block);
+    typeKeys(&app, "lh");
+    app.session.engine.process(&block);
+    const changed = synth.sustain;
+    try std.testing.expect(changed < 1);
+    history.doUndo(&app);
+    app.session.engine.process(&block);
+    try std.testing.expectEqual(1, synth.sustain);
+    history.doRedo(&app);
+    app.session.engine.process(&block);
+    try std.testing.expectEqual(changed, synth.sustain);
+}
+
 test "param undo round-trips a coalesced toggle batch (any nonzero delta = one flip)" {
     var app = try testApp();
     defer app.deinit();
@@ -7504,6 +7700,34 @@ test "ctrl-c cancels command and search prompts without quitting" {
     app.handleKey(.ctrl_c, 0);
     try std.testing.expectEqual(modal_mod.Mode.normal, app.modal.mode);
     try std.testing.expect(!app.should_quit);
+}
+
+test "write-quit reports a late disk error and keeps the previous project" {
+    const testing = std.testing;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try redirectHome(&tmp);
+    var app = try App.init(testing.allocator, testing.io);
+    defer app.deinit();
+    var buf: [128]u8 = undefined;
+    const path = try std.fmt.bufPrint(&buf, ".zig-cache/tmp/{s}/song.wsj", .{&tmp.sub_path});
+    try app.apiProjectSave(path);
+    app.applyAction(.toggle_mute, 0);
+
+    var vtable = testing.io.vtable.*;
+    vtable.fileSync = struct {
+        fn fail(_: ?*anyopaque, _: std.Io.File) std.Io.File.SyncError!void {
+            return error.NoSpaceLeft;
+        }
+    }.fail;
+    app.io.vtable = &vtable;
+    commands_mixer.cmdWriteQuit(&app, "");
+    try testing.expect(!app.should_quit);
+    try testing.expect(app.dirty);
+    try testing.expectStringEndsWith(app.status_buf[0..app.status_len], "NoSpaceLeft");
+    var original = try ws.persist.load(testing.allocator, testing.io, path);
+    defer original.deinit();
+    try testing.expect(!original.project.tracks.items[0].muted);
 }
 
 test "saving clears the dirty flag" {

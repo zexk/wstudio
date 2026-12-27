@@ -7,7 +7,6 @@ const ws = @import("wstudio");
 const pattern_mod = ws.dsp.pattern;
 const undo_mod = @import("undo.zig");
 const App = @import("app.zig").App;
-const piano = @import("editors/piano.zig");
 const step_grid = @import("editors/step_grid.zig");
 const spectrum = @import("editors/fx_editor.zig");
 
@@ -37,6 +36,7 @@ pub fn captureMelodic(app: *App, track: u16) ?undo_mod.Entry {
         .length_beats = pp.length_beats,
         .notes = notes,
         .clip_start_tick = link_bar,
+        .clip = if (link_bar) |tick| .{ .tick = tick } else null,
     } };
 }
 
@@ -68,14 +68,29 @@ pub fn captureMidiImport(app: *App, track: u16) ?undo_mod.Entry {
     } };
 }
 
-fn restoreMelodic(app: *App, m: undo_mod.MelodicState) void {
+fn melodicClipAt(app: *App, track: u16, tick: u32) ?*ws.Clip.Melodic {
+    const lane = app.session.arrangement.lane(track) orelse return null;
+    const clip = lane.clipAt(tick) orelse return null;
+    if (clip.start_tick != tick or clip.content != .melodic) return null;
+    return &clip.content.melodic;
+}
+
+fn restoreMelodic(app: *App, m: undo_mod.MelodicState, displaced: *undo_mod.MelodicState) void {
     const pp = &app.session.racks.items[m.track].pattern_player.?;
     pp.setNotes(m.notes, m.length_beats);
-    app.allocator.free(m.notes);
+    displaced.clip = null;
+    if (m.clip) |clip| {
+        const content = clip.displaced orelse ws.Clip.Melodic{ .notes = m.notes, .length_beats = m.length_beats };
+        if (clip.displaced != null) app.allocator.free(m.notes);
+        if (melodicClipAt(app, m.track, clip.tick)) |live| {
+            displaced.clip = .{ .tick = clip.tick, .displaced = live.* };
+            live.* = content;
+            if (app.session.song_mode) app.session.rebuildSongData();
+        } else app.allocator.free(content.notes);
+    } else app.allocator.free(m.notes);
     if (m.clip_start_tick) |bar| {
         app.piano_track = m.track;
-        app.piano_clip_link = .{ .track = m.track, .start_tick = bar };
-        piano.syncLinkedClip(app);
+        app.piano_clip_link = if (melodicClipAt(app, m.track, bar) != null) .{ .track = m.track, .start_tick = bar } else null;
     } else if (app.piano_clip_link) |link| {
         if (link.track == m.track) app.piano_clip_link = null;
     }
@@ -153,6 +168,12 @@ pub fn captureSlicer(app: *App, track: u16) ?undo_mod.Entry {
 /// Pre-edit wrapper for command-layer callers.
 pub fn recordSlicer(app: *App, track: u16) void {
     push(app, captureSlicer(app, track));
+}
+
+pub fn recordSlicerLayout(app: *App, track: u16) void {
+    var entry = captureSlicer(app, track);
+    if (entry) |*e| e.slicer.choke_group = app.session.racks.items[track].instrument.slicer.choke_group;
+    push(app, entry);
 }
 
 fn swingValue(app: *App, track: u16) ?f32 {
@@ -489,15 +510,13 @@ pub fn liveParamValue(app: *App, track: u16, id: u16) ?f32 {
 /// batch if it's the same (track, id); otherwise flushes whatever was open
 /// and starts a new one by capturing the param's current absolute value.
 pub fn noteParamNudge(app: *App, track: u16, id: u16, steps: i32) void {
-    if (app.pending_param_nudge) |*p| {
-        if (p.track == track and p.id == id) {
-            p.steps += steps;
-            return;
-        }
+    if (steps == 0) return;
+    if (app.pending_param_nudge) |p| {
+        if (p.track == track and p.id == id) return;
         flushParamNudge(app);
     }
     const before = liveParamValue(app, track, id) orelse return;
-    app.pending_param_nudge = .{ .track = track, .id = id, .before = before, .steps = steps };
+    app.pending_param_nudge = .{ .track = track, .id = id, .before = before };
 }
 
 /// Record a one-shot absolute param write - a command that sets a value
@@ -512,16 +531,11 @@ pub fn recordParamSet(app: *App, track: u16, id: u16) void {
 }
 
 /// Commit the in-flight param-nudge batch (if any) to the undo stack,
-/// storing the absolute before-value - see `ParamNudgeState`'s doc
-/// comment. A batch that netted zero steps is dropped rather than pushed
-/// as a no-op step; that check uses the synchronous steps accumulator,
-/// NOT a re-read of the live value, because the nudges themselves are
-/// queued commands the audio thread may not have applied yet. Call on any
-/// cursor/track/view change so a batch never silently drops.
+/// storing the absolute before-value. Opposite steps need not cancel at a
+/// clamp, and the audio thread may still have queued steps to apply.
 pub fn flushParamNudge(app: *App) void {
     const p = app.pending_param_nudge orelse return;
     app.pending_param_nudge = null;
-    if (p.steps == 0) return;
     app.dirty = true;
     app.history.push(app.allocator, .{ .param_nudge = .{ .track = p.track, .id = p.id, .value = p.before } });
 }
@@ -567,6 +581,8 @@ pub fn dropGroupPending(app: *App, idx: u8) usize {
         if (p.target == .group and p.target.group == idx) {
             p.deinit(app.allocator);
             app.pending_fx_nudge = null;
+        } else {
+            p.before.fx.clearGroupSidechains(idx);
         }
     }
     return app.history.dropGroup(app.allocator, idx);
@@ -579,19 +595,19 @@ pub fn dropGroupPending(app: *App, idx: u8) usize {
 fn applyEntry(app: *App, entry: undo_mod.Entry) ?undo_mod.Entry {
     switch (entry) {
         .melodic => |m| {
-            const displaced = captureMelodic(app, m.track) orelse return null;
-            restoreMelodic(app, m);
+            var displaced = captureMelodic(app, m.track) orelse return null;
+            restoreMelodic(app, m, &displaced.melodic);
             return displaced;
         },
         .midi_import => |m| {
-            const displaced = captureMidiImport(app, m.melodic.track) orelse return null;
+            var displaced = captureMidiImport(app, m.melodic.track) orelse return null;
             app.session.project.tempo_points.ensureTotalCapacity(app.allocator, m.tempo_points.len) catch {
                 var orphan = displaced;
                 orphan.deinit(app.allocator);
                 return null;
             };
             const pp = &app.session.racks.items[m.melodic.track].pattern_player.?;
-            restoreMelodic(app, m.melodic);
+            restoreMelodic(app, m.melodic, &displaced.midi_import.melodic);
             pp.setMidiEvents(m.midi_events);
             app.allocator.free(m.midi_events);
             app.session.replaceTempoMapAssumeCapacity(m.tempo_bpm, m.tempo_points);
@@ -620,7 +636,7 @@ fn applyEntry(app: *App, entry: undo_mod.Entry) ?undo_mod.Entry {
             return displaced;
         },
         .slicer => |d| {
-            const displaced = captureSlicer(app, d.track) orelse return null;
+            var displaced = captureSlicer(app, d.track) orelse return null;
             const sl = &app.session.racks.items[d.track].instrument.slicer;
             // Restore the chop layout under the sample lock (processBlock
             // holds it for the whole block), re-pointing every slice at the
@@ -629,6 +645,10 @@ fn applyEntry(app: *App, entry: undo_mod.Entry) ?undo_mod.Entry {
             while (!sl.sample_lock.tryLock()) std.atomic.spinLoopHint();
             sl.slice_count = d.slice_count;
             sl.slices = d.slices;
+            if (d.choke_group) |groups| {
+                displaced.slicer.choke_group = sl.choke_group;
+                sl.choke_group = groups;
+            }
             for (&sl.slices) |*p| p.samples = sl.samples;
             sl.sample_lock.unlock();
             // Same ownership transfer the `.drum` arm above documents: `d` is
@@ -760,18 +780,14 @@ fn applyEntry(app: *App, entry: undo_mod.Entry) ?undo_mod.Entry {
             };
             return .{ .mixer = .{ .target = m.target, .field = m.field, .value = displaced } };
         },
-        .track_insert => |state| {
-            var s = state;
+        .track_insert => |s| {
             app.session.restoreTrack(s.track, s.name, .{
                 // zig fmt: off
                 .gain_db = s.gain_db, .pan = s.pan, .muted = s.muted,
                 .soloed = s.soloed, .color = s.color, .group = s.group,
                 .sends = s.sends,
                 // zig fmt: on
-            }, s.rack, s.clips) catch {
-                s.deinit(app.allocator);
-                return null;
-            };
+            }, s.rack, s.clips) catch return null;
             app.allocator.free(s.name);
             const remap: undo_mod.TrackRemap = .{ .insert = s.track };
             app.remapTrackFields(remap);
@@ -805,8 +821,6 @@ fn applyEntry(app: *App, entry: undo_mod.Entry) ?undo_mod.Entry {
             app.session.restoreRackAt(state.track, state.rack, state.clips) catch {
                 var d = displaced;
                 d.deinit(app.allocator);
-                var owned = state;
-                owned.deinit(app.allocator);
                 return null;
             };
             app.exitStaleEditors();
@@ -844,14 +858,15 @@ pub fn doUndo(app: *App) void {
     // A still-open coalescing batch (param nudge / FX nudge) hasn't reached
     // the undo stack yet - flush it first so `u` right after nudging (with
     // no intervening cursor move) undoes the edit just made, not an older
-    // one. Same "a fresh edit clears redo" rule as any other flush; doRedo
-    // does NOT do this, since flushing there would wipe the very redo
-    // entry it's about to pop.
+    // one.
     flushParamNudge(app);
     flushFxNudge(app);
     applyAndPark(app, true);
 }
 
 pub fn doRedo(app: *App) void {
+    // A nudge since the last undo has already started a new edit.
+    flushParamNudge(app);
+    flushFxNudge(app);
     applyAndPark(app, false);
 }

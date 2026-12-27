@@ -502,6 +502,76 @@ test "sidechain defaults to a track source without sends" {
     for (session.project.tracks.items[0].sends) |s| try testing.expectEqual(@as(?project_mod.SendSlot, null), s);
 }
 
+test "save/load keeps sample automation whose ids overlap synth parameters" {
+    const testing = std.testing;
+    var path = TestProjectPath.init();
+    defer path.deinit();
+    var session = try Session.initDefault(testing.allocator);
+    defer session.deinit();
+    for ([_]rack_mod.InstrumentKind{ .sampler, .drum_machine, .slicer }, 0..) |kind, i| {
+        if (i != 0) _ = try session.addTrack("samples");
+        try session.setInstrument(i, kind);
+        try session.stampClipAtTick(i, 0);
+        const clip = session.arrangement.lane(i).?.clipAt(0).?;
+        // Attack on a sampler, pad 1 or slice 1 shares id 3 with synth unison.
+        const points = try clip.automation.synthParamPoints(session.allocator, 0, 3);
+        try automation_mod.setPoint(session.allocator, points, 0, 0.02);
+    }
+
+    var loaded = try testRoundTrip(&session, try path.get());
+    defer loaded.deinit();
+    for (loaded.arrangement.lanes.items) |*lane| {
+        const attack = lane.clipAt(0).?.automation.findSynthParam(0, 3).?;
+        try testing.expectEqual(@as(f32, 0.02), attack[0].value);
+    }
+}
+
+test "save/load keeps removed FX targets from driving newly inserted units" {
+    const testing = std.testing;
+    var path = TestProjectPath.init();
+    defer path.deinit();
+    var session = try Session.initDefault(testing.allocator);
+    defer session.deinit();
+    const sr = session.project.sample_rate;
+    for (0..4) |i| {
+        if (i != 0) _ = try session.addTrack("lead");
+        try session.setInstrument(i, .poly_synth);
+        const rack = session.racks.items[i];
+        const id = (try rack.fx.insert(session.allocator, 0, .sat, sr)).instance_id;
+        const target: @import("dsp/controller.zig").Target = .{
+            .track = @intCast(i),
+            .instance_id = id,
+            .param_id = 2,
+            .center = 0.5,
+            .lo = 0,
+            .hi = 1,
+        };
+        switch (i) {
+            0 => {
+                try session.stampClipAtTick(i, 0);
+                const clip = session.arrangement.lane(i).?.clipAt(0).?;
+                const points = try clip.automation.synthParamPoints(session.allocator, id, 2);
+                try automation_mod.setPoint(session.allocator, points, 0, 0.3);
+            },
+            1 => rack.instrument.poly_synth.mod_matrix[0] = .{ .source = .mac1, .dest = 2, .depth = 0.5, .fx_instance_id = id },
+            2 => {
+                session.project.controllers[0] = .{};
+                session.project.controllers[0].?.targets[0] = target;
+            },
+            3 => session.project.cc_bindings[0] = .{ .cc = 74, .target = target },
+            else => unreachable,
+        }
+        rack.fx.remove(session.allocator, 0);
+    }
+
+    var loaded = try testRoundTrip(&session, try path.get());
+    defer loaded.deinit();
+    for (loaded.racks.items, session.racks.items) |rack, original| {
+        const unit = try rack.fx.insert(loaded.allocator, 0, .sat, sr);
+        try testing.expectEqual(original.fx.next_instance_id, unit.instance_id);
+    }
+}
+
 test "save/load round-trip persists an FX-unit-targeted automation lane (instance_id)" {
     const testing = std.testing;
     var project_path = TestProjectPath.init();
@@ -597,6 +667,20 @@ test "load clamps a hand-edited tuning offset instead of rendering silence" {
     defer session.deinit();
     try testing.expectApproxEqAbs(@as(f32, 0), session.project.tuning.cents[3], 1e-6);
     try testing.expectApproxEqAbs(@as(f32, 1200.0), session.project.tuning.cents[4], 1e-6);
+}
+
+test "project save leaves an existing .tmp sibling intact" {
+    const testing = std.testing;
+    var path = TestProjectPath.init();
+    defer path.deinit();
+    var session = try Session.initDefault(testing.allocator);
+    defer session.deinit();
+
+    try path.tmp.dir.writeFile(testing.io, .{ .sub_path = "proj.wsj.tmp", .data = "another writer" });
+    try save(testing.allocator, &session, testing.io, try path.get());
+    const original = try path.tmp.dir.readFileAlloc(testing.io, "proj.wsj.tmp", testing.allocator, .limited(32));
+    defer testing.allocator.free(original);
+    try testing.expectEqualStrings("another writer", original);
 }
 
 test "failed save removes temporary project file" {
@@ -824,6 +908,28 @@ test "save/load round-trip keeps a slicer lane's stamped clips playable in song 
     try testing.expect(sl.song_mode);
     try testing.expect(sl.song_clip_count == 1);
     try testing.expect(sl.song_clips[0].midi[2][0] != null);
+}
+
+test "save/load keeps short chops at both ends of a sample" {
+    const testing = std.testing;
+    var path = TestProjectPath.init();
+    defer path.deinit();
+    var session = try Session.initDefault(testing.allocator);
+    defer session.deinit();
+    try session.setInstrument(0, .slicer);
+    const sl = &session.racks.items[0].instrument.slicer;
+    const samples = try testing.allocator.alloc(f32, 96_000);
+    @memset(samples, 0);
+    sl.setSamples(samples, "loop");
+    sl.sliceInto(2);
+    sl.setParamAbsolute(Slicer.paramId(0, 1), 0.005);
+    sl.setParamAbsolute(Slicer.paramId(1, 0), 0.995);
+
+    var loaded = try testRoundTrip(&session, try path.get());
+    defer loaded.deinit();
+    const restored = &loaded.racks.items[0].instrument.slicer;
+    try testing.expectEqual(sl.slices[0].end_norm, restored.slices[0].end_norm);
+    try testing.expectEqual(sl.slices[1].start_norm, restored.slices[1].start_norm);
 }
 
 test "save/load round-trip restores a slicer's user-loaded sample audio" {
@@ -2166,6 +2272,31 @@ test "save/load round-trip persists a user-loaded sampler clip" {
     try testing.expectEqual(@as(usize, 2), ls.pad.samples.len);
     try testing.expectApproxEqAbs(@as(f32, 0.25), ls.pad.samples[0], wav_eps);
     try testing.expectApproxEqAbs(@as(f32, 0.8), ls.pad.gain, 1e-4);
+}
+
+test "save/load publishes rendered loops in pattern mode" {
+    const testing = std.testing;
+    var path = TestProjectPath.init();
+    defer path.deinit();
+    var session = try Session.initDefault(testing.allocator);
+    defer session.deinit();
+    try session.setInstrument(0, .audio);
+    session.racks.items[0].rendered_loop = true;
+    const id = try session.project.addAudioSource("frozen", session.project.sample_rate, 1, &.{ 0.25, -0.25 });
+    try session.arrangement.lane(0).?.place(testing.allocator, ws_arrangement.Clip.initAudio(0, 32, .{
+        .source_id = id,
+        .source_start_frame = 0,
+        .source_length_frames = 2,
+    }));
+    session.setSongMode(false);
+    try testing.expect(session.engine.trackAt(0).audio_lane.?.regions[0].loop);
+
+    var loaded = try testRoundTrip(&session, try path.get());
+    defer loaded.deinit();
+    try testing.expect(!loaded.song_mode);
+    const lane = loaded.engine.trackAt(0).audio_lane orelse return error.MissingRenderedLoop;
+    try testing.expect(lane.regions[0].loop);
+    try testing.expectEqual(2, lane.regions[0].end_frame);
 }
 
 test "save/load round-trip persists audio sources and regions" {

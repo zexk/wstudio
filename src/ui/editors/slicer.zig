@@ -202,7 +202,7 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
                     } else if (sl.slice_count >= Slicer.max_slices) {
                         app.setStatus("slice limit reached ({d})", .{Slicer.max_slices});
                     } else {
-                        history.recordSlicer(app, app.slicer_track);
+                        history.recordSlicerLayout(app, app.slicer_track);
                         _ = sl.splitSlice(@intCast(slice.*));
                         app.setStatus("split slice {d} - now {d} slices", .{ slice.* + 1, sl.slice_count });
                     }
@@ -211,7 +211,7 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
                     if (slice.* + 1 >= sl.slice_count) {
                         app.setStatus("no slice to the right to merge", .{});
                     } else {
-                        history.recordSlicer(app, app.slicer_track);
+                        history.recordSlicerLayout(app, app.slicer_track);
                         _ = sl.mergeSliceRight(@intCast(slice.*));
                         app.setStatus("merged into slice {d} - now {d} slices", .{ slice.* + 1, sl.slice_count });
                     }

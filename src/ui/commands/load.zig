@@ -718,7 +718,7 @@ pub fn cmdSlice(app: *App, args: []const u8) void {
         app.setStatus("slice: clip is only {d:.2} beats at {d:.1} BPM", .{ clip_beats, app.session.project.tempo_bpm });
         return;
     };
-    history.recordSlicer(app, track);
+    history.recordSlicerLayout(app, track);
     sl.sliceSpan(@intCast(@min(n, Slicer.max_slices)), if (beats) |b| @floatCast(b / clip_beats) else 1.0);
     clampSlicerCursor(app, sl);
     app.dirty = true;
@@ -745,7 +745,7 @@ pub fn cmdChop(app: *App, args: []const u8) void {
         app.setStatus("chop: usage :chop [1-9] [min ms between cuts] (sensitivity, default 5)", .{});
         return;
     }
-    history.recordSlicer(app, track);
+    history.recordSlicerLayout(app, track);
     const n = sl.chopTransients(sensitivity, gap_ms / 1000.0);
     clampSlicerCursor(app, sl);
     app.dirty = true;
@@ -996,7 +996,7 @@ pub fn cmdChopRandom(app: *App, args: []const u8) void {
         app.setStatus("chop-random: usage :chop-random [1-{d}] (default 8)", .{Slicer.max_slices});
         return;
     }
-    history.recordSlicer(app, track);
+    history.recordSlicerLayout(app, track);
     var prng = std.Random.DefaultPrng.init(@bitCast(@as(i64, @truncate(app.now_ns))));
     const made = sl.chopRandom(@intCast(n), prng.random());
     clampSlicerCursor(app, sl);

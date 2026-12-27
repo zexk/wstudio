@@ -19,17 +19,19 @@ const Section = ws.Section;
 /// Overridable per-session via `History.cap` (see `wstudio.o.undo_history_entries`).
 pub const max_entries: usize = 64;
 
-/// One track's live melodic pattern. When the piano roll was linked to an
-/// arrangement clip at capture time, `clip_start_tick` remembers it so the
-/// restore re-links and writes the notes back into that clip too.
+/// The editor link can change before undo. The edit still belongs to the
+/// original clip. Initially its notes match the live pattern. On a swap
+/// we keep the displaced clip separately from the current piano roll.
 pub const MelodicState = struct {
     track: u16,
     length_beats: f64,
     notes: []Note, // owned
     clip_start_tick: ?u32 = null,
+    clip: ?struct { tick: u32, displaced: ?Clip.Melodic = null } = null,
 
     pub fn deinit(self: *MelodicState, allocator: std.mem.Allocator) void {
         allocator.free(self.notes);
+        if (self.clip) |clip| if (clip.displaced) |m| allocator.free(m.notes);
     }
 };
 
@@ -78,8 +80,8 @@ pub const DrumState = struct {
 /// and is NOT restored - applying re-points every slice at the slicer's
 /// CURRENT buffer (same rule persist.zig's `reset_slices = false` load path
 /// documents), so an entry captured before a slicer-view `:load` still
-/// applies safely after it. Swing and choke groups are mixer-style params,
-/// not captured - same call DrumState made.
+/// applies safely after it. Only changes to the chop layout move or reset
+/// choke groups. A grid edit leaves later mixer changes alone.
 ///
 /// Each captured slot's `midi` is a heap-owned deep copy, exactly like
 /// `DrumState`'s since the slicer moved to the same note storage; `deinit`
@@ -88,6 +90,7 @@ pub const SlicerState = struct {
     track: u16,
     slice_count: u8,
     slices: [Slicer.max_slices]Pad,
+    choke_group: ?[Slicer.max_slices]u8 = null,
     variants: [Slicer.max_variants]Slicer.Variant,
     variant_count: u8,
     variant: u8,
@@ -197,15 +200,11 @@ pub const MixerState = struct {
 
 /// A synth/sampler param-nudge batch still open (cursor hasn't moved off
 /// the param yet). `before` is the absolute value captured when the batch
-/// opened; `steps` is the net signed delta dialed in so far, kept ONLY for
-/// the flush-time no-op check (a batch that netted zero is dropped) -
-/// that check must stay synchronous, since the nudges themselves are
-/// queued commands the audio thread may not have applied yet.
+/// opened.
 pub const PendingParamNudge = struct {
     track: u16,
     id: u16,
     before: f32,
-    steps: i32 = 0,
 };
 
 /// An FX param-nudge batch still open (cursor hasn't moved off this unit's
@@ -443,9 +442,22 @@ fn dropGroupStack(stack: *std.ArrayListUnmanaged(Entry), allocator: std.mem.Allo
     while (i > 0) {
         i -= 1;
         const drop = switch (stack.items[i]) {
-            .fx => |f| switch (f.target) {
-                .group => |g| g == idx,
-                else => false,
+            .fx => |*f| blk: {
+                f.fx.clearGroupSidechains(idx);
+                break :blk f.target == .group and f.target.group == idx;
+            },
+            .track_insert => |*s| blk: {
+                if (s.group == idx) s.group = null;
+                for (&s.sends) |*slot| {
+                    const send = slot.* orelse continue;
+                    if (send.target == .group and send.target.group == idx) slot.* = null;
+                }
+                s.rack.fx.clearGroupSidechains(idx);
+                break :blk false;
+            },
+            .track_kind_swap => |s| blk: {
+                s.rack.fx.clearGroupSidechains(idx);
+                break :blk false;
             },
             .mixer => |m| switch (m.target) {
                 .group => |g| g == idx,
@@ -505,28 +517,12 @@ fn retargetStack(stack: *std.ArrayListUnmanaged(Entry), allocator: std.mem.Alloc
                 .track => |t| if (remap.apply(t)) |nt| { f.target = .{ .track = nt }; } else { keep = false; },
                 else => {},
             },
-            // `track_delete` names a currently-LIVE track, same as every
-            // entry above - standard remap applies (drop on exact delete
-            // match). `track_insert.track` is an INSERTION POINT for a
-            // track that doesn't exist yet, so it needs different math:
-            // never dropped, and a `.delete` at or after it leaves it
-            // alone (nothing before it moved) rather than the "drop on
-            // exact match" rule live-entity fields use.
             .track_delete => |*idx| if (remap.apply(idx.*)) |nt| { idx.* = nt; } else { keep = false; },
-            .track_insert => |*t| switch (remap) {
-                .delete => |d| if (d < t.track) { t.track -= 1; },
-                .swap => {},
-                // Strictly less-than, not <=: an insert landing at exactly
-                // this insertion point (e.g. a more-recently-deleted
-                // track's own restore, undone first) must NOT bump this
-                // one - this entry's own eventual restore inserts BEFORE
-                // whatever now occupies that slot, same as
-                // `ArrayList.insert`'s own before-not-after semantics, so
-                // undoing older deletes after newer ones lands each track
-                // back in its correct original order.
-                .insert => |at| if (at < t.track) { t.track += 1; },
-                // zig fmt: on
-            },
+            // This is a gap at the time of deletion. Newer inserts and
+            // deletes unwind first. Shifting the gap loses which side of
+            // it an adjacent track used to occupy.
+            .track_insert => {},
+            // zig fmt: on
         }
         if (!keep) {
             var removed = stack.orderedRemove(i);

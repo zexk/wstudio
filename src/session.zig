@@ -280,8 +280,9 @@ pub const Session = struct {
     /// source) but finish identically.
     fn finishTrackInsert(self: *Session, idx: u16, total: u16, rack: *Rack, gain: f32, pan: f32, muted: bool) void {
         self.engine.applyInsertTrack(idx, total, gain, pan, muted);
-        self.adoptRack(idx, rack);
+        // In song mode adoptRack republishes send curves by track index.
         self.remapTrackReferences(.{ .insert = idx });
+        self.adoptRack(idx, rack);
     }
 
     /// Build a fresh, unattached `*Rack` housing a brand-new instance of
@@ -819,10 +820,7 @@ pub const Session = struct {
     /// Takes ownership of `rack` and `clips`: they land directly in session
     /// structures with no further copy, since the caller (undo's
     /// `TrackFullState`) already holds a deep copy made specifically for
-    /// this restore. Mirrors `insertTrack`'s exact call shape - including
-    /// running `remapTrackReferences` only after the rack is already in
-    /// `self.racks`, so a sidechain reference living on the RESTORED rack's
-    /// own chain gets swept by the same pass as everyone else's.
+    /// this restore. Its sidechains already name post-insertion tracks.
     pub fn restoreTrack(self: *Session, at: u16, name: []const u8, meta: RestoredMeta, rack: *Rack, clips: []Clip) !void {
         const total: u16 = @intCast(self.project.tracks.items.len);
         const idx = @min(at, total);
@@ -1390,7 +1388,10 @@ pub const Session = struct {
                 };
             }
         }.go;
-        for (self.racks.items) |rack| remapFx(&rack.fx, op);
+        for (self.racks.items, 0..) |rack, i| {
+            if (op == .insert and i == op.insert) continue;
+            remapFx(&rack.fx, op);
+        }
         for (&self.groups) |*slot| if (slot.*) |*g| remapFx(&g.fx, op);
         remapFx(&self.master_fx, op);
 
@@ -1509,19 +1510,9 @@ pub const Session = struct {
         // track reorder never moves it. A delete does: the slot is freed in
         // place and the next `addGroup` takes the first free one, so a
         // reference left behind would duck to a group the user never picked.
-        const clearSc = struct {
-            fn go(fx: *rack_mod.Fx, gone: u8) void {
-                for (fx.units.items) |u| switch (u.payload) {
-                    .sidechain => |*c| if (c.sidechain_source) |sc| {
-                        if (sc.is_group and sc.track == gone) c.sidechain_source = null;
-                    },
-                    else => {},
-                };
-            }
-        }.go;
-        for (self.racks.items) |rack| clearSc(&rack.fx, idx);
-        for (&self.groups) |*slot| if (slot.*) |*grp| clearSc(&grp.fx, idx);
-        clearSc(&self.master_fx, idx);
+        for (self.racks.items) |rack| rack.fx.clearGroupSidechains(idx);
+        for (&self.groups) |*slot| if (slot.*) |*grp| grp.fx.clearGroupSidechains(idx);
+        self.master_fx.clearGroupSidechains(idx);
         for (self.racks.items, 0..) |rack, i| {
             var sc_buf: [rack_mod.Rack.chain_cap]?Compressor.SidechainSource = undefined;
             self.engine.setTrackSidechainSources(@intCast(i), rack.sidechainSources(&sc_buf));
@@ -1532,6 +1523,8 @@ pub const Session = struct {
         self.allocator.free(g.name);
         self.groups[idx] = null;
         self.syncGroupChain(idx);
+        for (self.groups, 0..) |slot, i| if (slot != null) self.syncGroupChain(@intCast(i));
+        self.syncMasterChain();
         self.retireFxChain(g.fx);
     }
 
@@ -2081,6 +2074,19 @@ fn sendLaneTrack(s: *Session) ?u16 {
         else => {},
     };
     return null;
+}
+
+test "inserting a track in song mode keeps send automation on its original track" {
+    var s = try testSession();
+    defer s.deinit();
+    _ = try s.addTrack("two");
+    s.setSongMode(true);
+    try s.setMixAutomationPoint(.{ .send_level = .{ .track = 1, .slot = 0 } }, .{ .beat = 0, .value = -6 });
+    _ = try s.insertTrack(1, "new");
+
+    try std.testing.expectEqual(@as(?u16, 2), sendLaneTrack(&s));
+    try std.testing.expectEqual(null, s.engine.automation[1].sends[0].valueAt(0));
+    try std.testing.expectEqual(types.dbToGain(-6), s.engine.automation[2].sends[0].valueAt(0).?);
 }
 
 test "deleting an earlier track shifts every reference to a later one" {
@@ -3140,6 +3146,26 @@ test "duplicateTrack carries every Track field, including ones added later" {
             try std.testing.expectEqual(@field(src, f.name), @field(copy, f.name));
         }
     }
+}
+
+test "deleting a group disconnects the master and group sidechain detectors" {
+    var s = try testSession();
+    defer s.deinit();
+    const source = try s.addGroup("drums");
+    const bus = try s.addGroup("bass");
+    const master_duck = try s.master_fx.insert(s.allocator, 0, .sidechain, s.project.sample_rate);
+    const bus_duck = try s.groups[bus].?.fx.insert(s.allocator, 0, .sidechain, s.project.sample_rate);
+    master_duck.payload.sidechain.sidechain_source = .{ .track = source, .is_group = true };
+    bus_duck.payload.sidechain.sidechain_source = .{ .track = source, .is_group = true };
+    s.syncMasterChain();
+    s.syncGroupChain(bus);
+    try std.testing.expect(s.engine.master_sidechain_sources[0] != null);
+    try std.testing.expect(s.engine.groups[bus].sidechain_sources[0] != null);
+
+    s.deleteGroup(source);
+    try std.testing.expectEqual(source, try s.addGroup("vocals"));
+    try std.testing.expectEqual(null, s.engine.master_sidechain_sources[0]);
+    try std.testing.expectEqual(null, s.engine.groups[bus].sidechain_sources[0]);
 }
 
 test "deleting a group clears sidechain routes keyed by it" {

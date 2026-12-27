@@ -150,7 +150,11 @@ pub fn loadBytes(allocator: std.mem.Allocator, io: std.Io, data: []const u8) !Se
     var session = try buildSession(allocator, &snap);
     restoreSamples(io, cache, &snap, &session);
     restoreAudioSources(allocator, cache, &snap, &session);
-    if (session.song_mode) session.rebuildSongData();
+    // setSongMode ran before the audio cache was available. Rendered loops
+    // need their regions in pattern mode too.
+    for (session.racks.items, 0..) |rack, i| {
+        if (session.song_mode or rack.rendered_loop) session.syncTrackAudio(@intCast(i));
+    }
     return session;
 }
 
@@ -674,6 +678,9 @@ pub fn buildSession(allocator: std.mem.Allocator, snap: *const Snapshot) !Sessio
         }
 
         try applyFxChain(allocator, &rack.fx, rs.fx_chain, sr, &engine.transport);
+        if (rack.instrument == .poly_synth) {
+            for (rack.instrument.poly_synth.mod_matrix) |row| reserveFxId(&rack.fx, row.fx_instance_id);
+        }
         try racks.append(allocator, rack);
     }
     // zig fmt: on
@@ -742,7 +749,12 @@ pub fn buildSession(allocator: std.mem.Allocator, snap: *const Snapshot) !Sessio
     // device song buffers from the clips just placed).
     for (snap.arrangement, 0..) |ls, li| {
         const lane = self.arrangement.lane(li) orelse break;
-        for (ls.clips) |cs| try lane.place(allocator, try clipFromSnap(allocator, cs));
+        const rack = self.racks.items[li];
+        const params = rack.instrument.automatableParams();
+        for (ls.clips) |cs| {
+            for (cs.synth_param_automation) |sp| reserveFxId(&rack.fx, sp.instance_id);
+            try lane.place(allocator, try clipFromSnapWithParams(allocator, cs, params));
+        }
     }
     for (snap.mix_automation) |lane| {
         switch (lane.target) {
@@ -758,9 +770,23 @@ pub fn buildSession(allocator: std.mem.Allocator, snap: *const Snapshot) !Sessio
     // `Session.createRack`, so nothing has handed them the project's
     // temperament yet - do it once here rather than in every instrument arm.
     self.setTuning(self.project.tuning);
+    for (self.project.controllers) |slot| {
+        const controller = slot orelse continue;
+        for (controller.targets) |target| if (target) |t| reserveFxId(&self.racks.items[t.track].fx, t.instance_id);
+    }
+    for (self.project.cc_bindings) |slot| {
+        const t = (slot orelse continue).target;
+        reserveFxId(&self.racks.items[t.track].fx, t.instance_id);
+    }
     self.syncModulation();
 
     return self;
+}
+
+// A clip or modulation binding can still name a removed insert. Reusing its
+// ID on the next insertion would silently route that binding to a new unit.
+fn reserveFxId(fx: *Fx, id: u32) void {
+    if (fx.next_instance_id <= id) fx.next_instance_id = @max(1, id +% 1);
 }
 
 pub fn loadClapState(
@@ -830,6 +856,10 @@ pub fn applyNoteSnap(midi: *[DrumMachine.max_pads][]?DrumMachine.MidiNote, step_
 /// Rebuild an arrangement clip from its snapshot. Melodic clips copy notes
 /// through a stack buffer into a fresh owned allocation; drum clips are inline.
 pub fn clipFromSnap(allocator: std.mem.Allocator, cs: ClipSnap) !ws_arrangement.Clip {
+    return clipFromSnapWithParams(allocator, cs, &.{});
+}
+
+fn clipFromSnapWithParams(allocator: std.mem.Allocator, cs: ClipSnap, params: []const dsp_mod.AutomatableParam) !ws_arrangement.Clip {
     const start_tick = cs.start_tick;
     const length_ticks = cs.length_ticks;
     var out: ws_arrangement.Clip = switch (cs.content) {
@@ -882,7 +912,7 @@ pub fn clipFromSnap(allocator: std.mem.Allocator, cs: ClipSnap) !ws_arrangement.
     out.layer = cs.layer;
     out.automation.gain = try automationFromSnap(allocator, cs.gain_automation, -60.0, 12.0);
     out.automation.pan = try automationFromSnap(allocator, cs.pan_automation, -1.0, 1.0);
-    try applySynthParamAutomationSnap(allocator, &out.automation, cs.synth_param_automation);
+    try applySynthParamAutomationSnap(allocator, &out.automation, cs.synth_param_automation, params);
     // A point past the clip's own span is kept where it is, not pulled to the
     // end: shortening a clip leaves its trailing curve alone (resizeClip does
     // not touch automation, and Session.flattenClipAutomation skips anything
@@ -895,27 +925,22 @@ pub fn clipFromSnap(allocator: std.mem.Allocator, cs: ClipSnap) !ws_arrangement.
 }
 // zig fmt: on
 
-/// Load a clip's synth-param automation lanes. A v13 `synth_param_automation`
-/// takes priority when present; a pre-v13 file only carries the old
-/// single-lane `filter_cutoff_automation`, remapped onto param_id 21 - same
-/// "new field wins, else remap the old one" convention `applyVelSnap` uses
-/// for drum velocity.
-pub fn applySynthParamAutomationSnap(
+fn applySynthParamAutomationSnap(
     allocator: std.mem.Allocator,
     automation: *ws_arrangement.Clip.Automation,
     synth_param_automation: []const SynthParamAutomationSnap,
+    params: []const dsp_mod.AutomatableParam,
 ) !void {
     for (synth_param_automation) |sp| {
-        // An FX-unit lane (instance_id != 0) indexes a per-unit-kind
-        // table this load path can't resolve (the target FxUnit's kind
-        // isn't known here, and may not even exist any more) - load
-        // wide-open and let `dsp.fx_params.setParamAbsolute`'s own
-        // clamp do the real bounding at automation-delivery time,
-        // same as an out-of-u16-range instrument id already falls back to.
-        const range = if (sp.instance_id == 0 and sp.param_id <= std.math.maxInt(u16)) blk: {
-            if (synth_mod.PolySynth.findAutomatableParam(@intCast(sp.param_id))) |info| break :blk info.range;
-            break :blk [2]f32{ -std.math.floatMax(f32), std.math.floatMax(f32) };
-        } else [2]f32{ -std.math.floatMax(f32), std.math.floatMax(f32) };
+        // IDs are local to an instrument. FX and per-pad parameters have
+        // their own tables and clamp at delivery.
+        var range = [2]f32{ -std.math.floatMax(f32), std.math.floatMax(f32) };
+        if (sp.instance_id == 0) {
+            for (params) |param| if (param.id == sp.param_id) {
+                range = param.range;
+                break;
+            };
+        }
         const points = try automationFromSnap(allocator, sp.points, range[0], range[1]);
         try replaceSynthParamPoints(allocator, automation, sp.instance_id, sp.param_id, points);
     }
@@ -967,8 +992,14 @@ pub fn applyPadSnap(p: *Pad, ps: PadSnap) void {
     p.gain            = finiteClamp(f32, ps.gain, 0.0, 2.0, 1.0);
     p.pan             = finiteClamp(f32, ps.pan, -1.0, 1.0, 0.0);
     p.pitch_semitones = finiteClamp(f32, ps.pitch_semitones, -24.0, 24.0, 0.0);
-    p.start_norm      = finiteClamp(f32, ps.start_norm, 0.0, 0.99, 0.0);
-    p.end_norm        = finiteClamp(f32, ps.end_norm, p.start_norm + 0.01, 1.0, 1.0);
+    // Chops can be much shorter than 1%. The sample length is not known
+    // until the cache loads, so only repair empty or inverted regions.
+    p.start_norm      = finiteClamp(f32, ps.start_norm, 0.0, 1.0, 0.0);
+    p.end_norm        = finiteClamp(f32, ps.end_norm, 0.0, 1.0, 1.0);
+    if (p.end_norm <= p.start_norm) {
+        p.start_norm = @min(p.start_norm, 0.99);
+        p.end_norm = p.start_norm + 0.01;
+    }
     p.reverse         = ps.reverse;
     p.attack_s        = finiteClamp(f32, ps.attack_s, 0.0, 5.0, 0.001);
     p.decay_s         = finiteClamp(f32, ps.decay_s, 0.0, 5.0, 0.0);
@@ -1125,10 +1156,7 @@ pub fn applyFxChain(
         unit.setBypassed(us.bypassed);
         if (us.instance_id != 0 and fx_out.findInstance(us.instance_id) == null) {
             unit.instance_id = us.instance_id;
-            if (fx_out.next_instance_id <= us.instance_id) {
-                fx_out.next_instance_id = us.instance_id +% 1;
-                if (fx_out.next_instance_id == 0) fx_out.next_instance_id = 1;
-            }
+            reserveFxId(fx_out, us.instance_id);
         }
         switch (us.content) {
             .comp => |cs| {
