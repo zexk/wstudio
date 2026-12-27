@@ -700,12 +700,11 @@ pub fn renderVoice(
     if (len == 0) { voice.active = false; return; }
     const len_f: f64 = @floatFromInt(len);
 
-    // Resolve the play region in source frames. Guard against an inverted
-    // or empty selection.
-    const lo = std.math.clamp(@as(f64, pad.start_norm), 0.0, 1.0) * len_f;
-    const hi = std.math.clamp(@as(f64, pad.end_norm), 0.0, 1.0) * len_f;
+    // Adjacent slices must agree on which frame owns a fractional cut.
+    const lo = @round(std.math.clamp(@as(f64, pad.start_norm), 0.0, 1.0) * len_f);
+    const hi = @round(std.math.clamp(@as(f64, pad.end_norm), 0.0, 1.0) * len_f);
     const region_len = hi - lo;
-    if (region_len <= 1.0) { voice.active = false; return; }
+    if (region_len <= 0.0) { voice.active = false; return; }
     // zig fmt: on
 
     // The per-pad LFO offsets exactly one of pitch/gain/pan/filter - `.off`
@@ -771,10 +770,12 @@ pub fn renderVoice(
         if (gate_g <= 0.0) { voice.active = false; break; }
         // zig fmt: on
 
-        // Read position within the clip for this voice's progress.
-        const pos = loopPos(voice.played, region_len, loop);
-        const rp: f64 = if (pad.reverse) (hi - 1.0 - pos) else (lo + pos);
-        const s = sampleAt(pad.samples, rp);
+        // Reflect sample centres so each endpoint gets equal time. Keep
+        // both interpolation taps inside the cut even at fractional rates.
+        const centre: f64 = if (loop == .ping_pong) 0.5 else 0;
+        const pos = loopPos(voice.played + centre, region_len, loop) - centre;
+        const rp = if (pad.reverse) hi - 1.0 - pos else lo + pos;
+        const s = sampleAt(pad.samples, std.math.clamp(rp, lo, hi - 1.0));
 
         // Envelope (output time): attack/decay/sustain on the body, a
         // release fade over the final `release_s` of the region, and the
@@ -1313,6 +1314,57 @@ test "renderVoice applies fade-in and fade-out ramps on top of the ADSR" {
     renderVoice(&flat_voice, &flat, &flat_buf, 2, 1000, 1000.0);
     try testing.expectApproxEqAbs(@as(f32, 1.0), flat_buf[50 * 2], 0.02);
     try testing.expectApproxEqAbs(@as(f32, 1.0), flat_buf[900 * 2], 0.02);
+}
+
+test "renderVoice keeps fractional reads and ping-pong turns inside a slice" {
+    var samples = [_]f32{ 1, 1, 0, 0, 0, 0, 1, 1 };
+    var p = Pad{
+        .samples = &samples,
+        .start_norm = 0.25,
+        .end_norm = 0.75,
+        .pitch_semitones = -12,
+        .attack_s = 0,
+        .gate = true,
+    };
+    for ([_]LoopMode{ .off, .forward, .ping_pong }) |loop| {
+        p.loop = loop;
+        for ([_]bool{ false, true }) |reverse| {
+            p.reverse = reverse;
+            var voice = Voice{ .active = true };
+            var buf = [_]Sample{0} ** 64;
+            renderVoice(&voice, &p, &buf, 2, 32, 48_000);
+            for (buf) |sample| try std.testing.expectEqual(0, sample);
+        }
+    }
+}
+
+test "renderVoice rounds a shared cut to one source frame" {
+    var samples = [_]f32{ 0, 0, 0, 1, 1, 1, 1, 1, 1 };
+    const p = Pad{ .samples = &samples, .end_norm = 1.0 / 3.0, .attack_s = 0, .gate = true, .loop = .forward };
+    var voice = Voice{ .active = true };
+    var buf = [_]Sample{0} ** 12;
+    renderVoice(&voice, &p, &buf, 2, 6, 48_000);
+    for (buf) |sample| try std.testing.expectEqual(0, sample);
+}
+
+test "renderVoice ping-pong reflects both ends of a cut symmetrically" {
+    var samples = [_]f32{ 1, 2, 3, 4 };
+    const p = Pad{ .samples = &samples, .attack_s = 0, .gate = true, .loop = .ping_pong };
+    var voice = Voice{ .active = true };
+    var buf = [_]Sample{0} ** 16;
+    renderVoice(&voice, &p, &buf, 2, 8, 48_000);
+    for ([_]f32{ 1, 2, 3, 4, 4, 3, 2, 1 }, 0..) |want, i| try std.testing.expectEqual(want, buf[i * 2]);
+}
+
+test "renderVoice plays a one-frame cut at the clip end" {
+    var samples = [_]f32{ 0, 0, 0, 1 };
+    const p = Pad{ .samples = &samples, .start_norm = 0.75, .attack_s = 0 };
+    var voice = Voice{ .active = true };
+    var buf = [_]Sample{0} ** 4;
+    renderVoice(&voice, &p, &buf, 2, 2, 48_000);
+    try std.testing.expect(buf[0] > 0);
+    try std.testing.expectEqual(0, buf[2]);
+    try std.testing.expect(!voice.active);
 }
 
 test "renderVoice keeps zero-rate plain and stretched output finite" {
