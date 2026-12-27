@@ -9721,6 +9721,33 @@ test "autosave writes a silent <path>~ backup on a timer, without clearing dirty
     try std.testing.expectEqual(base, app.last_autosave_ns);
 }
 
+test "a long project path still writes to and reloads the file that was opened" {
+    if (std.Io.Dir.max_path_bytes < 1200) return error.SkipZigTest;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try redirectHome(&tmp);
+    const folders = (("d" ** 118) ++ "/") ** 8;
+    try tmp.dir.createDirPath(std.testing.io, folders);
+    var buf: [1200]u8 = undefined;
+    const path = try std.fmt.bufPrint(&buf, ".zig-cache/tmp/{s}/" ++ folders ++ ("song" ** 32) ++ ".wsj", .{&tmp.sub_path});
+    {
+        var session = try ws.Session.initDefault(std.testing.allocator);
+        defer session.deinit();
+        try ws.persist.save(std.testing.allocator, &session, std.testing.io, path);
+    }
+
+    var app = try App.initConfigured(std.testing.allocator, std.testing.io, path, .{});
+    defer app.deinit();
+    commands.run(&app, "rename 1 Updated");
+    commands.run(&app, "write");
+    try std.testing.expect(!app.dirty);
+    var saved = try ws.persist.load(std.testing.allocator, std.testing.io, path);
+    defer saved.deinit();
+    try std.testing.expectEqualStrings("Updated", saved.project.tracks.items[0].name);
+    app.requestReload(path);
+    try std.testing.expectEqualStrings(path, app.pendingReloadPath());
+}
+
 test "remembered project paths are not truncated to 256 bytes" {
     var app = try App.init(std.testing.allocator, std.Io.failing);
     defer app.deinit();

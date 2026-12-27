@@ -74,8 +74,8 @@ pub const note_ms = 220;
 /// `content_top + n`, so they moved with the bug instead of catching it -
 /// tui/app_tests.zig now pins the constant against a real rendered frame.
 pub const content_top: u16 = 1;
-/// Big enough for any real filesystem path; mirrors commands.path_buf_len.
-pub const reload_path_buf_len: usize = 1024;
+/// The remembered path and the next :write must fit the same filename.
+pub const reload_path_buf_len: usize = commands.path_buf_len;
 /// A pause longer than this between taps starts a fresh tap-tempo run.
 /// Minimum gap between silent `<path>~` backups; see `maybeAutosave`.
 const default_autosave_interval_ns: i96 = 30 * std.time.ns_per_s;
