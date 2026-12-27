@@ -1969,6 +1969,41 @@ pub const PolySynth = struct {
         return .{ .frames = count, .cycles = @as(f64, @floatFromInt(count)) / period, .reached = reached };
     }
 
+    // Scale phase increments from the lower endpoint so a sweep across
+    // Nyquist clips only the part above it. A constant ratio per sample
+    // gives a straight line in pitch without evaluating exp2 in the loop.
+    const Glide = struct {
+        base: f32,
+        ratio: f64 = 1,
+        step: f64 = 1,
+        limit: f64 = 1,
+
+        fn begin(v: *Voice, target: f32, duration: f64, frames: usize) Glide {
+            if (v.glide_progress >= 1 or duration <= 1) {
+                v.glide_progress = 1;
+                v.glide_log = target;
+                return .{ .base = target };
+            }
+            const delta: f64 = target - v.glide_start;
+            const base = @min(target, v.glide_start);
+            const start = v.glide_start + delta * v.glide_progress;
+            v.glide_progress = @min(1, v.glide_progress + @as(f64, @floatFromInt(frames)) / duration);
+            v.glide_log = if (v.glide_progress >= 1) target else @floatCast(v.glide_start + delta * v.glide_progress);
+            return .{
+                .base = base,
+                .ratio = @exp2(start - base),
+                .step = @exp2(delta / duration),
+                .limit = @exp2(@as(f64, target - base)),
+            };
+        }
+
+        fn advance(self: *Glide) f32 {
+            self.ratio *= self.step;
+            self.ratio = if (self.step > 1) @min(self.ratio, self.limit) else @max(self.ratio, self.limit);
+            return @floatCast(self.ratio);
+        }
+    };
+
     fn renderVoices(self: *PolySynth, buf: []Sample) void {
         const frames = buf.len / 2;
         self.smoothControllers(frames);
@@ -2036,12 +2071,8 @@ pub const PolySynth = struct {
             // zig fmt: on
 
             // The matrix can turn glide on even with the knob at zero.
-            const target_log = self.noteLog2(v.note);
-            if (v.glide_progress < 1) {
-                const duration: f64 = eff(&mods, 33, self.glide_s) * self.sample_rate;
-                v.glide_progress = @min(1, v.glide_progress + @as(f64, @floatFromInt(frames)) / @max(1, duration));
-            }
-            v.glide_log = if (v.glide_progress >= 1) target_log else @floatCast(v.glide_start + (target_log - v.glide_start) * v.glide_progress);
+            const duration = if (v.glide_progress < 1) eff(&mods, 33, self.glide_s) * self.sample_rate else 0;
+            var glide = Glide.begin(v, self.noteLog2(v.note), duration, frames);
 
             // zig fmt: off
             // Cutoff = base × 2^(4 × matrix amount): a full-depth row spans
@@ -2065,7 +2096,7 @@ pub const PolySynth = struct {
             // The note's own fine tuning sits alongside the patch's detune -
             // both are fixed cent offsets, so they simply add.
             const base_freq = std.math.pow(f32, 2.0,
-                v.glide_log + (eff(&mods, 2, self.detune_cents) + v.art.fine_cents) / 1200.0 + mods.amt(dest_pitch) +
+                glide.base + (eff(&mods, 2, self.detune_cents) + v.art.fine_cents) / 1200.0 + mods.amt(dest_pitch) +
                 (self.pitch_bend_smooth + v.per_note_bend) / 12.0);
 
             // Amp: virtual dest is a gain factor about unity (tremolo when
@@ -2142,7 +2173,11 @@ pub const PolySynth = struct {
             }
 
             // Per-voice sub phase increment (half-frequency = one octave below).
-            const sub_phase_inc = phaseInc(base_freq * 0.5, self.sample_rate);
+            const sub_base = phaseInc(base_freq * 0.5, self.sample_rate);
+            var sub_phase_inc = sub_base;
+            const base_a = phase_incs_a;
+            const base_b = phase_incs_b;
+            const base_c = phase_incs_c;
 
             // Noise color: one-pole LP pole coefficient. color=1 → white, color=0 → dark.
             // A pole is a per-sample figure, so the bare number is a different
@@ -2209,6 +2244,13 @@ pub const PolySynth = struct {
             } else false;
 
             for (0..frames) |i| {
+                if (glide.step != 1) {
+                    const ratio = glide.advance();
+                    for (0..n_a) |ui| phase_incs_a[ui] = @min(0.5, base_a[ui] * ratio);
+                    for (0..n_b) |ui| phase_incs_b[ui] = @min(0.5, base_b[ui] * ratio);
+                    for (0..n_c) |ui| phase_incs_c[ui] = @min(0.5, base_c[ui] * ratio);
+                    sub_phase_inc = @min(0.5, sub_base * ratio);
+                }
                 var a_l: f32 = 0.0;
                 var a_r: f32 = 0.0;
                 var a_mono: f32 = 0.0; // arithmetic mean of A voices - used by mod modes
@@ -4469,6 +4511,37 @@ test "glide progresses on single frames even for a slow semitone" {
     var frame: [2]Sample = @splat(0);
     for (0..256) |_| s.processBlock(&frame);
     try std.testing.expectApproxEqAbs(s.noteLog2(60) + 256.0 / (12.0 * 480_000.0), s.voices[0].glide_log, 1e-6);
+}
+
+test "glide sweeps every oscillator inside a block across buffer sizes" {
+    var s = try testSynth();
+    defer s.deinit();
+    s.voice_mode = .legato;
+    s.glide_s = 0.005;
+    s.osc_b_on = true;
+    s.osc_c_on = true;
+    s.osc_c_semi = -12;
+    s.osc_b_semi = 12;
+    s.sub_level = 1;
+    for ([_][2]u7{ .{ 60, 72 }, .{ 81, 45 } }) |keys| {
+        var expected: [4]f32 = undefined;
+        for ([_]usize{ 1, 37, 512 }) |size| {
+            s.resetAll();
+            s.noteOn(keys[0], 1);
+            s.noteOn(keys[1], 1);
+            var buf: [512 * 2]Sample = @splat(0);
+            var frame: usize = 0;
+            while (frame < 512) : (frame += size) {
+                const end: usize = @min(frame + size, 512);
+                s.processBlock(buf[frame * 2 .. end * 2]);
+            }
+            const v = &s.voices[0];
+            const phases = [4]f32{ v.phases[0], v.phases_b[0], v.phases_c[0], v.sub_phase };
+            if (size == 1) expected = phases;
+            for (phases, expected) |actual, ref| try std.testing.expectApproxEqAbs(ref, actual, 1e-5);
+            try std.testing.expectEqual(s.noteLog2(keys[1]), v.glide_log);
+        }
+    }
 }
 
 test "glide: pitch slides over time (log-linear)" {
