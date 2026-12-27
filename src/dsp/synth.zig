@@ -668,6 +668,7 @@ pub const PolySynth = struct {
     /// field: `dupe` copies the pointer because the Transport outlives every
     /// rack that points at it.
     transport: ?*const Transport = null,
+    note_queue: dsp.NoteQueue = .{},
 
     // ── ARP ─────────────────────────────────────────────────────────────────
     // A step sequencer sitting in front of note triggering, one step per
@@ -1052,6 +1053,7 @@ pub const PolySynth = struct {
     pub fn dupe(self: *const PolySynth) !PolySynth {
         var copy = self.*;
         copy.wt_lock = .unlocked;
+        copy.note_queue = .{};
         copy.wt = try wavetable.dupe(self.wt, self.allocator);
         errdefer wavetable.deinit(&copy.wt, self.allocator);
         copy.osc_b_wt = try wavetable.dupe(self.osc_b_wt, self.allocator);
@@ -1874,6 +1876,10 @@ pub const PolySynth = struct {
     }
 
     pub fn processBlock(self: *PolySynth, buf: []Sample) void {
+        self.note_queue.render(self, buf, renderSpan);
+    }
+
+    fn renderSpan(self: *PolySynth, buf: []Sample) void {
         const frames = buf.len / 2;
         if (frames == 0) return;
         if (!self.wt_lock.tryLock()) return;
@@ -2741,6 +2747,7 @@ pub const PolySynth = struct {
     }
 
     pub fn resetAll(self: *PolySynth) void {
+        self.note_queue = .{};
         for (&self.voices) |*v| v.* = .{};
         self.held_count = 0;
         self.arp_latch_count = 0;

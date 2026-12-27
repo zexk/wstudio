@@ -346,8 +346,8 @@ pub const PatternPlayer = struct {
     /// Expected transport position at the start of the next block.
     /// 0 = first block or after a reset.
     last_pos_frames: u64 = 0,
-    // At most one attack and one release per scanned note.
-    events: [max_notes * 2]dsp.NoteQueue.Entry = undefined,
+    // At most one attack, initial bend and release per scanned note.
+    events: [max_notes * 3]dsp.NoteQueue.Entry = undefined,
     event_count: usize = 0,
     block_origin: f64 = 0,
 
@@ -795,7 +795,7 @@ pub const PatternPlayer = struct {
             if (start >= lo and start < hi) {
                 const onset = self.eventOffset(start);
                 self.sendAt(onset, .{ .note_on = .{ .note = n.pitch, .velocity = n.velocity, .art = n.art } });
-                if (n.pitch_bend.count > 0) self.target.sendEvent(.{ .midi2_per_note_pitch_bend = .{
+                if (n.pitch_bend.count > 0) self.sendAt(onset, .{ .midi2_per_note_pitch_bend = .{
                     .note = n.pitch,
                     .value = n.pitch_bend.valueAt(0.0) / pitch_bend_range_semitones,
                 } });
@@ -952,11 +952,35 @@ fn testSynth() !PolySynth {
     return PolySynth.init(std.testing.allocator, 48_000);
 }
 
-test "PatternPlayer releases sub-block hits without cutting a longer note at the same pitch" {
+test "PatternPlayer renders a bent synth hit at its mapped frame and releases inside the block" {
+    var synth = try testSynth();
+    defer synth.deinit();
+    var t: Transport = .{ .sample_rate = 48_000, .playing = true };
+    t.setTempoPoint(.{ .beat = 1, .bpm = 150 });
+    t.seekFrames(t.framesAtBeats(5.25) - 100);
+    var pp = PatternPlayer.init(synth.device(), &t);
+    var bend: PitchBendCurve = .{};
+    try std.testing.expect(bend.setPoint(0, 3));
+    pp.addNote(.{ .pitch = 60, .start_beat = 1.25, .duration_beat = 0.005, .pitch_bend = bend });
+    var buf = [_]types.Sample{0} ** 512;
+    pp.processBlock(&buf);
+    synth.processBlock(buf[0 .. 100 * 2]);
+    try std.testing.expect(std.mem.allEqual(f32, buf[0 .. 100 * 2], 0));
+    synth.processBlock(buf[100 * 2 .. 196 * 2]);
+    const voice = &synth.voices[synth.newest_voice];
+    try std.testing.expect(voice.active and voice.stage != .release);
+    try std.testing.expectEqual(3, voice.per_note_bend);
+    synth.processBlock(buf[196 * 2 ..]);
+    try std.testing.expect(voice.stage == .release);
+    try std.testing.expectEqual(0, pp.sounding[60]);
+}
+
+test "PatternPlayer releases sub-block hits on block-only targets without cutting a longer note at the same pitch" {
     var synth = try testSynth();
     defer synth.deinit();
     var transport: Transport = .{ .sample_rate = 48_000 };
     var pp = PatternPlayer.init(synth.device(), &transport);
+    pp.target.note_queue = null;
     pp.addNote(.{ .pitch = 60, .start_beat = 0, .duration_beat = 1 });
     pp.addNote(.{ .pitch = 60, .start_beat = 0.001, .duration_beat = 0.001 });
     transport.play();
