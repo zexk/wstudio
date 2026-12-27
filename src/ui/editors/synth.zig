@@ -669,7 +669,7 @@ fn setModTarget(app: *App, row: u8, target: ws.Rack.ModTarget, record_undo: bool
     history.flushParamNudge(app);
     if (record_undo) {
         const old = synth.mod_matrix[row];
-        app.history.push(app.allocator, .{ .mod_target = .{
+        history.push(app, .{ .mod_target = .{
             .track = app.synth_track,
             .row = row,
             .target = .{ .instance_id = old.fx_instance_id, .param_id = old.dest },

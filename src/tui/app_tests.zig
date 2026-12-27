@@ -1514,6 +1514,41 @@ test "slicer grid: advancing entry, pattern double, and source-order sequence" {
     try std.testing.expect(app.slicerInst().stepActive(2, 9));
 }
 
+fn processEdits(app: *App) void {
+    var block: [64]types.Sample = undefined;
+    app.session.engine.process(&block);
+}
+
+test "slicer grid: undo and redo keep a pending nudge before the following step" {
+    var app = try slicerGridApp();
+    defer app.deinit();
+    try installSlicerTestClip(&app);
+    app.slicerInst().sliceInto(2);
+    const original = try savedProject(&app);
+    defer std.testing.allocator.free(original);
+    _ = slicer_ed.handleKey(&app, .{ .char = 'r' });
+    processEdits(&app);
+    try std.testing.expect(app.slicerInst().slices[0].reverse);
+    const reversed = try savedProject(&app);
+    defer std.testing.allocator.free(reversed);
+    _ = slicer_ed.handleKey(&app, .enter);
+    try std.testing.expect(app.slicerInst().stepActive(0, 0));
+    const stepped = try savedProject(&app);
+    defer std.testing.allocator.free(stepped);
+    history.doUndo(&app);
+    processEdits(&app);
+    try expectSavedProject(&app, reversed);
+    history.doUndo(&app);
+    processEdits(&app);
+    try expectSavedProject(&app, original);
+    history.doRedo(&app);
+    processEdits(&app);
+    try expectSavedProject(&app, reversed);
+    history.doRedo(&app);
+    processEdits(&app);
+    try expectSavedProject(&app, stepped);
+}
+
 test "slicer grid: undo restores steps AND chop layout through one stack" {
     var app = try slicerGridApp();
     defer app.deinit();
@@ -5934,7 +5969,7 @@ test "track delete remaps a still-open FX nudge batch, including the entry it fl
     defer app.deinit();
 
     // Open an FX param-nudge batch on track 2's chain.
-    _ = try app.session.racks.items[2].fx.insert(
+    const unit = try app.session.racks.items[2].fx.insert(
         // zig fmt: off
         app.session.allocator, 0, .comp, app.session.project.sample_rate,
         // zig fmt: on
@@ -5942,17 +5977,20 @@ test "track delete remaps a still-open FX nudge batch, including the entry it fl
     app.eq_track = 2;
     history.noteFxNudge(&app, .track, 0, 0);
     try std.testing.expect(app.pending_fx_nudge != null);
+    unit.setBypassed(true);
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
 
     // Delete track 0 while the batch is still open (`:track-del` is
     // reachable from inside the FX editor without a flush): the chain
     // shifts to index 1 and the batch must follow - including the target
     // embedded in the snapshot it eventually flushes, not just its own.
     app.doTrackDel(0);
-    history.flushFxNudge(&app);
-    // The delete pushes its own whole-track undo entry first; the flushed
-    // FX entry lands on top of it.
+    // The newer delete must undo first, leaving the nudged chain alone.
+    try std.testing.expect(app.pending_fx_nudge == null);
     try std.testing.expectEqual(@as(usize, 2), app.history.undo_stack.items.len);
-    try std.testing.expectEqual(@as(u16, 1), app.history.undo_stack.items[1].fx.target.track);
+    try std.testing.expectEqual(@as(u16, 1), app.history.undo_stack.items[0].fx.target.track);
+    try expectUndoRedo(&app, before);
 }
 
 test ":track-instrument pushes an undo entry that restores the old instrument and notes" {

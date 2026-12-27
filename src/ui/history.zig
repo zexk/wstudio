@@ -14,6 +14,9 @@ const spectrum = @import("editors/fx_editor.zig");
 /// simply records nothing - undo is best-effort, never blocks the edit.
 /// The edit that follows happens either way, so the session goes dirty here.
 pub fn push(app: *App, entry: ?undo_mod.Entry) void {
+    // A different edit ends the previous batch even without a focus change.
+    flushParamNudge(app);
+    flushFxNudge(app);
     app.dirty = true;
     if (entry) |e| app.history.push(app.allocator, e);
 }
@@ -469,6 +472,7 @@ pub fn noteFxNudge(app: *App, target: spectrum.EqTarget, focus: usize, param: us
         .master => .master,
         .group => .{ .group = app.eq_group },
     };
+    flushParamNudge(app);
     if (app.pending_fx_nudge) |p| {
         if (undo_mod.FxTarget.eql(p.target, t) and p.focus == focus and p.param == param) return;
         flushFxNudge(app);
@@ -515,6 +519,7 @@ pub fn liveParamValue(app: *App, track: u16, id: u16) ?f32 {
 /// and starts a new one by capturing the param's current absolute value.
 pub fn noteParamNudge(app: *App, track: u16, id: u16, steps: i32) void {
     if (steps == 0) return;
+    flushFxNudge(app);
     if (app.pending_param_nudge) |p| {
         if (p.track == track and p.id == id) return;
         flushParamNudge(app);
@@ -528,10 +533,8 @@ pub fn noteParamNudge(app: *App, track: u16, id: u16, steps: i32) void {
 /// value back. Flushes any open nudge batch first, same ordering the
 /// editors use before any other history push.
 pub fn recordParamSet(app: *App, track: u16, id: u16) void {
-    flushParamNudge(app);
     const before = liveParamValue(app, track, id) orelse return;
-    app.dirty = true;
-    app.history.push(app.allocator, .{ .param_nudge = .{ .track = track, .id = id, .value = before } });
+    push(app, .{ .param_nudge = .{ .track = track, .id = id, .value = before } });
 }
 
 /// Commit the in-flight param-nudge batch (if any) to the undo stack,
