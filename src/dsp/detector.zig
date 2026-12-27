@@ -62,6 +62,19 @@ pub fn shapingFor(hpf_hz: f32, lpf_hz: f32, rms_on: bool, sample_rate: f32) Shap
     };
 }
 
+/// Count from the trigger so a change in hold time applies to the
+/// current window. Once release has begun, only a new hit can arm it.
+pub const Hold = struct {
+    elapsed: ?u32 = null,
+
+    pub fn tick(self: *Hold, trigger: bool, frames: f32) bool {
+        const age = if (trigger) 0 else (self.elapsed orelse return false) + 1;
+        const active = @as(f32, @floatFromInt(age)) < frames;
+        self.elapsed = if (active) age else null;
+        return active;
+    }
+};
+
 /// Filter the two waveforms independently before linking their levels.
 /// Summing first loses any part of the signal with opposite polarity.
 pub const Detector = struct {

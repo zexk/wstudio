@@ -80,8 +80,7 @@ pub const Compressor = struct {
     /// Detector filter/RMS state, shared with every other dynamics unit -
     /// see `dsp/detector.zig`.
     det_state: detector.Detector = .{},
-    /// Frames left in the current hold window, counted down one per frame.
-    hold_left: f32 = 0.0,
+    hold: detector.Hold = .{},
     /// Most recent gain change before makeup, for UI metering.
     gain_reduction_db: f32 = 0.0,
     /// Control-thread routing only. Session publishes a parallel slot table
@@ -174,7 +173,6 @@ pub const Compressor = struct {
         const hold_ms = dsp.sanitizeParam(self.hold_ms, 0.0, 500.0, 0.0);
         const mix = dsp.sanitizeParam(self.mix, 0.0, 1.0, 1.0);
         const upward = dsp.sanitizeParam(self.mode, 0.0, 1.0, 0.0) >= 0.5;
-        if (!std.math.isFinite(self.hold_left) or self.hold_left < 0.0) self.hold_left = 0.0;
         const attack = dsp.smoothingCoefMs(attack_ms, self.sample_rate);
         const release = dsp.smoothingCoefMs(release_ms, self.sample_rate);
         const hold_frames = hold_ms * 0.001 * self.sample_rate;
@@ -207,12 +205,8 @@ pub const Compressor = struct {
             // Hold freezes the envelope (and so the gain reduction) at its
             // deepest instead of letting release start the moment the level
             // dips; a rise re-arms the window.
-            if (level > self.env) {
-                self.hold_left = hold_frames;
-            } else if (self.hold_left > 0.0) {
-                self.hold_left -= 1.0;
-            }
-            const over_db = if (self.hold_left > 0.0 and level <= self.env)
+            const holding = self.hold.tick(level > self.env, hold_frames);
+            const over_db = if (holding and level <= self.env)
                 types.gainToDb(self.env) - threshold_db
             else
                 envelopeOverDb(&self.env, level, attack, release, threshold_db);
@@ -248,7 +242,7 @@ pub const Compressor = struct {
     pub fn reset(self: *Compressor) void {
         self.env = 0.0;
         self.gain_reduction_db = 0.0;
-        self.hold_left = 0.0;
+        self.hold = .{};
         self.det_state.reset();
         self.detector = null;
     }
@@ -529,5 +523,28 @@ test "a bypassed detector stage forgets the previous note while another stage st
         control.* = before;
         comp.processBlock(silence[0..2]);
         try std.testing.expectApproxEqAbs(@as(f32, 0), comp.env, 1e-5);
+    }
+}
+
+test "shortening hold releases a sustained envelope in both dynamics units" {
+    const Gate = @import("gate.zig").Gate;
+    inline for (.{ Compressor, Gate }) |Unit| {
+        var unit = Unit.init(48_000);
+        unit.attack_ms = 0.1;
+        unit.hold_ms = 500;
+        unit.release_ms = 5;
+        unit.threshold_db = -6;
+        var hit = [_]Sample{1} ** 480;
+        unit.processBlock(&hit);
+        var silence = [_]Sample{0} ** 9600;
+        unit.processBlock(&silence);
+        try std.testing.expect(if (Unit == Gate) unit.gain > 0.9 else unit.env > 0.9);
+        unit.hold_ms = 0;
+        unit.processBlock(&silence);
+        if (Unit == Gate) {
+            try std.testing.expect(unit.gain < 1e-4);
+        } else {
+            try std.testing.expect(unit.env < 1e-4);
+        }
     }
 }
