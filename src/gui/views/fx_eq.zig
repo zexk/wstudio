@@ -100,11 +100,7 @@ fn drawEqGraph(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, sel
         draw_list.addText(.{ label_x, origin[1] + height - 20 }, color(theme.fg3), "{s}", .{tick.label});
     }
 
-    const spectrum_snap = switch (target) {
-        .track => app.core.session.engine.trackSpectrumSnapshot(app.core.eq_track),
-        .master => app.core.session.engine.masterSpectrumSnapshot(),
-        .group => app.core.session.engine.groupSpectrumSnapshot(app.core.eq_group),
-    };
+    const spectrum_snap = spectrum_ed.eqSpectrumSnapshot(&app.core, target);
     if (spectrum_snap) |snap| {
         var spectrum_points: [snap.bins.len][2]f32 = undefined;
         for (snap.bins, 0..) |db, i| {

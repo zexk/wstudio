@@ -14049,3 +14049,21 @@ test "gamepad Linux events release sounding notes on disconnect" {
     try std.testing.expectEqual(0, app.pad_instrument.sounding);
     try std.testing.expectEqual(-1, pad.fd);
 }
+
+test "spectrum freeze captures the EQ reading at the time of the toggle" {
+    var app = try testApp();
+    defer app.deinit();
+    _ = try app.session.racks.items[0].fx.insert(app.session.allocator, 0, .eq, app.session.project.sample_rate);
+    spectrum_ed.switchToTrack(&app, 0);
+    app.session.engine.drainControls();
+    const analyzer = &app.session.engine.track_spectrum;
+    analyzer.bin_atomics[12].store(@bitCast(@as(f32, -6)), .monotonic);
+    spectrum_ed.toggleSpectrumFreeze(&app, .track);
+    analyzer.reset();
+    const held = app.eq_spectrum_frozen_snap orelse return error.MissingFrozenReading;
+    try std.testing.expectEqual(@as(f32, -6), held.bins[12]);
+    try std.testing.expectEqual(held, spectrum_ed.eqSpectrumSnapshot(&app, .track).?);
+    spectrum_ed.toggleSpectrumFreeze(&app, .track);
+    try std.testing.expect(app.eq_spectrum_frozen_snap == null);
+    try std.testing.expectEqual(@as(f32, -120), spectrum_ed.eqSpectrumSnapshot(&app, .track).?.bins[12]);
+}
