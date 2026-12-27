@@ -269,7 +269,7 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.key("C",            "cycle current pad's choke group (none/1-4) - same-group pads cut each other off");
     t.key("a",            "preview pad sound");
     t.key("i",            "insert mode: play pads on the qwerty piano (pitch wraps to pad 1-64)");
-    t.key("(insert) space","start recording - clicks a one-bar count-in first if stopped");
+    t.key("(insert) space","start with the configured count-in or stop recording");
     t.key("(insert) esc", "back to normal - while playing, hits recorded at the playhead");
     t.group("SOUND AND PATTERNS");
     t.key("f",            "kit picker - factory + saved kits, / filters by name/tag/author, d deletes a save");
@@ -341,6 +341,7 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.key(".",            "repeat last range delete/paste at the cursor");
     t.key("a",            "preview current slice");
     t.key("i",            "insert mode: trigger slices on the qwerty piano (pitch wraps to slice count)");
+    t.key("(insert) space","start with the configured count-in or stop recording");
     t.key("+ / -",        "lengthen / shorten loop by one bar (2+ adds two bars)");
     t.key("E",            "double loop length and copy its content");
     t.key("O",            "replace the grid with slices sequenced once in source order");
@@ -427,7 +428,7 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.key("Y",            "clone note at cursor with the same grab motions; esc drops");
     t.key("a",            "preview note at cursor (:audition sounds every j/k move too)");
     t.key("i",            "insert mode: play the qwerty piano (a-row/q-row, z/x octave)");
-    t.key("(insert) space","start recording - clicks a one-bar count-in first if stopped");
+    t.key("(insert) space","start with the configured count-in or stop recording");
     t.key("(insert) esc", "back to normal - while playing, notes recorded at the playhead");
     t.group("EDIT AND SHAPE");
     t.key("< / >",        "change the selected note field (only velocity has an empty-cell default)");
@@ -686,6 +687,14 @@ test "help for track creation describes an empty instrument slot" {
     try expectBinding(&t, .tracks, "a", "empty track");
     const i = search(commands.cmds, &.{}, ":track-add", 0, 1) orelse return error.MissingCommand;
     try std.testing.expect(std.mem.indexOf(u8, t.line(i), "empty track") != null);
+}
+
+test "help respects the configured count-in in all recording grids" {
+    var t = HelpText{};
+    buildHelp(&t, &.{}, &.{});
+    for ([_]Section{ .drum_grid, .slicer_grid, .piano_roll }) |section| {
+        try expectBinding(&t, section, "(insert) space", "configured count-in");
+    }
 }
 
 test "help section jumps land on each section's spacer line" {
