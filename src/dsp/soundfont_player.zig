@@ -76,6 +76,7 @@ pub const SoundfontPlayer = struct {
     // Audio-thread-only state:
     voices: [max_voices]Voice = [_]Voice{.{}} ** max_voices,
     next_age: u64 = 0,
+    note_queue: dsp.NoteQueue = .{},
     /// Note-ons per key since load, the rotation SFZ round-robin regions
     /// index into. Per key, not one counter for the whole preset: the spec
     /// rotates each key group on its own, so a chord must not walk one
@@ -148,6 +149,7 @@ pub const SoundfontPlayer = struct {
         copy.reset_pending = .init(false);
         copy.voices = [_]Voice{.{}} ** max_voices;
         copy.next_age = 0;
+        copy.note_queue = .{};
         copy.seq_counter = @splat(0);
         return copy;
     }
@@ -440,6 +442,10 @@ pub const SoundfontPlayer = struct {
     }
 
     pub fn processBlock(self: *SoundfontPlayer, buf: []Sample) void {
+        self.note_queue.render(self, buf, renderSpan);
+    }
+
+    fn renderSpan(self: *SoundfontPlayer, buf: []Sample) void {
         const channels = 2;
         const frames: u32 = @intCast(buf.len / channels);
         const sr: f64 = @floatFromInt(self.sample_rate);
@@ -468,6 +474,7 @@ pub const SoundfontPlayer = struct {
     }
 
     pub fn resetAll(self: *SoundfontPlayer) void {
+        self.note_queue = .{};
         if (!self.font_lock.tryLock()) {
             self.reset_pending.store(true, .release);
             return;
@@ -687,6 +694,28 @@ fn testPlayer() !SoundfontPlayer {
     defer std.testing.allocator.free(bytes);
     try player.loadSf2(bytes);
     return player;
+}
+
+test "mapped pattern gates on a SoundFont start and release on their own frames" {
+    const Transport = @import("../transport.zig").Transport;
+    const PatternPlayer = @import("pattern.zig").PatternPlayer;
+    var p = try testPlayer();
+    defer p.deinit();
+    var t: Transport = .{ .sample_rate = p.sample_rate, .playing = true };
+    t.setTempoPoint(.{ .beat = 1, .bpm = 95 });
+    var pp = PatternPlayer.init(p.device(), &t);
+    pp.song_mode = true;
+    pp.setSongNotes(&.{.{ .pitch = 60, .start_beat = 1.25, .duration_beat = 0.005 }}, 4);
+    p.font.?.presets[0].regions[0].release_s = 0.1;
+    const start = t.framesAtBeats(1.25);
+    t.seekFrames(start - 99);
+    var block: [256 * 2]Sample = @splat(0);
+    pp.processBlock(&block);
+    p.processBlock(block[0..128]);
+    p.processBlock(block[128..]);
+    try std.testing.expectEqual(157, p.voices[0].elapsed_frames);
+    try std.testing.expect(p.voices[0].releasing);
+    try std.testing.expectEqual(@as(f64, @floatFromInt(t.framesAtBeats(1.255) - start)), p.voices[0].release_start_frames);
 }
 
 test "a pending all-off clears earlier SoundFont notes before the next trigger" {

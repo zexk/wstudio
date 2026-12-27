@@ -346,6 +346,10 @@ pub const PatternPlayer = struct {
     /// Expected transport position at the start of the next block.
     /// 0 = first block or after a reset.
     last_pos_frames: u64 = 0,
+    // At most one attack and one release per scanned note.
+    events: [max_notes * 2]dsp.NoteQueue.Entry = undefined,
+    event_count: usize = 0,
+    block_origin: f64 = 0,
 
     pub fn init(target: dsp.Device, transport: *const Transport) PatternPlayer {
         return .{ .target = target, .transport = transport };
@@ -742,6 +746,19 @@ pub const PatternPlayer = struct {
         return if (phase < lo) phase + loop else phase;
     }
 
+    fn eventOffset(self: *const PatternPlayer, beat: f64) u32 {
+        if (self.target.note_queue == null) return 0;
+        const pos = self.transport.position_frames;
+        const frame = self.transport.framesAtBeats(self.block_origin + beat);
+        return @intCast(@min(frame, self.last_pos_frames -| 1) -| pos);
+    }
+
+    fn sendAt(self: *PatternPlayer, offset: u32, event: dsp.Event) void {
+        if (offset == 0) return self.target.sendEvent(event);
+        self.events[self.event_count] = .{ .offset = offset, .event = event };
+        self.event_count += 1;
+    }
+
     fn scanRange(
         self: *PatternPlayer,
         notes: []const Note,
@@ -761,7 +778,7 @@ pub const PatternPlayer = struct {
             const start = self.blockBeat(swung, loop_beats, lo);
             if (off >= lo and off < hi) {
                 if (start >= lo and start + n.duration_beat < hi) continue;
-                self.target.sendEvent(.{ .note_off = .{ .note = n.pitch } });
+                self.sendAt(self.eventOffset(off), .{ .note_off = .{ .note = n.pitch } });
                 self.sounding[n.pitch] -= 1;
             } else if (!self.song_mode and (off < start or n.duration_beat >= loop_beats)) {
                 held[n.pitch] += 1;
@@ -776,14 +793,22 @@ pub const PatternPlayer = struct {
         for (notes) |n| {
             const start = self.blockBeat(swungBeat(n.start_beat, swing_pct), loop_beats, lo);
             if (start >= lo and start < hi) {
-                // Devices receive events before rendering. Give sub-block
-                // hits one block to sound before sending their note-offs.
-                if (start + n.duration_beat < hi) self.short_releases[n.pitch] +|= 1;
-                self.target.sendEvent(.{ .note_on = .{ .note = n.pitch, .velocity = n.velocity, .art = n.art } });
+                const onset = self.eventOffset(start);
+                self.sendAt(onset, .{ .note_on = .{ .note = n.pitch, .velocity = n.velocity, .art = n.art } });
                 if (n.pitch_bend.count > 0) self.target.sendEvent(.{ .midi2_per_note_pitch_bend = .{
                     .note = n.pitch,
                     .value = n.pitch_bend.valueAt(0.0) / pitch_bend_range_semitones,
                 } });
+                if (start + n.duration_beat < hi) {
+                    const off = self.eventOffset(start + n.duration_beat);
+                    if (off > onset) {
+                        self.sendAt(off, .{ .note_off = .{ .note = n.pitch } });
+                        continue;
+                    }
+                    // A zero-frame hit or a block-only device still needs
+                    // one render before the key can be released.
+                    self.short_releases[n.pitch] +|= 1;
+                }
                 self.sounding[n.pitch] +|= 1;
             }
         }
@@ -838,6 +863,7 @@ pub const PatternPlayer = struct {
     }
 
     pub fn processBlock(self: *PatternPlayer, buf: []types.Sample) void {
+        if (self.target.note_queue) |queue| queue.* = .{};
         if (!self.transport.playing) {
             self.releaseSounding();
             self.last_pos_frames = 0;
@@ -896,10 +922,13 @@ pub const PatternPlayer = struct {
         }
 
         const s = @mod(start_beat, loop);
-        const e = end_beat - (start_beat - s);
+        self.block_origin = start_beat - s;
+        self.event_count = 0;
+        const e = end_beat - self.block_origin;
 
         const swing_pct = self.swing.load(.monotonic);
         self.scanRange(notes, loop, s, if (self.song_mode) @min(e, loop) else e, swing_pct);
+        if (self.target.note_queue) |queue| queue.set(self.events[0..self.event_count]);
         emitPitchBends(notes, loop, self.target, s, self.song_mode, swing_pct);
     }
 
@@ -913,6 +942,7 @@ pub const PatternPlayer = struct {
     }
 
     pub fn reset(self: *PatternPlayer) void {
+        if (self.target.note_queue) |queue| queue.* = .{};
         self.releaseSounding();
         self.last_pos_frames = 0;
     }
