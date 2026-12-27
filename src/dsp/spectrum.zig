@@ -8,6 +8,14 @@ pub const default_hop_size = 1024;
 
 const Sample = types.Sample;
 
+/// The EQ, filter and bus views all label 20 Hz and 20 kHz at their
+/// endpoints. Match those coordinates regardless of the project rate.
+pub fn frequencyColumn(hz: f32, columns: usize) usize {
+    if (columns < 2) return 0;
+    const t = @log10(std.math.clamp(hz, 20, 20_000) / 20) / 3;
+    return @intFromFloat(@round(t * @as(f32, @floatFromInt(columns - 1))));
+}
+
 pub const BandRange = struct {
     first_bin: usize,
     last_bin: usize,
@@ -30,7 +38,7 @@ pub const SpectrumAnalyzer = struct {
     window: []f32,
     mags: []f32,
 
-    bands: [num_bands]BandRange,
+    bands: [num_bands]?BandRange,
     band_mags: [num_bands]f32,
 
     active: std.atomic.Value(bool),
@@ -98,22 +106,16 @@ pub const SpectrumAnalyzer = struct {
     }
 
     fn precomputeBands(self: *SpectrumAnalyzer) void {
-        const sr_f: f32 = @floatFromInt(self.sample_rate);
-        const n_f: f32 = @floatFromInt(self.fft_size);
-        const nyquist = sr_f / 2.0;
-        const start_freq: f32 = 20.0;
-        const ratio = std.math.pow(f32, nyquist / start_freq, @as(f32, 1.0) / @as(f32, @floatFromInt(num_bands)));
-
-        for (&self.bands, 0..) |*band, d| {
-            const low_freq = start_freq * std.math.pow(f32, ratio, @as(f32, @floatFromInt(d)));
-            const high_freq = start_freq * std.math.pow(f32, ratio, @as(f32, @floatFromInt(d + 1)));
-            const first_bin_f = low_freq * n_f / sr_f;
-            const last_bin_f = high_freq * n_f / sr_f;
-            const first = @as(usize, @intFromFloat(@ceil(first_bin_f)));
-            var last_excl = @as(usize, @intFromFloat(@ceil(last_bin_f)));
-            if (last_excl > self.fft_size / 2) last_excl = self.fft_size / 2;
-            band.first_bin = @min(first, self.fft_size / 2);
-            band.last_bin = if (last_excl > band.first_bin) last_excl - 1 else band.first_bin;
+        self.bands = @splat(null);
+        const step = @as(f32, @floatFromInt(self.sample_rate)) / @as(f32, @floatFromInt(self.fft_size));
+        for (1..self.mags.len) |k| {
+            const hz = step * @as(f32, @floatFromInt(k));
+            if (hz < 20) continue;
+            if (hz > 20_000) break;
+            const band = &self.bands[frequencyColumn(hz, num_bands)];
+            if (band.*) |*range| {
+                range.last_bin = k;
+            } else band.* = .{ .first_bin = k, .last_bin = k };
         }
     }
 
@@ -151,10 +153,23 @@ pub const SpectrumAnalyzer = struct {
         }
         // High bands span many more bins. Averaging a tone with its
         // silent neighbours makes its displayed peak fall with frequency.
-        for (&self.band_mags, &self.bands) |*bm, band|
-            bm.* = std.mem.max(f32, self.mags[band.first_bin .. band.last_bin + 1]);
+        for (&self.band_mags, &self.bands) |*bm, maybe|
+            bm.* = if (maybe) |band| std.mem.max(f32, self.mags[band.first_bin .. band.last_bin + 1]) else 0;
 
         fft.toDb(&self.band_mags);
+        // The lowest bands can be narrower than a single FFT bin.
+        // Join measured points, leaving unresolved ends at the floor.
+        var previous: ?usize = null;
+        for (self.bands, 0..) |band, i| {
+            if (band == null) continue;
+            if (previous) |prev| {
+                for (prev + 1..i) |j| {
+                    const t = @as(f32, @floatFromInt(j - prev)) / @as(f32, @floatFromInt(i - prev));
+                    self.band_mags[j] = std.math.lerp(self.band_mags[prev], self.band_mags[i], t);
+                }
+            }
+            previous = i;
+        }
 
         self.gen.store(self.gen.load(.acquire) +% 1, .release);
         for (&self.bin_atomics, &self.band_mags) |*a, m| {
@@ -296,4 +311,19 @@ test "spectrum measures both channels even when the mono sum cancels" {
     const left = try toneSnapshot(48_000, 64, 0);
     try std.testing.expectApproxEqAbs(@as(f32, 0), std.mem.max(f32, &wide.bins), 0.01);
     try std.testing.expectApproxEqAbs(@as(f32, -3.0103), std.mem.max(f32, &left.bins), 0.01);
+}
+
+test "spectrum peaks use the editor frequency axis at every project rate" {
+    for ([_]u32{ 48_000, 96_000, 192_000, 384_000 }) |sr| {
+        // 12 kHz falls on an FFT bin at every rate in this list.
+        const bin = default_fft_size * 12_000 / sr;
+        const snap = try toneSnapshot(sr, bin, 1);
+        const peak = std.mem.indexOfMax(f32, &snap.bins);
+        const t = @as(f32, @floatFromInt(peak)) / (num_bands - 1);
+        const shown_hz = 20 * std.math.pow(f32, 1000, t);
+        try std.testing.expectApproxEqRel(@as(f32, 12_000), shown_hz, 0.045);
+    }
+    const low_rate = try toneSnapshot(8000, 1000, 1);
+    // Nothing above the 4 kHz Nyquist limit, even with energy near it.
+    for (low_rate.bins[62..]) |db| try std.testing.expectEqual(@as(f32, -120), db);
 }
