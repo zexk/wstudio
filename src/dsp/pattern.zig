@@ -750,16 +750,27 @@ pub const PatternPlayer = struct {
         hi: f64,
         swing_pct: f32,
     ) void {
-        // note_offs first so same-pitch re-triggers work correctly
+        // A live timing edit can move a note-off behind the playhead.
+        // Count tails crossing this block so only surplus voices release
+        // before any same-pitch retriggers.
+        var held: [128]u16 = @splat(0);
         for (notes) |n| {
             if (self.sounding[n.pitch] == 0) continue;
             const swung = swungBeat(n.start_beat, swing_pct);
             const off = self.blockBeat(swung + n.duration_beat, loop_beats, lo);
+            const start = self.blockBeat(swung, loop_beats, lo);
             if (off >= lo and off < hi) {
-                const start = self.blockBeat(swung, loop_beats, lo);
                 if (start >= lo and start + n.duration_beat < hi) continue;
                 self.target.sendEvent(.{ .note_off = .{ .note = n.pitch } });
                 self.sounding[n.pitch] -= 1;
+            } else if (!self.song_mode and (off < start or n.duration_beat >= loop_beats)) {
+                held[n.pitch] += 1;
+            }
+        }
+        if (!self.song_mode) {
+            for (&self.sounding, held, 0..) |*count, keep, pitch| {
+                while (count.* > keep) : (count.* -= 1)
+                    self.target.sendEvent(.{ .note_off = .{ .note = @intCast(pitch) } });
             }
         }
         for (notes) |n| {
@@ -1756,6 +1767,51 @@ test "clearing notes releases a sounding note" {
     pp.processBlock(&buf);
     try std.testing.expectEqual(@as(u16, 0), pp.sounding[60]);
     try std.testing.expectEqual(@as(u16, 0), pp.note_count);
+}
+
+test "live timing edits release notes moved past the playhead and keep overlapping tails" {
+    var synth = try testSynth();
+    defer synth.deinit();
+    var transport: Transport = .{ .sample_rate = 48_000, .playing = true, .position_frames = 7200 };
+    var pp = PatternPlayer.init(synth.device(), &transport);
+    pp.addNote(.{ .pitch = 60, .start_beat = 0.3, .duration_beat = 0.04 });
+    pp.addNote(.{ .pitch = 60, .start_beat = 0.3, .duration_beat = 1 });
+    var buf = [_]types.Sample{0} ** 512;
+    pp.processBlock(&buf);
+    try std.testing.expectEqual(2, pp.sounding[60]);
+
+    // The short note now ends at beat 0.29, behind the playhead.
+    pp.quantize(0.25, 100);
+    transport.advance(256);
+    pp.processBlock(&buf);
+    try std.testing.expectEqual(1, pp.sounding[60]);
+
+    pp.notes[1].duration_beat = 0.05;
+    transport.advance(256);
+    pp.processBlock(&buf);
+    try std.testing.expectEqual(0, pp.sounding[60]);
+}
+
+test "changing swing mid-note cannot double the next attack" {
+    var synth = try testSynth();
+    defer synth.deinit();
+    var transport: Transport = .{ .sample_rate = 48_000, .playing = true, .position_frames = 6000 };
+    var pp = PatternPlayer.init(synth.device(), &transport);
+    pp.addNote(.{ .pitch = 60, .start_beat = 0.25, .duration_beat = 0.25 });
+    var buf = [_]types.Sample{0} ** 512;
+    pp.processBlock(&buf);
+    try std.testing.expectEqual(1, pp.sounding[60]);
+    pp.setSwing(75);
+    for (0..12) |_| {
+        transport.advance(256);
+        pp.processBlock(&buf);
+    }
+    try std.testing.expectEqual(1, pp.sounding[60]);
+    for (0..24) |_| {
+        transport.advance(256);
+        pp.processBlock(&buf);
+    }
+    try std.testing.expectEqual(0, pp.sounding[60]);
 }
 
 test "time-sliding a sounding note chokes it instead of stranding its note_off" {
