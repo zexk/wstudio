@@ -280,8 +280,9 @@ pub const Session = struct {
     /// source) but finish identically.
     fn finishTrackInsert(self: *Session, idx: u16, total: u16, rack: *Rack, gain: f32, pan: f32, muted: bool) void {
         self.engine.applyInsertTrack(idx, total, gain, pan, muted);
-        self.adoptRack(idx, rack);
+        // In song mode adoptRack republishes send curves by track index.
         self.remapTrackReferences(.{ .insert = idx });
+        self.adoptRack(idx, rack);
     }
 
     /// Build a fresh, unattached `*Rack` housing a brand-new instance of
@@ -2081,6 +2082,19 @@ fn sendLaneTrack(s: *Session) ?u16 {
         else => {},
     };
     return null;
+}
+
+test "inserting a track in song mode keeps send automation on its original track" {
+    var s = try testSession();
+    defer s.deinit();
+    _ = try s.addTrack("two");
+    s.setSongMode(true);
+    try s.setMixAutomationPoint(.{ .send_level = .{ .track = 1, .slot = 0 } }, .{ .beat = 0, .value = -6 });
+    _ = try s.insertTrack(1, "new");
+
+    try std.testing.expectEqual(@as(?u16, 2), sendLaneTrack(&s));
+    try std.testing.expectEqual(null, s.engine.automation[1].sends[0].valueAt(0));
+    try std.testing.expectEqual(types.dbToGain(-6), s.engine.automation[2].sends[0].valueAt(0).?);
 }
 
 test "deleting an earlier track shifts every reference to a later one" {
