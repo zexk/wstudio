@@ -611,7 +611,7 @@ pub const PatternPlayer = struct {
         var prng = std.Random.DefaultPrng.init(seed);
         const rand = prng.random();
         const frac = std.math.clamp(amount_pct, 0.0, 100.0) / 100.0;
-        const max_start = @max(0.0, self.length_beats - step_beats);
+        const max_start = std.math.nextAfter(f64, self.length_beats, 0);
         for (self.notes[0..self.note_count]) |*n| {
             const dt = (rand.float(f64) * 2.0 - 1.0) * frac * step_beats;
             n.start_beat = std.math.clamp(n.start_beat + dt, 0.0, max_start);
@@ -1579,6 +1579,21 @@ test "humanize jitters timing/velocity within bounds; 0% is a no-op" {
         pp.notes[0].velocity != 0.8 or pp.notes[1].velocity != 0.5,
         // zig fmt: on
     );
+}
+
+test "humanize respects the timing amount inside the last grid step" {
+    var synth = try testSynth();
+    defer synth.deinit();
+    var transport: Transport = .{ .sample_rate = 48_000 };
+    var pp = PatternPlayer.init(synth.device(), &transport);
+    pp.addNote(.{ .pitch = 60, .start_beat = 3.99, .duration_beat = 0.01 });
+    const original = pp.notes[0];
+    pp.humanize(0, 0.25, 1);
+    try std.testing.expectEqualDeep(original, pp.notes[0]);
+
+    pp.humanize(10, 0.25, 42);
+    try std.testing.expect(@abs(pp.notes[0].start_beat - original.start_beat) <= 0.025);
+    try std.testing.expect(pp.notes[0].start_beat < pp.length_beats);
 }
 
 test "humanize ignores invalid parameters" {
