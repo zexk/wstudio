@@ -1503,7 +1503,7 @@ pub const PolySynth = struct {
             // zig fmt: on
             .legato => {
                 // A release tail stays active after the last key is up.
-                const first_key = self.held_count == 0;
+                const first_key = self.held_count == 0 or self.voices[0].stage == .release;
                 self.pushHeld(note, safe_velocity, safe_art);
                 self.noteOnMono(note, safe_velocity, safe_art, first_key);
             },
@@ -1524,13 +1524,11 @@ pub const PolySynth = struct {
         }
         // A mode change can leave earlier poly voices outside slot zero.
         // Their key-ups must bypass the mono stack, even on the same key.
-        if (self.voice_mode != .poly and self.held_count > 0 and
-            (oldest == null or oldest == &self.voices[0]))
-        {
+        if (self.held_count > 0 and (oldest == null or oldest == &self.voices[0])) {
             self.popHeld(note);
             // Releasing a background key must not restart the current
             // envelope or recalculate a glide already in progress.
-            if (oldest != null and self.held_count > 0) {
+            if (self.voice_mode != .poly and oldest != null and self.held_count > 0) {
                 const i = self.held_count - 1;
                 if (self.held_notes[i] == note) return;
                 self.noteOnMono(self.held_notes[i], self.held_velocities[i], self.held_art[i], self.voice_mode == .mono);
@@ -4818,6 +4816,23 @@ test "legato pitch bend, pressure and velocity follow the current key" {
     try std.testing.expectEqual(-1, v.per_note_bend);
     try std.testing.expectEqual(0.75, v.poly_pressure);
     try std.testing.expectEqual(0.5, v.velocity);
+}
+
+test "a legato key released in poly mode cannot return as a held note" {
+    var s = try testSynth();
+    defer s.deinit();
+    s.voice_mode = .legato;
+    s.noteOn(60, 1);
+    s.noteOn(64, 1);
+    s.voice_mode = .poly;
+    s.noteOff(60);
+    s.noteOff(64);
+    s.voice_mode = .legato;
+    s.noteOn(67, 1);
+    try std.testing.expectEqual(.attack, s.voices[0].stage);
+    s.noteOff(67);
+    try std.testing.expectEqual(0, s.held_count);
+    try std.testing.expectEqual(.release, s.voices[0].stage);
 }
 
 test "legato mode: no envelope retrigger on second note" {
