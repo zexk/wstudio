@@ -231,6 +231,10 @@ pub const FxPayload = union(enum) {
                 nl.ceiling = l.ceiling;
                 nl.release_ms = l.release_ms;
                 nl.lookahead_ms = l.lookahead_ms;
+                nl.true_peak = l.true_peak;
+                nl.alr = l.alr;
+                nl.alr_knee_db = l.alr_knee_db;
+                nl.alr_release_ms = l.alr_release_ms;
                 return .{ .limiter = nl };
             },
             .utility => |u| {
@@ -238,6 +242,7 @@ pub const FxPayload = union(enum) {
                 nu.gain_db = u.gain_db;
                 nu.invert = u.invert;
                 nu.mono = u.mono;
+                nu.mono_below_hz = u.mono_below_hz;
                 nu.channel = u.channel;
                 nu.swap = u.swap;
                 nu.delay_frames = u.delay_frames;
@@ -1162,6 +1167,27 @@ const internal_fx_kinds = [_]FxKind{
     .gate,     .comp,    .sidechain, .mb_comp, .ott,     .limiter, .transient_shaper, .eq,          .filter, .crossover, .utility, .stereo_width, .auto_pan, .sat, .crush,
     .expander, .clipper, .chorus,    .phaser,  .flanger, .tape,    .freq_shift,       .pitch_shift, .delay,  .reverb,    .amp,
 };
+
+test "Fx.dupe preserves every built-in control in an undo snapshot" {
+    const allocator = std.testing.allocator;
+    for (internal_fx_kinds) |kind| {
+        var source = try Fx.initPayload(allocator, kind, 48_000);
+        defer source.deinit(allocator);
+        const count = fx_params.paramCount(kind);
+        for (0..count) |i| {
+            if (!fx_params.isAutomatable(kind, i)) continue;
+            const range = fx_params.paramRange(&source, i);
+            const value = if (fx_params.getParam(&source, i) == range[1]) range[0] else range[1];
+            fx_params.setParamAbsolute(&source, i, value);
+        }
+        var copy = try source.dupe(allocator, 48_000);
+        defer copy.deinit(allocator);
+        for (0..count) |i| {
+            if (!fx_params.isAutomatable(kind, i)) continue;
+            try std.testing.expectEqual(fx_params.getParam(&source, i), fx_params.getParam(&copy, i));
+        }
+    }
+}
 
 test "every FX payload stays finite when constructed with zero sample rate" {
     const allocator = std.testing.allocator;
