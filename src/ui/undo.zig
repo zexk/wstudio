@@ -519,7 +519,40 @@ fn dropGroupStack(stack: *std.ArrayListUnmanaged(Entry), allocator: std.mem.Allo
     return dropped;
 }
 
+/// Embedded sidechains name tracks as they will be when the snapshot is
+/// applied. Inserts and deletes unwind first, but a J/K swap persists.
+fn swapSavedReferences(entries: []Entry, live: TrackRemap) void {
+    var op = live;
+    var i = entries.len;
+    while (i > 0) {
+        i -= 1;
+        switch (entries[i]) {
+            .fx => |*f| op.applyFx(&f.fx),
+            .track_kind_swap => |s| op.applyFx(&s.rack.fx),
+            .track_insert => |*s| {
+                // Both the backup and older entries include this gap.
+                const insert = TrackRemap{ .insert = s.track };
+                op.swap.a = insert.apply(op.swap.a).?;
+                op.swap.b = insert.apply(op.swap.b).?;
+                op.applyFx(&s.rack.fx);
+                for (s.refs.sidechains.items) |*ref| {
+                    if (ref.target == .track) ref.target.track = op.apply(ref.target.track).?;
+                }
+            },
+            .track_delete => |idx| {
+                // The two tracks are neighbours. Removing either cancels
+                // the swap for older snapshots. A preceding track shifts both.
+                if (idx == live.swap.a or idx == live.swap.b) return;
+                if (idx < live.swap.a) op.swap.a -|= 1;
+                if (idx < live.swap.b) op.swap.b -|= 1;
+            },
+            else => {},
+        }
+    }
+}
+
 fn retargetStack(stack: *std.ArrayListUnmanaged(Entry), allocator: std.mem.Allocator, remap: TrackRemap) usize {
+    if (remap == .swap) swapSavedReferences(stack.items, remap);
     var dropped: usize = 0;
     var i: usize = stack.items.len;
     while (i > 0) {

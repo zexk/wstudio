@@ -1358,6 +1358,17 @@ pub const Session = struct {
                 .insert => |at| if (track >= at) track + 1 else track,
             };
         }
+
+        pub fn applyFx(self: TrackRemap, fx: *rack_mod.Fx) void {
+            for (fx.units.items) |unit| {
+                if (unit.payload != .sidechain) continue;
+                const src = &unit.payload.sidechain.sidechain_source;
+                if (src.*) |*sc| {
+                    if (sc.is_group) continue;
+                    if (self.apply(sc.track)) |nt| sc.track = nt else src.* = null;
+                }
+            }
+        }
     };
 
     /// Rewrite every persisted track reference - sidechain
@@ -1373,29 +1384,12 @@ pub const Session = struct {
     /// `TrackState.group` values are per-track state the engine shifts in
     /// applyDeleteTrack.
     fn remapTrackReferences(self: *Session, op: TrackRemap) void {
-        const remapFx = struct {
-            fn go(fx: *rack_mod.Fx, op_: TrackRemap) void {
-                for (fx.units.items) |u| switch (u.payload) {
-                    // A group-sourced compressor names a group bank index,
-                    // not a track index - stable across track reordering,
-                    // same reason `TrackState.group` itself never needed
-                    // this remap either. Leave it untouched.
-                    .sidechain => |*c| if (c.sidechain_source) |sc| if (!sc.is_group) {
-                        c.sidechain_source = if (op_.apply(sc.track)) |nt|
-                            .{ .track = nt, .pad = sc.pad, .is_group = false }
-                        else
-                            null;
-                    },
-                    else => {},
-                };
-            }
-        }.go;
         for (self.racks.items, 0..) |rack, i| {
             if (op == .insert and i == op.insert) continue;
-            remapFx(&rack.fx, op);
+            op.applyFx(&rack.fx);
         }
-        for (&self.groups) |*slot| if (slot.*) |*g| remapFx(&g.fx, op);
-        remapFx(&self.master_fx, op);
+        for (&self.groups) |*slot| if (slot.*) |*g| op.applyFx(&g.fx);
+        op.applyFx(&self.master_fx);
 
         for (self.racks.items, 0..) |rack, i| {
             var sc_buf: [rack_mod.Rack.chain_cap]?Compressor.SidechainSource = undefined;

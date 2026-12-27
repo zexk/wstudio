@@ -702,6 +702,7 @@ pub fn retargetPending(app: *App, remap: undo_mod.TrackRemap) void {
         }
     }
     if (app.pending_fx_nudge) |*p| {
+        if (remap == .swap) remap.applyFx(&p.before.fx);
         switch (p.target) {
             .track => |t| if (remap.apply(t)) |nt| {
                 // `before` embeds its own copy of the target (it's the

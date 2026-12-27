@@ -6265,6 +6265,51 @@ test "track delete undo and redo restore incoming routes and send automation" {
     try expectUndoRedo(&app, before);
 }
 
+test "track move keeps sidechain sources in pending and saved edits" {
+    for (0..3) |case| {
+        var app = try testApp();
+        defer app.deinit();
+        const duck = try app.session.racks.items[0].fx.insert(app.allocator, 0, .sidechain, app.session.project.sample_rate);
+        duck.payload.sidechain.sidechain_source = .{ .track = 2, .pad = 3 };
+        app.cursor = 2;
+        app.doTrackMove(-1);
+        const before = try savedProject(&app);
+        defer std.testing.allocator.free(before);
+        app.doTrackMove(1);
+        app.eq_track = 0;
+        switch (case) {
+            0 => history.recordFx(&app, .track),
+            1 => history.noteFxNudge(&app, .track, 0, 0),
+            else => history.push(&app, history.captureTrackKindSwap(&app, 0)),
+        }
+        duck.setBypassed(true);
+        app.doTrackMove(-1);
+        try expectUndoRedo(&app, before);
+    }
+}
+
+test "track move follows sidechains across a deleted track's gap" {
+    var app = try testApp();
+    defer app.deinit();
+    for ([_]usize{ 1, 2 }) |i| {
+        const duck = try app.session.racks.items[i].fx.insert(app.allocator, 0, .sidechain, app.session.project.sample_rate);
+        duck.payload.sidechain.sidechain_source = .{ .track = @intCast(3 - i) };
+    }
+    app.doTrackDel(1);
+    app.cursor = 1;
+    app.doTrackMove(-1);
+    const deleted = try savedProject(&app);
+    defer std.testing.allocator.free(deleted);
+    history.doUndo(&app);
+    // Old order synth/sampler/drums is now drums/sampler/synth.
+    for (0..2) |i| {
+        const src = app.session.racks.items[i].fx.units.items[0].payload.sidechain.sidechain_source;
+        try std.testing.expectEqual(@as(?u16, @intCast(1 - i)), if (src) |s| s.track else null);
+    }
+    history.doRedo(&app);
+    try expectSavedProject(&app, deleted);
+}
+
 test "track delete undo restores a sidechain keyed by a later drum pad" {
     var app = try testApp();
     defer app.deinit();
