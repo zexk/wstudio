@@ -61,10 +61,8 @@ pub const StereoMode = enum(u8) { stereo, mid, side };
 /// At 20 Hz and 192 kHz, rounding a shelf's denominator to f32 can move
 /// a pole outside the unit circle. Keep the feedback path in f64 too.
 const BiquadState = struct {
-    x1: f64 = 0.0,
-    x2: f64 = 0.0,
-    y1: f64 = 0.0,
-    y2: f64 = 0.0,
+    band: f64 = 0,
+    low: f64 = 0,
 };
 
 /// One RBJ-cookbook biquad's normalized coefficients.
@@ -76,16 +74,42 @@ const Coeffs = struct {
     a2: f64 = 0.0,
 };
 
-fn biquadStep(c: Coeffs, st: *BiquadState, x: f32) f32 {
-    // zig fmt: off
-    const y = c.b0 * x + c.b1 * st.x1 + c.b2 * st.x2
-            - c.a1 * st.y1 - c.a2 * st.y2;
-            // zig fmt: on
-    st.x2 = st.x1;
-    st.x1 = x;
-    st.y2 = st.y1;
-    st.y1 = y;
-    return @floatCast(y);
+/// The same biquad in state-variable form. The integrator states survive
+/// cutoff changes without multiplying the slope of the old waveform by
+/// the new period, which can be a thousand times longer.
+const Section = struct {
+    g: f64 = 0,
+    h: f64 = 1,
+    damping: f64 = 0,
+    direct: f64 = 1,
+    band_mix: f64 = 0,
+    low_mix: f64 = 0,
+
+    fn from(c: Coeffs) Section {
+        // Substitute z^-1 = (1-s)/(1+s). The denominator becomes
+        // d2*s^2 + 2*(1-a2)*s + d0, with g^2 = d0/d2.
+        const d0 = 1 + c.a1 + c.a2;
+        const d2 = 1 - c.a1 + c.a2;
+        const norm = @sqrt(d0 * d2);
+        const direct = (c.b0 - c.b1 + c.b2) / d2;
+        return .{
+            .g = d0 / norm,
+            .h = d2 / 4,
+            .damping = 2 * (1 - c.a2) / norm,
+            .direct = direct,
+            .band_mix = 2 * (c.b0 - c.b2 - direct * (1 - c.a2)) / norm,
+            .low_mix = (c.b0 + c.b1 + c.b2) / d0 - direct,
+        };
+    }
+};
+
+fn biquadStep(c: *const Section, st: *BiquadState, x: f32) f32 {
+    const high = (x - (c.damping + c.g) * st.band - st.low) * c.h;
+    const band = st.band + c.g * high;
+    const low = st.low + c.g * band;
+    st.band = band + c.g * high;
+    st.low = low + c.g * band;
+    return @floatCast(c.direct * x + c.band_mix * band + c.low_mix * low);
 }
 
 const EqBand = struct {
@@ -125,10 +149,12 @@ const EqBand = struct {
     /// stage.
     coeffs: Coeffs = .{},
     coeffs2: Coeffs = .{},
+    section: Section = .{},
+    section2: Section = .{},
     /// Constant 0dB-peak bandpass at this band's freq/Q, recomputed alongside
     /// `coeffs` - shared by the solo-audition path and the dynamic-EQ
     /// detector, neither of which cares about this band's own kind/gain.
-    bp: Coeffs = .{},
+    bp: Section = .{},
 
     state: [max_slope][2]BiquadState = std.mem.zeroes([max_slope][2]BiquadState),
 
@@ -156,15 +182,18 @@ const EqBand = struct {
             band.coeffs = mainCoeffs(band.kind, gain_db_for_calc, band.q, cos_w0, sin_w0, alpha);
         }
 
+        band.section = Section.from(band.coeffs);
+        if (band.kind == .tiltshelf) band.section2 = Section.from(band.coeffs2);
+
         // Constant 0dB-peak bandpass (RBJ cookbook), gain-independent.
         const bp_a0 = 1.0 + alpha;
-        band.bp = .{
+        band.bp = Section.from(.{
             .b0 = alpha / bp_a0,
             .b1 = 0.0,
             .b2 = -alpha / bp_a0,
             .a1 = (-2.0 * cos_w0) / bp_a0,
             .a2 = (1.0 - alpha) / bp_a0,
-        };
+        });
     }
 
     fn recompute(band: *EqBand, sr: f32) void {
@@ -179,13 +208,9 @@ const EqBand = struct {
         };
     }
 
-    fn coeffsForStage(band: *const EqBand, stage: usize) Coeffs {
-        if (band.kind == .tiltshelf and stage == 1) return band.coeffs2;
-        return band.coeffs;
-    }
-
     fn processStage(band: *EqBand, stage: usize, ch: usize, x: f32) f32 {
-        return biquadStep(band.coeffsForStage(stage), &band.state[stage][ch], x);
+        const section = if (band.kind == .tiltshelf and stage == 1) &band.section2 else &band.section;
+        return biquadStep(section, &band.state[stage][ch], x);
     }
 
     fn applySample(band: *EqBand, ch: usize, x: f32) f32 {
@@ -212,7 +237,7 @@ const EqBand = struct {
         var i: usize = 0;
         while (i + 1 < buf.len) : (i += 2) {
             const input = if (band.stereo_mode == .side) buf[i] - buf[i + 1] else buf[i] + buf[i + 1];
-            const y = biquadStep(band.bp, &band.detector_state, input * 0.5);
+            const y = biquadStep(&band.bp, &band.detector_state, input * 0.5);
             peak = @max(peak, @abs(y));
         }
         band.dyn_env = @max(peak, band.dyn_env * det_decay);
@@ -536,7 +561,7 @@ pub const ParametricEq = struct {
         var i: usize = 0;
         while (i + 1 < buf.len) : (i += 2) {
             inline for (0..2) |ch| {
-                buf[i + ch] = biquadStep(band.bp, &band.state[0][ch], buf[i + ch]);
+                buf[i + ch] = biquadStep(&band.bp, &band.state[0][ch], buf[i + ch]);
             }
         }
     }
@@ -1162,5 +1187,46 @@ test "enabling a dynamic band starts with a silent detector" {
         @memset(&silence, 0);
         eq.processBlock(&silence);
         try std.testing.expectEqual(@as(f32, 0), eq.bands[3].dyn_factor);
+    }
+}
+
+test "moving a bell into the bass cannot amplify its old history" {
+    var eq = ParametricEq.init(48_000);
+    eq.setFreq(0, 3000);
+    eq.setGain(0, 6);
+    var buf: [4096 * 2]Sample = undefined;
+    for (0..4096) |i| {
+        const x = @sin(2 * std.math.pi * @as(f32, @floatFromInt(i)) / 16);
+        buf[i * 2] = x;
+        buf[i * 2 + 1] = -x;
+    }
+    eq.processBlock(&buf);
+    eq.setFreq(0, 20);
+    @memset(&buf, 0);
+    eq.processBlock(&buf);
+    try std.testing.expectApproxEqAbs(@as(f32, 0), std.mem.max(Sample, &buf), 2);
+}
+
+test "all band kinds follow their designed magnitude response" {
+    var eq = ParametricEq.init(48_000);
+    eq.setFreq(0, 1000);
+    eq.setGain(0, 12);
+    eq.setQ(0, 0.8);
+    for (std.enums.values(BandKind)) |kind| {
+        eq.setType(0, kind, 2);
+        for ([_]f32{ 200, 1000, 5000 }) |hz| {
+            eq.reset();
+            var buf: [4800 * 2]Sample = undefined;
+            for (0..4800) |i| {
+                const x: f32 = @floatCast(@sin(2 * std.math.pi * hz * @as(f64, @floatFromInt(i)) / 48000));
+                buf[i * 2] = x;
+                buf[i * 2 + 1] = x;
+            }
+            eq.processBlock(&buf);
+            var power: f64 = 0;
+            for (buf[4800..]) |x| power += @as(f64, x) * x;
+            const gain: f32 = @floatCast(@sqrt(power / 2400));
+            try std.testing.expectApproxEqAbs(bandMagnitude(&eq.bands[0], hz, eq.sr), gain, 0.0001);
+        }
     }
 }
