@@ -1490,11 +1490,13 @@ pub const PolySynth = struct {
                 self.arp_phase = 0.0;
                 self.arp_index = 0;
                 self.arpFireStep();
-            } else if (self.arp_mode == .chord and self.arp_phase == 0 and
-                self.arp_gate_open and self.held_count > before)
-            {
+            } else if (self.arp_phase == 0 and self.arp_gate_open and self.held_count > before) {
                 // Simultaneous key presses arrive one at a time.
-                self.noteOnPoly(note, safe_velocity, safe_art);
+                if (self.arp_mode == .chord) {
+                    self.noteOnPoly(note, safe_velocity, safe_art);
+                } else if (self.arp_index == 1 and self.arp_mode != .played and self.arp_mode != .random) {
+                    self.arpSelectNote(true);
+                }
             }
             return;
         }
@@ -1777,11 +1779,33 @@ pub const PolySynth = struct {
             return;
         }
 
+        self.arpSelectNote(false);
+    }
+
+    fn arpSelectNote(self: *PolySynth, update_first: bool) void {
         var seq_notes: [16 * max_arp_octaves]u7 = undefined;
         var seq_vels: [16 * max_arp_octaves]f32 = undefined;
         var seq_art: [16 * max_arp_octaves]dsp.Articulation = undefined;
         const k = self.arpBuildSeq(&seq_notes, &seq_vels, &seq_art);
         if (k == 0) return;
+
+        if (update_first) {
+            // The first voice has not emitted a sample yet. Retarget it
+            // without advancing the step or retriggering envelopes and LFOs.
+            const i = if (self.arp_mode == .down or self.arp_mode == .downup) k - 1 else 0;
+            const v = &self.voices[self.newest_voice];
+            if (v.note == seq_notes[i]) return;
+            v.note = seq_notes[i];
+            v.velocity = seq_vels[i];
+            v.art = seq_art[i];
+            v.per_note_bend = 0;
+            v.poly_pressure = 0;
+            const target = self.noteLog2(v.note);
+            if (v.steal_fade == 0) v.glide_start = target;
+            v.glide_progress = if (v.glide_start == target) 1 else 0;
+            v.glide_log = if (self.glide_s > 0) v.glide_start else target;
+            return;
+        }
 
         // zig fmt: off
         const idx: usize = switch (self.arp_mode) {
@@ -5597,6 +5621,32 @@ test "arp octave range expands the sequence, lowest octave first" {
     try std.testing.expectEqual(@as(u7, 72), arpFiredNote(&synth));
     try std.testing.expectEqual(@as(u7, 84), arpFiredNote(&synth));
     try std.testing.expectEqual(@as(u7, 60), arpFiredNote(&synth)); // wraps
+}
+
+test "a held arp starts at the correct end of a simultaneous chord" {
+    for ([_]ArpMode{ .up, .updown, .down, .downup, .played }) |mode| {
+        var s = try testSynth();
+        defer s.deinit();
+        s.arp_on = true;
+        s.arp_mode = mode;
+        s.arp_hold = true;
+        s.arp_octaves = 2;
+        s.noteOn(64, 1);
+        s.noteOnArt(60, 0.5, .{ .pan = -0.5 });
+        s.noteOnArt(67, 0.75, .{ .pan = 0.5 });
+        for ([_]u7{ 60, 64, 67 }) |key| s.noteOff(key);
+        var buf: [128]Sample = @splat(0);
+        s.processBlock(&buf);
+        const voice = s.voices[s.newest_voice];
+        const down = mode == .down or mode == .downup;
+        const expected: u7 = if (down) 79 else if (mode == .played) 64 else 60;
+        try std.testing.expectEqual(expected, voice.note);
+        try std.testing.expectEqual(s.noteLog2(expected), voice.glide_log);
+        try std.testing.expectEqual(if (down) @as(f32, 0.75) else if (mode == .played) @as(f32, 1) else 0.5, voice.velocity);
+        try std.testing.expectEqual(if (down) @as(f32, 0.5) else if (mode == .played) @as(f32, 0) else -0.5, voice.art.pan);
+        try std.testing.expectEqual(1, s.next_voice_id);
+        try std.testing.expectEqual(if (down) @as(u7, 76) else if (mode == .played) @as(u7, 60) else 64, arpFiredNote(&s));
+    }
 }
 
 test "arp chord mode plays simultaneous keys together on the first step" {
