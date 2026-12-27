@@ -137,6 +137,10 @@ pub const Saturator = struct {
         const out_db = dsp.sanitizeParam(self.out_db, -24.0, 24.0, 0.0);
         const mix = dsp.sanitizeParam(self.mix, 0.0, 1.0, 1.0);
         const curve = self.curveFor(types.dbToGain(out_db));
+        if (curve.kind != 1) {
+            self.dc_x1 = @splat(0);
+            self.dc_y1 = @splat(0);
+        }
         for (buf, 0..) |*s, i| {
             const ch = i % 2;
             // Keep both paths primed during mix automation. Only a fully
@@ -308,4 +312,17 @@ test "fully dry reports no latency and keeps the mix ready until reset" {
     @memset(&tail, 0);
     sat.processBlock(&tail);
     for (tail) |sample| try std.testing.expectEqual(@as(Sample, 0), sample);
+}
+
+test "returning to tube after silence cannot replay an old DC offset" {
+    var sat = Saturator{ .shape = 1 };
+    var buf = [_]Sample{ 1, -0.5 } ** 4096;
+    sat.processBlock(&buf);
+    sat.shape = 0;
+    @memset(&buf, 0);
+    sat.processBlock(&buf);
+    sat.shape = 1;
+    @memset(&buf, 0);
+    sat.processBlock(&buf);
+    for (buf) |s| try std.testing.expectApproxEqAbs(@as(Sample, 0), s, 1e-6);
 }
