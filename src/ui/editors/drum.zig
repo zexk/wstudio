@@ -768,14 +768,17 @@ fn yankSelection(app: *App) void {
 fn deleteSelection(app: *App) void {
     const dm = app.drumMachine();
     const r = step_grid.gridSelectionRange(u16, app.drum_visual_anchor, app.drum_cursor[1], app.drum_grid.ticks(), dm.step_count);
-    history.recordDrum(app, app.drum_track);
-    step_grid.clearRange(dm, padRange(app), r);
-    const width: u16 = r.hi - r.lo + 1;
     app.last_edit = .{ .drum_range_delete = .{
-        .width = width,
+        .width = r.hi - r.lo + 1,
         .row_offset = step_grid.rowOffset(app.drum_visual_pad_anchor, app.drum_cursor[0]),
     } };
-    app.setStatus("cleared {d} steps", .{width});
+    deleteRange(app, r);
+}
+
+fn deleteRange(app: *App, r: step_grid.StepRange(u16)) void {
+    history.recordDrum(app, app.drum_track);
+    step_grid.clearRange(app.drumMachine(), padRange(app), r);
+    app.setStatus("cleared {d} steps", .{r.hi - r.lo + 1});
     exitVisual(app);
 }
 
@@ -809,9 +812,8 @@ fn repeatLastEdit(app: *App) void {
         .drum_range_delete => |v| {
             const dm = app.drumMachine();
             const hi: u16 = @min(dm.step_count -| 1, app.drum_cursor[1] +| (v.width -| 1));
-            app.drum_visual_anchor = hi;
             app.drum_visual_pad_anchor = step_grid.repeatRow(u8, v.row_offset, app.drum_cursor[0], DrumMachine.max_pads);
-            deleteSelection(app);
+            deleteRange(app, .{ .lo = app.drum_cursor[1], .hi = hi });
         },
         .drum_range_paste => pasteSelection(app),
         else => app.setStatus("nothing to repeat", .{}),

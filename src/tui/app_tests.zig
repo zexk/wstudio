@@ -3922,6 +3922,23 @@ test "step grids: dw and yw stop before the next downbeat" {
     }
 }
 
+test "step grids: dot deletes the same width without widening into the next cell" {
+    inline for (.{ drumGridApp, slicerGridApp }) |makeApp| {
+        var app = try makeApp();
+        defer app.deinit();
+        const grid = if (makeApp == drumGridApp) app.drumMachine() else app.slicerInst();
+        if (makeApp == slicerGridApp) grid.sliceInto(2);
+        for ([_]u16{ 0, 8, 15, 16, 24, 32 }) |tick| grid.toggleStep(0, tick);
+        typeKeys(&app, "vdl.");
+        try std.testing.expect(!grid.stepActive(0, 8));
+        try std.testing.expect(!grid.stepActive(0, 15));
+        try std.testing.expect(grid.stepActive(0, 16));
+        typeKeys(&app, "2l.");
+        try std.testing.expect(!grid.stepActive(0, 24));
+        try std.testing.expect(grid.stepActive(0, 32));
+    }
+}
+
 test "drum grid char/word tiers: x clears just this cell, w/b jump by beat" {
     var app = try drumGridApp();
     defer app.deinit();

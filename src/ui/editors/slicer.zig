@@ -798,14 +798,17 @@ fn yankSelection(app: *App) void {
 fn deleteSelection(app: *App) void {
     const sl = app.slicerInst();
     const r = step_grid.gridSelectionRange(u16, app.slicer_visual_anchor, app.slicer_cursor[1], app.slicer_grid.ticks(), sl.step_count);
-    history.recordSlicer(app, app.slicer_track);
-    step_grid.clearRange(sl, sliceRange(app), r);
-    const width: u16 = r.hi - r.lo + 1;
     app.last_edit = .{ .slicer_range_delete = .{
-        .width = width,
+        .width = r.hi - r.lo + 1,
         .row_offset = step_grid.rowOffset(app.slicer_visual_slice_anchor, app.slicer_cursor[0]),
     } };
-    app.setStatus("cleared {d} steps", .{width});
+    deleteRange(app, r);
+}
+
+fn deleteRange(app: *App, r: step_grid.StepRange(u16)) void {
+    history.recordSlicer(app, app.slicer_track);
+    step_grid.clearRange(app.slicerInst(), sliceRange(app), r);
+    app.setStatus("cleared {d} steps", .{r.hi - r.lo + 1});
     exitVisual(app);
 }
 
@@ -838,9 +841,8 @@ fn repeatLastEdit(app: *App) void {
         .slicer_range_delete => |v| {
             const sl = app.slicerInst();
             const hi: u16 = @min(sl.step_count -| 1, app.slicer_cursor[1] +| (v.width -| 1));
-            app.slicer_visual_anchor = hi;
             app.slicer_visual_slice_anchor = step_grid.repeatRow(u8, v.row_offset, app.slicer_cursor[0], sl.slice_count);
-            deleteSelection(app);
+            deleteRange(app, .{ .lo = app.slicer_cursor[1], .hi = hi });
         },
         .slicer_range_paste => pasteSelection(app),
         else => app.setStatus("nothing to repeat", .{}),
