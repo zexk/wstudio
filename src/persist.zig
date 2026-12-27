@@ -502,6 +502,30 @@ test "sidechain defaults to a track source without sends" {
     for (session.project.tracks.items[0].sends) |s| try testing.expectEqual(@as(?project_mod.SendSlot, null), s);
 }
 
+test "save/load keeps sample automation whose ids overlap synth parameters" {
+    const testing = std.testing;
+    var path = TestProjectPath.init();
+    defer path.deinit();
+    var session = try Session.initDefault(testing.allocator);
+    defer session.deinit();
+    for ([_]rack_mod.InstrumentKind{ .sampler, .drum_machine, .slicer }, 0..) |kind, i| {
+        if (i != 0) _ = try session.addTrack("samples");
+        try session.setInstrument(i, kind);
+        try session.stampClipAtTick(i, 0);
+        const clip = session.arrangement.lane(i).?.clipAt(0).?;
+        // Attack on a sampler, pad 1 or slice 1 shares id 3 with synth unison.
+        const points = try clip.automation.synthParamPoints(session.allocator, 0, 3);
+        try automation_mod.setPoint(session.allocator, points, 0, 0.02);
+    }
+
+    var loaded = try testRoundTrip(&session, try path.get());
+    defer loaded.deinit();
+    for (loaded.arrangement.lanes.items) |*lane| {
+        const attack = lane.clipAt(0).?.automation.findSynthParam(0, 3).?;
+        try testing.expectEqual(@as(f32, 0.02), attack[0].value);
+    }
+}
+
 test "save/load round-trip persists an FX-unit-targeted automation lane (instance_id)" {
     const testing = std.testing;
     var project_path = TestProjectPath.init();
