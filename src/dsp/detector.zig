@@ -62,12 +62,12 @@ pub fn shapingFor(hpf_hz: f32, lpf_hz: f32, rms_on: bool, sample_rate: f32) Shap
     };
 }
 
-/// Filter and rectification state. One set per unit: the detector collapses
-/// to mono before shaping, so there is nothing per-channel to keep.
+/// Filter the two waveforms independently before linking their levels.
+/// Summing first loses any part of the signal with opposite polarity.
 pub const Detector = struct {
-    lp: f32 = 0.0,
-    hp: f32 = 0.0,
-    ms: f32 = 0.0,
+    lp: [2]f32 = @splat(0),
+    hp: [2]f32 = @splat(0),
+    ms: [2]f32 = @splat(0),
 
     pub fn reset(self: *Detector) void {
         self.* = .{};
@@ -76,28 +76,31 @@ pub const Detector = struct {
     /// Clear bypassed stages once per block so switching one back on
     /// cannot revive an earlier transient. Active stages keep their tails.
     pub fn prepare(self: *Detector, sh: Shaping) void {
-        if (!sh.hp_on) self.hp = 0;
-        if (!sh.lp_on) self.lp = 0;
-        if (!sh.rms) self.ms = 0;
+        if (!sh.hp_on) self.hp = @splat(0);
+        if (!sh.lp_on) self.lp = @splat(0);
+        if (!sh.rms) self.ms = @splat(0);
     }
 
     /// The level this frame's pair of detector samples reports.
     pub fn level(self: *Detector, sh: Shaping, dl: f32, dr: f32) f32 {
         if (!sh.active()) return @max(@abs(dl), @abs(dr));
-        // Filtering a rectified level is meaningless, so the shaped path
-        // sums to mono and filters the waveform, then rectifies.
-        var x = (dl + dr) * 0.5;
-        if (sh.lp_on) {
-            self.lp += sh.lp_a * (x - self.lp);
-            x = self.lp;
+        var linked: f32 = 0;
+        inline for (.{ dl, dr }, 0..) |input, ch| {
+            var x = input;
+            if (sh.lp_on) {
+                self.lp[ch] += sh.lp_a * (x - self.lp[ch]);
+                x = self.lp[ch];
+            }
+            if (sh.hp_on) {
+                self.hp[ch] += sh.hp_a * (x - self.hp[ch]);
+                x -= self.hp[ch];
+            }
+            if (sh.rms) {
+                self.ms[ch] += sh.rms_a * (x * x - self.ms[ch]);
+                linked = @max(linked, self.ms[ch]);
+            } else linked = @max(linked, @abs(x));
         }
-        if (sh.hp_on) {
-            self.hp += sh.hp_a * (x - self.hp);
-            x -= self.hp;
-        }
-        if (!sh.rms) return @abs(x);
-        self.ms += sh.rms_a * (x * x - self.ms);
-        return @sqrt(@max(self.ms, 0.0));
+        return if (sh.rms) @sqrt(linked) else linked;
     }
 };
 
@@ -142,4 +145,23 @@ test "RMS reads a square wave at its amplitude and a sine below it" {
     }
     try std.testing.expectApproxEqAbs(@as(f32, 1.0), square_peak, 0.02);
     try std.testing.expectApproxEqAbs(@as(f32, 0.707), sine_peak, 0.03);
+}
+
+test "a stereo detector hears wide signals at either polarity" {
+    for ([_]Shaping{
+        shapingFor(0, 0, true, 48_000),
+        shapingFor(100, 0, false, 48_000),
+        shapingFor(0, 2000, false, 48_000),
+        shapingFor(100, 2000, true, 48_000),
+    }) |sh| {
+        var mono: Detector = .{};
+        var wide: Detector = .{};
+        var panned: Detector = .{};
+        for (0..1024) |i| {
+            const x = @sin(2 * std.math.pi / 48.0 * @as(f32, @floatFromInt(i)));
+            const ref = mono.level(sh, x, x);
+            try std.testing.expectApproxEqAbs(ref, wide.level(sh, x, -x), 1e-6);
+            try std.testing.expectApproxEqAbs(ref, panned.level(sh, 0, x), 1e-6);
+        }
+    }
 }
