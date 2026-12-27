@@ -400,6 +400,7 @@ pub const FxUnit = struct {
         var modded_idx: [max_params]u16 = undefined;
         var modded_base: [max_params]f32 = undefined;
         var modded_count: usize = 0;
+        var paired_low: ?f32 = null;
         // An EQ kind changes which knob shares the gain/slope row and can
         // turn dynamics off. Solo also changes the other bands' switches.
         var eq_base: [eq_mod.num_eq_bands]struct { gain: f32, slope: u8, dyn: bool, solo: bool } = undefined;
@@ -417,12 +418,24 @@ pub const FxUnit = struct {
             const range = fx_params.paramRange(&self.payload, idx);
             modded_idx[modded_count] = @intCast(idx);
             modded_base[modded_count] = fx_params.getParam(&self.payload, idx);
-            fx_params.setParamAbsolute(
-                &self.payload,
-                idx,
-                modded_base[modded_count] + amount * (range[1] - range[0]),
-            );
+            const value = modded_base[modded_count] + amount * (range[1] - range[0]);
             modded_count += 1;
+            // A simultaneous sweep can move the lower point past the
+            // previous upper point. Only single-knob moves clamp against it.
+            if (self.payload == .crossover or self.payload == .mb_comp) {
+                if (idx == fx_params.mb_xover_lo and self.mod(fx_params.mb_xover_hi) != 0) {
+                    paired_low = value;
+                    continue;
+                }
+                if (idx == fx_params.mb_xover_hi and paired_low != null) {
+                    switch (self.payload) {
+                        inline .crossover, .mb_comp => |*unit| unit.setXovers(paired_low.?, value),
+                        else => unreachable,
+                    }
+                    continue;
+                }
+            }
+            fx_params.setParamAbsolute(&self.payload, idx, value);
         }
 
         switch (self.payload) {
@@ -1595,4 +1608,28 @@ test "tube saturator preserves bass across project rates and copies" {
     const reference = measure.rms(&source.sat, 48_000);
     try std.testing.expectApproxEqRel(reference, measure.rms(&target.sat, 192_000), 0.005);
     try std.testing.expectApproxEqRel(reference, measure.rms(&copy.sat, 192_000), 0.005);
+}
+
+test "modulating both crossover points uses the pair for the current block" {
+    inline for (.{ FxKind.crossover, FxKind.mb_comp }) |kind| {
+        var fx: Fx = .{};
+        defer fx.deinit(std.testing.allocator);
+        const unit = try fx.insert(std.testing.allocator, 0, kind, 48_000);
+        if (kind == .crossover) unit.payload.crossover.low_solo = 1;
+        var reference = @field(unit.payload, @tagName(kind));
+        reference.setXovers(6000, 12000);
+
+        var bus: FxModBus = .{};
+        unit.mod_bus = &bus;
+        bus.add(unit.instance_id, 0, (6000.0 - 200) / 19980.0);
+        bus.add(unit.instance_id, 1, (12000.0 - 2000) / 19980.0);
+        var actual = [_]types.Sample{0} ** 128;
+        actual[0] = 0.5;
+        var expected = actual;
+        reference.processBlock(&expected);
+        unit.device().process(&actual);
+        for (expected, actual) |want, got| try std.testing.expectApproxEqAbs(want, got, 1e-5);
+        try std.testing.expectEqual(@as(f32, 200), fx_params.getParam(&unit.payload, 0));
+        try std.testing.expectEqual(@as(f32, 2000), fx_params.getParam(&unit.payload, 1));
+    }
 }
