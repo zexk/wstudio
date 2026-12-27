@@ -564,11 +564,13 @@ pub fn buildSession(allocator: std.mem.Allocator, snap: *const Snapshot) !Sessio
                     }
                     // Same "the file is the source of truth even when silent"
                     // rule as the choke groups above.
+                    // Row loops belong to the whole bank. The active variant
+                    // can be too short to hear an override that others use.
                     for (&dmp.pad_len) |*l| l.* = 0;
                     for (ds.pad_len, 0..) |l, pad| {
                         if (pad >= DrumMachine.max_pads) break;
                         const source_spb = std.math.clamp(ds.variants[dmp.variant].steps_per_beat, 1, 32);
-                        dmp.setPadLen(@intCast(pad), scaleStep(l, source_spb));
+                        dmp.pad_len[pad] = scaleStep(l, source_spb);
                     }
                     // Only materialize a pad the file actually marked `used`
                     // (see PadSnap's doc comment) - an omitted entry or an
@@ -625,14 +627,12 @@ pub fn buildSession(allocator: std.mem.Allocator, snap: *const Snapshot) !Sessio
                         if (i >= Slicer.max_slices) break;
                         sl.choke_group[i] = @min(g, Slicer.max_choke_groups);
                     }
-                    // After the step count is settled above - setSliceLen
-                    // reads it to decide whether a length is an override at
-                    // all (same order the drum load uses).
+                    // As with drum pads, keep overrides for longer variants.
                     for (&sl.slice_len) |*l| l.* = 0;
                     for (sls.slice_len, 0..) |l, i| {
                         if (i >= Slicer.max_slices) break;
                         const source_spb = std.math.clamp(sls.variants[sl.variant].steps_per_beat, 1, 32);
-                        sl.setSliceLen(@intCast(i), scaleStep(l, source_spb));
+                        sl.slice_len[i] = scaleStep(l, source_spb);
                     }
                     sl.setSwing(sls.swing);
             },

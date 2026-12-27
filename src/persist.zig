@@ -838,6 +838,33 @@ test "save/load round-trip persists pad modes across sampler, drum, and slicer" 
     try testing.expectEqual(pad_mod.WarpMethod.tones, sl.slices[1].warp_method);
 }
 
+test "save/load keeps row loops with a shorter variant active" {
+    const testing = std.testing;
+    var path = TestProjectPath.init();
+    defer path.deinit();
+    var session = try Session.initDefault(testing.allocator);
+    defer session.deinit();
+    try session.setInstrument(0, .drum_machine);
+    _ = try session.addTrack("chops");
+    try session.setInstrument(1, .slicer);
+    session.racks.items[1].instrument.slicer.sliceInto(2);
+    inline for (.{ &session.racks.items[0].instrument.drum_machine, &session.racks.items[1].instrument.slicer }) |grid| {
+        grid.setStepCount(128);
+        grid.setLaneLen(0, 95);
+        try testing.expect(grid.addVariant());
+        grid.setStepCount(64);
+    }
+
+    var loaded = try testRoundTrip(&session, try path.get());
+    defer loaded.deinit();
+    inline for (.{ &loaded.racks.items[0].instrument.drum_machine, &loaded.racks.items[1].instrument.slicer }) |grid| {
+        try testing.expectEqual(64, grid.step_count);
+        grid.selectVariant(0);
+        try testing.expectEqual(128, grid.step_count);
+        try testing.expectEqual(95, grid.laneLen(0));
+    }
+}
+
 test "save/load round-trip persists a slicer's variant bank and choke groups" {
     const testing = std.testing;
     var project_path = TestProjectPath.init();
