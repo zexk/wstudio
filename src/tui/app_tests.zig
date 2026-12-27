@@ -13454,6 +13454,16 @@ fn expectSavedProject(app: *App, expected: []const u8) !void {
     try std.testing.expectEqualSlices(u8, expected, actual);
 }
 
+fn expectUndoRedo(app: *App, before: []const u8) !void {
+    const edited = try savedProject(app);
+    defer std.testing.allocator.free(edited);
+    try std.testing.expect(!std.mem.eql(u8, before, edited));
+    history.doUndo(app);
+    try expectSavedProject(app, before);
+    history.doRedo(app);
+    try expectSavedProject(app, edited);
+}
+
 test "undo restores the project byte for byte" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -13545,6 +13555,8 @@ test ":import-audio drops a file on the cursor lane and makes the track an audio
     // the way dropping a sample on FL's playlist creates a clip channel.
     try std.testing.expectEqual(ws.InstrumentKind.empty, std.meta.activeTag(app.session.racks.items[0].instrument));
     var cmd_buf: [128]u8 = undefined;
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
     const cmd = try std.fmt.bufPrint(&cmd_buf, ":import-audio .zig-cache/tmp/{s}/take.wav", .{&tmp.sub_path});
     for (cmd) |c| app.handleKey(.{ .char = c }, 0);
     app.handleKey(.enter, 0);
@@ -13557,6 +13569,7 @@ test ":import-audio drops a file on the cursor lane and makes the track an audio
     const source = app.session.project.audioSource(audio.source_id).?;
     try std.testing.expectEqual(@as(u16, 1), source.channel_count);
     try std.testing.expectEqual(@as(usize, 4), source.samples.len);
+    try expectUndoRedo(&app, before);
     // An audio track is the only kind audio-input recording arms on.
     app.session.toggleArm(0);
     try std.testing.expect(app.session.isAudioArmed(0));
