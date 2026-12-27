@@ -28,6 +28,9 @@ pub const RecordingTake = struct {
     }
 
     pub fn appendAt(self: *RecordingTake, start_frame: u64, samples: []const f32, sample_rate: u32) !void {
+        // RIFF's 32-bit chunk size includes 36 bytes before the PCM data.
+        const max_frames = (std.math.maxInt(u32) - 36) / @sizeOf(f32) / @as(u64, self.channels);
+        if (@max(start_frame, self.frames) +| (samples.len / self.channels) > max_frames) return error.FileTooBig;
         if (start_frame > self.frames) {
             const silence: [512]f32 = @splat(0.0);
             var missing = start_frame - self.frames;
@@ -60,7 +63,7 @@ pub const RecordingTake = struct {
 };
 
 fn wavHeader(out: *[44]u8, sample_rate: u32, channels: u16, frames: usize) void {
-    const data_len: u32 = @intCast(@min(frames *| channels *| @sizeOf(f32), std.math.maxInt(u32) - 36));
+    const data_len: u32 = @intCast(frames * channels * @sizeOf(f32));
     @memcpy(out[0..4], "RIFF");
     std.mem.writeInt(u32, out[4..8], 36 + data_len, .little);
     @memcpy(out[8..16], "WAVEfmt ");
@@ -73,6 +76,23 @@ fn wavHeader(out: *[44]u8, sample_rate: u32, channels: u16, frames: usize) void 
     std.mem.writeInt(u16, out[34..36], @bitSizeOf(f32), .little);
     @memcpy(out[36..40], "data");
     std.mem.writeInt(u32, out[40..44], data_len, .little);
+}
+
+test "recording stops before an unrepresentable WAV frame or gap" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const limit = (std.math.maxInt(u32) - 36) / 8;
+    var take: RecordingTake = .{
+        .file = try tmp.dir.createFile(std.testing.io, "long.wav", .{}),
+        .path_len = 0,
+        .frames = limit,
+        .channels = 2,
+        .io = std.testing.io,
+    };
+    defer take.finish();
+    try std.testing.expectError(error.FileTooBig, take.appendAt(limit, &.{ 0.1, 0.2 }, 48_000));
+    try std.testing.expectError(error.FileTooBig, take.appendAt(limit + 1, &.{}, 48_000));
+    try std.testing.expectEqual(limit, take.frames);
 }
 
 test "partial recording is always a readable WAV" {
