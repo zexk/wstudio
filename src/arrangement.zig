@@ -190,6 +190,10 @@ pub const Clip = struct {
             source_start_frame: u64,
             source_length_frames: u64,
             length_ticks: u32,
+
+            fn older(_: void, a: Take, b: Take) bool {
+                return a.source_id < b.source_id;
+            }
         };
 
         source_id: u32,
@@ -361,14 +365,17 @@ pub const Clip = struct {
     pub fn addAudioTake(self: *Clip, take: AudioRegion.Take) bool {
         if (self.content != .audio) return false;
         const slots = &self.content.audio.alternate_takes;
-        const old = self.exchangeTake(take);
-        for (slots) |*slot| {
-            if (slot.* != null) continue;
-            slot.* = old;
-            return true;
-        }
-        for (0..slots.len - 1) |i| slots[i] = slots[i + 1];
-        slots[slots.len - 1] = old;
+        // Audition rotates the slots. Source IDs preserve recording order.
+        var previous: [max_audio_takes]AudioRegion.Take = undefined;
+        previous[0] = self.exchangeTake(take);
+        var count: usize = 1;
+        for (slots) |slot| if (slot) |alt| {
+            previous[count] = alt;
+            count += 1;
+        };
+        std.mem.sort(AudioRegion.Take, previous[0..count], {}, AudioRegion.Take.older);
+        slots.* = @splat(null);
+        for (previous[count -| slots.len..count], 0..) |alt, i| slots[i] = alt;
         return true;
     }
 
@@ -756,6 +763,19 @@ test "audio takes cycle through every alternate" {
     try std.testing.expectEqual(@as(usize, 2), clip.content.audio.takeNumber());
     try std.testing.expect(clip.cycleAudioTake(-1));
     try std.testing.expectEqual(@as(u32, 1), clip.content.audio.source_id);
+}
+
+test "audio take cap drops the oldest recording even after audition" {
+    var clip = Clip.initAudio(0, 32, .{ .source_id = 1, .source_start_frame = 0, .source_length_frames = 10 });
+    for (2..max_audio_takes + 2) |id| {
+        if (id == max_audio_takes + 1) try testing.expect(clip.cycleAudioTake(1));
+        try testing.expect(clip.addAudioTake(.{ .source_id = @intCast(id), .source_start_frame = 0, .source_length_frames = 10, .length_ticks = 32 }));
+    }
+    try testing.expectEqual(max_audio_takes, clip.content.audio.takeCount());
+    for (2..max_audio_takes + 2) |id| {
+        try testing.expect(clip.cycleAudioTake(1));
+        try testing.expectEqual(id, clip.content.audio.source_id);
+    }
 }
 
 test "audio take cap retains latest recordings" {
