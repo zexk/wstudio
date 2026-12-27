@@ -526,6 +526,52 @@ test "save/load keeps sample automation whose ids overlap synth parameters" {
     }
 }
 
+test "save/load keeps removed FX targets from driving newly inserted units" {
+    const testing = std.testing;
+    var path = TestProjectPath.init();
+    defer path.deinit();
+    var session = try Session.initDefault(testing.allocator);
+    defer session.deinit();
+    const sr = session.project.sample_rate;
+    for (0..4) |i| {
+        if (i != 0) _ = try session.addTrack("lead");
+        try session.setInstrument(i, .poly_synth);
+        const rack = session.racks.items[i];
+        const id = (try rack.fx.insert(session.allocator, 0, .sat, sr)).instance_id;
+        const target: @import("dsp/controller.zig").Target = .{
+            .track = @intCast(i),
+            .instance_id = id,
+            .param_id = 2,
+            .center = 0.5,
+            .lo = 0,
+            .hi = 1,
+        };
+        switch (i) {
+            0 => {
+                try session.stampClipAtTick(i, 0);
+                const clip = session.arrangement.lane(i).?.clipAt(0).?;
+                const points = try clip.automation.synthParamPoints(session.allocator, id, 2);
+                try automation_mod.setPoint(session.allocator, points, 0, 0.3);
+            },
+            1 => rack.instrument.poly_synth.mod_matrix[0] = .{ .source = .mac1, .dest = 2, .depth = 0.5, .fx_instance_id = id },
+            2 => {
+                session.project.controllers[0] = .{};
+                session.project.controllers[0].?.targets[0] = target;
+            },
+            3 => session.project.cc_bindings[0] = .{ .cc = 74, .target = target },
+            else => unreachable,
+        }
+        rack.fx.remove(session.allocator, 0);
+    }
+
+    var loaded = try testRoundTrip(&session, try path.get());
+    defer loaded.deinit();
+    for (loaded.racks.items, session.racks.items) |rack, original| {
+        const unit = try rack.fx.insert(loaded.allocator, 0, .sat, sr);
+        try testing.expectEqual(original.fx.next_instance_id, unit.instance_id);
+    }
+}
+
 test "save/load round-trip persists an FX-unit-targeted automation lane (instance_id)" {
     const testing = std.testing;
     var project_path = TestProjectPath.init();

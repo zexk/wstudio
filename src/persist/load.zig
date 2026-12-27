@@ -678,6 +678,9 @@ pub fn buildSession(allocator: std.mem.Allocator, snap: *const Snapshot) !Sessio
         }
 
         try applyFxChain(allocator, &rack.fx, rs.fx_chain, sr, &engine.transport);
+        if (rack.instrument == .poly_synth) {
+            for (rack.instrument.poly_synth.mod_matrix) |row| reserveFxId(&rack.fx, row.fx_instance_id);
+        }
         try racks.append(allocator, rack);
     }
     // zig fmt: on
@@ -746,8 +749,12 @@ pub fn buildSession(allocator: std.mem.Allocator, snap: *const Snapshot) !Sessio
     // device song buffers from the clips just placed).
     for (snap.arrangement, 0..) |ls, li| {
         const lane = self.arrangement.lane(li) orelse break;
-        const params = self.racks.items[li].instrument.automatableParams();
-        for (ls.clips) |cs| try lane.place(allocator, try clipFromSnapWithParams(allocator, cs, params));
+        const rack = self.racks.items[li];
+        const params = rack.instrument.automatableParams();
+        for (ls.clips) |cs| {
+            for (cs.synth_param_automation) |sp| reserveFxId(&rack.fx, sp.instance_id);
+            try lane.place(allocator, try clipFromSnapWithParams(allocator, cs, params));
+        }
     }
     for (snap.mix_automation) |lane| {
         switch (lane.target) {
@@ -763,9 +770,23 @@ pub fn buildSession(allocator: std.mem.Allocator, snap: *const Snapshot) !Sessio
     // `Session.createRack`, so nothing has handed them the project's
     // temperament yet - do it once here rather than in every instrument arm.
     self.setTuning(self.project.tuning);
+    for (self.project.controllers) |slot| {
+        const controller = slot orelse continue;
+        for (controller.targets) |target| if (target) |t| reserveFxId(&self.racks.items[t.track].fx, t.instance_id);
+    }
+    for (self.project.cc_bindings) |slot| {
+        const t = (slot orelse continue).target;
+        reserveFxId(&self.racks.items[t.track].fx, t.instance_id);
+    }
     self.syncModulation();
 
     return self;
+}
+
+// A clip or modulation binding can still name a removed insert. Reusing its
+// ID on the next insertion would silently route that binding to a new unit.
+fn reserveFxId(fx: *Fx, id: u32) void {
+    if (fx.next_instance_id <= id) fx.next_instance_id = @max(1, id +% 1);
 }
 
 pub fn loadClapState(
@@ -1135,10 +1156,7 @@ pub fn applyFxChain(
         unit.setBypassed(us.bypassed);
         if (us.instance_id != 0 and fx_out.findInstance(us.instance_id) == null) {
             unit.instance_id = us.instance_id;
-            if (fx_out.next_instance_id <= us.instance_id) {
-                fx_out.next_instance_id = us.instance_id +% 1;
-                if (fx_out.next_instance_id == 0) fx_out.next_instance_id = 1;
-            }
+            reserveFxId(fx_out, us.instance_id);
         }
         switch (us.content) {
             .comp => |cs| {
