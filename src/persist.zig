@@ -932,6 +932,26 @@ test "save/load keeps short chops at both ends of a sample" {
     try testing.expectEqual(sl.slices[1].start_norm, restored.slices[1].start_norm);
 }
 
+test "save/load keeps a slice release shorter than a millisecond" {
+    const testing = std.testing;
+    var path = TestProjectPath.init();
+    defer path.deinit();
+    var session = try Session.initDefaultWithSampleRate(testing.allocator, 48_000);
+    defer session.deinit();
+    try session.setInstrument(0, .slicer);
+    const sl = &session.racks.items[0].instrument.slicer;
+    const samples = try testing.allocator.alloc(f32, 48);
+    @memset(samples, 0);
+    sl.setSamples(samples, "click");
+    sl.sliceInto(2);
+    sl.setParamAbsolute(Slicer.paramId(0, 6), 0.005);
+    try testing.expectEqual(@as(f32, 0.0005), sl.slices[0].release_s);
+
+    var loaded = try testRoundTrip(&session, try path.get());
+    defer loaded.deinit();
+    try testing.expectEqual(sl.slices[0].release_s, loaded.racks.items[0].instrument.slicer.slices[0].release_s);
+}
+
 test "save/load keeps a split slice's inherited attack" {
     const testing = std.testing;
     var path = TestProjectPath.init();
