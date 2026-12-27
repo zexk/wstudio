@@ -582,7 +582,12 @@ fn meterRows(unit: *ws.FxUnit, rows: *[3]MeterRow, text: *[3][20]u8) []const Met
             return rows[0..1];
         },
         .comp, .sidechain => |*comp| {
-            rows[0] = .{ .label = "GAIN RED.", .value = -comp.gain_reduction_db / 24.0, .text = fmtDb(&text[0], comp.gain_reduction_db) };
+            const change = comp.gain_reduction_db;
+            rows[0] = .{
+                .label = if (change > 0) "GAIN UP" else "GAIN RED.",
+                .value = @abs(change) / 24.0,
+                .text = fmtDb(&text[0], change),
+            };
             return rows[0..1];
         },
         .limiter => |*lim| {
@@ -1255,4 +1260,19 @@ test "effect plot shows a stationary tap at zero modulation depth" {
     for ([_]f32{ 0, 0.125, 0.25, 0.375 }) |t| {
         try std.testing.expectEqual(@as(f32, 0.5), modDisplayValue(1, 0, t));
     }
+}
+
+test "upward compression shows measured gain boost in the graphical meter" {
+    var unit = ws.FxUnit{ .instance_id = 1, .payload = .{ .comp = ws.dsp.Compressor.init(48_000) } };
+    unit.payload.comp.mode = 1;
+    unit.payload.comp.attack_ms = 0.1;
+    var signal = [_]ws.types.Sample{0.02} ** 1024;
+    unit.payload.comp.processBlock(&signal);
+    const boost = ws.types.gainToDb(signal[1023] / 0.02);
+    try std.testing.expect(boost > 3);
+    var rows: [3]MeterRow = undefined;
+    var text: [3][20]u8 = undefined;
+    const displayed = meterRows(&unit, &rows, &text);
+    try std.testing.expectApproxEqAbs(boost / 24, displayed[0].value, 1e-4);
+    try std.testing.expectEqualStrings("GAIN UP", displayed[0].label);
 }

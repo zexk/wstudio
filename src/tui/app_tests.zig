@@ -14089,3 +14089,19 @@ test "the spectrum scale and highest band survive a narrow terminal" {
         try std.testing.expect(std.mem.indexOf(u8, frame[0..hz], "⣿") != null);
     }
 }
+
+test "upward compression shows measured gain boost in the terminal" {
+    var app = try testApp();
+    defer app.deinit();
+    const unit = try app.session.racks.items[0].fx.insert(app.session.allocator, 0, .comp, app.session.project.sample_rate);
+    spectrum_ed.switchToTrack(&app, 0);
+    unit.payload.comp.mode = 1;
+    unit.payload.comp.attack_ms = 0.1;
+    var signal = [_]types.Sample{0.02} ** 1024;
+    unit.payload.comp.processBlock(&signal);
+    var buf: [64 * 1024]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&buf);
+    try tui_mod.draw(&app, &writer, .{ .cols = 120, .rows = 48 });
+    try std.testing.expect(std.mem.indexOf(u8, writer.buffered(), "gain boost") != null);
+    try std.testing.expect(std.mem.indexOf(u8, writer.buffered(), "12.0dB") != null);
+}

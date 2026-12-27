@@ -508,7 +508,9 @@ pub fn drawFxView(
                 body_lines += 1;
             },
             .comp, .sidechain => |*comp| {
-                try w.print(dim ++ "   gain reduction  {d:.1}dB" ++ rst, .{@max(0, -comp.gain_reduction_db)});
+                const change = comp.gain_reduction_db;
+                const label: []const u8 = if (change > 0) "gain boost    " else "gain reduction";
+                try w.print(dim ++ "   {s}  {d:.1}dB" ++ rst, .{ label, @abs(change) });
                 try endLine(w);
                 body_lines += 1;
             },
