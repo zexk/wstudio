@@ -4157,6 +4157,18 @@ test "clip edits act on the clip the cursor names, not the bottom of a stack" {
     }
 }
 
+test "arrangement status counts the bars touched by a yank or cut" {
+    var app = try arrangementApp();
+    defer app.deinit();
+    try stampArrangementTestClip(&app);
+    typeKeys(&app, "v3ly");
+    try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], "over 1 bar") != null);
+    typeKeys(&app, "0v3ld");
+    try std.testing.expectStringStartsWith(app.status_buf[0..app.status_len], "cut 1 bar");
+    typeKeys(&app, "uvly");
+    try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], "over 2 bar") != null);
+}
+
 test "arrangement status lines report bars, not grid cells or ticks" {
     var app = try testApp();
     defer app.deinit();
