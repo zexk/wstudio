@@ -122,6 +122,46 @@ pub fn writeEncoded(
     while (run.next(&block)) |samples| try encoder.writeSamples(samples);
 }
 
+/// The offline owner can inspect the published curves before processing.
+/// A modulation row can move a parameter through its full range.
+fn automatedMaximum(session: *const Session, track: usize, instance: u32, param: u32) ?f32 {
+    const engine = session.engine;
+    const rack = session.racks.items[track];
+    if (rack.instrument == .poly_synth) {
+        for (&rack.instrument.poly_synth.mod_matrix) |row| {
+            if (row.fx_instance_id == instance and row.dest == param and row.source != .none) return std.math.floatMax(f32);
+        }
+    }
+    var maximum: ?f32 = null;
+    for (&engine.controllers) |maybe| {
+        const ctrl = maybe orelse continue;
+        for (ctrl.targets) |target| {
+            const t = target orelse continue;
+            if (t.track == track and t.instance_id == instance and t.param_id == param)
+                maximum = @max(maximum orelse t.hi, t.hi);
+        }
+    }
+    for (&engine.automation[track].synth_slots) |*slot| {
+        if (!slot.active.load(.acquire) or slot.instance_id.load(.acquire) != instance or slot.param_id.load(.acquire) != param) continue;
+        for (slot.curve.points) |point| maximum = @max(maximum orelse point.value, point.value);
+    }
+    return maximum;
+}
+
+fn prepareLatency(session: *Session) void {
+    for (session.racks.items, 0..) |rack, ti| {
+        for (rack.fx.units.items) |unit| switch (unit.payload) {
+            .limiter => |*lim| {
+                const lookahead = automatedMaximum(session, ti, unit.instance_id, 2);
+                const true_peak = automatedMaximum(session, ti, unit.instance_id, 3);
+                if (lookahead != null or true_peak != null)
+                    lim.prepareRender(lookahead orelse lim.lookahead_ms, true_peak orelse lim.true_peak);
+            },
+            else => {},
+        };
+    }
+}
+
 /// One offline render in progress: the transport state to put back, and how
 /// far through the range we are. Shared by every `write*` below so the tail
 /// rule and the restore live in one place.
@@ -142,6 +182,7 @@ const RenderRun = struct {
         engine.drainControls();
         resetDevices(session);
         engine.limiter.reset();
+        prepareLatency(session);
         const run: RenderRun = .{
             .session = session,
             .isolated_track = isolated_track,
@@ -384,6 +425,91 @@ test "export preserves WAV and encoded destinations on a late disk error" {
         };
         return error.MissingSync;
     }
+}
+
+test "bounce keeps every source frame aligned through automated latency changes" {
+    const allocator = std.testing.allocator;
+    var session = try Session.initDefaultWithSampleRate(allocator, 48_000);
+    defer session.deinit();
+    const engine = session.engine;
+    const parallel = try session.addTrack("dry");
+    const rack = session.racks.items[0];
+    const fx = try rack.fx.insert(allocator, 0, .limiter, 48_000);
+    session.syncTrackChain(0, rack);
+    engine.setTrackSynthParam(0, 0, fx.instance_id, 2, &.{
+        .{ .beat = 0, .value = 0, .curve = .hold },
+        .{ .beat = 0.032, .value = 10, .curve = .hold },
+        .{ .beat = 0.064, .value = 0 },
+    });
+    engine.setTrackSynthParam(0, 1, fx.instance_id, 3, &.{
+        .{ .beat = 0, .value = 1, .curve = .hold },
+        .{ .beat = 0.016, .value = 0, .curve = .hold },
+        .{ .beat = 0.08, .value = 1 },
+    });
+    var source: [2305]types.Sample = undefined;
+    for (&source, 0..) |*s, i| s.* = @as(f32, @floatFromInt(i % 251 + 1)) / 1024;
+    for ([_]u16{ 0, parallel }) |ti| {
+        engine.trackAt(ti).pan = if (ti == 0) -1 else 1;
+        engine.setTrackAudioRegions(ti, &.{.{
+            .start_frame = 0,
+            .end_frame = source.len,
+            .source_start_frame = 0,
+            .source_length_frames = source.len,
+            .source_sample_rate = 48_000,
+            .channel_count = 1,
+            .samples = &source,
+        }});
+    }
+    var out: [source.len * engine_mod.channels]types.Sample = undefined;
+    for (0..2) |_| {
+        render(&session, &out, 0);
+        for (source, 0..) |sample, i| {
+            try std.testing.expectApproxEqAbs(sample, out[2 * i], 1e-6);
+            try std.testing.expectApproxEqAbs(sample, out[2 * i + 1], 1e-6);
+        }
+        try std.testing.expectEqual(0, engine.trackLatencyFrames(0));
+    }
+    renderTrack(&session, 0, &out, .{ .start_frame = 0, .content_frames = source.len, .total_frames = source.len, .has_loop_region = false });
+    for (source, 0..) |sample, i| try std.testing.expectEqual(sample, out[i * engine_mod.channels]);
+}
+
+test "bounce applies automated latency to the detector without repeating the signal" {
+    const allocator = std.testing.allocator;
+    var session = try Session.initDefaultWithSampleRate(allocator, 48_000);
+    defer session.deinit();
+    const engine = session.engine;
+    const rack = session.racks.items[0];
+    const fx = try rack.fx.insert(allocator, 0, .limiter, 48_000);
+    fx.payload.limiter.ceiling = 0.5;
+    fx.payload.limiter.release_ms = 1;
+    session.syncTrackChain(0, rack);
+    engine.setTrackSynthParam(0, 0, fx.instance_id, 2, &.{
+        .{ .beat = 0, .value = 0, .curve = .hold },
+        .{ .beat = 0.032, .value = 10, .curve = .hold },
+        .{ .beat = 0.064, .value = 0 },
+    });
+    var source = [_]types.Sample{0.125} ** 2305;
+    source[500] = 1;
+    source[1300] = 1;
+    source[1738] = 1;
+    engine.trackAt(0).pan = -1;
+    engine.setTrackAudioRegions(0, &.{.{
+        .start_frame = 0,
+        .end_frame = source.len,
+        .source_start_frame = 0,
+        .source_length_frames = source.len,
+        .source_sample_rate = 48_000,
+        .channel_count = 1,
+        .samples = &source,
+    }});
+    var out: [source.len * engine_mod.channels]types.Sample = undefined;
+    render(&session, &out, 0);
+    for ([_]usize{ 500, 1300, 1738 }) |frame| try std.testing.expectEqual(0.5, out[2 * frame]);
+    try std.testing.expectEqual(0.125, out[2 * 499]);
+    try std.testing.expect(out[2 * 819] > 0.12);
+    try std.testing.expectEqual(0.0625, out[2 * 820]);
+    try std.testing.expectEqual(0.0625, out[2 * 1535]);
+    try std.testing.expect(out[2 * 1737] > 0.12);
 }
 
 test "range uses longest pattern and preserves loop selection" {
