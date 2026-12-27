@@ -248,13 +248,11 @@ pub const WavRender = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
     path: []const u8,
-    tmp_path: []const u8,
-    file: std.Io.File,
+    file: std.Io.File.Atomic,
     file_buffer: [8192]u8,
     file_writer: std.Io.File.Writer,
     wav_writer: wav.StreamWriter,
     run: RenderRun,
-    committed: bool = false,
 
     /// On the heap: `wav_writer` and `file_writer` point into the struct.
     pub fn create(
@@ -273,26 +271,19 @@ pub const WavRender = struct {
         errdefer allocator.destroy(self);
         const own_path = try allocator.dupe(u8, path);
         errdefer allocator.free(own_path);
-        const tmp_path = try std.fmt.allocPrint(allocator, "{s}.tmp", .{path});
-        errdefer allocator.free(tmp_path);
-        const file = try std.Io.Dir.cwd().createFile(io, tmp_path, .{});
-        errdefer {
-            file.close(io);
-            std.Io.Dir.cwd().deleteFile(io, tmp_path) catch {};
-        }
 
         self.* = .{
             .allocator = allocator,
             .io = io,
             .path = own_path,
-            .tmp_path = tmp_path,
-            .file = file,
+            .file = try std.Io.Dir.cwd().createFileAtomic(io, own_path, .{ .replace = true }),
             .file_buffer = undefined,
             .file_writer = undefined,
             .wav_writer = undefined,
             .run = undefined,
         };
-        self.file_writer = file.writer(io, &self.file_buffer);
+        errdefer self.file.deinit(io);
+        self.file_writer = self.file.file.writer(io, &self.file_buffer);
         self.wav_writer = try .init(&self.file_writer.interface, session.project.sample_rate, engine_mod.channels, sample_count, bit_depth);
         self.run = .begin(session, bounce_range);
         return self;
@@ -315,16 +306,13 @@ pub const WavRender = struct {
     pub fn commit(self: *WavRender) !void {
         try self.wav_writer.finish();
         try self.file_writer.interface.flush();
-        try std.Io.Dir.cwd().rename(self.tmp_path, std.Io.Dir.cwd(), self.path, self.io);
-        self.committed = true;
+        try self.file.replace(self.io);
     }
 
     pub fn destroy(self: *WavRender) void {
         self.run.finish();
-        self.file.close(self.io);
-        if (!self.committed) std.Io.Dir.cwd().deleteFile(self.io, self.tmp_path) catch {};
+        self.file.deinit(self.io);
         self.allocator.free(self.path);
-        self.allocator.free(self.tmp_path);
         self.allocator.destroy(self);
     }
 };
@@ -349,10 +337,6 @@ pub fn writeFile(
         return render_job.commit();
     };
 
-    const tmp_path = try std.fmt.allocPrint(allocator, "{s}.tmp", .{path});
-    defer allocator.free(tmp_path);
-    errdefer std.Io.Dir.cwd().deleteFile(io, tmp_path) catch {};
-
     // Encoded formats are produced whole before anything is written, since
     // libsndfile patches its headers by seeking backwards; the encoder holds
     // the compressed bitstream, not the render, so the cost is the size of
@@ -366,15 +350,10 @@ pub fn writeFile(
     };
     defer allocator.free(encoded);
 
-    {
-        const file = try std.Io.Dir.cwd().createFile(io, tmp_path, .{});
-        defer file.close(io);
-        var file_buffer: [8192]u8 = undefined;
-        var file_writer = file.writer(io, &file_buffer);
-        try file_writer.interface.writeAll(encoded);
-        try file_writer.interface.flush();
-    }
-    try std.Io.Dir.cwd().rename(tmp_path, std.Io.Dir.cwd(), path, io);
+    var file = try std.Io.Dir.cwd().createFileAtomic(io, path, .{ .replace = true });
+    defer file.deinit(io);
+    try file.file.writeStreamingAll(io, encoded);
+    try file.replace(io);
 }
 
 fn resetDevices(session: *Session) void {
@@ -545,6 +524,27 @@ test "stemName sanitizes paths and handles empty names" {
     var buf: [64]u8 = undefined;
     try std.testing.expectEqualStrings("1-bass_lead", stemName(&buf, "bass/lead", 0));
     try std.testing.expectEqualStrings("3-track", stemName(&buf, "", 2));
+}
+
+test "export preserves existing sibling files with a .tmp suffix" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var session = try Session.initDefaultWithSampleRate(std.testing.allocator, 48_000);
+    defer session.deinit();
+    const selection: Range = .{ .start_frame = 0, .total_frames = 256, .content_frames = 256, .has_loop_region = false };
+    for ([_][]const u8{ "mix.flac", "mix.wav" }) |name| {
+        var buf: [256]u8 = undefined;
+        const sibling = try std.fmt.bufPrint(&buf, ".zig-cache/tmp/{s}/{s}.tmp", .{ &tmp.sub_path, name });
+        const path = sibling[0 .. sibling.len - ".tmp".len];
+        try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = sibling, .data = "another take" });
+        writeFile(std.testing.allocator, std.testing.io, path, &session, selection, .pcm16) catch |err| switch (err) {
+            error.UnsupportedEncoding => {},
+            else => return err,
+        };
+        const data = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, sibling, std.testing.allocator, .limited(32));
+        defer std.testing.allocator.free(data);
+        try std.testing.expectEqualStrings("another take", data);
+    }
 }
 
 test "failed export preserves destination and removes temporary file" {
