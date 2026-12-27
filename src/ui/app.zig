@@ -560,11 +560,11 @@ pub const App = struct {
     /// `tick`'s playing-edge check) - so a count-in's clicks never bleed
     /// into the captured audio. Fixed buffer + length, same convention as
     /// `note_offs`/`note_off_len` above.
-    recording_pending_buf: [32]u16 = undefined,
+    recording_pending_buf: [engine_mod.max_tracks]u16 = undefined,
     recording_pending_len: usize = 0,
     /// Audio-armed track indices actively capturing this record pass -
     /// non-empty only between the count-in finishing and the pass ending.
-    recording_active_buf: [32]u16 = undefined,
+    recording_active_buf: [engine_mod.max_tracks]u16 = undefined,
     recording_active_len: usize = 0,
     /// Disk-backed active take. File remains in `.wstudio-recovery` after a
     /// crash and carries a valid WAV header after every drained block.
@@ -3170,7 +3170,6 @@ pub const App = struct {
         self.recording_resample = self.resample_source != .off;
         self.recording_pending_len = 0;
         for (0..self.session.racks.items.len) |i| {
-            if (self.recording_pending_len >= self.recording_pending_buf.len) break;
             if (self.session.isAudioArmed(i)) {
                 self.recording_pending_buf[self.recording_pending_len] = @intCast(i);
                 self.recording_pending_len += 1;

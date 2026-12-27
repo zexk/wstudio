@@ -1136,6 +1136,34 @@ test "resample input changes apply to the next take without losing queued audio"
     try std.testing.expectEqualSlices(f32, &.{ 0.1, 0.1, 0.2, 0.2 }, source.samples);
 }
 
+test "recording places the same take on every armed audio track beyond 32" {
+    var app = try testApp();
+    defer app.deinit();
+    app.io = std.testing.io;
+    for (0..33) |_| {
+        const ti = try app.session.addTrack("room");
+        try app.session.setInstrument(ti, .audio);
+        app.session.toggleArm(ti);
+    }
+    app.count_in_bars = 0;
+    app.resample_source = .master;
+    app.applyAction(.toggle_play, 0);
+    var out: [4]f32 = undefined;
+    app.session.engine.process(&out);
+    app.tick(0);
+    const take = app.recording_take orelse return error.MissingTake;
+    defer take.discard();
+    app.applyAction(.toggle_play, 1);
+    app.session.engine.process(&out);
+    app.tick(1);
+    try std.testing.expectEqual(1, app.session.project.audio_sources.items.len);
+    for (3..36) |ti| {
+        const clips = app.session.arrangement.lane(ti).?.clips.items;
+        try std.testing.expectEqual(1, clips.len);
+        try std.testing.expectEqual(app.session.project.audio_sources.items[0].id, clips[0].content.audio.source_id);
+    }
+}
+
 test "resample records the first playing block and excludes stopped callbacks" {
     var app = try testApp();
     defer app.deinit();
