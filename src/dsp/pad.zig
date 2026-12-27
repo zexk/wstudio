@@ -744,6 +744,9 @@ pub fn renderVoice(
     const gl: f32 = pad.gain * mod_gain_mult * voice.vel * @min(1.0, 1.0 - mod_pan);
     const gr: f32 = pad.gain * mod_gain_mult * voice.vel * @min(1.0, 1.0 + mod_pan);
 
+    const mod_filter: f32 = if (pad.mod_dest == .filter) std.math.clamp(pad.filter + mod_val, -1.0, 1.0) else pad.filter;
+    const fc = filterCoef(mod_filter, sample_rate);
+
     // WSOLA time-stretch: only when requested and the region holds at least
     // two grains' worth of material - otherwise fall through to the plain
     // path below unchanged (byte-for-byte identical at stretch_ratio == 1.0).
@@ -755,15 +758,11 @@ pub fn renderVoice(
                 .ideal_src = if (pad.reverse) hi - 1.0 - voice.played else lo + voice.played,
             };
         }
-        renderVoiceStretched(voice, pad, buf, channels, frames, sample_rate, lo, hi, rate, gl, gr);
+        renderVoiceStretched(voice, pad, buf, channels, frames, sample_rate, lo, hi, rate, gl, gr, fc);
         return;
     }
     voice.stretch.active = false;
 
-    // Stretched playback (above) never reaches this filter application - a
-    // pre-existing gap this modulation inherits rather than fixes.
-    const mod_filter: f32 = if (pad.mod_dest == .filter) std.math.clamp(pad.filter + mod_val, -1.0, 1.0) else pad.filter;
-    const fc = filterCoef(mod_filter, sample_rate);
     // A loop needs something to end the voice: a note-off (gate play mode) or
     // the sequenced step's own length. A latched one-shot has neither, so it
     // ignores the loop mode rather than ringing forever and hogging a voice
@@ -856,6 +855,7 @@ fn renderVoiceStretched(
     rate: f64,
     gl: f32,
     gr: f32,
+    fc: FilterCoef,
 ) void {
     const dir: f64 = if (pad.reverse) -1.0 else 1.0;
     const ha = hopFrames(sr, pad.warp_method);
@@ -865,12 +865,10 @@ fn renderVoiceStretched(
 
     const st = &voice.stretch;
 
-    const fc = filterCoef(pad.filter, sr);
     // Same "a loop needs an ending" rule the plain path applies - see
     // `renderVoice`. Ping-pong degrades to a forward loop here: reversing
     // `dir` mid-stream would also have to re-anchor the correlation search
-    // against a window it has never seen, the same class of gap this path
-    // already has for the tone filter.
+    // against a window it has never seen.
     const loop: LoopMode = if (pad.gate or voice.hold_frames >= 0.0) pad.loop else .off;
     const gated = pad.gate or loop != .off;
 
@@ -1430,6 +1428,29 @@ test "WSOLA alignment stays inside the trimmed sample region" {
     const samples = [_]f32{0.0} ** 100;
     try std.testing.expectEqual(@as(f64, 20.0), searchBestAlign(&samples, 30.0, -10.0, 2.0, 10.0, 1.0, 20.0, 80.0, .tones, 48_000.0));
     try std.testing.expectEqual(@as(f64, 79.0), searchBestAlign(&samples, 30.0, 100.0, 2.0, 10.0, 1.0, 20.0, 80.0, .tones, 48_000.0));
+}
+
+test "a stretched pad applies the filter LFO to each grain" {
+    var samples = [_]f32{1} ** 200;
+    var pad = Pad{
+        .samples = &samples,
+        .stretch_ratio = 2,
+        .attack_s = 0,
+        .mod_dest = .filter,
+        .mod_depth = 1,
+        .mod_lfo = .{ .phase = 0.25 },
+    };
+    var voice = Voice{ .active = true };
+    var modulated = [_]Sample{0} ** 200;
+    renderVoice(&voice, &pad, &modulated, 2, 100, 1000);
+
+    pad.mod_dest = .off;
+    pad.filter = 1;
+    voice = .{ .active = true };
+    var filtered = [_]Sample{0} ** 200;
+    renderVoice(&voice, &pad, &filtered, 2, 100, 1000);
+    try std.testing.expect(@abs(modulated[190]) < 0.5);
+    try std.testing.expectEqualSlices(Sample, &filtered, &modulated);
 }
 
 test "the per-pad LFO offsets exactly the field mod_dest names; .off changes nothing" {
