@@ -9108,6 +9108,17 @@ test "piano roll range paste keeps offsets in the last step and skips later note
     try std.testing.expect(pp.noteAt(62, 3.75) == null);
 }
 
+test "piano roll dot keeps a two-step cut after a repeat at the loop end" {
+    var app = try pianoRollApp();
+    defer app.deinit();
+    const pp = &app.session.racks.items[0].pattern_player.?;
+    pp.length_beats = 4;
+    for ([_]f64{ 0.0, 0.25, 1, 1.25, 1.5, 3.75 }) |beat| pp.addNote(.{ .pitch = 60, .start_beat = beat, .duration_beat = 0.25 });
+    typeKeys(&app, "vldgG.04l.");
+    try std.testing.expectEqual(@as(u16, 1), pp.note_count);
+    try std.testing.expect(pp.noteAt(60, 1.5) != null);
+}
+
 test "piano roll count paste tiles the range yank back-to-back" {
     var app = try pianoRollApp();
     defer app.deinit();
