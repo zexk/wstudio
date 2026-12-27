@@ -2117,6 +2117,7 @@ pub const Engine = struct {
     }
 
     fn renderAudioLane(self: *Engine, lane: *const AudioLane, out: []Sample, frames: u32) void {
+        if (!self.transport.playing) return;
         const block_start = self.transport.position_frames;
         const block_end = block_start +| frames;
         const engine_rate = @as(u64, self.transport.sample_rate);
@@ -2502,6 +2503,9 @@ test "looping rendered audio repeats in pattern mode" {
     engine.processTrack(0, &out);
 
     try std.testing.expectEqualSlices(Sample, &.{ 0.1, 0.2, 0.3, 0.4, 0.1, 0.2, 0.3, 0.4, 0.1, 0.2, 0.3, 0.4 }, &out);
+    engine.transport.stop();
+    engine.processTrack(0, &out);
+    try std.testing.expect(std.mem.allEqual(Sample, &out, 0));
 }
 
 const TestLatencyDelay = struct {
@@ -2665,10 +2669,16 @@ test "audio region renders source trim on its timeline" {
     }});
 
     var output: [8]Sample = undefined;
+    engine.transport.play();
     engine.process(&output);
     for (output, [_]Sample{ 0, 0, 0.25, 0.25, 0.5, 0.5, 0, 0 }) |actual, expected| {
         try std.testing.expectApproxEqAbs(expected, actual, 1e-6);
     }
+
+    _ = engine.send(.{ .seek_frames = 1 });
+    _ = engine.send(.stop);
+    engine.process(&output);
+    try std.testing.expect(std.mem.allEqual(Sample, &output, 0));
 }
 
 test "audio region handles final transport block" {
@@ -2690,6 +2700,10 @@ test "audio region handles final transport block" {
     var output: [4]Sample = undefined;
     engine.process(&output);
     try std.testing.expectEqual(std.math.maxInt(u64) - 1, engine.transport.position_frames);
+    engine.transport.play();
+    engine.process(&output);
+    try std.testing.expect(output[0] > 0);
+    try std.testing.expectEqual(std.math.maxInt(u64), engine.transport.position_frames);
 }
 
 test "audio region applies gain and linear edge fades" {
@@ -2711,6 +2725,7 @@ test "audio region applies gain and linear edge fades" {
     }});
 
     var output: [8]Sample = undefined;
+    engine.transport.play();
     engine.process(&output);
     for (output, [_]Sample{ 0, 0, 0.25, 0.25, 0.25, 0.25, 0, 0 }) |actual, expected| {
         try std.testing.expectApproxEqAbs(expected, actual, 1e-6);
@@ -2735,6 +2750,7 @@ test "audio region stretch and reverse remap source frames" {
     }});
 
     var output: [8]Sample = undefined;
+    engine.transport.play();
     engine.process(&output);
     for (output, [_]Sample{ 0.4, 0.4, 0.4, 0.4, 0.3, 0.3, 0.3, 0.3 }) |actual, expected| {
         try std.testing.expectApproxEqAbs(expected, actual, 1e-6);
