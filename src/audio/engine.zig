@@ -568,6 +568,9 @@ pub const Engine = struct {
     route_scratch: [types.max_block_frames * channels]Sample = undefined,
     resample_scratch: [types.max_block_frames * channels]Sample = undefined,
     automation_beats: [types.max_block_frames]f64 = undefined,
+    fader_beats: [types.max_block_frames]f64 = undefined,
+    fader_delay: ?u64 = null,
+    offline_tail_frames: u64 = 0,
     automation_gain: [types.max_block_frames]f32 = undefined,
     automation_pan: [types.max_block_frames]f32 = undefined,
     automation_bus: [types.max_block_frames]f32 = undefined,
@@ -1003,6 +1006,7 @@ pub const Engine = struct {
     /// Skip a block number so every route discards its pending audio.
     pub fn clearDelays(self: *Engine) void {
         self.delay_block +%= 1;
+        self.offline_tail_frames = 0;
     }
 
     fn ensureDelay(_: *Engine, delay: *TrackDelay) void {
@@ -1408,7 +1412,7 @@ pub const Engine = struct {
             @memset(self.automation_beats[0..roll_frames], self.transport.positionBeats());
             for (&self.sidechain_captures) |*c| c.captured = false;
             self.firePreRoll(roll, roll_frames);
-            self.renderMaster(roll, roll_frames, true);
+            self.renderMaster(roll, roll_frames, null);
         }
         if (frames > roll_frames) self.renderPlayback(out[roll_frames * channels ..], frames - roll_frames, .live);
         self.publishBlock(out, track_count);
@@ -1427,7 +1431,7 @@ pub const Engine = struct {
             const source: ResampleSource = if (render_target == .live) self.resample_source else .off;
             const scratch = self.resample_scratch[0..span.len];
             if (render_target == .track or source == .track or source == .group) @memset(scratch, 0);
-            self.renderTracks(span, count, render_target);
+            const route_delay = self.renderTracks(span, count, render_target);
             if (render_target == .track) {
                 @memcpy(span, scratch);
             } else {
@@ -1438,7 +1442,7 @@ pub const Engine = struct {
                         self.metronome.active = false;
                     }
                 }
-                self.renderMaster(span, count, render_target == .live);
+                self.renderMaster(span, count, if (render_target == .mix) route_delay else null);
                 if (source != .off) self.captureResample(if (source == .master) span else scratch, count);
             }
             t.advance(count);
@@ -1446,20 +1450,40 @@ pub const Engine = struct {
         }
     }
 
-    fn renderMaster(self: *Engine, out: []Sample, frames: u32, live: bool) void {
+    // Export trims pipeline delay from the mix. Each fader must follow the
+    // source samples reaching it, even while the stopped transport drains.
+    fn faderBeats(self: *Engine, frames: u32, delay: u64) []const f64 {
+        if (delay == 0) return self.automation_beats[0..frames];
+        const beats = self.fader_beats[0..frames];
+        if (self.fader_delay == delay) return beats;
+        self.fader_delay = delay;
+        const t = &self.transport;
+        var cursor = time_map.BeatCursor.init(t.tempoPoints(), t.tempo_bpm);
+        const rate: f64 = @floatFromInt(@max(t.sample_rate, 1));
+        const start = t.position_frames +| self.offline_tail_frames;
+        for (beats, 0..) |*beat, i| {
+            const frame = (start +| i) -| delay;
+            const source = if (t.playing) frame else @min(frame, t.position_frames);
+            beat.* = cursor.at(@as(f64, @floatFromInt(source)) / rate);
+        }
+        return beats;
+    }
+
+    fn renderMaster(self: *Engine, out: []Sample, frames: u32, offline_delay: ?u32) void {
         const master_tap: ?SpectrumTap = if (self.active_spectrum_source == .master and self.active_spectrum_target != null)
             .{ .target = self.active_spectrum_target.?, .analyzer = &self.master_spectrum, .pre = self.spectrum_pre }
         else
             null;
         self.processChainWithSidechain(self.master_chain.slice(), &self.master_sidechain_sources, out, frames, master_tap, &.{});
 
-        if (live) {
+        if (offline_delay == null) {
             self.preview.processBlock(out);
             self.mixMonitoredInput(out);
         }
 
         const master_gains = self.automation_bus[0..frames];
-        const master_automated = self.master_gain_automation.fillAtBeats(master_gains, self.automation_beats[0..frames], 1, self.master_gain);
+        const delay = if (offline_delay) |d| @as(u64, d) + chainLatencyRaw(self.master_chain.slice()) else 0;
+        const master_automated = self.master_gain_automation.fillAtBeats(master_gains, self.faderBeats(frames, delay), 1, self.master_gain);
         for (0..frames) |frame| {
             const gain = if (master_automated) master_gains[frame] else self.master_gain;
             out[frame * channels] *= gain;
@@ -1528,7 +1552,9 @@ pub const Engine = struct {
         defer mode.restore();
 
         self.drainControls();
+        if (self.transport.playing) self.offline_tail_frames = 0;
         self.renderPlayback(out, frames, if (track) |ti| .{ .track = ti } else .mix);
+        if (!self.transport.playing) self.offline_tail_frames +|= frames;
     }
 
     fn lockGraph(self: *Engine) void {
@@ -2169,7 +2195,8 @@ pub const Engine = struct {
             break :blk delayed;
         } else scratch;
 
-        const beats = self.automation_beats[0..frames];
+        var fader_delay = if (render_target == .mix) max_route_latency -| self.destinationLatency(primaryTarget(track)) else 0;
+        const beats = self.faderBeats(frames, fader_delay);
         const gains = self.automation_gain[0..frames];
         const pans = self.automation_pan[0..frames];
         const gain_automated = auto.gain.fillAtBeats(gains, beats, 1, track.gain);
@@ -2245,8 +2272,15 @@ pub const Engine = struct {
             // at 0 to let the lane ride it up is the ordinary way to automate
             // one - gating on the manual level alone made those sends silent.
             const send_levels = self.automation_bus[0..frames];
-            const send_automated = auto.sends[slot].fillAtBeats(send_levels, beats, 1, snd.level);
+            const send_delay = if (render_target == .mix) max_route_latency -| self.destinationLatency(snd.target) else 0;
+            const send_beats = self.faderBeats(frames, send_delay);
+            const send_automated = auto.sends[slot].fillAtBeats(send_levels, send_beats, 1, snd.level);
             if (!send_automated and snd.level <= 0.0) continue;
+            if (automated and !snd.pre_fader and send_delay != fader_delay) {
+                _ = auto.gain.fillAtBeats(gains, send_beats, 1, track.gain);
+                _ = auto.pan.fillAtBeats(pans, send_beats, 1, track.pan);
+                fader_delay = send_delay;
+            }
             const send_dest: []Sample = switch (snd.target) {
                 .master => out,
                 .group => |gidx| blk: {
@@ -2358,8 +2392,9 @@ pub const Engine = struct {
         }
     }
 
-    fn renderTracks(self: *Engine, out: []Sample, frames: u32, render_target: RenderTarget) void {
+    fn renderTracks(self: *Engine, out: []Sample, frames: u32, render_target: RenderTarget) u32 {
         self.delay_block +%= 1;
+        self.fader_delay = null;
         const track_count = self.track_count.load(.acquire);
         // When any track OR any bus is soloed, only soloed tracks/buses are
         // audible - a bus solo is folded into the same global flag rather
@@ -2503,7 +2538,8 @@ pub const Engine = struct {
             }
 
             const group_gains = self.automation_bus[0..frames];
-            const group_automated = self.group_gain_automation[gi].fillAtBeats(group_gains, beats, 1, g.gain);
+            const group_beats = self.faderBeats(frames, if (render_target == .mix) max_route_latency else 0);
+            const group_automated = self.group_gain_automation[gi].fillAtBeats(group_gains, group_beats, 1, g.gain);
             // Post-fader submix peak, the group's own meter - kept here (in
             // locals, written back once) for the reason `renderOneTrack`'s
             // track peak gives.
@@ -2531,6 +2567,7 @@ pub const Engine = struct {
                 self.track_spectrum.analyze();
             }
         }
+        return max_route_latency;
     }
 };
 

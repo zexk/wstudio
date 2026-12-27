@@ -706,6 +706,63 @@ test "bounce compensates audio tracks added after a latent insert" {
     try std.testing.expectEqual(-0.5, out[4]);
 }
 
+test "bounce applies track, send, group and master automation to compensated samples" {
+    const allocator = std.testing.allocator;
+    var session = try Session.initDefaultWithSampleRate(allocator, 48_000);
+    defer session.deinit();
+    const engine = session.engine;
+    const rack = session.racks.items[0];
+    const track_fx = try rack.fx.insert(allocator, 0, .limiter, 48_000);
+    track_fx.payload.limiter.lookahead_ms = 10;
+    session.syncTrackChain(0, rack);
+    const group = try session.addGroup("rhythm");
+    const bus_fx = try session.groups[group].?.fx.insert(allocator, 0, .limiter, 48_000);
+    bus_fx.payload.limiter.lookahead_ms = 2;
+    session.syncGroupChain(group);
+    session.assignTrackGroup(0, group);
+    session.setTrackSend(0, 0, .master, -6, false);
+    const master_fx = try session.master_fx.insert(allocator, 0, .limiter, 48_000);
+    master_fx.payload.limiter.lookahead_ms = 1;
+    session.syncMasterChain();
+    const source = [_]f32{0.25} ** 1025;
+    engine.trackAt(0).pan = -1;
+    engine.setTrackAudioRegions(0, &.{.{
+        .start_frame = 0,
+        .end_frame = source.len,
+        .source_start_frame = 0,
+        .source_length_frames = source.len,
+        .source_sample_rate = 48_000,
+        .channel_count = 1,
+        .samples = &source,
+    }});
+    engine.setTrackAutomation(0, .gain, &.{
+        .{ .beat = 0, .value = 1, .curve = .hold },
+        .{ .beat = 0.008, .value = 0.5 },
+    });
+    engine.setMixAutomation(.{ .group_gain = group }, &.{
+        .{ .beat = 0, .value = 1, .curve = .hold },
+        .{ .beat = 0.016, .value = 0.5 },
+    });
+    engine.setMixAutomation(.{ .send_level = .{ .track = 0, .slot = 0 } }, &.{
+        .{ .beat = 0, .value = 0, .curve = .hold },
+        .{ .beat = 0.024, .value = 0.25 },
+    });
+    engine.setMixAutomation(.master_gain, &.{
+        .{ .beat = 0, .value = 1, .curve = .hold },
+        .{ .beat = 0.032, .value = 0.5 },
+    });
+
+    var out: [source.len * engine_mod.channels]types.Sample = undefined;
+    render(&session, &out, 0);
+    for (0..source.len) |i| {
+        const track: f32 = if (i < 192) 0.25 else 0.125;
+        const bus: f32 = if (i < 384) 1 else 0.5;
+        const send: f32 = if (i < 576) 0 else 0.25;
+        const master: f32 = if (i < 768) 1 else 0.5;
+        try std.testing.expectEqual(track * (bus + send) * master, out[2 * i]);
+    }
+}
+
 test "range uses longest pattern and preserves loop selection" {
     var session = try Session.initDefaultWithSampleRate(std.testing.allocator, 48_000);
     defer session.deinit();
