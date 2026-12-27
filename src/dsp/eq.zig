@@ -156,6 +156,7 @@ const EqBand = struct {
     /// detector, neither of which cares about this band's own kind/gain.
     bp: Section = .{},
 
+    state_stages: usize = 0,
     state: [max_slope][2]BiquadState = std.mem.zeroes([max_slope][2]BiquadState),
 
     /// Recomputes `coeffs`/`coeffs2`/`bp` for the current freq/q/kind, using
@@ -249,6 +250,7 @@ const EqBand = struct {
 
     fn reset(band: *EqBand) void {
         band.state_mode = band.stereo_mode;
+        band.state_stages = 0;
         band.state = std.mem.zeroes([max_slope][2]BiquadState);
         band.resetDetector();
     }
@@ -584,6 +586,9 @@ pub const ParametricEq = struct {
             // A stored mid sample must never become a side sample. Check at
             // render time since modulation restores the knob after each block.
             if (band.state_mode != band.stereo_mode) band.reset();
+            const stages = band.stages();
+            if (stages < band.state_stages) @memset(band.state[stages..], @splat(.{}));
+            band.state_stages = stages;
             if (band.dyn_enabled and usesGain(band.kind)) {
                 band.updateDynamicEnvelope(self.sr, buf);
                 band.recomputeWithGain(self.sr, band.gain_db + band.dyn_amount_db * band.dyn_factor);
@@ -1229,4 +1234,18 @@ test "all band kinds follow their designed magnitude response" {
             try std.testing.expectApproxEqAbs(bandMagnitude(&eq.bands[0], hz, eq.sr), gain, 0.0001);
         }
     }
+}
+
+test "unused slope stages cannot replay old audio when brought back" {
+    var eq = ParametricEq.init(48_000);
+    eq.setType(3, .lowpass, 4);
+    var tone = [_]Sample{ 0.5, -0.5 } ** 256;
+    eq.processBlock(&tone);
+    eq.setType(3, .lowpass, 1);
+    var silence = [_]Sample{0} ** 8192;
+    eq.processBlock(&silence);
+    eq.setType(3, .lowpass, 4);
+    @memset(&silence, 0);
+    eq.processBlock(&silence);
+    for (silence) |x| try std.testing.expect(@abs(x) < 1e-6);
 }
