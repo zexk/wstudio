@@ -10904,6 +10904,22 @@ test "piano-roll draw-drag sizes only the note it just placed" {
     try std.testing.expectEqual(@as(u16, 0), pp.note_count);
 }
 
+test "piano-roll alt scroll nudges the pointed note and ignores empty cells" {
+    var app = try pianoMouseApp();
+    defer app.deinit();
+    const pp = &app.session.racks.items[0].pattern_player.?;
+    pp.addNote(.{ .pitch = 60, .start_beat = 0, .duration_beat = 0.25 });
+    pp.addNote(.{ .pitch = 72, .start_beat = 0.25, .duration_beat = 0.5 });
+    app.piano_cursor_pitch = 60;
+    const row = app_mod.content_top + 3;
+    app.handleMouse(.{ .x = 13, .y = row, .button = .none, .kind = .scroll_down, .alt = true }, 80, 24, 0);
+    try std.testing.expect(pp.noteAt(60, 0) != null);
+    try std.testing.expect(pp.noteAt(72, 0.28125) != null);
+    app.handleMouse(.{ .x = 22, .y = row + 1, .button = .none, .kind = .scroll_up, .alt = true }, 80, 24, 0);
+    try std.testing.expect(pp.noteAt(72, 0.28125) != null);
+    try std.testing.expectEqual(@as(usize, 1), app.history.undo_stack.items.len);
+}
+
 test "piano-roll right-drag erases every note it sweeps, as one undo entry" {
     var app = try pianoMouseApp();
     defer app.deinit();

@@ -432,6 +432,10 @@ fn nudgeNoteMicro(app: *App, ticks: i32) void {
         app.setStatus("no note under cursor", .{});
         return;
     };
+    nudgeOnset(app, pp, note.*, ticks);
+}
+
+pub fn nudgeOnset(app: *App, pp: *pattern_mod.PatternPlayer, note: pattern_mod.Note, ticks: i32) void {
     const tick_beat = 1.0 / @as(f64, ws.time_grid.ticks_per_beat);
     const wanted = std.math.clamp(note.start_beat + @as(f64, @floatFromInt(ticks)) * tick_beat, 0.0, @max(0.0, pp.length_beats - tick_beat));
     if (@abs(wanted - note.start_beat) < 1e-9) return;
@@ -439,13 +443,13 @@ fn nudgeNoteMicro(app: *App, ticks: i32) void {
         app.setStatus("note already at target", .{});
         return;
     }
-    const moved = note.*;
     history.push(app, history.captureMelodic(app, app.piano_track));
-    pp.removeNote(moved.pitch, moved.start_beat);
-    var replacement = moved;
+    pp.removeNote(note.pitch, note.start_beat);
+    var replacement = note;
     replacement.start_beat = wanted;
     if (!pp.tryAddNote(replacement)) return;
-    app.piano_cursor_step = pattern_mod.clampStep(@round(wanted * stepsPerBeatF(app)));
+    app.piano_cursor_pitch = note.pitch;
+    app.piano_cursor_step = pattern_mod.clampStep(@floor(wanted * stepsPerBeatF(app)));
     app.setStatus("note offset: {d:.3} beats", .{wanted - stepToBeat(app, app.piano_cursor_step)});
     syncLinkedClip(app);
 }
@@ -1553,18 +1557,18 @@ fn stepAt(scroll_step: u16, x: usize, cw: usize) ?u16 {
 /// sweep one undo entry. A click in the key gutter previews the pitch.
 /// Scroll moves the pitch cursor, **ctrl**+scroll an octave at a time,
 /// **shift**+scroll the step cursor, and **alt**+scroll micro-nudges the
-/// current note. Same modifier set as GUI roll.
+/// note under the pointer.
 pub fn handleMouse(app: *App, ev: modal_mod.MouseEvent, row: usize, cols: u16) void {
     _ = cols; // column count is derived from scroll + cell width, not terminal-width-dependent
     const pp = currentPatternPlayer(app) orelse return;
     const max_step: u16 = pattern_mod.clampStep(pp.length_beats * stepsPerBeatF(app));
 
     // zig fmt: off
-    switch (ev.kind) {
-        .scroll_up   => { if (ev.alt) nudgeNoteMicro(app, -app.takeCount()) else if (ev.shift) moveStep(app, max_step, -1) else movePitch(app, if (ev.ctrl) 12 else 1); return; },
-        .scroll_down => { if (ev.alt) nudgeNoteMicro(app,  app.takeCount()) else if (ev.shift) moveStep(app, max_step,  1) else movePitch(app, if (ev.ctrl) -12 else -1); return; },
+    if (!ev.alt) switch (ev.kind) {
+        .scroll_up   => { if (ev.shift) moveStep(app, max_step, -1) else movePitch(app, if (ev.ctrl) 12 else 1); return; },
+        .scroll_down => { if (ev.shift) moveStep(app, max_step,  1) else movePitch(app, if (ev.ctrl) -12 else -1); return; },
         else => {},
-    }
+    };
     // zig fmt: on
 
     if (ev.kind == .release) {
@@ -1596,6 +1600,13 @@ pub fn handleMouse(app: *App, ev: modal_mod.MouseEvent, row: usize, cols: u16) v
 
     const step = stepAt(app.piano_scroll_step, ev.x, app.pianoCellWidth()) orelse return;
     if (step >= max_step) return;
+    if (ev.kind == .scroll_up or ev.kind == .scroll_down) {
+        if (app.modal.mode != .normal) return;
+        app.piano_cursor_pitch = pitch;
+        app.piano_cursor_step = step;
+        nudgeNoteMicro(app, if (ev.kind == .scroll_up) -app.takeCount() else app.takeCount());
+        return;
+    }
 
     // Right button: the erase brush, on press and for as long as it's held.
     if (ev.button == .right and (ev.kind == .press or ev.kind == .drag)) {
