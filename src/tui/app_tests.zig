@@ -8225,6 +8225,26 @@ test "count prefixes multiply editor motions and die with the next key" {
     try std.testing.expectEqual(@as(u32, 3), app.arr_cursor_bar);
 }
 
+test "arrangement clipboard starts at the selected beat, including notes and automation" {
+    var app = try arrangementApp();
+    defer app.deinit();
+    const pp = &app.session.racks.items[0].pattern_player.?;
+    pp.addNote(.{ .pitch = 60, .start_beat = 0, .duration_beat = 0.25 });
+    pp.addNote(.{ .pitch = 63, .start_beat = 1, .duration_beat = 0.25 });
+    try app.session.stampClip(0, 0);
+    const lane = app.session.arrangement.lane(0).?;
+    const gain = &lane.clips.items[0].automation.gain;
+    try ws.dsp.automation.setPoint(app.allocator, gain, 0, -6);
+    try ws.dsp.automation.setPoint(app.allocator, gain, 1, -3);
+    typeKeys(&app, "lvy3lp");
+    const pasted = lane.clipAt(128).?;
+    try std.testing.expectEqual(@as(u32, 32), pasted.length_ticks);
+    try std.testing.expectEqual(@as(u7, 63), pasted.content.melodic.notes[0].pitch);
+    try std.testing.expectEqual(@as(f64, 0), pasted.content.melodic.notes[0].start_beat);
+    try std.testing.expectEqual(@as(f32, -3), pasted.automation.gain[0].value);
+    try std.testing.expectEqual(@as(u7, 60), lane.clipAt(0).?.content.melodic.notes[0].pitch);
+}
+
 test "arrangement clips: yank/paste, count-move, kind guard, undo" {
     var app = try testApp();
     defer app.deinit();

@@ -562,7 +562,8 @@ fn yankSelection(app: *App) void {
             };
             const clipped_start = @max(copy.start_tick, r.lo);
             const clipped_end = @min(copy.endTick(), hi);
-            copy.start_tick = clipped_start - r.lo;
+            copy.dropFront(app.allocator, clipped_start - copy.start_tick, audioCursor(app));
+            copy.start_tick -= r.lo;
             copy.length_ticks = clipped_end - clipped_start;
             list.append(app.allocator, copy) catch {
                 copy.deinit(app.allocator);
