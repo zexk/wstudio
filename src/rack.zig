@@ -781,9 +781,8 @@ pub const Fx = struct {
             nu.* = .{
                 .payload = try u.payload.dupe(allocator, sr),
                 .instance_id = u.instance_id,
-                .bypassed = u.bypassed,
-                .wet = u.wet,
             };
+            nu.setBypassed(u.bypassed);
             errdefer nu.payload.deinit(allocator);
             try out.units.append(allocator, nu);
         }
@@ -1241,6 +1240,21 @@ test "Fx.dupe preserves every built-in control in an undo snapshot" {
             try std.testing.expectEqual(fx_params.getParam(&source, i), fx_params.getParam(&copy, i));
         }
     }
+}
+
+test "Fx.dupe settles a pending bypass fade in the undo snapshot" {
+    const allocator = std.testing.allocator;
+    var fx: Fx = .{};
+    defer fx.deinit(allocator);
+    const unit = try fx.insert(allocator, 0, .utility, 48_000);
+    unit.payload.utility.gain_db = -24;
+    unit.bypassed = true;
+    var copy = try fx.dupe(allocator, 48_000);
+    defer copy.deinit(allocator);
+    var buf = [_]f32{ 0.5, -0.5 };
+    copy.units.items[0].device().process(&buf);
+    try std.testing.expectEqualSlices(f32, &.{ 0.5, -0.5 }, &buf);
+    try std.testing.expectEqual(@as(f32, 1), unit.wet);
 }
 
 test "Fx.dupe retunes built-in effects to the destination sample rate" {
