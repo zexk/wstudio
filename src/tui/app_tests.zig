@@ -7657,6 +7657,20 @@ test "saving clears the dirty flag" {
     try std.testing.expect(!app.dirty);
 }
 
+test "count prefixes expire on mixer commands and switches to editors" {
+    var app = try testApp();
+    defer app.deinit();
+
+    typeKeys(&app, "3rj");
+    try std.testing.expectEqual(1, app.cursor);
+    typeKeys(&app, "k3pl");
+    try std.testing.expectEqual(AppView.piano_roll, app.view);
+    try std.testing.expectEqual(1, app.piano_cursor_step);
+    app.handleKey(.escape, 0);
+    typeKeys(&app, "v2oj");
+    try std.testing.expectEqual(1, app.cursor);
+}
+
 test "count prefixes multiply editor motions and die with the next key" {
     var app = try testApp();
     defer app.deinit();

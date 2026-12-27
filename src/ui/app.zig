@@ -2362,6 +2362,13 @@ pub const App = struct {
             } else self.handleBrowserKey(key),
             .tracks => {
                 self.tracksRowSync();
+                // Mixer shortcuts bypass modal.handle. Only a digit in
+                // visual mode should carry its count into the next key.
+                var handled_here = true;
+                defer if (handled_here) {
+                    if (key != .char or !std.ascii.isDigit(key.char)) self.modal.count = 0;
+                    self.modal.pending = null;
+                };
                 // Visual mode: a contiguous row-range selection, checked
                 // first so it can't leak into the normal-mode bindings below
                 // (same ordering arrangement.zig's own visual-mode guard uses).
@@ -2515,6 +2522,7 @@ pub const App = struct {
                         }
                     }
                 }
+                handled_here = false;
                 self.applyAction(self.modal.handle(key), now_ns);
             },
         }
