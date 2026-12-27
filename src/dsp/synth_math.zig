@@ -235,9 +235,9 @@ pub const lfo_bend_scale: f32 = 7.051;
 /// (fast then flat), positive holds it back (flat then fast).
 pub fn bendShape(t: f32, curve: f32) f32 {
     const c = std.math.clamp(curve, -1.0, 1.0);
-    if (c == 0.0) return t;
+    if (@abs(c) < 1e-7) return t;
     const k = c * lfo_bend_scale;
-    return (@exp(k * t) - 1.0) / (@exp(k) - 1.0);
+    return std.math.expm1(k * t) / std.math.expm1(k);
 }
 
 /// Moves `cur` by `steps` variants in declaration order, wrapping at both
@@ -367,6 +367,8 @@ pub fn oscWave(wf: PrimitiveWaveform, phase: f32, pw: f32, dt: f32) Sample {
 }
 
 test "bendShape: straight at 0, monotone, and a quarter sine at ±0.25" {
+    for ([_]f32{ -1e-10, 1e-10, -1e-7, 1e-7 }) |curve|
+        try std.testing.expectApproxEqAbs(@as(f32, 0.375), bendShape(0.375, curve), 1e-6);
     try std.testing.expectApproxEqAbs(@as(f32, 0.5), bendShape(0.5, 0.0), 1e-6);
     for ([_]f32{ -1.0, -0.25, 0.0, 0.4, 1.0 }) |curve| {
         try std.testing.expectApproxEqAbs(@as(f32, 0.0), bendShape(0.0, curve), 1e-6);
