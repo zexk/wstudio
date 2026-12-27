@@ -694,7 +694,7 @@ pub const PolySynth = struct {
     arp_hold:    bool    = false,
 
     // Runtime state only - not part of Patch, same as held_notes/lfo_phase.
-    arp_phase:       f32     = 0.0,
+    arp_phase:       f64     = 0.0,
     arp_index:       usize   = 0,
     arp_gate_open:   bool    = false,
     arp_rand:        u32     = 0x2545F491,
@@ -1907,12 +1907,62 @@ pub const PolySynth = struct {
     fn renderSpan(self: *PolySynth, buf: []Sample) void {
         const frames = buf.len / 2;
         if (frames == 0) return;
-        defer self.render_offset +|= @intCast(frames);
+        const origin = self.render_offset;
+        defer self.render_offset = origin +| @as(u32, @intCast(frames));
         if (!self.wt_lock.tryLock()) return;
         defer self.wt_lock.unlock();
         self.syncArpMode();
         // Hold can be switched off after the last key-up.
         if (self.arp_on) self.arpFollowHeld();
+        if (!self.arp_on or self.arp_latch_count == 0) return self.renderVoices(buf);
+
+        var cursor: usize = 0;
+        while (cursor < frames) {
+            self.render_offset = origin +| @as(u32, @intCast(cursor));
+            const close = self.arp_gate_open and self.arp_gate < 1;
+            const target: f64 = if (close) self.arp_gate else 1;
+            const span = self.arpSpan(frames - cursor, target);
+            if (span.frames != 0) self.renderVoices(buf[cursor * 2 .. (cursor + span.frames) * 2]);
+            cursor += span.frames;
+            self.arp_phase += span.cycles;
+            if (!span.reached) break;
+            if (close) {
+                self.releaseActive();
+                self.arp_gate_open = false;
+            } else {
+                // Keep fractional-frame overshoot for the next step.
+                self.arp_phase -= 1;
+                self.arpFireStep();
+            }
+        }
+    }
+
+    const ArpSpan = struct { frames: usize, cycles: f64, reached: bool };
+
+    fn arpSpan(self: *const PolySynth, available: usize, target: f64) ArpSpan {
+        const remaining = target - self.arp_phase;
+        if (remaining <= 0 and target < 1) return .{ .frames = 0, .cycles = 0, .reached = true };
+        if (self.transport) |t| if (t.playing) {
+            if (self.arp_sync.beatsPerCycle()) |beats| {
+                const pos = t.position_frames +| self.render_offset;
+                const start = t.beatsAtFrames(pos);
+                const delta = @max(1, t.framesAtBeats(start + remaining * beats) -| pos);
+                const count: usize = @intCast(@min(delta, available));
+                const elapsed = t.beatsAtFrames(pos +| count) - start;
+                return .{ .frames = count, .cycles = elapsed / beats, .reached = delta <= available };
+            }
+        };
+        const rate: f64 = self.syncedRate(self.arp_sync, self.arp_rate_hz);
+        if (!(rate > 0) or !std.math.isFinite(rate)) return .{ .frames = available, .cycles = 0, .reached = false };
+        const period = @max(1, self.sample_rate / rate);
+        const delta = @max(1, @ceil(remaining * period - 1e-9));
+        const reached = delta <= @as(f64, @floatFromInt(available));
+        const count: usize = if (reached) @intFromFloat(delta) else available;
+        return .{ .frames = count, .cycles = @as(f64, @floatFromInt(count)) / period, .reached = reached };
+    }
+
+    fn renderVoices(self: *PolySynth, buf: []Sample) void {
+        const frames = buf.len / 2;
         self.smoothControllers(frames);
 
         // Block-rate LFOs: sample once before the voice loop so all voices
@@ -2323,21 +2373,6 @@ pub const PolySynth = struct {
         self.advanceLfo(0, &self.lfo_phase, self.lfo_sync, self.lfo_rate_hz, self.lfo_retrig, frames_f, locked[0]);
         self.advanceLfo(1, &self.lfo2_phase, self.lfo2_sync, self.lfo2_rate_hz, self.lfo2_retrig, frames_f, locked[1]);
         self.advanceLfo(2, &self.lfo3_phase, self.lfo3_sync, self.lfo3_rate_hz, self.lfo3_retrig, frames_f, locked[2]);
-
-        // Arp step timer: block-rate like the LFOs above. The gate check
-        // runs before the wrap loop so a step fired earlier this same block
-        // can still close before a later block's wrap retriggers it.
-        if (self.arp_on) {
-            self.arp_phase += self.syncedRate(self.arp_sync, self.arp_rate_hz) * frames_f / self.sample_rate;
-            if (self.arp_gate_open and self.arp_phase >= self.arp_gate) {
-                self.releaseActive();
-                self.arp_gate_open = false;
-            }
-            while (self.arp_phase >= 1.0) {
-                self.arp_phase -= 1.0;
-                self.arpFireStep();
-            }
-        }
     }
 
     /// Lorenz attractor state (x, y, z) for one .chaos LFO slot. Defaults
@@ -5353,6 +5388,50 @@ test "arp chord mode retriggers every held note together, ignoring octaves" {
         }
     }
     try std.testing.expect(sounding[0] and sounding[1] and sounding[2]);
+}
+
+test "arp gate and step boundaries sound at the same frames in large or split blocks" {
+    var s = try testSynth();
+    defer s.deinit();
+    s.arp_on = true;
+    s.arp_rate_hz = 20;
+    s.arp_gate = 0.25;
+    s.attack_s = 0.005;
+    s.release_s = 0.005;
+    s.sustain = 1;
+    var whole: [2600 * 2]Sample = @splat(0);
+    var split: [whole.len]Sample = @splat(0);
+    s.noteOn(60, 1);
+    s.noteOn(64, 1);
+    s.processBlock(&whole);
+    s.resetAll();
+    s.noteOn(60, 1);
+    s.noteOn(64, 1);
+    s.processBlock(split[0 .. 600 * 2]);
+    s.processBlock(split[600 * 2 .. 2400 * 2]);
+    s.processBlock(split[2400 * 2 ..]);
+    try std.testing.expect(std.mem.allEqual(f32, whole[1000 * 2 .. 2400 * 2], 0));
+    try std.testing.expect(!std.mem.allEqual(f32, whole[2400 * 2 ..], 0));
+    try std.testing.expectEqualSlices(f32, &split, &whole);
+}
+
+test "arp tempo sync tracks a ramp inside the render" {
+    var s = try testSynth();
+    defer s.deinit();
+    var t: Transport = .{ .sample_rate = 48_000, .playing = true };
+    t.setTempoPoint(.{ .beat = 0, .bpm = 120, .ramp_to_next = true });
+    t.setTempoPoint(.{ .beat = 0.125, .bpm = 240 });
+    s.attachTransport(&t);
+    s.arp_on = true;
+    s.arp_sync = .n1_32;
+    s.noteOn(60, 1);
+    s.noteOn(64, 1);
+    var buf: [2600 * 2]Sample = @splat(0);
+    const boundary = t.framesAtBeats(0.125);
+    s.processBlock(buf[0 .. (boundary + 50) * 2]);
+    const v = &s.voices[s.newest_voice];
+    try std.testing.expectEqual(64, v.note);
+    try std.testing.expect(v.env > 0);
 }
 
 test "arp gate closes the voice partway through a step" {
