@@ -3460,13 +3460,15 @@ pub const App = struct {
                 self.drum_track = track;
                 self.drum_stamp = false;
                 self.stamp_link = null;
+                step_grid.clampToGrid(&self.drum_cursor[1], self.drum_grid.ticks(), self.drumMachine().step_count);
                 self.view = .drum_grid;
                 self.autoSongMode(false);
             },
             .slicer => {
                 self.slicer_track = track;
                 self.stamp_link = null;
-                self.slicer_cursor[0] = @min(self.slicer_cursor[0], self.session.racks.items[track].instrument.slicer.slice_count -| 1);
+                self.slicer_cursor[0] = @min(self.slicer_cursor[0], self.slicerInst().slice_count -| 1);
+                step_grid.clampToGrid(&self.slicer_cursor[1], self.slicer_grid.ticks(), self.slicerInst().step_count);
                 self.view = .slicer_grid;
                 self.autoSongMode(false);
             },

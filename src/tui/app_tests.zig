@@ -1488,6 +1488,26 @@ test "slicer grid: undo restores steps AND chop layout through one stack" {
     try std.testing.expect(app.slicerInst().stepActive(1, 3));
 }
 
+test "opening a shorter step grid clamps the cursor before the next key" {
+    inline for (.{ InstrumentKind.drum_machine, InstrumentKind.slicer }) |kind| {
+        var app = try testApp();
+        defer app.deinit();
+        for (0..2) |track| {
+            try app.session.setInstrument(track, kind);
+            if (kind == .slicer) app.session.racks.items[track].instrument.slicer.sliceInto(2);
+        }
+
+        typeKeys(&app, "p+gG");
+        app.handleKey(.escape, 0);
+        typeKeys(&app, "jpvy");
+        const grid = if (kind == .slicer) app.slicerInst() else app.drumMachine();
+        const cursor = if (kind == .slicer) app.slicer_cursor else app.drum_cursor;
+        const clip = if (kind == .slicer) app.slicer_range_clip else app.drum_range_clip;
+        try std.testing.expectEqual(grid.step_count - 8, cursor[1]);
+        try std.testing.expectEqual(@as(u16, 8), clip.?.width);
+    }
+}
+
 test "opening a shorter slicer clamps stale slice selection" {
     var app = try testApp();
     defer app.deinit();
