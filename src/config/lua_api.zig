@@ -730,7 +730,8 @@ pub fn apiTrackMove(state: ?*c.lua_State) callconv(.c) c_int {
     const app = requireApp(l);
     const idx = checkTrackIndex(l, 1, app);
     const target = checkTrackIndex(l, 2, app);
-    c.lua_pushinteger(l, @intCast(app.apiTrackMove(idx, target) + 1));
+    const at = app.apiTrackMove(idx, target) orelse return c.luaL_error(l, "track changed during move");
+    c.lua_pushinteger(l, @intCast(at + 1));
     return 1;
 }
 
@@ -739,6 +740,35 @@ pub fn apiSetCurrentTrack(state: ?*c.lua_State) callconv(.c) c_int {
     const app = requireApp(l);
     app.apiSelectTrack(checkTrackIndex(l, 1, app));
     return 0;
+}
+
+test "wstudio.api track_move keeps moving the requested track across callbacks" {
+    var app = try tui_app.App.init(std.testing.allocator, std.Io.failing);
+    defer app.deinit();
+    _ = try app.session.addTrack("two");
+    _ = try app.session.addTrack("three");
+    var rt = try config.Runtime.init(.tui);
+    defer rt.deinit();
+    rt.app = &app;
+    app.lua_runtime = &rt;
+    try rt.loadString(
+        \\local api = wstudio.api
+        \\api.create_autocmd("TrackMove", { once = true, callback = function()
+        \\  api.set_current_track(3)
+        \\end })
+        \\assert(api.track_move(1, 3) == 3)
+        \\assert(api.track_get(2).name == "three")
+        \\api.create_autocmd("TrackMove", { once = true, callback = function()
+        \\  api.track_del(3)
+        \\end })
+        \\assert(api.track_move(1, 3) == 2)
+        \\assert(api.track_get(2).name == "two")
+        \\api.create_autocmd("TrackMove", { once = true, callback = function(ev)
+        \\  api.track_del(ev.to)
+        \\end })
+        \\assert(not pcall(api.track_move, 2, 1))
+        \\assert(api.track_get(1).name == "three")
+    );
 }
 
 // ---------------------------------------------------------------------------
