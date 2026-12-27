@@ -5378,6 +5378,25 @@ test "draw renders standalone sampler editor with root row" {
     try std.testing.expect(std.mem.indexOf(u8, frame, "root") != null);
 }
 
+test "plugin instruments with a pattern player open and retain the piano roll" {
+    var app = try testApp();
+    defer app.deinit();
+    const rack = app.session.racks.items[0];
+    const original = rack.instrument;
+    defer rack.instrument = original;
+
+    // Routing only needs the instrument tag and the existing pattern player.
+    inline for (.{ "clap", "vst3" }) |kind| {
+        var instance: std.meta.Child(@FieldType(ws.Instrument, kind)) = undefined;
+        rack.instrument = @unionInit(ws.Instrument, kind, &instance);
+        typeKeys(&app, "p");
+        try std.testing.expectEqual(AppView.piano_roll, app.view);
+        app.exitStaleEditors();
+        try std.testing.expectEqual(AppView.piano_roll, app.view);
+        app.handleKey(.escape, 0);
+    }
+}
+
 test "sampler/soundfont editors reach the FX chain and piano roll the way the synth editor does" {
     var app = try testApp();
     defer app.deinit();

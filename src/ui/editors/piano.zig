@@ -62,12 +62,9 @@ fn noteAtCursor(app: *App, pp: *pattern_mod.PatternPlayer) ?*pattern_mod.Note {
 
 pub fn switchTo(app: *App, track: u16) void {
     if (track >= app.session.racks.items.len) return;
-    switch (app.session.racks.items[track].instrument) {
-        .poly_synth, .sampler, .soundfont, .acoustic => {},
-        else => {
-            app.setStatus("piano roll: melodic tracks only", .{});
-            return;
-        },
+    if (app.session.racks.items[track].pattern_player == null) {
+        app.setStatus("piano roll: melodic tracks only", .{});
+        return;
     }
     app.piano_track = track;
     app.piano_chord_last = .{};
@@ -369,8 +366,8 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
                 return true;
             },
             'e' => {
-                // Jump to the instrument editor for this track (synth, sampler, or soundfont).
                 switch (app.session.racks.items[app.piano_track].instrument) {
+                    .clap, .vst3 => app.openTrack(app.piano_track),
                     .sampler => {
                         app.sampler_target = .{ .sampler = app.piano_track };
                         app.sampler_param = 0;

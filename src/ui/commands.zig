@@ -370,7 +370,8 @@ pub fn cmdClapGui(app: *App, _: []const u8) void {
                 else => null,
             };
         }
-        const track = app.cursorTrack() orelse break :blk null;
+        const track = app.currentTrack();
+        if (track >= app.session.racks.items.len) break :blk null;
         break :blk switch (app.session.racks.items[track].instrument) {
             .clap => |plugin| plugin,
             else => null,
@@ -396,7 +397,8 @@ pub fn cmdVst3Gui(app: *App, _: []const u8) void {
                 else => null,
             };
         }
-        const track = app.cursorTrack() orelse break :blk null;
+        const track = app.currentTrack();
+        if (track >= app.session.racks.items.len) break :blk null;
         break :blk switch (app.session.racks.items[track].instrument) {
             .vst3 => |plugin| plugin,
             else => null,

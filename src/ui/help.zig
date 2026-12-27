@@ -433,7 +433,7 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.key("< / >",        "change the selected note field (only velocity has an empty-cell default)");
     t.key("; / '",        "micro-nudge note onset earlier / later by 1/128 note (count-scaled)");
     t.key("f / F",        "cycle what </> and the GUI lane edit: velocity, pan, fine tuning, release");
-    t.key("e",            "open synth editor for this track");
+    t.key("e",            "open the instrument editor for this track");
     t.key("s",            "FX chain for this track");
     t.key("[ / ]",        "resize note at cursor, else set default length (count-scaled)");
     t.key("+ / -",        "lengthen / shorten loop (1 bar)");

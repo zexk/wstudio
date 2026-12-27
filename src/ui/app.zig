@@ -4814,9 +4814,7 @@ pub const App = struct {
                 };
                 if (!ok) self.view = .tracks;
             },
-            .piano_roll => if (self.piano_track >= racks.len or
-                switch (racks[self.piano_track].instrument) { .poly_synth, .sampler, .soundfont, .acoustic => false, else => true })
-            {
+            .piano_roll => if (self.piano_track >= racks.len or racks[self.piano_track].pattern_player == null) {
                 self.view = .tracks;
             },
             .soundfont_editor => if (!kindIs(racks, self.soundfont_track, .soundfont) and
