@@ -298,7 +298,29 @@ fn convertProject(allocator: std.mem.Allocator, io: std.Io, input_path: []const 
         }
         try fw.interface.flush();
     }
+    try output.file.sync(io);
     try output.replace(io);
+}
+
+test "in-place conversion keeps the original on a late disk error" {
+    const testing = std.testing;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [128]u8 = undefined;
+    const path = try std.fmt.bufPrint(&buf, ".zig-cache/tmp/{s}/song.wsj", .{&tmp.sub_path});
+    var session = try ws.Session.initDefault(testing.allocator);
+    defer session.deinit();
+    try ws.persist.save(testing.allocator, &session, testing.io, path);
+    var io = testing.io;
+    var vtable = io.vtable.*;
+    vtable.fileSync = struct {
+        fn fail(_: ?*anyopaque, _: std.Io.File) std.Io.File.SyncError!void {
+            return error.DiskQuota;
+        }
+    }.fail;
+    io.vtable = &vtable;
+    try testing.expectError(error.DiskQuota, convertProject(testing.allocator, io, path, path));
+    try testing.expect(try ws.persist.isProjectFile(testing.io, path));
 }
 
 test "convert leaves an existing .tmp sibling intact when it is the input" {

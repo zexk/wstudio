@@ -272,6 +272,8 @@ pub fn save(
         std.mem.writeInt(u64, &offset_bytes, snap_offset, .little);
         try file.writePositionalAll(io, &offset_bytes, persist_types.bundle_magic.len);
     }
+    // Delayed allocation can report a full disk only at sync time.
+    try output.file.sync(io);
     try output.replace(io);
 }
 

@@ -7506,6 +7506,34 @@ test "ctrl-c cancels command and search prompts without quitting" {
     try std.testing.expect(!app.should_quit);
 }
 
+test "write-quit reports a late disk error and keeps the previous project" {
+    const testing = std.testing;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try redirectHome(&tmp);
+    var app = try App.init(testing.allocator, testing.io);
+    defer app.deinit();
+    var buf: [128]u8 = undefined;
+    const path = try std.fmt.bufPrint(&buf, ".zig-cache/tmp/{s}/song.wsj", .{&tmp.sub_path});
+    try app.apiProjectSave(path);
+    app.applyAction(.toggle_mute, 0);
+
+    var vtable = testing.io.vtable.*;
+    vtable.fileSync = struct {
+        fn fail(_: ?*anyopaque, _: std.Io.File) std.Io.File.SyncError!void {
+            return error.NoSpaceLeft;
+        }
+    }.fail;
+    app.io.vtable = &vtable;
+    commands_mixer.cmdWriteQuit(&app, "");
+    try testing.expect(!app.should_quit);
+    try testing.expect(app.dirty);
+    try testing.expectStringEndsWith(app.status_buf[0..app.status_len], "NoSpaceLeft");
+    var original = try ws.persist.load(testing.allocator, testing.io, path);
+    defer original.deinit();
+    try testing.expect(!original.project.tracks.items[0].muted);
+}
+
 test "saving clears the dirty flag" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
