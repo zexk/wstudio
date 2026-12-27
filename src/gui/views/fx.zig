@@ -291,7 +291,7 @@ fn drawEffectPlot(app: anytype, target: spectrum_ed.EqTarget, draw_list: zgui.Dr
     // reverb's 26-half-cycle tail aliased into an irregular sawtooth and the
     // crusher's 2^(bits-1) staircase collapsed onto the diagonal, so a
     // default 8-bit crush was drawn as a bypass line.
-    var points: [257][2]f32 = undefined;
+    var points: [curve_intervals + 1][2]f32 = undefined;
     for (&points, 0..) |*point, i| {
         const t = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(points.len - 1));
         const y = switch (unit.kind()) {
@@ -323,6 +323,7 @@ fn drawEffectPlot(app: anytype, target: spectrum_ed.EqTarget, draw_list: zgui.Dr
     trace.end();
 }
 
+const curve_intervals = 256;
 const PlotAxes = struct { x_lo: []const u8, x_hi: []const u8 = "", y: []const u8 };
 
 /// What the plot's two axes actually mean. Every curve used to be labelled
@@ -513,21 +514,19 @@ fn limiterDisplayValue(lim: anytype, t: f32) f32 {
     return dynOutput(in_db, @min(0.0, ceiling_db - in_db));
 }
 
-/// A delay tail as it actually decays: one tap every TIME seconds, each
-/// FEEDBACK of the one before, across the two seconds TIME itself tops out
-/// at. The old sketch ran both knobs backwards - more feedback decayed
-/// faster, and a longer time drew more echoes into the same window.
+/// Nominal echo levels before damping. Each point covers one column of
+/// the two-second window so echoes between sample points stay visible.
 fn delayDisplayValue(delay: anytype, t: f32) f32 {
-    const time_s = std.math.clamp(delay.time_s, 0.01, 2.0);
+    const min_time = 1.0 / @as(f32, @floatFromInt(delay.sample_rate));
+    const time_s = std.math.clamp(delay.time_s, min_time, delay.max_time_s);
+    const mix = std.math.clamp(delay.mix, 0, 1);
+    const dry = if (t == 0) 1 - mix else 0;
+    const half_step = 1.0 / @as(f32, curve_intervals);
+    const first = @max(1, @ceil((t * 2 - half_step) / time_s));
+    if (first * time_s >= t * 2 + half_step) return dry;
+    // The first wet tap has not passed through the feedback path yet.
     const feedback = std.math.clamp(delay.feedback, 0.0, 0.95);
-    const tap = t * 2.0 / time_s;
-    const whole = @floor(tap);
-    // `pow(0, 0)` is 1, which is what a feedback of zero should draw: the
-    // first tap and nothing after it.
-    const level = std.math.pow(f32, feedback, whole);
-    // Each tap is an impulse, not a swell - shape it steeply so the plot
-    // reads as discrete repeats.
-    return std.math.clamp(level * @exp(-(tap - whole) * 10.0), 0, 1);
+    return @max(dry, mix * std.math.pow(f32, feedback, first - 1));
 }
 
 /// A transposition is a straight line through frequency, and its slope is
@@ -1229,5 +1228,25 @@ test "effect plot shows saturation at the selected mix and trim" {
         var buf = [_]ws.types.Sample{0.25} ** 512;
         sat.processBlock(&buf);
         try std.testing.expectApproxEqAbs(buf[511], 2 * satDisplayValue(&sat, 0.625) - 1, 0.001);
+    }
+}
+
+test "effect plot places the dry hit and first delay echo separately" {
+    var delay = try ws.dsp.StereoDelay.init(std.testing.allocator, 1000, 2);
+    defer delay.deinit(std.testing.allocator);
+    delay.time_s = 0.5;
+    for ([_]f32{ 1, 0.5, 0 }) |mix| {
+        for ([_]f32{ 0, 0.5 }) |feedback| {
+            delay.reset();
+            delay.mix = mix;
+            delay.feedback = feedback;
+            var buf = [_]ws.types.Sample{0} ** 4002;
+            buf[0] = 1;
+            delay.processBlock(&buf);
+            for (0..5) |i| {
+                const t = @as(f32, @floatFromInt(i)) / 4;
+                try std.testing.expectApproxEqAbs(buf[1000 * i], delayDisplayValue(&delay, t), 1e-5);
+            }
+        }
     }
 }
