@@ -280,7 +280,13 @@ pub fn restoreSamples(
                     else => continue,
                 };
                 if (std.meta.stringToEnum(@import("../dsp/builtin_library.zig").Id, sfs.library)) |id| {
-                    sf.loadBuiltin(io, id) catch continue;
+                    sf.loadBuiltin(io, id) catch {
+                        // Keep the requested bank for the load warning and
+                        // the next save, even on a machine without its assets.
+                        sf.builtin = id;
+                        sf.preset_index = sfs.preset_index;
+                        continue;
+                    };
                     sf.selectPresetIndex(sfs.preset_index);
                     continue;
                 }

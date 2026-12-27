@@ -459,12 +459,15 @@ fn zoom(app: *App, delta: i8) void {
 fn jumpBar(app: *App, delta: i32) void {
     const dm = app.drumMachine();
     step_grid.jumpBar(&app.drum_cursor[1], delta, dm.step_count, dm.steps_per_beat);
+    moveStep(app, 0);
 }
 
 /// dw/yw's range end - see step_grid.operatorBarForward.
 fn operatorBarForward(app: *App, n: i32) void {
     const dm = app.drumMachine();
     step_grid.operatorBarForward(&app.drum_cursor[1], n, dm.step_count, dm.steps_per_beat);
+    // The selection includes the whole cell containing the beat's last tick.
+    moveStep(app, 0);
 }
 
 /// db/yb's range start - see step_grid.operatorBarBackward.
@@ -765,11 +768,17 @@ fn yankSelection(app: *App) void {
 fn deleteSelection(app: *App) void {
     const dm = app.drumMachine();
     const r = step_grid.gridSelectionRange(u16, app.drum_visual_anchor, app.drum_cursor[1], app.drum_grid.ticks(), dm.step_count);
+    app.last_edit = .{ .drum_range_delete = .{
+        .width = r.hi - r.lo + 1,
+        .row_offset = step_grid.rowOffset(app.drum_visual_pad_anchor, app.drum_cursor[0]),
+    } };
+    deleteRange(app, r);
+}
+
+fn deleteRange(app: *App, r: step_grid.StepRange(u16)) void {
     history.recordDrum(app, app.drum_track);
-    step_grid.clearRange(dm, padRange(app), r);
-    const width: u16 = r.hi - r.lo + 1;
-    app.last_edit = .{ .drum_range_delete = .{ .width = width } };
-    app.setStatus("cleared {d} steps", .{width});
+    step_grid.clearRange(app.drumMachine(), padRange(app), r);
+    app.setStatus("cleared {d} steps", .{r.hi - r.lo + 1});
     exitVisual(app);
 }
 
@@ -803,8 +812,8 @@ fn repeatLastEdit(app: *App) void {
         .drum_range_delete => |v| {
             const dm = app.drumMachine();
             const hi: u16 = @min(dm.step_count -| 1, app.drum_cursor[1] +| (v.width -| 1));
-            app.drum_visual_anchor = hi;
-            deleteSelection(app);
+            app.drum_visual_pad_anchor = step_grid.repeatRow(u8, v.row_offset, app.drum_cursor[0], DrumMachine.max_pads);
+            deleteRange(app, .{ .lo = app.drum_cursor[1], .hi = hi });
         },
         .drum_range_paste => pasteSelection(app),
         else => app.setStatus("nothing to repeat", .{}),

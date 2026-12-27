@@ -1522,6 +1522,26 @@ test "slicer grid: undo restores steps AND chop layout through one stack" {
     try std.testing.expect(app.slicerInst().stepActive(1, 3));
 }
 
+test "opening a shorter step grid clamps the cursor before the next key" {
+    inline for (.{ InstrumentKind.drum_machine, InstrumentKind.slicer }) |kind| {
+        var app = try testApp();
+        defer app.deinit();
+        for (0..2) |track| {
+            try app.session.setInstrument(track, kind);
+            if (kind == .slicer) app.session.racks.items[track].instrument.slicer.sliceInto(2);
+        }
+
+        typeKeys(&app, "p+gG");
+        app.handleKey(.escape, 0);
+        typeKeys(&app, "jpvy");
+        const grid = if (kind == .slicer) app.slicerInst() else app.drumMachine();
+        const cursor = if (kind == .slicer) app.slicer_cursor else app.drum_cursor;
+        const clip = if (kind == .slicer) app.slicer_range_clip else app.drum_range_clip;
+        try std.testing.expectEqual(grid.step_count - 8, cursor[1]);
+        try std.testing.expectEqual(@as(u16, 8), clip.?.width);
+    }
+}
+
 test "opening a shorter slicer clamps stale slice selection" {
     var app = try testApp();
     defer app.deinit();
@@ -3926,6 +3946,54 @@ test "drum grid operator+motion: d3l / y3l act on a range without entering visua
     try std.testing.expect(!dm.stepActive(3, 40));
 }
 
+test "step grids: jumping past the last beat stays on the last cell" {
+    inline for (.{ drumGridApp, slicerGridApp }) |makeApp| {
+        var app = try makeApp();
+        defer app.deinit();
+        const grid = if (makeApp == drumGridApp) app.drumMachine() else app.slicerInst();
+        grid.setStepCount(52);
+        typeKeys(&app, "99w");
+        const cursor = if (makeApp == drumGridApp) app.drum_cursor else app.slicer_cursor;
+        try std.testing.expectEqual(@as(u16, 48), cursor[1]);
+    }
+}
+
+test "step grids: dw and yw stop before the next downbeat" {
+    inline for (.{ drumGridApp, slicerGridApp }) |makeApp| {
+        var app = try makeApp();
+        defer app.deinit();
+        const grid = if (makeApp == drumGridApp) app.drumMachine() else app.slicerInst();
+        if (makeApp == slicerGridApp) grid.sliceInto(2);
+        grid.toggleStep(0, 31);
+        grid.toggleStep(0, 32);
+        typeKeys(&app, "dw");
+        try std.testing.expect(!grid.stepActive(0, 31));
+        try std.testing.expect(grid.stepActive(0, 32));
+        typeKeys(&app, "0y2w");
+        const clip = if (makeApp == drumGridApp) app.drum_range_clip else app.slicer_range_clip;
+        const cursor = if (makeApp == drumGridApp) app.drum_cursor else app.slicer_cursor;
+        try std.testing.expectEqual(@as(u16, 64), clip.?.width);
+        try std.testing.expectEqual(@as(u16, 56), cursor[1]);
+    }
+}
+
+test "step grids: dot deletes the same width without widening into the next cell" {
+    inline for (.{ drumGridApp, slicerGridApp }) |makeApp| {
+        var app = try makeApp();
+        defer app.deinit();
+        const grid = if (makeApp == drumGridApp) app.drumMachine() else app.slicerInst();
+        if (makeApp == slicerGridApp) grid.sliceInto(2);
+        for ([_]u16{ 0, 8, 15, 16, 24, 32 }) |tick| grid.toggleStep(0, tick);
+        typeKeys(&app, "vdl.");
+        try std.testing.expect(!grid.stepActive(0, 8));
+        try std.testing.expect(!grid.stepActive(0, 15));
+        try std.testing.expect(grid.stepActive(0, 16));
+        typeKeys(&app, "2l.");
+        try std.testing.expect(!grid.stepActive(0, 24));
+        try std.testing.expect(grid.stepActive(0, 32));
+    }
+}
+
 test "drum grid char/word tiers: x clears just this cell, w/b jump by beat" {
     var app = try drumGridApp();
     defer app.deinit();
@@ -4544,6 +4612,25 @@ test "take command rejects a non-audio clip precisely" {
     try std.testing.expectEqualStrings("take: clip is not audio", app.status_buf[0..app.status_len]);
 }
 
+test "arrangement status still draws with a long UTF-8 track name" {
+    var app = try arrangementApp();
+    defer app.deinit();
+    try app.session.project.renameTrack(0, "音" ** 768);
+    app.setStatus("saved", .{});
+    var buf: [64 * 1024]u8 = undefined;
+    var w = std.Io.Writer.fixed(&buf);
+    try tui_mod.draw(&app, &w, .{ .cols = 160, .rows = 24 });
+    try std.testing.expect(std.unicode.utf8ValidateSlice(w.buffered()));
+    try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "saved") != null);
+}
+
+test "a long status message ends on a complete UTF-8 character" {
+    var app = try testApp();
+    defer app.deinit();
+    app.setStatus("{s}", .{"音" ** 100});
+    try std.testing.expectEqualStrings("音" ** 85, app.status_buf[0..app.status_len]);
+}
+
 test "an over-long status message truncates instead of drawing the buffer's tail" {
     var app = try testApp();
     defer app.deinit();
@@ -5130,6 +5217,44 @@ test "empty sampler panel ignores controls but loaded full sample is editable" {
     try std.testing.expectEqual(@as(u8, 1), app.slicerInst().choke_group[0]);
 }
 
+fn renderedRow(frame: []const u8, label: []const u8) !u16 {
+    const at = std.mem.indexOf(u8, frame, label) orelse return error.MissingLabel;
+    return @intCast(std.mem.count(u8, frame[0..at], "\r\n"));
+}
+
+test "sampler panel: the last controls stay visible and clickable after resizing" {
+    var app = try testApp();
+    defer app.deinit();
+    app.sampler_target = .{ .sampler = 1 };
+    app.view = .sampler_editor;
+    var buf: [64 * 1024]u8 = undefined;
+    for ([_]u16{ 34, 24, 14, 36, 48 }) |rows| {
+        typeKeys(&app, "gG");
+        var w = std.Io.Writer.fixed(&buf);
+        try tui_mod.draw(&app, &w, .{ .cols = 80, .rows = rows });
+        try std.testing.expectEqual(rows, std.mem.count(u8, w.buffered(), "\r\n") + 1);
+        try std.testing.expect(try renderedRow(w.buffered(), "voice") < rows - 3);
+        const root = try renderedRow(w.buffered(), "root");
+        app.handleMouse(.{ .x = 10, .y = root, .button = .left, .kind = .press }, 80, rows, 0);
+        try std.testing.expectEqual(ws.dsp.Sampler.root_note_id, app.sampler_param);
+    }
+}
+
+test "sampler panel: the pad waveform and mouse agree on the start row" {
+    var app = try testApp();
+    defer app.deinit();
+    app.drum_track = 2;
+    app.sampler_target = .{ .drum = 2 };
+    app.view = .sampler_editor;
+    app.sampler_param = 7;
+    var buf: [64 * 1024]u8 = undefined;
+    var w = std.Io.Writer.fixed(&buf);
+    try tui_mod.draw(&app, &w, .{ .cols = 80, .rows = 48 });
+    const start = try renderedRow(w.buffered(), "start");
+    app.handleMouse(.{ .x = 10, .y = start, .button = .left, .kind = .press }, 80, 48, 0);
+    try std.testing.expectEqual(0, app.sampler_param);
+}
+
 test "draw renders standalone sampler editor with root row" {
     var app = try testApp();
     defer app.deinit();
@@ -5400,6 +5525,72 @@ test "m key switches to master spectrum view" {
     defer app.deinit();
     app.handleKey(.{ .char = 'M' }, 0);
     try std.testing.expectEqual(AppView.master_spectrum, app.view);
+}
+
+test "FX chain: deleting a drum track never returns to its stale grid" {
+    var app = try testApp();
+    defer app.deinit();
+
+    typeKeys(&app, "2jps:track-del");
+    try std.testing.expectEqual(AppView.track_spectrum, app.view);
+    app.handleKey(.enter, 0);
+    try std.testing.expectEqual(AppView.tracks, app.view);
+}
+
+test "FX chain: leaving after an instrument change skips the old editor" {
+    var app = try testApp();
+    defer app.deinit();
+
+    typeKeys(&app, "2jps:track-instrument synth");
+    app.handleKey(.enter, 0);
+    try std.testing.expectEqual(InstrumentKind.poly_synth, std.meta.activeTag(app.session.racks.items[2].instrument));
+    app.handleKey(.escape, 0);
+    try std.testing.expectEqual(AppView.tracks, app.view);
+}
+
+test "nested views: help leaves the file browser's return view intact" {
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var app = try appRootedAt(&tmp);
+    defer app.deinit();
+
+    app.handleKey(.tab, 0);
+    typeKeys(&app, "i??");
+    try std.testing.expectEqual(AppView.file_browser, app.view);
+    app.handleKey(.escape, 0);
+    try std.testing.expectEqual(AppView.arrangement, app.view);
+}
+
+test "nested views: help and file browsing leave the FX return view intact" {
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var app = try appRootedAt(&tmp);
+    defer app.deinit();
+    try app.session.setInstrument(0, .poly_synth);
+
+    typeKeys(&app, "ps?");
+    app.handleKey(.escape, 0);
+    try std.testing.expectEqual(AppView.track_spectrum, app.view);
+    typeKeys(&app, ":edit");
+    app.handleKey(.enter, 0);
+    try std.testing.expectEqual(AppView.file_browser, app.view);
+    app.handleKey(.escape, 0);
+    try std.testing.expectEqual(AppView.track_spectrum, app.view);
+    app.handleKey(.escape, 0);
+    try std.testing.expectEqual(AppView.piano_roll, app.view);
+}
+
+test "nested views: changing FX chains still lets escape leave the editor" {
+    var app = try testApp();
+    defer app.deinit();
+    _ = try app.session.addGroup("bus");
+    typeKeys(&app, "ps:group-fx 1");
+    app.handleKey(.enter, 0);
+    try std.testing.expectEqual(AppView.group_spectrum, app.view);
+    typeKeys(&app, ":group-fx 1");
+    app.handleKey(.enter, 0);
+    app.handleKey(.escape, 0);
+    try std.testing.expectEqual(AppView.piano_roll, app.view);
 }
 
 test "spectrum view esc returns to tracks" {
@@ -7747,6 +7938,20 @@ test "saving clears the dirty flag" {
     try std.testing.expect(!app.dirty);
 }
 
+test "count prefixes expire on mixer commands and switches to editors" {
+    var app = try testApp();
+    defer app.deinit();
+
+    typeKeys(&app, "3rj");
+    try std.testing.expectEqual(1, app.cursor);
+    typeKeys(&app, "k3pl");
+    try std.testing.expectEqual(AppView.piano_roll, app.view);
+    try std.testing.expectEqual(1, app.piano_cursor_step);
+    app.handleKey(.escape, 0);
+    typeKeys(&app, "v2oj");
+    try std.testing.expectEqual(1, app.cursor);
+}
+
 test "count prefixes multiply editor motions and die with the next key" {
     var app = try testApp();
     defer app.deinit();
@@ -8285,6 +8490,29 @@ test "piano roll enter release drops the stamp session (hold-to-shape)" {
     try std.testing.expect(pp.noteAt(61, 1.0) != null);
 }
 
+test "interrupted deletes: help cancels the first d on a track" {
+    var app = try testApp();
+    defer app.deinit();
+    const tracks = app.session.racks.items.len;
+    typeKeys(&app, "d??d");
+    try std.testing.expectEqual(tracks, app.session.racks.items.len);
+    try std.testing.expect(app.tracks_del_pending);
+}
+
+test "interrupted deletes: global shortcuts cancel a piano operator and its count" {
+    for ([_][]const u8{ "??", "``", "qaq", "@z" }) |keys| {
+        var app = try testApp();
+        defer app.deinit();
+        typeKeys(&app, "pd3");
+        const pp = &app.session.racks.items[0].pattern_player.?;
+        pp.addNote(.{ .pitch = 60, .start_beat = 0, .duration_beat = 0.25 });
+        typeKeys(&app, keys);
+        typeKeys(&app, "l");
+        try std.testing.expect(pp.noteAt(60, 0) != null);
+        try std.testing.expectEqual(1, app.piano_cursor_step);
+    }
+}
+
 test "macros: q records, @ replays with a count, @@ repeats the last register" {
     var app = try pianoRollApp();
     defer app.deinit();
@@ -8314,6 +8542,18 @@ test "macros: q records, @ replays with a count, @@ repeats the last register" {
     app.handleKey(.{ .char = '@' }, 0);
     app.handleKey(.{ .char = '@' }, 0);
     try std.testing.expect(pp.noteAt(60, 1.0) != null);
+}
+
+test "macros: @@ repeats the outer replay after a nested call" {
+    var app = try pianoRollApp();
+    defer app.deinit();
+
+    typeKeys(&app, "qblqqa@blq");
+    app.piano_cursor_step = 0;
+    typeKeys(&app, "@a");
+    try std.testing.expectEqual(2, app.piano_cursor_step);
+    typeKeys(&app, "@@");
+    try std.testing.expectEqual(4, app.piano_cursor_step);
 }
 
 test "macros: q keeps its close-the-overlay meaning in picker views" {
@@ -8367,6 +8607,24 @@ test "track delete remaps alternate audio editor context" {
 
     try std.testing.expectEqual(AppView.audio_editor, app.view);
     try std.testing.expectEqual(@as(u16, 1), app.audio_track);
+}
+
+test "macros: blocked recursive calls consume the register name without editing" {
+    var app = try pianoRollApp();
+    defer app.deinit();
+    const pp = &app.session.racks.items[0].pattern_player.?;
+    app.piano_cursor_step = 0;
+    app.piano_cursor_pitch = 60;
+
+    typeKeys(&app, "qn@nq@n");
+    try std.testing.expect(pp.noteAt(60, 0) == null);
+    try std.testing.expectEqual(app_mod.MacroPending.none, app.macro_pending);
+
+    // a calls b twice and b calls a. Only a's own movement should run.
+    typeKeys(&app, "qal2@bqqb@aq");
+    app.piano_cursor_step = 0;
+    typeKeys(&app, "@a");
+    try std.testing.expectEqual(1, app.piano_cursor_step);
 }
 
 test "macros: a self-replaying register terminates via the depth cap" {
@@ -8826,6 +9084,54 @@ test "GUI piano adapters move and resize through editor history" {
     try std.testing.expectApproxEqAbs(@as(f64, 0.25), pp.noteAt(62, 0.5).?.duration_beat, 1e-9);
     history.doUndo(&app);
     try std.testing.expect(pp.noteAt(60, 0.0) != null);
+}
+
+test "dot delete: piano roll keeps the pitch band relative to the cursor" {
+    var app = try pianoRollApp();
+    defer app.deinit();
+    const pp = &app.session.racks.items[0].pattern_player.?;
+    for (60..64) |pitch| {
+        for ([_]f64{ 0, 1 }) |beat| {
+            pp.addNote(.{ .pitch = @intCast(pitch), .start_beat = beat, .duration_beat = 0.25 });
+        }
+    }
+
+    typeKeys(&app, "vkdk4l.");
+    try std.testing.expect(pp.noteAt(61, 1) == null);
+    try std.testing.expect(pp.noteAt(62, 1) == null);
+    try std.testing.expect(pp.noteAt(60, 1) != null);
+    try std.testing.expect(pp.noteAt(63, 1) != null);
+    typeKeys(&app, "0Vd4l.");
+    try std.testing.expectEqual(@as(u16, 0), pp.note_count);
+}
+
+test "dot delete: step grids keep a one-row cut on the new pad or slice" {
+    inline for (.{ drumGridApp, slicerGridApp }) |makeApp| {
+        var app = try makeApp();
+        defer app.deinit();
+        const grid = if (makeApp == drumGridApp) app.drumMachine() else app.slicerInst();
+        if (makeApp == slicerGridApp) grid.sliceInto(2);
+        grid.toggleStep(0, 0);
+        grid.toggleStep(0, 8);
+        grid.toggleStep(1, 8);
+        typeKeys(&app, "vdjl.");
+        try std.testing.expect(!grid.stepActive(1, 8));
+        try std.testing.expect(grid.stepActive(0, 8));
+    }
+}
+
+test "dot delete: arrangement operator cuts stay on one lane" {
+    var app = try arrangementApp();
+    defer app.deinit();
+    for (0..2) |track| {
+        const pp = &app.session.racks.items[track].pattern_player.?;
+        pp.addNote(.{ .pitch = 60, .start_beat = 0, .duration_beat = 0.5 });
+        try app.session.stampClip(@intCast(track), 0);
+    }
+
+    typeKeys(&app, "dll.");
+    try std.testing.expect(app.session.arrangement.lane(0).?.clipAt(64) == null);
+    try std.testing.expect(app.session.arrangement.lane(1).?.clipAt(64) != null);
 }
 
 test "piano/drum/arrangement . repeats a visual range delete/paste at the new cursor" {
@@ -9637,6 +9943,33 @@ test "autosave writes a silent <path>~ backup on a timer, without clearing dirty
     // A second tick soon after doesn't re-attempt (throttled to the interval).
     app.tick(base + std.time.ns_per_s);
     try std.testing.expectEqual(base, app.last_autosave_ns);
+}
+
+test "a long project path still writes to and reloads the file that was opened" {
+    if (std.Io.Dir.max_path_bytes < 1200) return error.SkipZigTest;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try redirectHome(&tmp);
+    const folders = (("d" ** 118) ++ "/") ** 8;
+    try tmp.dir.createDirPath(std.testing.io, folders);
+    var buf: [1200]u8 = undefined;
+    const path = try std.fmt.bufPrint(&buf, ".zig-cache/tmp/{s}/" ++ folders ++ ("song" ** 32) ++ ".wsj", .{&tmp.sub_path});
+    {
+        var session = try ws.Session.initDefault(std.testing.allocator);
+        defer session.deinit();
+        try ws.persist.save(std.testing.allocator, &session, std.testing.io, path);
+    }
+
+    var app = try App.initConfigured(std.testing.allocator, std.testing.io, path, .{});
+    defer app.deinit();
+    commands.run(&app, "rename 1 Updated");
+    commands.run(&app, "write");
+    try std.testing.expect(!app.dirty);
+    var saved = try ws.persist.load(std.testing.allocator, std.testing.io, path);
+    defer saved.deinit();
+    try std.testing.expectEqualStrings("Updated", saved.project.tracks.items[0].name);
+    app.requestReload(path);
+    try std.testing.expectEqualStrings(path, app.pendingReloadPath());
 }
 
 test "remembered project paths are not truncated to 256 bytes" {
@@ -10900,6 +11233,35 @@ test "FX strip modifier mouse gestures reorder bypass and remove" {
     try std.testing.expectEqual(@as(usize, 2), fx.units.items.len);
 }
 
+test "FX panel: the EQ and selected band controls fit above the transport" {
+    try expectFxPanelFits(.eq, "dyn amt", "dyn thr", spectrum_ed.eq_field_dyn_threshold);
+}
+
+test "FX panel: the final compressor rows stay visible and clickable" {
+    try expectFxPanelFits(.mb_comp, "hi-mkup", "hi-ratio", 14);
+}
+
+fn expectFxPanelFits(kind: ws.FxKind, last: []const u8, previous: []const u8, field: usize) !void {
+    var app = try testApp();
+    defer app.deinit();
+    _ = try app.session.racks.items[0].fx.insert(app.allocator, 0, kind, app.session.project.sample_rate);
+    typeKeys(&app, "s");
+    if (kind == .eq) app.handleKey(.enter, 0);
+
+    var buf: [64 * 1024]u8 = undefined;
+    for ([_]u16{ 24, 14, 16, 20, 42 }) |rows| {
+        app.fx_param = 0;
+        typeKeys(&app, "k");
+        var w = std.Io.Writer.fixed(&buf);
+        try tui_mod.draw(&app, &w, .{ .cols = 80, .rows = rows });
+        try std.testing.expectEqual(rows, std.mem.count(u8, w.buffered(), "\r\n") + 1);
+        try std.testing.expect(try renderedRow(w.buffered(), last) < rows - 3);
+        const y = try renderedRow(w.buffered(), previous);
+        app.handleMouse(.{ .x = 10, .y = y, .button = .left, .kind = .press }, 80, rows, 0);
+        try std.testing.expectEqual(field, app.fx_param);
+    }
+}
+
 test "clicking the EQ band-detail rows lands on the field actually drawn there" {
     // Regression: the click-side row math carried its own hand-copied
     // flat-offset constants instead of sharing the render side's formula,
@@ -11064,6 +11426,20 @@ test "FX chain: y/P copies a unit across tracks with independent settings" {
     try std.testing.expect(pasted.instance_id != 0);
     pasted.payload.delay.feedback = 0.2;
     try std.testing.expectApproxEqAbs(@as(f32, 0.73), source.payload.delay.feedback, 0.0001);
+}
+
+test "FX chain: transient attack steps linearly across zero with or without a count" {
+    var app = try testApp();
+    defer app.deinit();
+    const unit = try app.session.racks.items[0].fx.insert(app.allocator, 0, .transient_shaper, app.session.project.sample_rate);
+    typeKeys(&app, "s2l");
+    const counted = unit.payload.transient_shaper.attack;
+    try std.testing.expectApproxEqAbs(@as(f32, 0.1), counted, 1e-6);
+    unit.payload.transient_shaper.attack = 0;
+    typeKeys(&app, "ll");
+    try std.testing.expectApproxEqAbs(counted, unit.payload.transient_shaper.attack, 1e-6);
+    typeKeys(&app, "H");
+    try std.testing.expectApproxEqAbs(@as(f32, -0.1), unit.payload.transient_shaper.attack, 1e-6);
 }
 
 test "FX chain: param nudges coalesce into one undo step, u right after nudging still undoes it" {
@@ -11738,6 +12114,45 @@ test "acoustic load failure keeps recovery status" {
     const status = app.status_buf[0..app.status_len];
     try std.testing.expect(std.mem.startsWith(u8, status, "acoustic library unavailable:"));
     try std.testing.expect(std.mem.endsWith(u8, status, "; reinstall wstudio"));
+}
+
+test "unavailable acoustic banks are reported on open and reload and survive saving" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try redirectHome(&tmp);
+    var path_buf: [96]u8 = undefined;
+    const path = try std.fmt.bufPrint(&path_buf, ".zig-cache/tmp/{s}/bank.wsj", .{&tmp.sub_path});
+    {
+        var session = try ws.Session.initDefault(std.testing.allocator);
+        defer session.deinit();
+        try session.setInstrument(0, .acoustic);
+        try session.racks.items[0].instrument.acoustic.loadBuiltin(std.testing.io, .harpsichord);
+        try ws.persist.save(std.testing.allocator, &session, std.testing.io, path);
+    }
+
+    // Hide only the library from this App, leaving the project and cwd alone.
+    var io = std.testing.io;
+    var vtable = io.vtable.*;
+    vtable.dirOpenDir = struct {
+        fn open(ctx: ?*anyopaque, dir: std.Io.Dir, name: []const u8, opts: std.Io.Dir.OpenOptions) std.Io.Dir.OpenError!std.Io.Dir {
+            if (std.mem.eql(u8, std.fs.path.basename(name), "library")) return error.FileNotFound;
+            return std.testing.io.vtable.dirOpenDir(ctx, dir, name, opts);
+        }
+    }.open;
+    io.vtable = &vtable;
+    var app = try App.initConfigured(std.testing.allocator, io, path, .{});
+    defer app.deinit();
+    try std.testing.expectEqual(0, app.session.racks.items[0].instrument.acoustic.presetCount());
+    const warned_open = std.mem.indexOf(u8, app.status_buf[0..app.status_len], "harpsichord") != null;
+    app.requestReload(path);
+    app.installPreparedReload(app.preparePendingReload().?);
+    const warned_reload = std.mem.indexOf(u8, app.status_buf[0..app.status_len], "harpsichord") != null;
+    try ws.persist.save(std.testing.allocator, &app.session, io, path);
+    var restored = try ws.persist.load(std.testing.allocator, std.testing.io, path);
+    defer restored.deinit();
+    try std.testing.expectEqualStrings("Italian Harpsichord", restored.racks.items[0].instrument.acoustic.presetName());
+    try std.testing.expect(warned_open);
+    try std.testing.expect(warned_reload);
 }
 
 test "soundfont is a separate instrument: its picker lists the loaded font, not the bundled banks" {
@@ -13176,6 +13591,22 @@ test "synth tab groups draw one card, and the strip follows the cursor" {
     try std.testing.expectEqual(@as(u8, 2), app.synth_lfo_tab);
 }
 
+test "TUI: resizing with command completion open keeps the prompt and status on screen" {
+    var app = try testApp();
+    defer app.deinit();
+    typeKeys(&app, ":s");
+    app.handleKey(.tab, 0);
+    try std.testing.expect(app.suggest_popup_open);
+
+    var buf: [32 * 1024]u8 = undefined;
+    for ([_]u16{ 28, 14, 17, 26 }) |rows| {
+        var w = std.Io.Writer.fixed(&buf);
+        try tui_mod.draw(&app, &w, .{ .cols = 80, .rows = rows });
+        try std.testing.expectEqual(rows, std.mem.count(u8, w.buffered(), "\r\n") + 1);
+        try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "TRACKS") != null);
+    }
+}
+
 test "every view survives every terminal size it can be handed" {
     var app = try testApp();
     defer app.deinit();
@@ -13219,6 +13650,24 @@ test "every view survives every terminal size it can be handed" {
             }
         }
     }
+}
+
+test "tracks view keeps its columns aligned when a wide glyph straddles the boundary" {
+    var app = try testApp();
+    defer app.deinit();
+    try app.session.project.renameTrack(0, "A" ++ ("音" ** 14));
+    var buf: [32 * 1024]u8 = undefined;
+    var w = std.Io.Writer.fixed(&buf);
+    try tui_mod.draw(&app, &w, .{ .cols = 120, .rows = 20 });
+    var lines = std.mem.splitSequence(u8, w.buffered(), "\r\n");
+    var synth_col: ?usize = null;
+    var drums_col: ?usize = null;
+    while (lines.next()) |line| {
+        if (std.mem.indexOf(u8, line, "[synth]")) |i| synth_col = style.visibleWidth(line[0..i]);
+        if (std.mem.indexOf(u8, line, "[drums]")) |i| drums_col = style.visibleWidth(line[0..i]);
+    }
+    try std.testing.expect(synth_col != null);
+    try std.testing.expectEqual(synth_col, drums_col);
 }
 
 test "tracks view keeps its columns aligned when one name is long" {

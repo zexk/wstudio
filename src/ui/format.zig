@@ -7,6 +7,15 @@ const std = @import("std");
 // `wstudio` module, and importing one directly would put it in two modules.
 const midi = @import("wstudio").midi;
 
+/// Fixed-size writers can stop partway through the final character.
+pub fn completeUtf8Prefix(text: []const u8) []const u8 {
+    if (text.len == 0) return text;
+    var last = text.len - 1;
+    while (last > 0 and text[last] & 0xc0 == 0x80) last -= 1;
+    const len = std.unicode.utf8ByteSequenceLength(text[last]) catch return text[0..last];
+    return if (last + len > text.len) text[0..last] else text;
+}
+
 /// Below this a pan is "centered" - a knob or a nudge can leave a value a
 /// hair off zero, and reading "L0%" there is noise, not information.
 pub const pan_center_epsilon: f32 = 0.005;

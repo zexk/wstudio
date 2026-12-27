@@ -570,12 +570,14 @@ fn sequenceSourceOrder(app: *App) void {
 fn jumpBar(app: *App, delta: i32) void {
     const sl = app.slicerInst();
     step_grid.jumpBar(&app.slicer_cursor[1], delta, sl.step_count, sl.steps_per_beat);
+    moveStep(app, 0);
 }
 
 /// dw/yw's range end - see step_grid.operatorBarForward.
 fn operatorBarForward(app: *App, n: i32) void {
     const sl = app.slicerInst();
     step_grid.operatorBarForward(&app.slicer_cursor[1], n, sl.step_count, sl.steps_per_beat);
+    moveStep(app, 0);
 }
 
 /// db/yb's range start - see step_grid.operatorBarBackward.
@@ -796,11 +798,17 @@ fn yankSelection(app: *App) void {
 fn deleteSelection(app: *App) void {
     const sl = app.slicerInst();
     const r = step_grid.gridSelectionRange(u16, app.slicer_visual_anchor, app.slicer_cursor[1], app.slicer_grid.ticks(), sl.step_count);
+    app.last_edit = .{ .slicer_range_delete = .{
+        .width = r.hi - r.lo + 1,
+        .row_offset = step_grid.rowOffset(app.slicer_visual_slice_anchor, app.slicer_cursor[0]),
+    } };
+    deleteRange(app, r);
+}
+
+fn deleteRange(app: *App, r: step_grid.StepRange(u16)) void {
     history.recordSlicer(app, app.slicer_track);
-    step_grid.clearRange(sl, sliceRange(app), r);
-    const width: u16 = r.hi - r.lo + 1;
-    app.last_edit = .{ .slicer_range_delete = .{ .width = width } };
-    app.setStatus("cleared {d} steps", .{width});
+    step_grid.clearRange(app.slicerInst(), sliceRange(app), r);
+    app.setStatus("cleared {d} steps", .{r.hi - r.lo + 1});
     exitVisual(app);
 }
 
@@ -833,8 +841,8 @@ fn repeatLastEdit(app: *App) void {
         .slicer_range_delete => |v| {
             const sl = app.slicerInst();
             const hi: u16 = @min(sl.step_count -| 1, app.slicer_cursor[1] +| (v.width -| 1));
-            app.slicer_visual_anchor = hi;
-            deleteSelection(app);
+            app.slicer_visual_slice_anchor = step_grid.repeatRow(u8, v.row_offset, app.slicer_cursor[0], sl.slice_count);
+            deleteRange(app, .{ .lo = app.slicer_cursor[1], .hi = hi });
         },
         .slicer_range_paste => pasteSelection(app),
         else => app.setStatus("nothing to repeat", .{}),

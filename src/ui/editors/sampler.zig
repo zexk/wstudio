@@ -447,14 +447,15 @@ pub fn adjustParam(app: *App, steps: i32) void {
 fn prefixRows(app: *App) usize {
     return switch (app.sampler_target) {
         .drum => 4,
-        .slice => if (targetHasAudio(app)) 4 else 1,
+        .slice => if (app.slicerInst().slice_count > 0 and targetHasAudio(app)) 4 else 1,
         .sampler => 1,
     };
 }
 
-/// Rows the waveform panel actually occupies (0 if there isn't room for
-/// one). `body` is the view's content-row budget (`rows -| 5`).
-fn waveRows(app: *App, body: usize) usize {
+/// Leave a gap above the transport, with the same waveform height for
+/// drawing and mouse hit testing.
+pub fn waveRows(app: *App, view_rows: usize) usize {
+    const body = view_rows -| 5;
     const wr = @min(wave_max_rows, body -| (prefixRows(app) + paramLineCount(app.sampler_target != .sampler)));
     return if (wr >= 2) wr else 0;
 }
@@ -480,13 +481,22 @@ fn paramRelRow(idx: u8) usize {
     return 0;
 }
 
+/// Center the selected control when the whole list cannot fit between
+/// the waveform and the transport. The KEY section's trailing gap can go.
+pub fn paramScroll(app: *App, view_rows: usize) usize {
+    const visible = (view_rows -| 4) -| (prefixRows(app) + waveRows(app, view_rows));
+    const standalone = app.sampler_target == .sampler;
+    const total = paramLineCount(!standalone) - @intFromBool(standalone);
+    return @min(paramRelRow(app.sampler_param) -| (visible / 2), total -| visible);
+}
+
 /// The param row (in view-content-relative rows) at `row`, or null for the
 /// title/waveform rows or a section-header line.
 fn paramAtRow(app: *App, row: usize, view_rows: usize) ?u8 {
     const prefix = prefixRows(app);
-    const w_rows = waveRows(app, view_rows -| 5);
-    if (row < prefix + w_rows) return null;
-    const rel = row - (prefix + w_rows);
+    const w_rows = waveRows(app, view_rows);
+    if (row < prefix + w_rows or row >= view_rows -| 4) return null;
+    const rel = row - (prefix + w_rows) + paramScroll(app, view_rows);
     const count: u8 = paramCount(app);
     var i: u8 = 0;
     while (i < count) : (i += 1) {
@@ -585,7 +595,7 @@ pub fn handleMouse(app: *App, ev: modal_mod.MouseEvent, row: usize, cols: u16, v
         return;
     }
     const prefix = prefixRows(app);
-    const w_rows = waveRows(app, view_rows -| 5);
+    const w_rows = waveRows(app, view_rows);
     const in_waveform = w_rows > 0 and row >= prefix and row < prefix + w_rows;
 
     switch (ev.kind) {

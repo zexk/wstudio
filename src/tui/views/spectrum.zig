@@ -231,6 +231,8 @@ pub fn drawFxView(
         try endLine(w);
     }
 
+    const prelude = spectrum_ed.bodyRow0(compact);
+    const available = rows -| (prelude + 4);
     var body_lines: usize = 0;
     if (focused == null) {
         try synthSection(w, "EMPTY CHAIN", acc);
@@ -440,6 +442,8 @@ pub fn drawFxView(
             std.fmt.bufPrint(&hdr_buf, "BAND {d} (enter)", .{cur_band + 1}) catch "BAND";
         try synthSection(w, hdr, sectionColor(.eq));
 
+        const detail_row0 = visual_rows + 1 + bands - spectrum_ed.eq_fields_per_band;
+        const window = spectrum_ed.paramWindow(rows, prelude + detail_row0, spectrum_ed.eq_fields_per_band, cur_field);
         const kind_idx = cur_band * spectrum_ed.eq_fields_per_band + spectrum_ed.eq_field_kind;
         // Derived, not hand-listed: eq_kind_specs is comptime-tied to
         // BandKind, so a new band kind can't leave this row a name short.
@@ -449,10 +453,10 @@ pub fn drawFxView(
             break :blk names;
         };
         // zig fmt: off
-        try enumRow(w, in_submenu and cur_field == spectrum_ed.eq_field_kind, false, sectionColor(.eq), "kind", &kind_names,
+        if (window.contains(spectrum_ed.eq_field_kind)) try enumRow(w, in_submenu and cur_field == spectrum_ed.eq_field_kind, false, sectionColor(.eq), "kind", &kind_names,
             @intFromFloat(@round(spectrum_ed.getParam(&unit.payload, kind_idx))));
 
-        inline for (.{ spectrum_ed.eq_field_freq, spectrum_ed.eq_field_q, spectrum_ed.eq_field_gain }) |field| {
+        inline for (.{ spectrum_ed.eq_field_freq, spectrum_ed.eq_field_q, spectrum_ed.eq_field_gain }) |field| if (window.contains(field)) {
             const idx = cur_band * spectrum_ed.eq_fields_per_band + field;
             const v = spectrum_ed.getParam(&unit.payload, idx);
             const range = spectrum_ed.paramRange(app, &unit.payload, idx);
@@ -462,22 +466,22 @@ pub fn drawFxView(
             try barRow(w, in_submenu and cur_field == field, false, sectionColor(.eq),
                 spectrum_ed.formatParamName(&nbuf, &unit.payload, idx), norm, 1.0, spectrum_ed.formatValue(app, &vbuf, &unit.payload, idx));
                 // zig fmt: on
-        }
+        };
 
         // Solo / mid-side / dynamic-EQ rows - same detail block, in the same
         // field order the mouse hit-test (editors/fx_editor.zig's
         // handleMouse -> detail_row0) expects.
         const solo_idx = cur_band * spectrum_ed.eq_fields_per_band + spectrum_ed.eq_field_solo;
-        try toggleRow(w, in_submenu and cur_field == spectrum_ed.eq_field_solo, false, sectionColor(.eq), "solo", spectrum_ed.getParam(&unit.payload, solo_idx) >= 0.5);
+        if (window.contains(spectrum_ed.eq_field_solo)) try toggleRow(w, in_submenu and cur_field == spectrum_ed.eq_field_solo, false, sectionColor(.eq), "solo", spectrum_ed.getParam(&unit.payload, solo_idx) >= 0.5);
 
         const stereo_idx = cur_band * spectrum_ed.eq_fields_per_band + spectrum_ed.eq_field_stereo_mode;
-        try enumRow(w, in_submenu and cur_field == spectrum_ed.eq_field_stereo_mode, false, sectionColor(.eq), "stereo", &.{ "stereo", "mid", "side" }, @intFromFloat(@round(spectrum_ed.getParam(&unit.payload, stereo_idx))));
+        if (window.contains(spectrum_ed.eq_field_stereo_mode)) try enumRow(w, in_submenu and cur_field == spectrum_ed.eq_field_stereo_mode, false, sectionColor(.eq), "stereo", &.{ "stereo", "mid", "side" }, @intFromFloat(@round(spectrum_ed.getParam(&unit.payload, stereo_idx))));
 
         const dyn_on_idx = cur_band * spectrum_ed.eq_fields_per_band + spectrum_ed.eq_field_dyn_enabled;
-        try enumRow(w, in_submenu and cur_field == spectrum_ed.eq_field_dyn_enabled, false, sectionColor(.eq), "dyn", &.{ "static", "dynamic" }, @intFromFloat(@round(spectrum_ed.getParam(&unit.payload, dyn_on_idx))));
+        if (window.contains(spectrum_ed.eq_field_dyn_enabled)) try enumRow(w, in_submenu and cur_field == spectrum_ed.eq_field_dyn_enabled, false, sectionColor(.eq), "dyn", &.{ "static", "dynamic" }, @intFromFloat(@round(spectrum_ed.getParam(&unit.payload, dyn_on_idx))));
 
         // zig fmt: off
-        inline for (.{ spectrum_ed.eq_field_dyn_threshold, spectrum_ed.eq_field_dyn_amount }) |field| {
+        inline for (.{ spectrum_ed.eq_field_dyn_threshold, spectrum_ed.eq_field_dyn_amount }) |field| if (window.contains(field)) {
             const idx = cur_band * spectrum_ed.eq_fields_per_band + field;
             const v = spectrum_ed.getParam(&unit.payload, idx);
             const range = spectrum_ed.paramRange(app, &unit.payload, idx);
@@ -487,9 +491,9 @@ pub fn drawFxView(
             try barRow(w, in_submenu and cur_field == field, false, sectionColor(.eq),
                 spectrum_ed.formatParamName(&nbuf, &unit.payload, idx), norm, 1.0, spectrum_ed.formatValue(app, &vbuf, &unit.payload, idx));
                 // zig fmt: on
-        }
+        };
 
-        body_lines = visual_rows + 1 + bands;
+        body_lines = detail_row0 + (window.end - window.first);
     } else {
         const unit = focused.?;
         const k = unit.kind();
@@ -497,7 +501,8 @@ pub fn drawFxView(
         // One synth-editor-style bar per param, filled against the
         // same [min, max] setParam clamps to.
         const visible_count = spectrum_ed.visibleParamCount(app, k, &unit.payload);
-        for (0..visible_count) |pos| {
+        const window = spectrum_ed.paramWindow(rows, prelude, visible_count, spectrum_ed.displayPos(k, visible_count, app.fx_param));
+        for (window.first..window.end) |pos| {
             const i = spectrum_ed.displayAt(k, visible_count, pos);
             const is_sel = (i == app.fx_param);
             const disabled = spectrum_ed.paramDisabled(&unit.payload, i);
@@ -517,8 +522,8 @@ pub fn drawFxView(
             var vbuf: [16]u8 = undefined;
             try barRow(w, is_sel, disabled, sectionColor(k), spectrum_ed.formatParamName(&nbuf, &unit.payload, i), norm, 1.0, spectrum_ed.formatValue(app, &vbuf, &unit.payload, i));
         }
-        body_lines = visible_count;
-        switch (unit.payload) {
+        body_lines = window.end - window.first;
+        if (body_lines < available) switch (unit.payload) {
             .gate => |*gate| {
                 try w.print(dim ++ "   live gate        {d:.0}% open" ++ rst, .{gate.gain * 100});
                 try endLine(w);
@@ -565,8 +570,8 @@ pub fn drawFxView(
                 body_lines += 1;
             },
             else => {},
-        }
-        if (unit.bypassed) {
+        };
+        if (unit.bypassed and body_lines < available) {
             try w.writeAll(red ++ "   BYPASSED" ++ rst ++ dim ++ "  (b to re-enable)" ++ rst);
             try endLine(w);
             body_lines += 1;
@@ -576,7 +581,6 @@ pub fn drawFxView(
     // Pad to fill the view's row budget (rows-4) so the footer stays pinned.
     // lines written: 1 (header) + strip + hint + 1 (section) + body_lines,
     // where strip+hint is 4 rows normally, 1 in compact mode.
-    const prelude: usize = if (compact) 3 else 6;
     const used = prelude + body_lines;
     for (used..@max(used, rows -| 4)) |_| try endLine(w);
 }

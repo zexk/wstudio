@@ -42,7 +42,7 @@ fn wrap(comptime f: fn (*App, []const u8) void) *const fn (*anyopaque, []const u
 }
 
 /// Big enough for any real filesystem path; see `expandHome`.
-pub const path_buf_len: usize = 1024;
+pub const path_buf_len: usize = std.Io.Dir.max_path_bytes;
 
 pub fn parseFiniteFloat(comptime T: type, text: []const u8) !T {
     const value = try std.fmt.parseFloat(T, text);
@@ -632,7 +632,7 @@ pub fn cmdHelp(app: *App, _: []const u8) void {
         // zig fmt: on
         .help, .instrument_picker => null,
     };
-    app.prev_view = app.view;
+    if (app.view != .help) app.help_return = app.view;
     app.help_scroll = help_view.scrollForSection(section, app.allCmds(), app.userKeymapsSlice());
     app.help_search_hit = null;
     app.view = .help;

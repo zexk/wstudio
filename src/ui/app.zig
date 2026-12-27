@@ -74,8 +74,8 @@ pub const note_ms = 220;
 /// `content_top + n`, so they moved with the bug instead of catching it -
 /// tui/app_tests.zig now pins the constant against a real rendered frame.
 pub const content_top: u16 = 1;
-/// Big enough for any real filesystem path; mirrors commands.path_buf_len.
-pub const reload_path_buf_len: usize = 1024;
+/// The remembered path and the next :write must fit the same filename.
+pub const reload_path_buf_len: usize = commands.path_buf_len;
 /// A pause longer than this between taps starts a fresh tap-tempo run.
 /// Minimum gap between silent `<path>~` backups; see `maybeAutosave`.
 const default_autosave_interval_ns: i96 = 30 * std.time.ns_per_s;
@@ -359,15 +359,15 @@ pub const RepeatOp = union(enum) {
     piano_nudge_note_field: struct { field: ws.dsp.pattern.NoteField, delta: f32 },
     piano_resize: struct { delta: f64 },
     piano_drag: struct { dstep: i32, dpitch: i32 },
-    piano_range_delete: struct { width: u16 },
+    piano_range_delete: struct { width: u16, row_offset: ?i32 },
     piano_range_paste,
-    drum_range_delete: struct { width: u16 },
+    drum_range_delete: struct { width: u16, row_offset: ?i32 },
     drum_range_paste,
-    slicer_range_delete: struct { width: u16 },
+    slicer_range_delete: struct { width: u16, row_offset: ?i32 },
     slicer_range_paste,
     arr_move_clip: struct { delta: i32 },
     arr_resize_clip: struct { delta: i32 },
-    arr_range_delete: struct { width: u32 },
+    arr_range_delete: struct { width: u32, row_offset: ?i32 },
     arr_range_paste: struct { insert: bool },
     automation_range_delete: struct { width: u32 },
     automation_range_paste,
@@ -442,7 +442,10 @@ pub const App = struct {
     /// pinned master row landed on screen.
     track_rows_shown: usize = 0,
     view: AppView = .tracks,
+    /// Browsing from FX and opening help over either must unwind independently.
     prev_view: AppView = .tracks,
+    fx_return: AppView = .tracks,
+    help_return: AppView = .tracks,
     drum_cursor: [2]u16 = .{ 0, 0 },
     /// First visible step column - cursor-follow horizontal scroll, same
     /// "clamped at draw" convention as `arr_scroll_bar`/`automation_scroll`
@@ -786,6 +789,7 @@ pub const App = struct {
     /// re-recorded, and nesting is capped so a register that (indirectly)
     /// replays itself terminates instead of recursing forever.
     macro_replay_depth: u8 = 0,
+    macro_replay_stack: [max_macro_depth]u8 = undefined,
     /// The `` ` `` (backtick) alternate: the workspace context the last
     /// view-switching key departed from. Captured by a single hook in
     /// handleKey, so every switch path feeds it - editor keys, `:`
@@ -1162,6 +1166,7 @@ pub const App = struct {
             app.session.deinit();
             app.session = loaded;
             app.setProjectPath(path);
+            app.warnMissingBanks("");
         }
         app.applyUserConfig(user_config, init_path == null);
         app.promptIfBackupNewer(if (init_path) |path| path else app.defaultProjectPath());
@@ -1579,6 +1584,7 @@ pub const App = struct {
         if (self.macro_recording) |reg| {
             if (!replaying) {
                 if (key == .char and key.char == 'q' and self.modal.mode == .normal) {
+                    self.cancelPendingCommand();
                     self.macro_recording = null;
                     self.setStatus("recorded @{c} ({d} keys)", .{ 'a' + reg, self.macro_reg_lens[reg] });
                     return true;
@@ -1590,13 +1596,15 @@ pub const App = struct {
         }
         if (self.modal.mode == .normal and key == .char and workspaceView(self.view)) {
             if (key.char == 'q' and self.macro_recording == null and !replaying) {
+                self.cancelPendingCommand();
                 self.macro_pending = .record;
                 self.setStatus("record macro: name it a-z", .{});
                 return true;
             }
-            if (key.char == '@' and self.macro_replay_depth < max_macro_depth) {
+            if (key.char == '@') {
                 self.macro_pending = .play;
                 self.macro_pending_count = @intCast(@max(1, self.takeCount()));
+                self.cancelPendingCommand();
                 return true;
             }
         }
@@ -1622,6 +1630,13 @@ pub const App = struct {
     /// 0), so the stream is read in place; nested `@` in a replayed take
     /// works up to max_macro_depth and then goes inert.
     fn replayMacro(self: *App, reg: u8, count: u32, now_ns: i96) void {
+        // Check after consuming both keys so a blocked @n can't insert
+        // a note. Counted cycles would multiply at every nesting level.
+        const active = self.macro_replay_stack[0..self.macro_replay_depth];
+        if (active.len == max_macro_depth or std.mem.indexOfScalar(u8, active, reg) != null) {
+            self.setStatus("macro nesting stopped at @{c}", .{'a' + reg});
+            return;
+        }
         const len = self.macro_reg_lens[reg];
         if (len == 0) {
             self.setStatus("register @{c} is empty", .{'a' + reg});
@@ -1633,7 +1648,9 @@ pub const App = struct {
             self.setStatus("can't replay the register being recorded", .{});
             return;
         }
-        self.macro_last_played = reg;
+        // @@ repeats the last completed invocation, including its nested calls.
+        defer self.macro_last_played = reg;
+        self.macro_replay_stack[self.macro_replay_depth] = reg;
         self.macro_replay_depth += 1;
         defer self.macro_replay_depth -= 1;
         var n: u32 = 0;
@@ -2199,6 +2216,21 @@ pub const App = struct {
         return p;
     }
 
+    // Global shortcuts bypass the editor that normally consumes or
+    // cancels the pending operator. A later motion mustn't finish it.
+    fn cancelPendingCommand(self: *App) void {
+        self.modal.pending = null;
+        self.modal.count = 0;
+        self.piano_op_pending = null;
+        self.drum_op_pending = null;
+        self.slicer_op_pending = null;
+        self.arr_op_pending = null;
+        self.automation_op_pending = null;
+        self.pending_prefix = null;
+        self.pending_prefix_count = 0;
+        self.tracks_del_pending = false;
+    }
+
     fn handleKeyBuiltin(self: *App, key_in: modal_mod.Key, now_ns: i96) void {
         self.now_ns = now_ns;
         if (key_in == .ctrl_c) {
@@ -2206,6 +2238,7 @@ pub const App = struct {
                 self.applyAction(self.modal.handle(key_in), now_ns);
                 return;
             }
+            self.cancelPendingCommand();
             _ = self.requestQuit();
             return;
         }
@@ -2246,10 +2279,11 @@ pub const App = struct {
         // zig fmt: on
 
         // `?` opens the context-jumping help from ANY view's normal mode -
-        // cmdHelp already maps every view to its help section and prev_view
+        // cmdHelp already maps every view to its help section and help_return
         // brings escape back here. Gated to normal mode so command/search
         // typing and piano-roll insert notes never trigger it.
         if (self.modal.mode == .normal and self.view != .help and key == .char and key.char == '?') {
+            self.cancelPendingCommand();
             commands.cmdHelp(self, "");
             return;
         }
@@ -2258,6 +2292,7 @@ pub const App = struct {
         // workspace view's normal mode (same interception spot as `?`
         // above: ahead of the view switch, since no view binds backtick).
         if (self.modal.mode == .normal and key == .char and key.char == '`' and workspaceView(self.view)) {
+            self.cancelPendingCommand();
             self.jumpAlternate();
             return;
         }
@@ -2273,7 +2308,7 @@ pub const App = struct {
                     return;
                 }
                 switch (key) {
-                    .escape => self.view = self.prev_view,
+                    .escape => self.view = self.help_return,
                     // j/k scroll one line, d/u half-page, g/G jump to ends.
                     // draw clamps help_scroll, so over-scrolling just pins to the edge.
                     .char => |c| switch (c) {
@@ -2296,7 +2331,7 @@ pub const App = struct {
                         'n' => self.searchHelp(1),
                         'N' => self.searchHelp(-1),
                         // `?` toggles help closed again, mirroring how it opens.
-                        '?', 'q' => self.view = self.prev_view,
+                        '?', 'q' => self.view = self.help_return,
                         else => {},
                     },
                     else => {},
@@ -2327,6 +2362,13 @@ pub const App = struct {
             } else self.handleBrowserKey(key),
             .tracks => {
                 self.tracksRowSync();
+                // Mixer shortcuts bypass modal.handle. Only a digit in
+                // visual mode should carry its count into the next key.
+                var handled_here = true;
+                defer if (handled_here) {
+                    if (key != .char or !std.ascii.isDigit(key.char)) self.modal.count = 0;
+                    self.modal.pending = null;
+                };
                 // Visual mode: a contiguous row-range selection, checked
                 // first so it can't leak into the normal-mode bindings below
                 // (same ordering arrangement.zig's own visual-mode guard uses).
@@ -2480,6 +2522,7 @@ pub const App = struct {
                         }
                     }
                 }
+                handled_here = false;
                 self.applyAction(self.modal.handle(key), now_ns);
             },
         }
@@ -3457,13 +3500,15 @@ pub const App = struct {
                 self.drum_track = track;
                 self.drum_stamp = false;
                 self.stamp_link = null;
+                step_grid.clampToGrid(&self.drum_cursor[1], self.drum_grid.ticks(), self.drumMachine().step_count);
                 self.view = .drum_grid;
                 self.autoSongMode(false);
             },
             .slicer => {
                 self.slicer_track = track;
                 self.stamp_link = null;
-                self.slicer_cursor[0] = @min(self.slicer_cursor[0], self.session.racks.items[track].instrument.slicer.slice_count -| 1);
+                self.slicer_cursor[0] = @min(self.slicer_cursor[0], self.slicerInst().slice_count -| 1);
+                step_grid.clampToGrid(&self.slicer_cursor[1], self.slicer_grid.ticks(), self.slicerInst().step_count);
                 self.view = .slicer_grid;
                 self.autoSongMode(false);
             },
@@ -4772,13 +4817,14 @@ pub const App = struct {
                 !kindIs(racks, self.soundfont_track, .acoustic)) { self.view = .tracks; },
             .track_spectrum => if (self.eq_track >= racks.len) {
                 _ = self.session.engine.send(.{ .set_spectrum_active = .{ .source = .none, .track = 0 } });
-                self.view = self.prev_view;
+                // The editor that opened the chain lost the same track.
+                self.view = .tracks;
             },
             // A deleted group's chain view can't linger either - same
             // bounce-out shape .track_spectrum uses for a deleted track.
             .group_spectrum => if (self.eq_group >= engine_mod.max_groups or self.session.groups[self.eq_group] == null) {
                 _ = self.session.engine.send(.{ .set_spectrum_active = .{ .source = .none, .track = 0 } });
-                self.view = self.prev_view;
+                self.view = .tracks;
             },
             // The picker inserts into eq_track's/eq_group's chain on accept -
             // if that target vanished, retreat all the way to tracks rather
@@ -5035,17 +5081,10 @@ pub const App = struct {
         self.piano_visual_edit = false;
         self.drum_visual_edit = false;
         self.slicer_visual_edit = false;
-        self.piano_op_pending = null;
-        self.drum_op_pending = null;
-        self.slicer_op_pending = null;
-        self.arr_op_pending = null;
-        self.automation_op_pending = null;
-        self.pending_prefix = null;
-        self.pending_prefix_count = 0;
+        self.cancelPendingCommand();
         self.keymap_pending_len = 0;
         self.macro_pending = .none;
         self.macro_pending_count = 1;
-        self.tracks_del_pending = false;
         self.tracks_visual_anchor = null;
         self.browser_visual_anchor = null;
         self.alt_context = null;
@@ -5059,6 +5098,8 @@ pub const App = struct {
         _ = self.modal.setMode(.normal);
         self.view = .tracks;
         self.prev_view = .tracks;
+        self.fx_return = .tracks;
+        self.help_return = .tracks;
         self.cursor = 0;
         self.invalidateTrackRow();
         self.synth_track = 0;
@@ -5116,6 +5157,26 @@ pub const App = struct {
         return .{ .kind = kind, .session = session };
     }
 
+    fn warnMissingBanks(self: *App, prefix: []const u8) void {
+        const library = ws.dsp.builtin_library;
+        var missing = std.EnumSet(library.Id).initEmpty();
+        for (self.session.racks.items) |rack| switch (rack.instrument) {
+            .soundfont, .acoustic => |*sf| if (sf.font == null) {
+                if (sf.builtin) |id| missing.insert(id);
+            },
+            else => {},
+        };
+        if (missing.count() == 0) return;
+        var buf: [library.id_names.len]u8 = undefined;
+        var names = std.Io.Writer.fixed(&buf);
+        var it = missing.iterator();
+        while (it.next()) |id| {
+            if (names.end > 0) names.writeByte(',') catch unreachable;
+            names.writeAll(@tagName(id)) catch unreachable;
+        }
+        self.setStatus("{s}missing acoustic banks: {s}", .{ prefix, names.buffered() });
+    }
+
     pub fn installPreparedReload(self: *App, prepared: PreparedReload) void {
         self.session.deinit();
         self.session = prepared.session;
@@ -5124,10 +5185,12 @@ pub const App = struct {
             .load => {
                 self.setProjectPath(self.pendingReloadPath());
                 self.setStatus("loaded: {s}", .{self.projectPath().?});
+                self.warnMissingBanks("");
             },
             .restore_backup => {
                 self.dirty = true;
                 self.setStatus("restored from autosave backup; :write to keep it", .{});
+                self.warnMissingBanks("restored backup, :write to keep it. ");
             },
             .blank => {
                 self.clearProjectPath();
@@ -5173,7 +5236,7 @@ pub const App = struct {
         // buffer, which drew uninitialized bytes on the status line.
         var w = std.Io.Writer.fixed(&self.status_buf);
         w.print(fmt, args) catch {};
-        self.status_len = w.buffered().len;
+        self.status_len = @import("format.zig").completeUtf8Prefix(w.buffered()).len;
         self.status_pending = true;
     }
 };
