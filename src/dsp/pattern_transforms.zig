@@ -351,14 +351,10 @@ pub fn chop(self: *PatternPlayer, sel: Sel, step_beats: f64) ?u16 {
         self.notes[i].duration_beat = step_beats;
         for (1..pieces) |p| {
             const start = n.start_beat + @as(f64, @floatFromInt(p)) * step_beats;
-            self.notes[self.note_count] = .{
-                .pitch = n.pitch,
-                .start_beat = start,
-                .duration_beat = @min(step_beats, end - start),
-                .velocity = n.velocity,
-                .art = n.art,
-                .pitch_bend = n.pitch_bend,
-            };
+            var piece = n;
+            piece.start_beat = start;
+            piece.duration_beat = @min(step_beats, end - start);
+            self.notes[self.note_count] = piece;
             self.note_count += 1;
         }
     }
@@ -395,14 +391,11 @@ pub fn flam(self: *PatternPlayer, sel: Sel, offset_beats: f64, repeats: u8) ?u16
             const start = if (offset_beats > 0.0) n.start_beat + delta else n.start_beat - delta;
             if (start < 0.0 or start >= self.length_beats) continue;
             const fade = 1.0 - 0.25 * @as(f32, @floatFromInt(r));
-            self.notes[self.note_count] = PatternPlayer.sanitizeNote(.{
-                .pitch = n.pitch,
-                .start_beat = start,
-                .duration_beat = @min(n.duration_beat, step),
-                .velocity = @max(0.05, n.velocity * fade),
-                .art = n.art,
-                .pitch_bend = n.pitch_bend,
-            });
+            var echo = n;
+            echo.start_beat = start;
+            echo.duration_beat = @min(n.duration_beat, step);
+            echo.velocity = @max(0.05, n.velocity * fade);
+            self.notes[self.note_count] = PatternPlayer.sanitizeNote(echo);
             self.note_count += 1;
             added += 1;
         }

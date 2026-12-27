@@ -1290,7 +1290,7 @@ test "chop splits notes into grid pieces, refuses when it would overflow" {
     var transport: Transport = .{ .sample_rate = 48_000 };
     var pp = PatternPlayer.init(synth.device(), &transport);
     pp.length_beats = 4.0;
-    pp.addNote(.{ .pitch = 60, .start_beat = 0.0, .duration_beat = 1.0, .velocity = 0.4 });
+    pp.addNote(.{ .pitch = 60, .start_beat = 0.0, .duration_beat = 1.0, .velocity = 0.4, .channel = 9, .midi_track = 3 });
     pp.addNote(.{ .pitch = 64, .start_beat = 2.0, .duration_beat = 0.25 }); // already one piece
 
     try std.testing.expectEqual(@as(?u16, 3), pp.chop(.{ .lo_beat = 0.0, .hi_beat = 4.0 }, 0.25));
@@ -1299,6 +1299,8 @@ test "chop splits notes into grid pieces, refuses when it would overflow" {
         const piece = pp.noteAt(60, start) orelse return error.MissingPiece;
         try std.testing.expectApproxEqAbs(@as(f64, 0.25), piece.duration_beat, 1e-9);
         try std.testing.expectApproxEqAbs(@as(f32, 0.4), piece.velocity, 1e-6); // velocity rides along
+        try std.testing.expectEqual(9, piece.channel);
+        try std.testing.expectEqual(3, piece.midi_track);
     }
 
     // A ragged tail keeps its remainder instead of overshooting the end.
@@ -1410,12 +1412,14 @@ test "flam echoes notes at fading velocity, either side of the beat" {
     var transport: Transport = .{ .sample_rate = 48_000 };
     var pp = PatternPlayer.init(synth.device(), &transport);
     pp.length_beats = 4.0;
-    pp.addNote(.{ .pitch = 60, .start_beat = 1.0, .duration_beat = 1.0, .velocity = 0.8 });
+    pp.addNote(.{ .pitch = 60, .start_beat = 1.0, .duration_beat = 1.0, .velocity = 0.8, .channel = 7, .midi_track = 2 });
 
     try std.testing.expectEqual(@as(?u16, 2), pp.flam(.{ .lo_beat = 0.0, .hi_beat = 4.0 }, 0.25, 2));
     try std.testing.expectEqual(@as(u16, 3), pp.note_count);
     const first = pp.noteAt(60, 1.25).?;
     const second = pp.noteAt(60, 1.5).?;
+    try std.testing.expectEqual(7, first.channel);
+    try std.testing.expectEqual(2, second.midi_track);
     try std.testing.expectApproxEqAbs(@as(f32, 0.6), first.velocity, 1e-6); // 0.8 * 0.75
     try std.testing.expectApproxEqAbs(@as(f32, 0.4), second.velocity, 1e-6); // 0.8 * 0.5
     // Copies are clipped to the offset so they don't swallow the beat.
