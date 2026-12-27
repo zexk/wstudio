@@ -606,7 +606,7 @@ fn renderVoice(
         v.read_pos += v.playback_rate;
         v.elapsed_frames += 1.0;
         if (can_loop and v.read_pos >= loop_end_f) {
-            v.read_pos = loop_start_f + (v.read_pos - loop_end_f);
+            v.read_pos = loop_start_f + @mod(v.read_pos - loop_end_f, loop_end_f - loop_start_f);
         }
     }
     // A block shorter than the fade can leave just the interrupted voice
@@ -751,6 +751,25 @@ test "fractional SoundFont loop reads wrap between the two loop endpoints" {
     renderVoice(&v, &pool, &buf, 2, 2, 44_100, 1, 0);
     try std.testing.expectApproxEqAbs(@as(f32, 0.5), buf[0], 1e-6);
     try std.testing.expectEqual(0, buf[2]);
+}
+
+test "a high SoundFont key can jump several short loop lengths per frame" {
+    var p = try testPlayer();
+    defer p.deinit();
+    var region = p.font.?.presets[0].regions[0];
+    region.start = 2;
+    region.end = 6;
+    region.loops = true;
+    region.loop_start = 2;
+    region.loop_end = 5;
+    region.attenuation_gain = 1;
+    region.sustain = 1;
+    const pool = [_]f32{ 0, 0, 1, 2, 3, 0 };
+    var v = SoundfontPlayer.Voice{ .active = true, .region = region, .read_pos = 2, .playback_rate = 8, .elapsed_frames = 44100 };
+    var buf = [_]Sample{0} ** 8;
+    renderVoice(&v, &pool, &buf, 2, 4, 44_100, 1, 0);
+    try std.testing.expect(v.active);
+    try std.testing.expectEqualSlices(Sample, &.{ 1, 1, 3, 3, 2, 2, 1, 1 }, &buf);
 }
 
 test "higher note plays back faster (chromatic transpose from the region's root key)" {
