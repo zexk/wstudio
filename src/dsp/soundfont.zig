@@ -776,13 +776,16 @@ fn resolveRegion(
     const overriding_root = add(&inst_gens, &preset_gens, gen_overriding_root_key, -1);
     const root_key: u8 = if (overriding_root >= 0 and overriding_root <= 127) @intCast(overriding_root) else shdr.original_pitch;
 
-    const coarse_tune = add(&inst_gens, &preset_gens, gen_coarse_tune, 0);
+    // Bound the combined offsets before the player exponentiates them.
+    // A raw i16 can turn the playback step into zero or infinity, making
+    // the next loop wrap invalid. Keep the same pitch limits as SFZ.
+    const coarse_tune = std.math.clamp(add(&inst_gens, &preset_gens, gen_coarse_tune, 0), -120, 120);
     const fine_tune = add(&inst_gens, &preset_gens, gen_fine_tune, 0);
     const tune_semitones = @as(f32, @floatFromInt(coarse_tune)) +
         @as(f32, @floatFromInt(fine_tune)) / 100.0 +
         @as(f32, @floatFromInt(shdr.pitch_correction)) / 100.0;
 
-    const scale_tuning = add(&inst_gens, &preset_gens, gen_scale_tuning, 100);
+    const scale_tuning = std.math.clamp(add(&inst_gens, &preset_gens, gen_scale_tuning, 100), -1200, 1200);
 
     const pan_raw = add(&inst_gens, &preset_gens, gen_pan, 0);
     const pan = std.math.clamp(@as(f32, @floatFromInt(pan_raw)) / 500.0, -1.0, 1.0);
@@ -1070,6 +1073,31 @@ test "mixed-rate SoundFont samples keep their own pitch and duration at 48 kHz" 
         player.processBlock(&out);
         try std.testing.expect(!v.active);
         try std.testing.expectEqual(@ceil(expected), v.elapsed_frames);
+    }
+}
+
+test "extreme SoundFont pitch generators keep mixed-rate loops playable" {
+    const Player = @import("soundfont_player.zig").SoundfontPlayer;
+    const bytes = try testSf2WithRates(std.testing.allocator, false, &.{ 44_100, 96_000 });
+    defer std.testing.allocator.free(bytes);
+    // Replace sampleModes in the fixture's zone, keeping its sampleID.
+    const gen = std.mem.indexOf(u8, bytes, "igen").? + 8;
+    for ([_]u16{ gen_coarse_tune, gen_scale_tuning }) |id| {
+        std.mem.writeInt(u16, bytes[gen..][0..2], id, .little);
+        for ([_]i16{ std.math.minInt(i16), std.math.maxInt(i16) }) |amount| {
+            std.mem.writeInt(i16, bytes[gen + 2 ..][0..2], amount, .little);
+            var player = Player.init(std.testing.allocator, 48_000);
+            defer player.deinit();
+            try player.loadSf2(bytes);
+            player.font.?.presets[0].regions[0].loops = true;
+            player.trigger(127, 1, 0);
+            const v = &player.voices[0];
+            try std.testing.expect(v.active and v.playback_rate > 0 and std.math.isFinite(v.playback_rate));
+            var out = [_]f32{0} ** (256 * 2);
+            player.processBlock(&out);
+            try std.testing.expect(v.active and std.math.isFinite(v.read_pos));
+            for (out) |s| try std.testing.expect(std.math.isFinite(s));
+        }
     }
 }
 
