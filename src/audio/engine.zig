@@ -259,7 +259,8 @@ const PdcBuffer = [pdc_samples]Sample;
 
 const TrackDelay = struct {
     samples: std.atomic.Value(?*PdcBuffer) = .init(null),
-    write_frame: usize = 0,
+    next_block: u64 = 0,
+    written: u64 = 0,
 
     /// Whether `process` would do anything at all. Storage is allocated only
     /// when some track in the project reports latency, so on a project with
@@ -272,25 +273,24 @@ const TrackDelay = struct {
         return self.samples.load(.acquire) != null;
     }
 
-    fn clear(self: *TrackDelay) void {
+    fn process(self: *TrackDelay, buf: []Sample, delay_frames: usize, block: u64) void {
         const storage = self.samples.load(.acquire) orelse return;
-        @memset(storage, 0.0);
-        self.write_frame = 0;
-    }
-
-    fn process(self: *TrackDelay, buf: []Sample, delay_frames: usize) void {
-        const storage = self.samples.load(.acquire) orelse return;
+        // A muted track or inactive send skips blocks. Invalidate the
+        // history without clearing a whole ring on the audio thread.
+        if (block != self.next_block) self.written = 0;
+        self.next_block = block +% 1;
         const frame_capacity = max_pdc_frames + 1;
         const delay = @min(delay_frames, max_pdc_frames);
         for (0..buf.len / channels) |frame| {
-            const read_frame = (self.write_frame + frame_capacity - delay) % frame_capacity;
+            const write_frame: usize = @intCast(self.written % frame_capacity);
+            const read_frame = (write_frame + frame_capacity - delay) % frame_capacity;
             inline for (0..channels) |channel| {
                 const input_index = frame * channels + channel;
-                const write_index = self.write_frame * channels + channel;
+                const write_index = write_frame * channels + channel;
                 storage[write_index] = buf[input_index];
-                buf[input_index] = storage[read_frame * channels + channel];
+                buf[input_index] = if (self.written < delay) 0 else storage[read_frame * channels + channel];
             }
-            self.write_frame = (self.write_frame + 1) % frame_capacity;
+            self.written +%= 1;
         }
     }
 };
@@ -542,6 +542,7 @@ pub const Engine = struct {
     /// size reason `automation`/`track_sidechain` are: inline it is ~3.2MB.
     track_pool: []TrackState,
     scratch: [types.max_block_frames * channels]Sample = undefined,
+    delay_block: u64 = 0,
     route_scratch: [types.max_block_frames * channels]Sample = undefined,
     resample_scratch: [types.max_block_frames * channels]Sample = undefined,
     automation_beats: [types.max_block_frames]f64 = undefined,
@@ -780,6 +781,8 @@ pub const Engine = struct {
         // reset in place before being republished at `idx` below.
         const fresh = self.tracks[i].load(.monotonic);
         self.freeAudioLane(fresh.audio_lane);
+        fresh.pdc.written = 0;
+        for (&fresh.send_pdc) |*delay| delay.written = 0;
         while (i > idx) : (i -= 1) {
             self.tracks[i].store(self.tracks[i - 1].load(.monotonic), .release);
             self.track_sidechain[i] = self.track_sidechain[i - 1];
@@ -964,14 +967,9 @@ pub const Engine = struct {
         }
     }
 
-    /// Silence the route-delay rings, which otherwise carry the end of one
-    /// offline render into the start of the next. Caller owns the engine.
+    /// Skip a block number so every route discards its pending audio.
     pub fn clearDelays(self: *Engine) void {
-        for (0..self.track_count.load(.acquire)) |track_index| {
-            const track = self.trackAt(@intCast(track_index));
-            track.pdc.clear();
-            for (&track.send_pdc) |*delay| delay.clear();
-        }
+        self.delay_block +%= 1;
     }
 
     fn ensureDelay(_: *Engine, delay: *TrackDelay) void {
@@ -1164,9 +1162,13 @@ pub const Engine = struct {
 
     pub fn trackLatencyFrames(self: *const Engine, track: u16) u32 {
         if (track >= max_tracks) return 0;
-        var total: u32 = 0;
-        for (self.tracks[track].chain.slice()) |device| total +|= device.latencyFrames();
-        return total;
+        return chainLatencyRaw(self.tracks[track].load(.acquire).chain.slice());
+    }
+
+    /// Offline mixes and soloed stems take the same compensated route
+    /// through the master chain and final output limiter.
+    pub fn mixLatencyFrames(self: *Engine) u64 {
+        return @as(u64, self.maxGraphRouteLatency()) + chainLatencyRaw(self.master_chain.slice()) + self.limiter.latencyFrames();
     }
 
     /// Same shape as `setTrackChain` but for the master bus - no instrument
@@ -1592,7 +1594,10 @@ pub const Engine = struct {
                 self.transport.stop();
                 self.pre_roll_frames_remaining = 0; // cancel an in-flight count-in too
             },
-            .seek_frames => |f| self.transport.seekFrames(f),
+            .seek_frames => |f| {
+                if (f != self.transport.position_frames) self.clearDelays();
+                self.transport.seekFrames(f);
+            },
             .set_tempo => |bpm| self.transport.tempo_bpm = bpm,
             .set_time_signature => |bpb| self.transport.time_signature.beats_per_bar = bpb,
             .set_meter_denominator => |denominator| self.transport.time_signature.beat_unit = denominator,
@@ -2084,7 +2089,7 @@ pub const Engine = struct {
         const primary_signal: []const Sample = if (track.pdc.active()) blk: {
             const delayed = self.route_scratch[0 .. frames * channels];
             @memcpy(delayed, scratch);
-            track.pdc.process(delayed, max_route_latency -| self.routeLatency(track, primaryTarget(track)));
+            track.pdc.process(delayed, max_route_latency -| self.routeLatency(track, primaryTarget(track)), self.delay_block);
             break :blk delayed;
         } else scratch;
 
@@ -2180,7 +2185,7 @@ pub const Engine = struct {
             const send_signal: []const Sample = if (track.send_pdc[slot].active()) blk: {
                 const delayed = self.route_scratch[0 .. frames * channels];
                 @memcpy(delayed, scratch);
-                track.send_pdc[slot].process(delayed, max_route_latency -| self.routeLatency(track, snd.target)); // saturating, same reason as the primary route above
+                track.send_pdc[slot].process(delayed, max_route_latency -| self.routeLatency(track, snd.target), self.delay_block); // saturating, same reason as the primary route above
                 break :blk delayed;
             } else scratch;
             if (!automated and !send_automated) {
@@ -2279,6 +2284,7 @@ pub const Engine = struct {
     }
 
     fn renderTracks(self: *Engine, out: []Sample, frames: u32, render_target: RenderTarget) void {
+        self.delay_block +%= 1;
         const track_count = self.track_count.load(.acquire);
         // When any track OR any bus is soloed, only soloed tracks/buses are
         // audible - a bus solo is folded into the same global flag rather
@@ -2730,6 +2736,72 @@ test "plugin delay compensation aligns track impulses" {
     try std.testing.expectEqual(@as(Sample, 0), output[0]);
     try std.testing.expectEqual(@as(Sample, 0), output[2]);
     try std.testing.expect(output[4] > 0.3);
+}
+
+test "plugin delay compensation never replays a hit after a muted route resumes" {
+    const engine = try testEngine();
+    defer destroyTestEngine(engine);
+    var immediate = LatentImpulse{ .latency = 0 };
+    var delayed = TestLatencyDelay{ .latency = 4 };
+    engine.trackAt(0).* = .{ .active = true };
+    engine.trackAt(1).* = .{ .active = true };
+    engine.setTrackChain(0, &.{immediate.device()});
+    engine.setTrackChain(1, &.{delayed.device()});
+    var sends: TrackSendSlots = @splat(null);
+    sends[0] = .{ .target = .master, .level = 1 };
+    engine.setTrackSends(0, sends);
+    var out: [8 * channels]Sample = undefined;
+    for ([_]bool{ true, false }) |send_only| {
+        immediate.reset();
+        engine.process(out[0 .. 2 * channels]);
+        if (send_only) {
+            sends[0].?.level = 0;
+            engine.setTrackSends(0, sends);
+        } else _ = engine.send(.{ .set_track_mute = .{ .track = 0, .muted = true } });
+        engine.process(&out);
+        try std.testing.expectEqual(send_only, out[2 * channels] > 0);
+        sends[0].?.level = 1;
+        engine.setTrackSends(0, sends);
+        _ = engine.send(.{ .set_track_mute = .{ .track = 0, .muted = false } });
+        engine.process(&out);
+        try std.testing.expect(std.mem.allEqual(Sample, &out, 0));
+    }
+}
+
+test "plugin delay compensation drops pending audio on a seek" {
+    const engine = try testEngine();
+    defer destroyTestEngine(engine);
+    var immediate = LatentImpulse{ .latency = 0 };
+    var delayed = TestLatencyDelay{ .latency = 4 };
+    engine.trackAt(0).* = .{ .active = true };
+    engine.trackAt(1).* = .{ .active = true };
+    engine.setTrackChain(0, &.{immediate.device()});
+    engine.setTrackChain(1, &.{delayed.device()});
+    var out: [8 * channels]Sample = undefined;
+    _ = engine.send(.play);
+    engine.process(out[0 .. 2 * channels]);
+    _ = engine.send(.{ .seek_frames = 48_000 });
+    engine.process(&out);
+    try std.testing.expect(std.mem.allEqual(Sample, &out, 0));
+}
+
+test "plugin delay compensation never leaks a deleted track into its replacement" {
+    const engine = try testEngine();
+    defer destroyTestEngine(engine);
+    var immediate = LatentImpulse{ .latency = 0 };
+    var silent = TestLatencyDelay{ .latency = 0 };
+    var delayed = TestLatencyDelay{ .latency = 4 };
+    engine.trackAt(0).* = .{ .active = true };
+    engine.trackAt(1).* = .{ .active = true };
+    engine.setTrackChain(0, &.{immediate.device()});
+    engine.setTrackChain(1, &.{delayed.device()});
+    var out: [8 * channels]Sample = undefined;
+    engine.process(out[0 .. 2 * channels]);
+    engine.applyDeleteTrack(0, 2);
+    engine.applyInsertTrack(0, 1, 1, 0, false);
+    engine.setTrackChain(0, &.{silent.device()});
+    engine.process(&out);
+    try std.testing.expect(std.mem.allEqual(Sample, &out, 0));
 }
 
 test "plugin delay compensation aligns primary and send routes" {

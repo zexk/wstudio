@@ -94,21 +94,18 @@ pub fn render(session: *Session, buffer: []types.Sample, start_frame: u64) void 
         .total_frames = frames,
         .content_frames = frames,
         .has_loop_region = false,
-    });
+    }, null);
     defer run.finish();
-    var offset: usize = 0;
-    while (run.next(buffer[offset..])) |samples| offset += samples.len;
+    run.fill(buffer);
 }
 
 /// Render one track after its rack, before mixer routing. Used by freeze and
 /// flatten so track gain/pan, sends, groups, and master FX remain editable.
 pub fn renderTrack(session: *Session, track: u16, buffer: []types.Sample, bounce_range: Range) void {
-    var run = RenderRun.begin(session, bounce_range);
+    var run = RenderRun.begin(session, bounce_range, track);
     defer run.finish();
-    run.isolated_track = track;
     run.frames_left = buffer.len / engine_mod.channels;
-    var offset: usize = 0;
-    while (run.next(buffer[offset..])) |samples| offset += samples.len;
+    run.fill(buffer);
 }
 
 /// Render into `encoder`, which owns the output format. Same transport
@@ -118,7 +115,7 @@ pub fn writeEncoded(
     encoder: *audio_file.Encoder,
     bounce_range: Range,
 ) audio_file.Encoder.Error!void {
-    var run = RenderRun.begin(session, bounce_range);
+    var run = RenderRun.begin(session, bounce_range, null);
     defer run.finish();
 
     var block: [types.default_block_frames * engine_mod.channels]types.Sample = undefined;
@@ -130,32 +127,44 @@ pub fn writeEncoded(
 /// rule and the restore live in one place.
 const RenderRun = struct {
     session: *Session,
-    isolated_track: ?u16 = null,
+    isolated_track: ?u16,
     was_playing: bool,
     saved_pos: u64,
     was_looping: bool,
     frames_left: u64,
     frames_rendered: u64 = 0,
-    content_frames: u64,
+    content_left: u64,
+    discard_frames: u64,
 
-    fn begin(session: *Session, bounce_range: Range) RenderRun {
+    fn begin(session: *Session, bounce_range: Range, isolated_track: ?u16) RenderRun {
         const engine = session.engine;
         // A pending live stop, seek or loop must not override the first block.
         engine.drainControls();
+        resetDevices(session);
+        engine.limiter.reset();
         const run: RenderRun = .{
             .session = session,
+            .isolated_track = isolated_track,
             .was_playing = engine.transport.playing,
             .saved_pos = engine.transport.position_frames,
             .was_looping = engine.transport.loop_enabled,
             .frames_left = bounce_range.total_frames,
-            .content_frames = bounce_range.content_frames,
+            .content_left = bounce_range.content_frames,
+            .discard_frames = if (isolated_track) |track| engine.trackLatencyFrames(track) else engine.mixLatencyFrames(),
         };
         engine.transport.loop_enabled = false;
-        resetDevices(session);
-        engine.limiter.reset();
         engine.transport.seekFrames(bounce_range.start_frame);
         engine.transport.play();
         return run;
+    }
+
+    fn fill(self: *RenderRun, buffer: []types.Sample) void {
+        var block: [types.default_block_frames * engine_mod.channels]types.Sample = undefined;
+        var offset: usize = 0;
+        while (self.next(&block)) |samples| {
+            @memcpy(buffer[offset..][0..samples.len], samples);
+            offset += samples.len;
+        }
     }
 
     /// Renders the next block into `block`, or null once the range is done.
@@ -174,15 +183,20 @@ const RenderRun = struct {
         // A block that straddles the content end is cut short at it, so the
         // transport stops exactly there. Checked once per full block, a note
         // just past the end but inside that block still fired.
-        if (self.frames_rendered >= self.content_frames) engine.transport.stop();
-        var frames: usize = @intCast(@min(self.frames_left, types.default_block_frames));
-        if (self.frames_rendered < self.content_frames)
-            frames = @intCast(@min(frames, self.content_frames - self.frames_rendered));
+        if (self.content_left == 0) engine.transport.stop();
+        var frames: usize = @intCast(@min(self.frames_left +| self.discard_frames, types.default_block_frames));
+        if (self.content_left > 0) frames = @intCast(@min(frames, self.content_left));
         const samples = block[0 .. frames * engine_mod.channels];
         engine.processOffline(self.isolated_track, samples);
-        self.frames_left -= frames;
-        self.frames_rendered += frames;
-        return samples;
+        self.content_left -|= frames;
+
+        // Discard the pipeline delay without spending the output budget.
+        // The extra frames drain after the original content boundary.
+        const skip: usize = @intCast(@min(frames, self.discard_frames));
+        self.discard_frames -= skip;
+        self.frames_left -= frames - skip;
+        self.frames_rendered += frames - skip;
+        return samples[skip * engine_mod.channels ..];
     }
 
     fn finish(self: *RenderRun) void {
@@ -200,7 +214,7 @@ pub fn writeWav(session: *Session, writer: *std.Io.Writer, bounce_range: Range, 
     const frame_count = std.math.cast(usize, bounce_range.total_frames) orelse return error.FileTooLarge;
     const sample_count = std.math.mul(usize, frame_count, engine_mod.channels) catch return error.FileTooLarge;
 
-    var run = RenderRun.begin(session, bounce_range);
+    var run = RenderRun.begin(session, bounce_range, null);
     defer run.finish();
 
     var wav_writer = try wav.StreamWriter.init(writer, session.project.sample_rate, engine_mod.channels, sample_count, bit_depth);
@@ -254,7 +268,7 @@ pub const WavRender = struct {
         errdefer self.file.deinit(io);
         self.file_writer = self.file.file.writer(io, &self.file_buffer);
         self.wav_writer = try .init(&self.file_writer.interface, session.project.sample_rate, engine_mod.channels, sample_count, bit_depth);
-        self.run = .begin(session, bounce_range);
+        self.run = .begin(session, bounce_range, null);
         return self;
     }
 
@@ -374,6 +388,93 @@ test "range follows loop and tempo edits before the next audio callback" {
     const pattern = range(&session, 0);
     try std.testing.expect(!pattern.has_loop_region);
     try std.testing.expectEqual(192_000, pattern.content_frames);
+}
+
+test "bounce removes route and master latency without losing the last frame" {
+    const allocator = std.testing.allocator;
+    var session = try Session.initDefaultWithSampleRate(allocator, 48_000);
+    defer session.deinit();
+    const engine = session.engine;
+    const rack = session.racks.items[0];
+    const track_fx = try rack.fx.insert(allocator, 0, .limiter, 48_000);
+    track_fx.payload.limiter.lookahead_ms = 10;
+    session.syncTrackChain(0, rack);
+    const group = try session.addGroup("drums");
+    const bus_fx = try session.groups[group].?.fx.insert(allocator, 0, .limiter, 48_000);
+    bus_fx.payload.limiter.lookahead_ms = 2;
+    session.syncGroupChain(group);
+    session.assignTrackGroup(0, group);
+    const master_fx = try session.master_fx.insert(allocator, 0, .limiter, 48_000);
+    master_fx.payload.limiter.lookahead_ms = 1;
+    session.syncMasterChain();
+    engine.limiter.lookahead_ms = 1;
+
+    var source = [_]types.Sample{0} ** 1025;
+    source[0] = 0.25;
+    source[source.len - 1] = 0.5;
+    engine.trackAt(0).pan = -1;
+    engine.setTrackAudioRegions(0, &.{.{
+        .start_frame = 0,
+        .end_frame = source.len,
+        .source_start_frame = 0,
+        .source_length_frames = source.len,
+        .source_sample_rate = 48_000,
+        .channel_count = 1,
+        .samples = &source,
+    }});
+
+    var out: [source.len * engine_mod.channels]types.Sample = undefined;
+    _ = engine.send(.play);
+    engine.renderRealtime(&out);
+    try std.testing.expectEqual(672 * engine_mod.channels, std.mem.indexOfScalar(types.Sample, &out, 0.25).?);
+    render(&session, &out, 0);
+    for (source, 0..) |sample, i| try std.testing.expectEqual(sample, out[i * engine_mod.channels]);
+    try std.testing.expectEqual(source.len, engine.transport.position_frames);
+    try std.testing.expect(engine.transport.playing);
+
+    // Freeze taps the rack before the group, master effects and output limiter.
+    renderTrack(&session, 0, &out, .{ .start_frame = 0, .content_frames = source.len, .total_frames = source.len, .has_loop_region = false });
+    for (source, 0..) |sample, i| try std.testing.expectEqual(sample, out[i * engine_mod.channels]);
+}
+
+test "bounce aligns a soloed stem in a loop shorter than the other track's latency" {
+    const allocator = std.testing.allocator;
+    var session = try Session.initDefaultWithSampleRate(allocator, 48_000);
+    defer session.deinit();
+    const other = try session.addTrack("parallel");
+    const rack = session.racks.items[other];
+    const fx = try rack.fx.insert(allocator, 0, .limiter, 48_000);
+    fx.payload.limiter.lookahead_ms = 10;
+    session.syncTrackChain(other, rack);
+    const engine = session.engine;
+    engine.trackAt(0).pan = -1;
+    engine.setTrackAudioRegions(0, &.{.{
+        .start_frame = 11999,
+        .end_frame = 12004,
+        .source_start_frame = 0,
+        .source_length_frames = 5,
+        .source_sample_rate = 48_000,
+        .channel_count = 1,
+        .samples = &.{ 0.75, 0.25, 0, -0.5, 0.75 },
+    }});
+    _ = engine.send(.{ .set_loop = .{ .enabled = true, .start_frames = 12000, .end_frames = 12003 } });
+    _ = engine.send(.{ .set_track_solo = .{ .track = 0, .soloed = true } });
+    const selection = range(&session, 0.001);
+    try std.testing.expectEqual(3, selection.content_frames);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buf: [256]u8 = undefined;
+    const path = try std.fmt.bufPrint(&path_buf, ".zig-cache/tmp/{s}/1-kick.wav", .{&tmp.sub_path});
+    try writeFile(allocator, std.testing.io, path, &session, selection, .pcm24);
+    const bytes = try tmp.dir.readFileAlloc(std.testing.io, "1-kick.wav", allocator, .limited(1024));
+    defer allocator.free(bytes);
+    const decoded = try wav.parseInterleavedAlloc(allocator, bytes);
+    defer allocator.free(decoded.samples);
+    try std.testing.expectEqual(selection.total_frames * engine_mod.channels, decoded.samples.len);
+    try std.testing.expectApproxEqAbs(0.25, decoded.samples[0], 1e-6);
+    try std.testing.expectApproxEqAbs(-0.5, decoded.samples[4], 1e-6);
+    try std.testing.expect(std.mem.allEqual(types.Sample, decoded.samples[6..], 0));
+    try std.testing.expect(engine.transport.loop_enabled);
 }
 
 test "writeWav's decay tail stays silent instead of firing the loop's next repeat" {
