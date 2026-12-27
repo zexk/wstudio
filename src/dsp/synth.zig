@@ -636,6 +636,8 @@ pub const PolySynth = struct {
     /// the arp both replay the note the roll actually wrote rather than a
     /// neutral copy of its pitch.
     held_art: [16]dsp.Articulation = [_]dsp.Articulation{.neutral} ** 16,
+    held_bend: [16]f32 = @splat(0),
+    held_pressure: [16]f32 = @splat(0),
     held_count: u8 = 0,
 
     // ── SUB ─────────────────────────────────────────────────────────────────
@@ -1532,6 +1534,8 @@ pub const PolySynth = struct {
                 const i = self.held_count - 1;
                 if (self.held_notes[i] == note) return;
                 self.noteOnMono(self.held_notes[i], self.held_velocities[i], self.held_art[i], self.voice_mode == .mono);
+                self.voices[0].per_note_bend = self.held_bend[i];
+                self.voices[0].poly_pressure = self.held_pressure[i];
                 return;
             }
         }
@@ -1614,7 +1618,10 @@ pub const PolySynth = struct {
             // Legato: update pitch only, envelope continues - the new key's
             // own expression rides along, since that key is what sounds now.
             v.note = note;
+            v.velocity = velocity;
             v.art = art;
+            v.per_note_bend = 0;
+            v.poly_pressure = 0;
             if (self.glide_s > 0.0) {
                 v.glide_rate = (target_log - v.glide_log) /
                     @max(self.glide_s * self.sample_rate, 1.0);
@@ -1643,6 +1650,8 @@ pub const PolySynth = struct {
             self.held_velocities[self.held_count] = velocity;
             self.held_repeats[self.held_count] = repeats;
             self.held_art[self.held_count] = art;
+            self.held_bend[self.held_count] = 0;
+            self.held_pressure[self.held_count] = 0;
             self.held_count += 1;
         }
     }
@@ -1667,6 +1676,8 @@ pub const PolySynth = struct {
             self.held_velocities[j] = self.held_velocities[j + 1];
             self.held_repeats[j] = self.held_repeats[j + 1];
             self.held_art[j] = self.held_art[j + 1];
+            self.held_bend[j] = self.held_bend[j + 1];
+            self.held_pressure[j] = self.held_pressure[j + 1];
         }
     }
 
@@ -3515,12 +3526,18 @@ pub const PolySynth = struct {
     }
 
     pub fn applyPerNotePitchBend(self: *PolySynth, note: u7, value: f32, range_semitones: f32) void {
+        for (0..self.held_count) |i| {
+            if (self.held_notes[i] == note) self.held_bend[i] = value * range_semitones;
+        }
         for (&self.voices) |*voice| {
             if (voice.active and voice.note == note) voice.per_note_bend = value * range_semitones;
         }
     }
 
     pub fn applyPolyPressure(self: *PolySynth, note: u7, value: f32) void {
+        for (0..self.held_count) |i| {
+            if (self.held_notes[i] == note) self.held_pressure[i] = value;
+        }
         for (&self.voices) |*voice| {
             if (voice.active and voice.note == note) voice.poly_pressure = value;
         }
@@ -4778,6 +4795,29 @@ test "poly mode note-off releases only oldest same-pitch voice" {
 
     synth.noteOff(60);
     try std.testing.expectEqual(.release, synth.voices[second].stage);
+}
+
+test "legato pitch bend, pressure and velocity follow the current key" {
+    var s = try testSynth();
+    defer s.deinit();
+    s.voice_mode = .legato;
+    s.noteOn(60, 0.5);
+    s.applyPerNotePitchBend(60, 1, 2);
+    s.applyPolyPressure(60, 0.75);
+    const v = &s.voices[0];
+    const id = v.id;
+    s.noteOn(64, 0.25);
+    try std.testing.expectEqual(0, v.per_note_bend);
+    try std.testing.expectEqual(0, v.poly_pressure);
+    try std.testing.expectEqual(0.25, v.velocity);
+    s.applyPerNotePitchBend(60, -0.5, 2);
+    s.applyPolyPressure(64, 0.25);
+    s.noteOff(64);
+    try std.testing.expectEqual(id, v.id);
+    try std.testing.expectEqual(60, v.note);
+    try std.testing.expectEqual(-1, v.per_note_bend);
+    try std.testing.expectEqual(0.75, v.poly_pressure);
+    try std.testing.expectEqual(0.5, v.velocity);
 }
 
 test "legato mode: no envelope retrigger on second note" {
