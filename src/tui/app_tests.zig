@@ -795,6 +795,26 @@ test "command validation protects a save to the previous backup name" {
     try std.testing.expectError(error.FileNotFound, tmp.dir.access(std.testing.io, "song.wsj~", .{}));
 }
 
+test "command validation protects an existing MIDI export temporary file" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try redirectHome(&tmp);
+    var app = try App.init(std.testing.allocator, std.testing.io);
+    defer app.deinit();
+    try app.session.setInstrument(0, .poly_synth);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "take.mid.tmp", .data = "unrelated" });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "take.mid", .data = "original" });
+    var buf: [128]u8 = undefined;
+    commands.run(&app, try std.fmt.bufPrint(&buf, "export-midi .zig-cache/tmp/{s}/take.mid", .{&tmp.sub_path}));
+    const other = try tmp.dir.readFileAlloc(std.testing.io, "take.mid.tmp", std.testing.allocator, .limited(32));
+    defer std.testing.allocator.free(other);
+    try std.testing.expectEqualStrings("unrelated", other);
+    const original = try tmp.dir.readFileAlloc(std.testing.io, "take.mid", std.testing.allocator, .limited(32));
+    defer std.testing.allocator.free(original);
+    try std.testing.expectEqualStrings("original", original);
+    try std.testing.expect(std.mem.startsWith(u8, app.status_buf[0..app.status_len], "export-midi: cannot write"));
+}
+
 test ":export-midi protects project and failed-write destinations" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

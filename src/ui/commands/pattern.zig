@@ -708,9 +708,9 @@ fn writeMidiFile(app: *App, path: []const u8, bytes: []const u8) !void {
     if (try ws.persist.isProjectFile(app.io, path)) return error.RefusingToOverwriteProject;
     const tmp_path = try std.fmt.allocPrint(app.allocator, "{s}.tmp", .{path});
     defer app.allocator.free(tmp_path);
+    const file = try std.Io.Dir.cwd().createFile(app.io, tmp_path, .{ .exclusive = true });
     errdefer std.Io.Dir.cwd().deleteFile(app.io, tmp_path) catch {};
     {
-        const file = try std.Io.Dir.cwd().createFile(app.io, tmp_path, .{});
         defer file.close(app.io);
         var write_buf: [8192]u8 = undefined;
         var writer = file.writer(app.io, &write_buf);
