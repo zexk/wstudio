@@ -1322,6 +1322,7 @@ pub const Engine = struct {
                 .frames = count,
                 .channels = channels,
                 .start_frame = self.resample_next_frame +| offset,
+                .position_frames = self.transport.position_frames +| offset,
             };
             @memcpy(block.samples[0..sample_count], signal[sample_offset..][0..sample_count]);
             if (!self.resample_blocks.push(block)) break;

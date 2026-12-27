@@ -908,6 +908,45 @@ test "finishRecording with no captured audio skips the stamp and reports it" {
     try std.testing.expectEqualStrings("no audio captured", app.status_buf[0..app.status_len]);
 }
 
+test "punch recording trims resampled blocks at both boundaries before the next UI tick" {
+    var app = try testApp();
+    defer app.deinit();
+    app.recording_active_buf[0] = 1;
+    app.recording_active_len = 1;
+    app.recording_punch_start_bar = 1;
+    app.recording_punch_end_bar = 2;
+    app.resample_source = .master;
+    const engine = app.session.engine;
+    engine.setResampleSource(.master);
+    engine.transport.play();
+    var block: [8]f32 = undefined;
+    engine.transport.seekFrames(app.session.project.frameAtBar(1) - 2);
+    engine.monitorInput(&.{ 0.1, 0.2, 0.3, 0.4 });
+    engine.process(&block);
+    engine.transport.seekFrames(app.session.project.frameAtBar(2) - 2);
+    engine.monitorInput(&.{ 0.5, 0.6, 0.7, 0.8 });
+    engine.process(&block);
+    app.tick(0);
+    try std.testing.expectEqualSlices(f32, &.{ 0.3, 0.3, 0.4, 0.4, 0.5, 0.5, 0.6, 0.6 }, app.recording_accum.items);
+}
+
+test "punch recording trims queued input by capture frames" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var app = try testApp();
+    defer app.deinit();
+    app.session.project.tempo_bpm = 60.0 * @as(f64, @floatFromInt(app.session.project.sample_rate));
+    app.recording_active_buf[0] = 1;
+    app.recording_active_len = 1;
+    app.recording_punch_start_bar = 1;
+    app.recording_punch_end_bar = 2;
+    app.audio_input.stopped = .alsa;
+    var block: ws.audio_input.CaptureBlock = .{ .frames = 10, .channels = 1, .start_frame = 90 };
+    for (0..10) |i| block.samples[i] = @floatFromInt(i);
+    try std.testing.expect(app.audio_input.alsa.queue.push(block));
+    app.tick(0);
+    try std.testing.expectEqualSlices(f32, &.{ 4, 5, 6, 7 }, app.recording_accum.items);
+}
+
 test "resample records the first playing block and excludes stopped callbacks" {
     var app = try testApp();
     defer app.deinit();

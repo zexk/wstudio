@@ -569,6 +569,8 @@ pub const App = struct {
     recording_dropout_frames: u64 = 0,
     recording_first_dropout_frame: ?u64 = null,
     recording_capture_base_frame: ?u64 = null,
+    recording_input_origin: ?u64 = null,
+    recording_input_position: u64 = 0,
     /// Interleaved samples captured so far this record pass.
     recording_accum: std.ArrayListUnmanaged(f32) = .empty,
     recording_channel_count: u16 = 1,
@@ -3219,11 +3221,17 @@ pub const App = struct {
         return true;
     }
 
+    fn punchBounds(self: *const App) ?struct { start: u64, end: u64 } {
+        if (!self.punch_enabled and self.recording_punch_start_bar == null) return null;
+        return .{
+            .start = self.session.project.frameAtBar(self.recording_punch_start_bar orelse self.session.project.loop_start_bar),
+            .end = self.session.project.frameAtBar(self.recording_punch_end_bar orelse self.session.project.loop_end_bar),
+        };
+    }
+
     pub fn recordingPositionAllowed(self: *const App, position_frames: u64) bool {
-        if (!self.punch_enabled and self.recording_punch_start_bar == null) return true;
-        const start = self.session.project.frameAtBar(self.recording_punch_start_bar orelse self.session.project.loop_start_bar);
-        const end = self.session.project.frameAtBar(self.recording_punch_end_bar orelse self.session.project.loop_end_bar);
-        return position_frames >= start and position_frames < end;
+        const bounds = self.punchBounds() orelse return true;
+        return position_frames >= bounds.start and position_frames < bounds.end;
     }
 
     /// Called by `tick` the instant a record pass's count-in finishes and
@@ -3233,12 +3241,16 @@ pub const App = struct {
     /// leaves the pass MIDI-only rather than failing the whole record.
     fn startPendingRecording(self: *App) void {
         if (self.recording_pending_len == 0) return;
-        if (self.resample_source == .off and self.audio_input.active == .none) {
-            self.audio_input.start(self.session.project.sample_rate, self.audio_input_device.slice()) catch {
+        if (self.resample_source == .off) {
+            if (self.audio_input.active != .none) {
+                self.drainInputMonitor();
+            } else self.audio_input.start(self.session.project.sample_rate, self.audio_input_device.slice()) catch {
                 self.setStatus("record: no audio input device", .{});
                 self.recording_pending_len = 0;
                 return;
             };
+            self.recording_input_origin = null;
+            self.recording_input_position = self.session.engine.uiSnapshot().position_frames;
         }
         self.recording_take = RecordingTake.start(
             self.io,
@@ -3272,22 +3284,36 @@ pub const App = struct {
             if (self.recording_first_dropout_frame == null) self.recording_first_dropout_frame = dropout.start_frame;
             self.recording_dropout_frames += dropout.frames;
         }
-        const allowed = self.recordingPositionAllowed(self.session.engine.uiSnapshot().position_frames);
+        const punch = self.punchBounds();
         while (if (self.resample_source == .off) self.audio_input.pop() else self.session.engine.popResample()) |block| {
             const sample_count = block.frames * block.channels;
             self.recording_channel_count = block.channels;
             if (self.resample_source == .off and self.input_monitor != .off) self.session.engine.monitorInputInterleaved(block.samples[0..sample_count], block.channels);
-            if (!allowed) continue;
+            var first: usize = 0;
+            var last: usize = block.frames;
+            if (punch) |bounds| {
+                // Input devices have their own clock. Anchor it once, even
+                // when the first block arrives entirely before punch-in.
+                const position = block.position_frames orelse blk: {
+                    if (self.recording_input_origin == null) self.recording_input_origin = block.start_frame;
+                    break :blk self.recording_input_position +| (block.start_frame -| self.recording_input_origin.?);
+                };
+                first = @intCast(@min(block.frames, bounds.start -| position));
+                last = @intCast(@min(block.frames, bounds.end -| position));
+                if (first >= last) continue;
+            }
+            const samples = block.samples[first * block.channels .. last * block.channels];
             if (self.recording_take) |*take| {
-                if (self.recording_capture_base_frame == null) self.recording_capture_base_frame = block.start_frame;
-                const relative_frame = block.start_frame - self.recording_capture_base_frame.?;
-                take.appendAt(relative_frame, block.samples[0..sample_count], self.session.project.sample_rate) catch {
+                const start = block.start_frame +| first;
+                if (self.recording_capture_base_frame == null) self.recording_capture_base_frame = start;
+                const relative_frame = start - self.recording_capture_base_frame.?;
+                take.appendAt(relative_frame, samples, self.session.project.sample_rate) catch {
                     self.setStatus("record: recovery take write failed", .{});
                     break;
                 };
             } else {
                 // Synthetic tests and callers without a capture device.
-                self.recording_accum.appendSlice(self.allocator, block.samples[0..sample_count]) catch break;
+                self.recording_accum.appendSlice(self.allocator, samples) catch break;
             }
         }
     }

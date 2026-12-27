@@ -24,6 +24,8 @@ pub const CaptureBlock = struct {
     frames: u32 = 0,
     channels: u8 = channel_count,
     start_frame: u64 = 0,
+    /// Only the render thread knows the exact playhead for this chunk.
+    position_frames: ?u64 = null,
 };
 
 pub const Dropout = struct { start_frame: u64, frames: u32 };
