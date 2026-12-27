@@ -214,9 +214,7 @@ fn appendRegion(allocator: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, sampl
     // A member numbered past its own sequence length can never come up in the
     // player's `counter % seq_length` rotation, so it would be a silent
     // region taking up pool space.
-    const seq_length: u8 = @intCast(@min(s.seq_length, 255));
-    const seq_position: u8 = @intCast(@min(s.seq_position, 255));
-    if (seq_length == 0 or seq_position == 0 or seq_position > seq_length) return;
+    if (s.seq_length > std.math.maxInt(u8) or s.seq_position == 0 or s.seq_position > s.seq_length) return;
     const path = s.sample orelse return error.MissingSample;
     if (std.fs.path.isAbsolute(path) or std.mem.indexOf(u8, path, "..") != null) return error.InvalidPath;
     const bytes = try dir.readFileAlloc(io, path, allocator, .limited(256 * 1024 * 1024));
@@ -279,8 +277,8 @@ fn appendRegion(allocator: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, sampl
         .filter_cutoff_hz = null,
         .filter_q = 1,
         .exclusive_class = 0,
-        .seq_position = seq_position,
-        .seq_length = seq_length,
+        .seq_position = @intCast(s.seq_position),
+        .seq_length = @intCast(s.seq_length),
     });
 }
 
@@ -558,6 +556,10 @@ test "round-robin members all reach the bank, out-of-range ones do not" {
         \\<region> sample=rr.wav seq_length=2 seq_position=1
         \\<region> sample=rr.wav seq_length=2 seq_position=2
         \\<region> sample=rr.wav seq_length=2 seq_position=3
+        \\<region> sample=rr.wav seq_length=255 seq_position=65535
+        \\<region> sample=rr.wav seq_length=65535 seq_position=1
+        \\<region> sample=rr.wav seq_length=65535 seq_position=65535
+        \\<region> sample=rr.wav seq_length=0 seq_position=0
     , "Kalimba", 48_000);
     defer bank.deinit();
     // Position 3 of 2 can never come up in the player's rotation, so it is
