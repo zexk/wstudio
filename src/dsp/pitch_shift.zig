@@ -208,7 +208,7 @@ pub const PitchShift = struct {
         // start delay on the pitch scale currently set on the shifter.
         if (self.first_shift) {
             self.wanted_scale = self.pitchScale();
-            self.applyPitchScale();
+            self.applyPitchScale(self.wanted_scale);
         }
         return @intCast(self.shiftDelay());
     }
@@ -263,36 +263,40 @@ pub const PitchShift = struct {
     /// the library has no pre-pad room for - deciding once per block left
     /// every shift in that block capped, so a shift past +19 semitones came
     /// out flat for the whole first block instead of one shifter block.
-    fn applyPitchScale(self: *PitchShift) void {
-        const scale = if (self.first_shift) @min(self.wanted_scale, max_first_scale) else self.wanted_scale;
+    fn applyPitchScale(self: *PitchShift, requested: f64) void {
+        const scale = if (self.first_shift) @min(requested, max_first_scale) else requested;
         if (scale != self.applied_scale) {
             c.rubberband_live_set_pitch_scale(self.state, scale);
             self.applied_scale = scale;
         }
     }
 
+    fn transitionScale(self: *const PitchShift) f64 {
+        const s = self.wanted_scale;
+        if (self.first_shift or s >= 1 or s == self.applied_scale) return s;
+        // Rubber Band 4 generates ceil(N*s) frames. On a ratio change the
+        // last interpolation at (N-1)*s can need one more source frame.
+        // An exact boundary (e.g. an octave) needs only a rounding nudge.
+        const n: f64 = @floatFromInt(self.block_size);
+        const fraction = n * s - @floor(n * s);
+        if (fraction == 0) return std.math.nextAfter(f64, s, 1);
+        if (fraction < s) return s;
+        // Centre an integer source position between the last output and
+        // the next block, moving at most half a source frame.
+        return @round((n - 0.5) * s) / (n - 0.5);
+    }
+
     /// Hand one full block to Rubber Band and queue what comes back.
     fn shiftPending(self: *PitchShift) void {
-        // On entering output resampling, Rubber Band 4 generates ceil(N*s)
-        // source frames. The last interpolation also needs its right
-        // neighbour. Put an integer source position halfway between the
-        // last output and the next block, moving at most half a source
-        // frame on this transition alone.
-        const crossing = !self.first_shift and self.applied_scale >= 1 and self.wanted_scale < 1;
-        if (crossing) {
-            const span = @as(f64, @floatFromInt(self.block_size)) - 0.5;
-            self.applied_scale = @round(span * self.wanted_scale) / span;
-            c.rubberband_live_set_pitch_scale(self.state, self.applied_scale);
-        } else {
-            self.applyPitchScale();
-        }
+        const scale = self.transitionScale();
+        self.applyPitchScale(scale);
         self.pending_len = 0;
 
         var in_ptrs = [_][*c]const f32{ self.in_channels[0].ptr, self.in_channels[1].ptr };
         var out_ptrs = [_][*c]f32{ self.out_channels[0].ptr, self.out_channels[1].ptr };
         c.rubberband_live_shift(self.state, &in_ptrs, &out_ptrs);
         self.first_shift = false;
-        if (crossing) self.applyPitchScale();
+        if (scale != self.wanted_scale) self.applyPitchScale(self.wanted_scale);
 
         // Drop the oldest output rather than overrun the ring: that only
         // happens if a caller pushes far more input than it reads back, and
@@ -487,29 +491,41 @@ test "returning to unity discards the previous shifted audio" {
     for (silence) |s| try std.testing.expect(@abs(s) < 1e-6);
 }
 
-test "a downward pitch jump produces the whole first resampled block" {
+fn expectPitchTransition(start: f32, end: f32, blocks: usize) !void {
     var shifter = try PitchShift.init(std.testing.allocator, 48_000);
     defer shifter.deinit(std.testing.allocator);
     const n = shifter.block_size;
-    const buf = try std.testing.allocator.alloc(Sample, 16 * n * 2);
+    const buf = try std.testing.allocator.alloc(Sample, (blocks + 3) * n * 2);
     defer std.testing.allocator.free(buf);
     for (0..buf.len / 2) |i| {
         const phase = @as(f32, @floatFromInt(i)) * (2 * std.math.pi * 220 / 48_000.0);
         buf[2 * i] = 0.5 * @sin(phase);
         buf[2 * i + 1] = 0.5 * @cos(phase);
     }
-    shifter.semitones = 7;
-    shifter.processBlock(buf[0 .. 14 * n * 2]);
-    shifter.semitones = -7;
-    shifter.processBlock(buf[14 * n * 2 ..]);
+    shifter.semitones = start;
+    shifter.processBlock(buf[0 .. blocks * n * 2]);
+    shifter.semitones = end;
+    shifter.processBlock(buf[blocks * n * 2 ..]);
 
     // The adapter adds n - 1 frames. A short block ends with an abrupt
     // 10% fade in place of the last sample of this slow waveform.
-    for (0..2) |ch| {
-        const i = (16 * n - 2) * 2 + ch;
-        try std.testing.expectApproxEqAbs((buf[i - 2] + buf[i + 2]) * 0.5, buf[i], 0.005);
+    for (blocks + 2..blocks + 4) |boundary| {
+        for (0..2) |ch| {
+            const i = (boundary * n - 2) * 2 + ch;
+            try std.testing.expectApproxEqAbs((buf[i - 2] + buf[i + 2]) * 0.5, buf[i], 0.005);
+        }
     }
     try std.testing.expectEqual(shifter.pitchScale(), shifter.applied_scale);
+}
+
+test "a downward pitch jump produces the whole first resampled block" {
+    try expectPitchTransition(7, -7, 14);
+}
+
+test "changing between two downward pitch shifts keeps block boundaries smooth" {
+    try expectPitchTransition(-9, -12, 8);
+    try expectPitchTransition(-7, -17, 15);
+    try expectPitchTransition(-12, -24, 8);
 }
 
 test "the reported shift delay matches the audible path" {
