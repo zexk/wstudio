@@ -156,7 +156,7 @@ const EqBand = struct {
     dyn_factor: f32 = 0.0,
     dyn_peak: f32 = 0,
     dyn_frames: usize = 0,
-    detector_state: BiquadState = .{},
+    detector_state: [2]BiquadState = @splat(.{}),
 
     /// Primary filter coefficients - the whole shape for every kind except
     /// `.tiltshelf`, which also uses `coeffs2` for its second (high-shelf)
@@ -270,9 +270,18 @@ const EqBand = struct {
             for (0..n) |i| {
                 const l = chunk[2 * i];
                 const r = chunk[2 * i + 1];
-                const input = if (band.stereo_mode == .side) l - r else l + r;
-                const y = biquadStep(&band.bp, &band.detector_state, input * 0.5);
-                band.dyn_peak = @max(band.dyn_peak, @abs(y));
+                if (band.stereo_mode == .stereo) {
+                    // Sum-to-mono detection would make stereo behave like
+                    // mid on wide signals. Link the filtered peaks instead.
+                    inline for (.{ l, r }, 0..) |x, ch| {
+                        const y = biquadStep(&band.bp, &band.detector_state[ch], x);
+                        band.dyn_peak = @max(band.dyn_peak, @abs(y));
+                    }
+                } else {
+                    const input = if (band.stereo_mode == .side) l - r else l + r;
+                    const y = biquadStep(&band.bp, &band.detector_state[0], input * 0.5);
+                    band.dyn_peak = @max(band.dyn_peak, @abs(y));
+                }
             }
             band.processSamples(chunk);
             offset += n * 2;
@@ -303,7 +312,7 @@ const EqBand = struct {
     }
 
     fn resetDetector(band: *EqBand) void {
-        band.detector_state = .{};
+        band.detector_state = @splat(.{});
         band.dyn_env = 0.0;
         band.dyn_factor = 0.0;
         band.dyn_peak = 0;
@@ -1346,4 +1355,24 @@ test "auto gain ignores active dynamic cuts when a different knob is touched" {
     eq.setGain(0, 0);
     try std.testing.expectApproxEqAbs(before, eq.auto_gain_db, 1e-4);
     try std.testing.expectEqual(live, eq.bands[3].coeffs);
+}
+
+test "a stereo dynamic EQ band detects wide audio while mid ignores it" {
+    var eq = ParametricEq.init(48_000);
+    eq.setDynEnabled(3, true);
+    eq.setDynThreshold(3, -20);
+    eq.setDynAmount(3, -12);
+    for ([_]StereoMode{ .stereo, .mid }) |mode| {
+        eq.setStereoMode(3, mode);
+        var buf: [4800 * 2]Sample = undefined;
+        for (0..4800) |i| {
+            const x = 0.5 * @sin(2 * std.math.pi * @as(f32, @floatFromInt(i)) / 48);
+            buf[2 * i] = x;
+            buf[2 * i + 1] = -x;
+        }
+        eq.processBlock(&buf);
+        const peak = std.mem.max(Sample, buf[8000..]);
+        try std.testing.expectApproxEqAbs(if (mode == .stereo) @as(f32, 0.126) else 0.5, peak, 0.005);
+        try std.testing.expectApproxEqAbs(if (mode == .stereo) @as(f32, 1) else 0, eq.bands[3].dyn_factor, 0.01);
+    }
 }
