@@ -475,6 +475,10 @@ pub const Engine = struct {
     /// reads half-updated. Same queue shape, kept separate so each side
     /// still only ever has the one producer `Spsc` requires.
     midi_commands: Spsc(Command, 256) = .{},
+    // Focus can change between key down and key up. The pooled track moves
+    // with an insert, and stays at the same address for the engine's life.
+    held_midi: [256]HeldMidiNote = undefined,
+    held_midi_count: usize = 0,
     /// Mono input samples crossing from capture/control thread to audio
     /// thread for direct monitoring. Capacity covers about 340 ms at 48 kHz.
     monitor_samples: Spsc(Sample, 16384) = .{},
@@ -606,6 +610,8 @@ pub const Engine = struct {
     /// This block's captured signal per registered sidechain-detector source
     /// track - see `SidechainCapture`. Rebuilt every block in `renderTracks`.
     sidechain_captures: [max_sidechain_sources]SidechainCapture = [_]SidechainCapture{.{}} ** max_sidechain_sources,
+
+    const HeldMidiNote = struct { track: *TrackState, note: u7 };
 
     const Shared = struct {
         playing: std.atomic.Value(bool) = .init(false),
@@ -1498,7 +1504,30 @@ pub const Engine = struct {
     /// - through the same `applyCommand` body.
     fn drainCommands(self: *Engine) void {
         while (self.commands.pop()) |cmd| self.applyCommand(cmd);
-        while (self.midi_commands.pop()) |cmd| self.applyCommand(cmd);
+        while (self.midi_commands.pop()) |cmd| switch (cmd) {
+            .note_on => |on| {
+                const track = self.trackAtIfValid(on.track) orelse continue;
+                if (self.held_midi_count == self.held_midi.len) self.releaseMidiNote(0);
+                self.held_midi[self.held_midi_count] = .{ .track = track, .note = on.note };
+                self.held_midi_count += 1;
+                self.applyCommand(cmd);
+            },
+            .note_off => |off| for (self.held_midi[0..self.held_midi_count], 0..) |held, i| {
+                if (held.note == off.note) {
+                    self.releaseMidiNote(i);
+                    break;
+                }
+            } else self.applyCommand(cmd),
+            else => self.applyCommand(cmd),
+        };
+    }
+
+    fn releaseMidiNote(self: *Engine, index: usize) void {
+        const held = self.held_midi[index];
+        for (held.track.chain.slice()) |dev| dev.sendEvent(.{ .note_off = .{ .note = held.note } });
+        // Same-pitch voices release in the order they were played.
+        std.mem.copyForwards(HeldMidiNote, self.held_midi[index..], self.held_midi[index + 1 .. self.held_midi_count]);
+        self.held_midi_count -= 1;
     }
 
     fn applyCommand(self: *Engine, cmd: Command) void {
@@ -1537,9 +1566,12 @@ pub const Engine = struct {
             .note_off => |c| self.sendTrackEvent(c.track, .{
                 .note_off = .{ .note = c.note },
             }),
-            .all_notes_off => for (self.tracks) |*slot| {
-                const t = slot.load(.acquire);
-                for (t.chain.slice()) |dev| dev.sendEvent(.all_off);
+            .all_notes_off => {
+                self.held_midi_count = 0;
+                for (self.tracks) |*slot| {
+                    const t = slot.load(.acquire);
+                    for (t.chain.slice()) |dev| dev.sendEvent(.all_off);
+                }
             },
             // zig fmt: off
             .cc         => |c| self.applyCc(c.track, c.cc, c.value),
@@ -3202,6 +3234,26 @@ test "sendMidi lands commands through its own queue, same as send" {
     try std.testing.expect(engine.sendMidi(.{ .note_on = .{ .track = 0, .note = 60, .velocity = 1.0 } }));
     engine.process(&block);
     try std.testing.expect(engine.peak[0] > 0.01);
+}
+
+test "MIDI note-off follows the held key across a track focus change" {
+    var first = try PolySynth.init(std.testing.allocator, 48_000);
+    defer first.deinit();
+    var second = try PolySynth.init(std.testing.allocator, 48_000);
+    defer second.deinit();
+    const engine = try testSynthEngine(&first);
+    defer destroyTestEngine(engine);
+    engine.trackAt(1).* = .{ .active = true };
+    engine.setTrackChain(1, &.{second.device()});
+
+    var block: [512]Sample = undefined;
+    _ = engine.sendMidi(.{ .note_on = .{ .track = 0, .note = 60, .velocity = 1 } });
+    _ = engine.send(.{ .note_on = .{ .track = 1, .note = 60, .velocity = 1 } });
+    engine.process(&block);
+    _ = engine.sendMidi(.{ .note_off = .{ .track = 1, .note = 60 } });
+    engine.process(&block);
+    try std.testing.expect(first.voices[first.newest_voice].stage == .release);
+    try std.testing.expect(second.voices[second.newest_voice].stage != .release);
 }
 
 test "send and sendMidi commands queued in the same block both land" {
