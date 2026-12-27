@@ -1177,6 +1177,157 @@ test "parameter sweep: built-in effects and their automation survive reload and 
     }
 }
 
+// Ask the editor setters for the limits, including discrete rows that
+// have no entry in the automation picker.
+fn setTestParam(device: anytype, id: u16, pos: f32) void {
+    device.setParamAbsolute(id, -100_000);
+    const lo = device.paramValue(id).?;
+    device.setParamAbsolute(id, 100_000);
+    const hi = device.paramValue(id).?;
+    device.setParamAbsolute(id, paramAt(.{ lo, hi }, pos));
+}
+
+test "parameter sweep: instrument controls, notes and clip automation survive reload and JSON" {
+    const testing = std.testing;
+    const aa = testing.allocator;
+    var path = TestProjectPath.init();
+    defer path.deinit();
+    for (param_positions, 0..) |pos, pass| {
+        var session = try Session.initDefault(aa);
+        defer session.deinit();
+        const kinds = [_]rack_mod.InstrumentKind{ .poly_synth, .sampler, .drum_machine, .slicer, .soundfont, .acoustic };
+        for (kinds, 0..) |kind, i| {
+            if (i != 0) _ = try session.addTrack(@tagName(kind));
+            try session.setInstrument(i, kind);
+        }
+        const racks = session.racks.items;
+        const synth = &racks[0].instrument.poly_synth;
+        const table = ([_]synth_mod.BundledWavetable{ .basic, .formant, .analog })[pass];
+        try synth.selectBundledWavetables(table, table, table);
+        for (&synth.macro_labels) |*label| label.set("Grain / écho");
+        var param_ids: std.ArrayList(u16) = .empty;
+        defer param_ids.deinit(aa);
+        for (0..1 << 16) |n| {
+            const id: u16 = @intCast(n);
+            if (synth.paramValue(id) == null) continue;
+            // Only active points are project data. Compare those via SynthSnap.
+            if (id >= synth_mod.lfo_custom_id_base and id < synth_mod.lfo_custom_id_base + 3 * synth_mod.lfo_custom_ids_per_slot) continue;
+            if (id >= synth_mod.lfo_curve_id_base and id < synth_mod.lfo_wave_id_base) continue;
+            try param_ids.append(aa, id);
+            if (PolySynth.matrixParamAddr(id)) |addr| {
+                if (addr.field == 1) {
+                    const ids = PolySynth.mod_dest_ids;
+                    synth.setParamAbsolute(id, @floatFromInt(ids[@intFromFloat(pos * (ids.len - 1))]));
+                    continue;
+                }
+            }
+            setTestParam(synth, id, pos);
+        }
+        for (&synth.lfo_custom, &synth.lfo_custom_count) |*points, *count| {
+            count.* = @intFromFloat(@round(pos * synth_mod.max_lfo_shape_points));
+            for (points[0..count.*]) |*pt| pt.* = .{ .phase = pos, .value = pos * 2 - 1, .curve = 1 - pos * 2 };
+        }
+        const sampler = &racks[1].instrument.sampler;
+        const dm = &racks[2].instrument.drum_machine;
+        const sl = &racks[3].instrument.slicer;
+        try dm.loadKitVariant(drum_kit.byName("digital").?);
+        const samples = try aa.alloc(f32, 48_000);
+        @memset(samples, 0.125);
+        sampler.setSamples(samples, "sample");
+        sampler.pad.user_sample = true;
+        sl.setSamples(try aa.dupe(f32, samples), "break");
+        for (0..pad_mod.param_count) |n| {
+            const id: u16 = @intCast(n);
+            inline for (.{ sampler, dm, sl }) |device| setTestParam(device, id, pos);
+        }
+        setTestParam(sampler, Sampler.root_note_id, pos);
+        setTestParam(sampler, Sampler.mono_id, pos);
+        const sf2 = try soundfont_mod.buildTestSf2(aa, true, session.project.sample_rate);
+        defer aa.free(sf2);
+        try racks[4].instrument.soundfont.loadSf2(sf2);
+        try racks[5].instrument.acoustic.loadBuiltin(testing.io, .harpsichord);
+        for (0..4) |id| {
+            setTestParam(&racks[4].instrument.soundfont, @intCast(id), pos);
+            setTestParam(&racks[5].instrument.acoustic, @intCast(id), pos);
+        }
+
+        for (racks, 0..) |rack, i| {
+            const swing = 50 + pos * 25;
+            if (rack.pattern_player) |*pp| {
+                pp.setSwing(swing);
+                pp.addNote(.{
+                    .pitch = @intFromFloat(pos * 127),
+                    .start_beat = pos * 3,
+                    .duration_beat = 0.03125 + pos * 3,
+                    .velocity = pos,
+                    .channel = @intFromFloat(pos * 15),
+                    .midi_track = @intFromFloat(pos * 65535),
+                    .art = .{ .pan = pos * 2 - 1, .fine_cents = pos * 200 - 100, .release_scale = 0.1 + pos * 3.9 },
+                });
+            } else switch (rack.instrument) {
+                inline .drum_machine, .slicer => |*grid| {
+                    grid.setSwing(swing);
+                    grid.toggleStep(0, 0);
+                    grid.setStepVel(0, 0, @intFromFloat(pos * 127));
+                    grid.setStepTune(0, 0, @intFromFloat(pos * 48 - 24));
+                    grid.setStepProb(0, 0, @intFromFloat(pos * 100));
+                    grid.setStepMicro(0, 0, @intFromFloat(pos * 100 - 50));
+                    grid.setStepRetrig(0, 0, @intFromFloat(pos * 8));
+                    grid.setStepCond(0, 0, synth_mod.enumFromValue(DrumMachine.Cond, pos * (@typeInfo(DrumMachine.Cond).@"enum".fields.len - 1)));
+                },
+                else => unreachable,
+            }
+            try session.stampClip(i, 0);
+            const clip = &session.arrangement.lane(i).?.clips.items[0];
+            const params = switch (rack.instrument) {
+                .drum_machine => DrumMachine.automatableParams(0),
+                .slicer => Slicer.automatableParams(0),
+                else => rack.instrument.automatableParams(),
+            };
+            for (params) |param| {
+                try testCurve(try clip.automation.synthParamPoints(aa, 0, param.id), param.range);
+            }
+        }
+        const file = try path.get();
+        var loaded = try testRoundTrip(&session, file);
+        defer loaded.deinit();
+        const after = loaded.racks.items;
+        const restored = &after[0].instrument.poly_synth;
+        for (param_ids.items) |id| {
+            errdefer std.debug.print("synth {d} at {d}\n", .{ id, pos });
+            try testing.expectEqual(synth.paramValue(id), restored.paramValue(id));
+        }
+        try testing.expectEqualDeep(synthToSnap(synth), synthToSnap(restored));
+        for (0..pad_mod.param_count) |n| {
+            const id: u16 = @intCast(n);
+            errdefer std.debug.print("pad {d} at {d}\n", .{ id, pos });
+            try testing.expectEqual(sampler.paramValue(id), after[1].instrument.sampler.paramValue(id));
+            try testing.expectEqual(dm.paramValue(id), after[2].instrument.drum_machine.paramValue(id));
+            try testing.expectEqual(sl.paramValue(id), after[3].instrument.slicer.paramValue(id));
+        }
+        try testing.expectEqual(sampler.root_note, after[1].instrument.sampler.root_note);
+        try testing.expectEqual(sampler.mono, after[1].instrument.sampler.mono);
+        for (0..4) |i| {
+            const id: u16 = @intCast(i);
+            try testing.expectEqual(racks[4].instrument.soundfont.paramValue(id), after[4].instrument.soundfont.paramValue(id));
+            try testing.expectEqual(racks[5].instrument.acoustic.paramValue(id), after[5].instrument.acoustic.paramValue(id));
+        }
+        for (racks, 0..) |_, i| {
+            if (racks[i].pattern_player) |*pp| {
+                const restored_pp = &after[i].pattern_player.?;
+                try testing.expectEqual(pp.swing.load(.monotonic), restored_pp.swing.load(.monotonic));
+                try testing.expectEqualDeep(pp.notes[0..pp.note_count], restored_pp.notes[0..restored_pp.note_count]);
+            }
+            const a = session.arrangement.lane(i).?.clips.items[0];
+            const b = loaded.arrangement.lane(i).?.clips.items[0];
+            try testing.expectEqualDeep(a.content, b.content);
+            try testing.expectEqualDeep(a.automation.synth_params.items, b.automation.synth_params.items);
+        }
+        try expectDemoConversion(file);
+        try expectDemoResave(file);
+    }
+}
+
 test "save/load round-trip persists master FX" {
     const testing = std.testing;
     var project_path = TestProjectPath.init();
