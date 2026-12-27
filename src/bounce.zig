@@ -679,6 +679,33 @@ test "automated pitch shifter returns to unity without dropping the wet section"
     try std.testing.expectEqual(0, engine.trackLatencyFrames(0));
 }
 
+test "bounce compensates audio tracks added after a latent insert" {
+    const allocator = std.testing.allocator;
+    var session = try Session.initDefaultWithSampleRate(allocator, 48_000);
+    defer session.deinit();
+    const rack = session.racks.items[0];
+    const fx = try rack.fx.insert(allocator, 0, .limiter, 48_000);
+    fx.payload.limiter.lookahead_ms = 10;
+    session.syncTrackChain(0, rack);
+    const dry = try session.addTrack("dry");
+    try session.setInstrument(dry, .audio);
+    const engine = session.engine;
+    engine.trackAt(dry).pan = -1;
+    engine.setTrackAudioRegions(dry, &.{.{
+        .start_frame = 0,
+        .end_frame = 3,
+        .source_start_frame = 0,
+        .source_length_frames = 3,
+        .source_sample_rate = 48_000,
+        .channel_count = 1,
+        .samples = &.{ 0.25, 0, -0.5 },
+    }});
+    var out: [3 * engine_mod.channels]types.Sample = undefined;
+    render(&session, &out, 0);
+    try std.testing.expectEqual(0.25, out[0]);
+    try std.testing.expectEqual(-0.5, out[4]);
+}
+
 test "range uses longest pattern and preserves loop selection" {
     var session = try Session.initDefaultWithSampleRate(std.testing.allocator, 48_000);
     defer session.deinit();

@@ -1104,6 +1104,8 @@ pub const Engine = struct {
         self.lockGraph();
         const state = self.trackAt(track);
         const old = state.audio_lane;
+        // Audio-only tracks can start sounding without publishing a device chain.
+        if (replacement != null) self.ensureDelay(&state.pdc);
         state.audio_lane = replacement;
         self.unlockGraph();
         self.freeAudioLane(old);
