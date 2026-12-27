@@ -293,7 +293,8 @@ pub const FxPayload = union(enum) {
                         copy.mb.sample_rate = @floatFromInt(@max(sr, 1));
                         copy.mb.setXovers(copy.mb.xover_lo_hz, copy.mb.xover_hi_hz);
                     },
-                    .stereo_width, .sat, .crush => {},
+                    .sat => copy.dc_pole = Saturator.init(sr).dc_pole,
+                    .stereo_width, .crush => {},
                     else => copy.sample_rate = @TypeOf(copy).init(sr).sample_rate,
                 }
                 return @unionInit(FxPayload, @tagName(tag), copy);
@@ -611,7 +612,7 @@ pub const Fx = struct {
             .expander => .{ .expander = Expander.init(sr) },
             .clipper => .{ .clipper = Clipper.init(sr) },
             .crossover => .{ .crossover = CrossoverFx.init(sr) },
-            .sat     => .{ .sat = .{} },
+            .sat     => .{ .sat = Saturator.init(sr) },
             .amp     => .{ .amp = Amp.init(sr) },
             .crush   => .{ .crush = .{} },
             .chorus  => .{ .chorus = try Chorus.init(allocator, sr) },
@@ -1562,4 +1563,36 @@ test "temporary EQ modulation preserves the saved kind, slope, dynamics and solo
     try std.testing.expectEqual(@as(u8, 1), eq.bands[0].slope);
     try std.testing.expect(eq.bands[0].dyn_enabled);
     try std.testing.expect(eq.bands[1].solo);
+}
+
+test "tube saturator preserves bass across project rates and copies" {
+    const allocator = std.testing.allocator;
+    var source = try Fx.initPayload(allocator, .sat, 48_000);
+    source.sat.shape = 1;
+    var copy = try source.dupe(allocator, 192_000);
+    var target = try Fx.initPayload(allocator, .sat, 192_000);
+    target.sat.shape = 1;
+
+    const measure = struct {
+        fn rms(sat: *Saturator, sr: usize) f32 {
+            var tone: [3840 * 2]types.Sample = undefined;
+            const period = sr / 50;
+            for (0..period) |i| {
+                const x = 0.01 * @sin(2 * std.math.pi * @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(period)));
+                tone[2 * i] = x;
+                tone[2 * i + 1] = x;
+            }
+            var buf: [tone.len]types.Sample = undefined;
+            for (0..6) |_| {
+                @memcpy(buf[0 .. 2 * period], tone[0 .. 2 * period]);
+                sat.processBlock(buf[0 .. 2 * period]);
+            }
+            var power: f32 = 0;
+            for (buf[0 .. 2 * period]) |x| power += x * x;
+            return @sqrt(power / @as(f32, @floatFromInt(2 * period)));
+        }
+    };
+    const reference = measure.rms(&source.sat, 48_000);
+    try std.testing.expectApproxEqRel(reference, measure.rms(&target.sat, 192_000), 0.005);
+    try std.testing.expectApproxEqRel(reference, measure.rms(&copy.sat, 192_000), 0.005);
 }

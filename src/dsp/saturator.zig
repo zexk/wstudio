@@ -27,9 +27,7 @@ const Sample = types.Sample;
 /// Negative-half gain multiplier for the tube shape - the asymmetry that
 /// gives it even harmonics.
 const tube_asym: f32 = 0.6;
-/// One-pole DC-blocker pole; ~38 Hz cutoff at 48 kHz, low enough to leave
-/// bass alone.
-const dc_pole: f32 = 0.995;
+const dc_pole_48k: f32 = 0.995;
 
 /// Highest `shape` index. The curves are a table, not a design axis: each is
 /// a different amount and order of harmonics for the same drive, and picking
@@ -71,6 +69,7 @@ pub const Saturator = struct {
     /// 3 = sine, 4 = hard clip.
     shape: f32 = 0.0,
     /// Per-channel DC-blocker state, only driven when shape = tube.
+    dc_pole: f32 = dc_pole_48k,
     dc_x1: [2]f32 = .{ 0.0, 0.0 },
     dc_y1: [2]f32 = .{ 0.0, 0.0 },
     /// The curves below more than double the signal's bandwidth, so they run
@@ -82,6 +81,12 @@ pub const Saturator = struct {
     dry_pos: usize = 0,
 
     pub const device = dsp.deviceOf(@This());
+
+    pub fn init(sample_rate: u32) Saturator {
+        // Preserve the original 48 kHz decay time (about 38 Hz).
+        const ratio = 48_000.0 / @as(f32, @floatFromInt(@max(sample_rate, 1)));
+        return .{ .dc_pole = std.math.pow(f32, dc_pole_48k, ratio) };
+    }
 
     /// The oversampler's filters delay the signal; the engine compensates.
     pub fn latencyFrames(self: *const Saturator) u32 {
@@ -150,7 +155,7 @@ pub const Saturator = struct {
             self.dry_pos = (self.dry_pos + 1) % self.dry_delay.len;
             var wet = self.stage.process(ch, s.*, curve, Curve.apply);
             if (curve.kind == 1) {
-                const y0 = wet - self.dc_x1[ch] + dc_pole * self.dc_y1[ch];
+                const y0 = wet - self.dc_x1[ch] + self.dc_pole * self.dc_y1[ch];
                 self.dc_x1[ch] = wet;
                 self.dc_y1[ch] = y0;
                 wet = y0;
