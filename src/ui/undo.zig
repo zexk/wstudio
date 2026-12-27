@@ -78,8 +78,8 @@ pub const DrumState = struct {
 /// and is NOT restored - applying re-points every slice at the slicer's
 /// CURRENT buffer (same rule persist.zig's `reset_slices = false` load path
 /// documents), so an entry captured before a slicer-view `:load` still
-/// applies safely after it. Swing and choke groups are mixer-style params,
-/// not captured - same call DrumState made.
+/// applies safely after it. Only changes to the chop layout move or reset
+/// choke groups. A grid edit leaves later mixer changes alone.
 ///
 /// Each captured slot's `midi` is a heap-owned deep copy, exactly like
 /// `DrumState`'s since the slicer moved to the same note storage; `deinit`
@@ -88,6 +88,7 @@ pub const SlicerState = struct {
     track: u16,
     slice_count: u8,
     slices: [Slicer.max_slices]Pad,
+    choke_group: ?[Slicer.max_slices]u8 = null,
     variants: [Slicer.max_variants]Slicer.Variant,
     variant_count: u8,
     variant: u8,

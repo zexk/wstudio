@@ -1564,6 +1564,27 @@ test "slicer grid: split shifts programming down, merge folds it back" {
     try std.testing.expectEqual(@as(u8, 3), app.slicerInst().slice_count);
 }
 
+test "slicer grid: split undo and redo keep choke groups with their slices" {
+    var app = try slicerGridApp();
+    defer app.deinit();
+    const sl = app.slicerInst();
+    sl.sliceInto(2);
+    app.slicer_cursor = .{ 1, 0 };
+    _ = slicer_ed.handleKey(&app, .{ .char = 'C' });
+    app.slicer_cursor = .{ 0, 0 };
+    _ = slicer_ed.handleKey(&app, .{ .char = 's' });
+    try std.testing.expectEqualSlices(u8, &.{ 1, 1, 2 }, sl.choke_group[0..sl.slice_count]);
+    history.doUndo(&app);
+    try std.testing.expectEqualSlices(u8, &.{ 1, 2 }, sl.choke_group[0..sl.slice_count]);
+    history.doRedo(&app);
+    try std.testing.expectEqualSlices(u8, &.{ 1, 1, 2 }, sl.choke_group[0..sl.slice_count]);
+
+    _ = slicer_ed.handleKey(&app, .{ .char = 'F' });
+    _ = slicer_ed.handleKey(&app, .{ .char = 'C' });
+    history.doUndo(&app);
+    try std.testing.expectEqual(2, sl.choke_group[0]);
+}
+
 test "slicer grid: visual-line range yank/paste and dot-repeat" {
     var app = try slicerGridApp();
     defer app.deinit();

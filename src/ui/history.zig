@@ -155,6 +155,12 @@ pub fn recordSlicer(app: *App, track: u16) void {
     push(app, captureSlicer(app, track));
 }
 
+pub fn recordSlicerLayout(app: *App, track: u16) void {
+    var entry = captureSlicer(app, track);
+    if (entry) |*e| e.slicer.choke_group = app.session.racks.items[track].instrument.slicer.choke_group;
+    push(app, entry);
+}
+
 fn swingValue(app: *App, track: u16) ?f32 {
     if (track >= app.session.racks.items.len) return null;
     const rack = app.session.racks.items[track];
@@ -622,7 +628,7 @@ fn applyEntry(app: *App, entry: undo_mod.Entry) ?undo_mod.Entry {
             return displaced;
         },
         .slicer => |d| {
-            const displaced = captureSlicer(app, d.track) orelse return null;
+            var displaced = captureSlicer(app, d.track) orelse return null;
             const sl = &app.session.racks.items[d.track].instrument.slicer;
             // Restore the chop layout under the sample lock (processBlock
             // holds it for the whole block), re-pointing every slice at the
@@ -631,6 +637,10 @@ fn applyEntry(app: *App, entry: undo_mod.Entry) ?undo_mod.Entry {
             while (!sl.sample_lock.tryLock()) std.atomic.spinLoopHint();
             sl.slice_count = d.slice_count;
             sl.slices = d.slices;
+            if (d.choke_group) |groups| {
+                displaced.slicer.choke_group = sl.choke_group;
+                sl.choke_group = groups;
+            }
             for (&sl.slices) |*p| p.samples = sl.samples;
             sl.sample_lock.unlock();
             // Same ownership transfer the `.drum` arm above documents: `d` is
