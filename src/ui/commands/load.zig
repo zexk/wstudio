@@ -1027,7 +1027,7 @@ pub fn cmdSpread(app: *App, args: []const u8) void {
     }
     if (cursorDrumTrack(app)) |track| {
         const dm = &app.session.racks.items[track].instrument.drum_machine;
-        history.recordDrum(app, track);
+        history.push(app, history.captureDrumSpread(app, track));
         dm.spreadPitch(step);
         app.dirty = true;
         app.setStatus("spread {d:.2} st across the kit", .{step});

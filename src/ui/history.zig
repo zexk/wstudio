@@ -140,6 +140,20 @@ pub fn recordDrum(app: *App, track: u16) void {
     push(app, captureDrum(app, track));
 }
 
+pub fn captureDrumSpread(app: *App, track: u16) ?undo_mod.Entry {
+    if (track >= app.session.racks.items.len) return null;
+    const inst = &app.session.racks.items[track].instrument;
+    if (inst.* != .drum_machine) return null;
+    var state = undo_mod.DrumSpreadState{ .track = track };
+    for (&inst.drum_machine.pads, &state.pads) |*slot, *saved| {
+        const sampler = if (slot.*) |*s| s else continue;
+        var values: [undo_mod.DrumSpreadState.ids.len]f32 = undefined;
+        for (undo_mod.DrumSpreadState.ids, &values) |id, *v| v.* = sampler.paramValue(id).?;
+        saved.* = values;
+    }
+    return .{ .drum_spread = state };
+}
+
 /// Snapshot one slicer's chop layout + whole variant bank (see
 /// SlicerState). The active bank slot is stale; read it live via
 /// variantData - same rule captureDrum applies.
@@ -645,6 +659,18 @@ fn applyEntry(app: *App, entry: undo_mod.Entry) ?undo_mod.Entry {
             app.allocator.free(m.midi_events);
             app.session.replaceTempoMapAssumeCapacity(m.tempo_bpm, m.tempo_points);
             app.allocator.free(m.tempo_points);
+            return displaced;
+        },
+        .drum_spread => |d| {
+            const displaced = captureDrumSpread(app, d.track) orelse return null;
+            const dm = &app.session.racks.items[d.track].instrument.drum_machine;
+            for (&dm.pads, d.pads) |*slot, saved| {
+                const values = saved orelse continue;
+                const sampler = if (slot.*) |*s| s else continue;
+                while (!sampler.pad_lock.tryLock()) std.atomic.spinLoopHint();
+                defer sampler.pad_lock.unlock();
+                for (undo_mod.DrumSpreadState.ids, values) |id, v| sampler.setParamAbsolute(id, v);
+            }
             return displaced;
         },
         .drum => |d| {

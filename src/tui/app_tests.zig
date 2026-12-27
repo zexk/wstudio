@@ -1267,6 +1267,18 @@ test "slicer grid: slice, step toggle, play triggers the right slice" {
     try std.testing.expect(peak > 0.001);
 }
 
+test "spread on drums restores pad pitches and times with one undo and redo" {
+    var app = try drumGridApp();
+    defer app.deinit();
+    const pad = &app.drumMachine().pads[1].?.pad;
+    pad.fade_out_s = ws.dsp.pad.playDurationSeconds(pad, app.session.project.sample_rate);
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
+    commands.run(&app, "spread 3");
+    try std.testing.expectEqual(@as(f32, 3), pad.pitch_semitones);
+    try expectUndoRedo(&app, before);
+}
+
 test "bpm-sync on a sampler restores warp, pitch and stretch with one undo and redo" {
     var app = try testApp();
     defer app.deinit();

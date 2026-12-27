@@ -185,6 +185,13 @@ pub const ParamNudgeState = struct {
     pub const time_ids = [_]u16{ 3, 4, 6, 10, 11 };
 };
 
+/// :spread changes pitch and can shorten the same times as a pitch nudge.
+pub const DrumSpreadState = struct {
+    track: u16,
+    pads: [DrumMachine.max_pads]?[ids.len]f32 = @splat(null),
+    pub const ids = [_]u16{ws.dsp.pad.pitch_id} ++ ParamNudgeState.time_ids;
+};
+
 pub const ModTargetState = struct {
     track: u16,
     row: u8,
@@ -284,6 +291,7 @@ pub const Entry = union(enum) {
     melodic: MelodicState,
     midi_import: MidiImportState,
     drum: DrumState,
+    drum_spread: DrumSpreadState,
     slicer: SlicerState,
     lane: LaneState,
     lanes: MultiLaneState,
@@ -322,7 +330,7 @@ pub const Entry = union(enum) {
                 allocator.free(s);
             },
             .fx => |*f| f.deinit(allocator),
-            .scale, .param_nudge => {},
+            .scale, .param_nudge, .drum_spread => {},
             .mod_target => {},
             .swing => {},
             .mixer => {},
@@ -336,7 +344,7 @@ pub const Entry = union(enum) {
         return switch (self.*) {
             .melodic => "pattern",
             .midi_import => "MIDI import",
-            .drum => "drum",
+            .drum, .drum_spread => "drum",
             .slicer => "slicer",
             .lane, .lanes => "clip",
             .sections => "section",
@@ -486,6 +494,7 @@ fn retargetStack(stack: *std.ArrayListUnmanaged(Entry), allocator: std.mem.Alloc
             // zig fmt: off
             .melodic => |*m| if (remap.apply(m.track)) |nt| { m.track = nt; } else { keep = false; },
             .midi_import => |*m| if (remap.apply(m.melodic.track)) |nt| { m.melodic.track = nt; } else { keep = false; },
+            .drum_spread => |*d| if (remap.apply(d.track)) |nt| { d.track = nt; } else { keep = false; },
             .drum => |*d| if (remap.apply(d.track)) |nt| { d.track = nt; } else { keep = false; },
             .slicer => |*d| if (remap.apply(d.track)) |nt| { d.track = nt; } else { keep = false; },
             .lane => |*l| if (remap.apply(l.track)) |nt| { l.track = nt; } else { keep = false; },
