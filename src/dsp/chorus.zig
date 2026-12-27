@@ -27,6 +27,7 @@ pub const Chorus = struct {
     /// 0 = dry only, 1 = wet only.
     mix: f32 = 0.5,
     lfo: Lfo = .{},
+    depth_fade: delay_line.TapFade = .{},
 
     pub fn init(allocator: std.mem.Allocator, sample_rate: u32) !Chorus {
         const safe_rate = @max(sample_rate, 1);
@@ -53,6 +54,7 @@ pub const Chorus = struct {
         @memset(self.lines[1], 0.0);
         self.index = 0;
         self.lfo.reset();
+        self.depth_fade = .{};
     }
 
     pub const device = dsp.deviceOf(@This());
@@ -67,14 +69,19 @@ pub const Chorus = struct {
         const inc = rate / sr;
         const frames = buf.len / 2;
         for (0..frames) |i| {
+            const old_weight = self.depth_fade.advance(depth, self.sample_rate);
             inline for (0..2) |ch| {
                 const line = self.lines[ch];
                 line[self.index] = buf[i * 2 + ch];
 
                 // Right channel trails the LFO by a quarter cycle for width.
                 const lfo = self.lfo.sine(if (ch == 1) -0.25 else 0.0);
-                const delay_frames = (base_delay_ms + depth * lfo) * 0.001 * sr;
-                const wet = delay_line.readInterp(line, self.index, delay_frames);
+                const delay_frames = (base_delay_ms + self.depth_fade.to * lfo) * 0.001 * sr;
+                var wet = delay_line.readInterp(line, self.index, delay_frames);
+                if (old_weight > 0) {
+                    const old_delay = (base_delay_ms + self.depth_fade.from * lfo) * 0.001 * sr;
+                    wet += old_weight * (delay_line.readInterp(line, self.index, old_delay) - wet);
+                }
 
                 buf[i * 2 + ch] = buf[i * 2 + ch] * (1.0 - mix) + wet * mix;
             }

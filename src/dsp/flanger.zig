@@ -22,6 +22,7 @@ pub const Flanger = struct {
     /// 0 = dry only, 1 = wet only.
     mix: f32 = 0.5,
     lfo: Lfo = .{},
+    depth_fade: delay_line.TapFade = .{},
     /// Allocated from the sample rate, not a fixed frame count - see
     /// `max_delay_ms`. No default, so a bare `.{}` no longer compiles.
     ring: [2][]Sample,
@@ -70,12 +71,17 @@ pub const Flanger = struct {
         const inc = rate / self.sample_rate;
         var i: usize = 0;
         while (i + 1 < buf.len) : (i += 2) {
+            const old_weight = self.depth_fade.advance(depth, @intFromFloat(self.sample_rate));
             inline for (0..2) |ch| {
                 const lfo = 0.5 + 0.5 * self.lfo.sine(if (ch == 1) 0.25 else 0.0);
                 // >= 1 sample of delay so the fractional read below never
                 // touches the frame being written this iteration.
-                const delay = 1.0 + lfo * depth * (max_delay - 1.0);
-                const tap = delay_line.readFeedback(self.ring[ch], self.pos, delay);
+                const delay = 1.0 + lfo * self.depth_fade.to * (max_delay - 1.0);
+                var tap = delay_line.readFeedback(self.ring[ch], self.pos, delay);
+                if (old_weight > 0) {
+                    const old_delay = 1.0 + lfo * self.depth_fade.from * (max_delay - 1.0);
+                    tap += old_weight * (delay_line.readFeedback(self.ring[ch], self.pos, old_delay) - tap);
+                }
                 const dry = buf[i + ch];
                 self.ring[ch][self.pos] = dry + tap * feedback;
                 buf[i + ch] = dry * (1.0 - mix) + tap * mix;
@@ -92,6 +98,7 @@ pub const Flanger = struct {
         @memset(self.ring[1], 0.0);
         self.pos = 0;
         self.lfo.reset();
+        self.depth_fade = .{};
     }
 };
 
