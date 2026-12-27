@@ -274,10 +274,28 @@ pub const FxPayload = union(enum) {
                 try copy.loadState(component, controller orelse &.{});
                 return .{ .vst3 = copy };
             },
-            else => {
-                var copy = self.*;
-                copy.device().reset();
-                return copy;
+            inline else => |value, tag| {
+                var copy = value;
+                copy.reset();
+                // Reset clears history but keeps the original filter design.
+                // Presets and pasted units can cross project sample rates.
+                switch (tag) {
+                    .eq => {
+                        copy.sr = @floatFromInt(@max(sr, 1));
+                        copy.setAnalog(copy.analog);
+                    },
+                    .mb_comp, .crossover => {
+                        copy.sample_rate = @floatFromInt(@max(sr, 1));
+                        copy.setXovers(copy.xover_lo_hz, copy.xover_hi_hz);
+                    },
+                    .ott => {
+                        copy.mb.sample_rate = @floatFromInt(@max(sr, 1));
+                        copy.mb.setXovers(copy.mb.xover_lo_hz, copy.mb.xover_hi_hz);
+                    },
+                    .stereo_width, .sat, .crush => {},
+                    else => copy.sample_rate = @TypeOf(copy).init(sr).sample_rate,
+                }
+                return @unionInit(FxPayload, @tagName(tag), copy);
             },
         }
     }
@@ -1222,6 +1240,40 @@ test "Fx.dupe preserves every built-in control in an undo snapshot" {
             if (!fx_params.isAutomatable(kind, i)) continue;
             try std.testing.expectEqual(fx_params.getParam(&source, i), fx_params.getParam(&copy, i));
         }
+    }
+}
+
+test "Fx.dupe retunes built-in effects to the destination sample rate" {
+    const allocator = std.testing.allocator;
+    for (internal_fx_kinds) |kind| {
+        var source = try Fx.initPayload(allocator, kind, 44_100);
+        defer source.deinit(allocator);
+        var target = try Fx.initPayload(allocator, kind, 96_000);
+        defer target.deinit(allocator);
+        for ([_]*FxPayload{ &source, &target }) |p| switch (p.*) {
+            .eq => |*eq| {
+                eq.setGain(3, 10);
+                eq.setAnalog(true);
+                eq.setAutoGain(true);
+            },
+            .freq_shift => |*f| f.shift_hz = 200,
+            .transient_shaper => |*t| t.attack = 0.6,
+            .pitch_shift => |*ps| ps.semitones = 7,
+            .limiter => |*lim| lim.lookahead_ms = 1,
+            .crossover => |*c| c.setXovers(3000, 9000),
+            .mb_comp => |*m| m.setXovers(3000, 9000),
+            else => {},
+        };
+        var copy = try source.dupe(allocator, 96_000);
+        defer copy.deinit(allocator);
+        var a: [2048]f32 = undefined;
+        for (&a, 0..) |*x, i| x.* = 0.5 * @cos(@as(f32, @floatFromInt(i / 2)) * 0.1);
+        var b = a;
+        copy.device().process(&a);
+        target.device().process(&b);
+        errdefer std.debug.print("sample rate mismatch in {s}\n", .{@tagName(kind)});
+        try std.testing.expectEqual(copy.device().latencyFrames(), target.device().latencyFrames());
+        for (a, b) |got, want| try std.testing.expectApproxEqAbs(want, got, 1e-6);
     }
 }
 
