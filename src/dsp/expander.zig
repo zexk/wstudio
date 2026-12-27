@@ -93,7 +93,7 @@ pub const Expander = struct {
             dsp.sanitizeParam(self.sc_mode, 0.0, 1.0, 0.0) >= 0.5,
             self.sample_rate,
         );
-        if (!shaping.active()) self.det_state.reset();
+        self.det_state.prepare(shaping);
 
         for (0..frames) |i| {
             const level = self.det_state.level(shaping, buf[i * 2], buf[i * 2 + 1]);

@@ -198,7 +198,7 @@ pub const Compressor = struct {
             dsp.sanitizeParam(self.sc_mode, 0.0, 1.0, 0.0) >= 0.5,
             self.sample_rate,
         );
-        if (!shaping.active()) self.det_state.reset();
+        self.det_state.prepare(shaping);
 
         for (0..frames) |i| {
             const dl = if (det) |d| d[i * 2] else buf[i * 2];
@@ -505,4 +505,29 @@ test "upward mode obeys the knee width, and both directions share one curve" {
     // And with no knee it is exactly the mirror it always was.
     try std.testing.expectApproxEqAbs(@as(f32, 1.5), Compressor.upwardBoostDb(-2.0, 4.0, 0.0), 1e-5);
     try std.testing.expectEqual(@as(f32, 0.0), Compressor.upwardBoostDb(2.0, 4.0, 0.0));
+}
+
+test "a bypassed detector stage forgets the previous note while another stage stays on" {
+    for ([_]enum { rms, hp, lp }{ .rms, .hp, .lp }) |stage| {
+        var comp = Compressor.init(48_000);
+        comp.attack_ms = 0.1;
+        comp.release_ms = 1;
+        comp.sc_mode = if (stage == .hp) 0 else 1;
+        comp.sc_hpf_hz = if (stage == .hp) 200 else 0;
+        comp.sc_lpf_hz = 2000;
+        var note = [_]Sample{1} ** 4800;
+        comp.processBlock(&note);
+        const control = switch (stage) {
+            .rms => &comp.sc_mode,
+            .hp => &comp.sc_hpf_hz,
+            .lp => &comp.sc_lpf_hz,
+        };
+        const before = control.*;
+        control.* = 0;
+        var silence = [_]Sample{0} ** 24_000;
+        comp.processBlock(&silence);
+        control.* = before;
+        comp.processBlock(silence[0..2]);
+        try std.testing.expectApproxEqAbs(@as(f32, 0), comp.env, 1e-5);
+    }
 }

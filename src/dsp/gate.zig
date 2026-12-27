@@ -103,7 +103,7 @@ pub const Gate = struct {
             dsp.sanitizeParam(self.sc_mode, 0.0, 1.0, 0.0) >= 0.5,
             self.sample_rate,
         );
-        if (!shaping.active()) self.det_state.reset();
+        self.det_state.prepare(shaping);
         // Reset and a raised range can both leave the gain below the floor.
         self.gain = @max(self.gain, shut);
         // zig fmt: off

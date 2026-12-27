@@ -26,7 +26,7 @@ pub const min_filter_hz: f32 = 20.0;
 const rms_window_ms: f32 = 10.0;
 
 /// One-pole smoothing coefficient for a cutoff in Hz (0 when the cutoff is
-/// unset, which leaves the filter state frozen and the signal untouched).
+/// unset, which leaves the signal untouched).
 fn onePoleCoef(hz: f32, sample_rate: f32) f32 {
     if (hz <= 0.0 or sample_rate <= 0.0) return 0.0;
     return 1.0 - @exp(-2.0 * std.math.pi * hz / sample_rate);
@@ -71,6 +71,14 @@ pub const Detector = struct {
 
     pub fn reset(self: *Detector) void {
         self.* = .{};
+    }
+
+    /// Clear bypassed stages once per block so switching one back on
+    /// cannot revive an earlier transient. Active stages keep their tails.
+    pub fn prepare(self: *Detector, sh: Shaping) void {
+        if (!sh.hp_on) self.hp = 0;
+        if (!sh.lp_on) self.lp = 0;
+        if (!sh.rms) self.ms = 0;
     }
 
     /// The level this frame's pair of detector samples reports.
