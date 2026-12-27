@@ -88,6 +88,7 @@ pub const Limiter = struct {
     tp: oversample.Peak2x = .{},
     tp_delay: [2][tp_frames]Sample = .{ [_]Sample{0.0} ** tp_frames, [_]Sample{0.0} ** tp_frames },
     tp_idx: usize = 0,
+    tp_active: bool = false,
 
     pub fn init(allocator: std.mem.Allocator, sample_rate: u32) !Limiter {
         const safe_rate = @max(sample_rate, 1);
@@ -130,6 +131,11 @@ pub const Limiter = struct {
         self.deque_len = 0;
         self.window_start = 0;
         self.frame_counter = 0;
+        self.resetTruePeak();
+    }
+
+    fn resetTruePeak(self: *Limiter) void {
+        self.tp_active = false;
         self.tp.reset();
         self.tp_delay = .{ [_]Sample{0.0} ** tp_frames, [_]Sample{0.0} ** tp_frames };
         self.tp_idx = 0;
@@ -149,6 +155,8 @@ pub const Limiter = struct {
         const release = @exp(-1.0 / (release_ms * 0.001 * self.sample_rate));
         const lookahead_frames: usize = @intFromFloat(lookahead_ms * 0.001 * self.sample_rate);
         const true_peak = dsp.sanitizeParam(self.true_peak, 0.0, 1.0, 0.0) >= 0.5;
+        if (self.tp_active and !true_peak) self.resetTruePeak();
+        self.tp_active = true_peak;
         const cap = self.delay[0].len;
 
         // A longer lookahead moves the read head back into peaks that
@@ -592,4 +600,19 @@ test "increasing lookahead catches peaks that left the shorter window" {
     try std.testing.expectEqual(@as(Sample, 0.5), buf[40]);
     try std.testing.expectEqual(@as(Sample, 0.25 / 8.0), buf[0]);
     try std.testing.expect(@abs(buf[140]) <= lim.ceiling);
+}
+
+test "re-enabling true peak cannot replay audio from before it was off" {
+    var lim = try Limiter.init(std.testing.allocator, 48_000);
+    defer lim.deinit(std.testing.allocator);
+    lim.true_peak = 1;
+    var hit = [_]Sample{ 0.5, -0.5 };
+    lim.processBlock(&hit);
+
+    var silence = [_]Sample{0} ** 256;
+    lim.true_peak = 0;
+    lim.processBlock(&silence);
+    lim.true_peak = 1;
+    lim.processBlock(&silence);
+    for (silence) |s| try std.testing.expectEqual(@as(Sample, 0), s);
 }
