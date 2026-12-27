@@ -730,18 +730,7 @@ const CacheWriter = struct {
 /// or as one of that region's alternate takes. Those two are the only places
 /// a source id is ever stored.
 fn audioSourceInUse(session: *const Session, id: u32) bool {
-    for (session.arrangement.lanes.items) |lane| {
-        for (lane.clips.items) |clip| {
-            const audio = switch (clip.content) {
-                .audio => |region| region,
-                else => continue,
-            };
-            if (audio.source_id == id) return true;
-            for (audio.alternate_takes) |slot| {
-                if (slot) |take| if (take.source_id == id) return true;
-            }
-        }
-    }
+    for (session.arrangement.lanes.items) |*lane| if (lane.usesAudioSource(id)) return true;
     return false;
 }
 

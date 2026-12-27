@@ -562,12 +562,23 @@ pub fn cmdUnfreeze(app: *App, _: []const u8) void {
         rack.deinit(app.allocator);
         app.allocator.destroy(rack);
     };
-    const clips = dupeClips(app.allocator, source.arrangement.lane(frozen.frozen_track).?) catch {
+    const source_lane = source.arrangement.lane(frozen.frozen_track).?;
+    const clips = dupeClips(app.allocator, source_lane) catch {
         app.setStatus("unfreeze: out of memory", .{});
         return;
     };
     var clips_owned = true;
     defer if (clips_owned) freeClips(app.allocator, clips);
+    // Saving a frozen track keeps only the render in the outer project.
+    // Recover audio used by its original clips, including inactive takes.
+    const project = &app.session.project;
+    for (source.project.audio_sources.items) |src| {
+        if (!source_lane.usesAudioSource(src.id) or project.audioSource(src.id) != null) continue;
+        project.addAudioSourceWithId(src.id, src.path, src.sample_rate, src.channel_count, src.samples) catch {
+            app.setStatus("unfreeze: failed to restore audio source", .{});
+            return;
+        };
+    }
     if (!parkAudio(app)) {
         app.setStatus("unfreeze: audio thread did not park", .{});
         return;

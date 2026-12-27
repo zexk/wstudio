@@ -1014,6 +1014,14 @@ test ":freeze unloads MIDI devices, persists source state, and :unfreeze restore
         .duration_beat = 1,
         .velocity = 1,
     });
+    // MIDI tracks can also carry imported audio, including alternate takes.
+    const first = try app.session.project.addAudioSource("a", 48000, 1, &.{ 0.25, -0.5 });
+    const second = try app.session.project.addAudioSource("b", 44100, 1, &.{ -0.25, 0.5 });
+    var clip = ws.Clip.initAudio(128, 1, .{ .source_id = first, .source_start_frame = 0, .source_length_frames = 2 });
+    try std.testing.expect(clip.addAudioTake(.{ .source_id = second, .source_start_frame = 0, .source_length_frames = 2, .length_ticks = 1 }));
+    try app.session.arrangement.lane(0).?.place(app.allocator, clip);
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
     const retired_before = app.session.retired_racks.items.len;
 
     commands.run(&app, "freeze");
@@ -1044,15 +1052,23 @@ test ":freeze unloads MIDI devices, persists source state, and :unfreeze restore
     var path_buf: [96]u8 = undefined;
     const path = try std.fmt.bufPrint(&path_buf, ".zig-cache/tmp/{s}/frozen.wsj", .{&tmp.sub_path});
     try ws.persist.save(std.testing.allocator, &app.session, threaded.io(), path);
-    var loaded = try ws.persist.load(std.testing.allocator, threaded.io(), path);
-    defer loaded.deinit();
-    try std.testing.expect(loaded.racks.items[0].frozen_state.len > 0);
-    try std.testing.expect(loaded.racks.items[0].rendered_loop);
+    app.requestReload(path);
+    const prepared = app.preparePendingReload() orelse return error.TestUnexpectedResult;
+    backend.stop();
+    app.installPreparedReload(prepared);
+    backend.ctx = app.session.engine;
+    try backend.start(threaded.io());
+    try std.testing.expect(app.session.racks.items[0].frozen_state.len > 0);
+    try std.testing.expect(app.session.racks.items[0].rendered_loop);
 
     commands.run(&app, "unfreeze");
     try std.testing.expect(app.session.racks.items[0].instrument == .poly_synth);
     try std.testing.expectEqual(@as(u16, 1), app.session.racks.items[0].pattern_player.?.note_count);
     try std.testing.expectEqual(@as(u8, 64), app.session.racks.items[0].pattern_player.?.notes[0].pitch);
+
+    try std.testing.expect(app.session.project.audioSource(first) != null);
+    try std.testing.expect(app.session.project.audioSource(second) != null);
+    try expectSavedProject(&app, before);
 
     commands.run(&app, "freeze");
     commands.run(&app, "flatten");

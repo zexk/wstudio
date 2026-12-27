@@ -474,6 +474,18 @@ pub const Lane = struct {
         self.clips.deinit(allocator);
     }
 
+    pub fn usesAudioSource(self: *const Lane, id: u32) bool {
+        for (self.clips.items) |clip| {
+            if (clip.content != .audio) continue;
+            const audio = clip.content.audio;
+            if (audio.source_id == id) return true;
+            for (audio.alternate_takes) |slot| {
+                if (slot) |take| if (take.source_id == id) return true;
+            }
+        }
+        return false;
+    }
+
     /// Insert `clip`, first removing any existing clip it overlaps. Keeps the
     /// list sorted by `start_tick`. Takes ownership of the clip's content -
     /// including on failure, when the content is freed.
