@@ -2093,7 +2093,7 @@ pub const Engine = struct {
         // read back out of `track_peak` on every frame.
         var peak_l = self.track_peak[ti][0];
         var peak_r = self.track_peak[ti][1];
-        const resample_track = self.resample_source_kind.load(.acquire) == 1 and self.resample_source_index.load(.acquire) == ti;
+        const resample_track = isolated_track == null and self.resample_source_kind.load(.acquire) == 1 and self.resample_source_index.load(.acquire) == ti;
         const resample_signal = self.resample_scratch[0 .. frames * channels];
         if (automated) {
             for (0..frames) |i| {
@@ -2395,7 +2395,7 @@ pub const Engine = struct {
             // track peak gives.
             var peak_l = self.group_peak[gi][0];
             var peak_r = self.group_peak[gi][1];
-            const resample_group = self.resample_source_kind.load(.acquire) == 2 and self.resample_source_index.load(.acquire) == gi;
+            const resample_group = isolated_track == null and self.resample_source_kind.load(.acquire) == 2 and self.resample_source_index.load(.acquire) == gi;
             const resample_signal = self.resample_scratch[0 .. frames * channels];
             for (0..frames) |frame| {
                 const gain = if (group_automated) group_gains[frame] else g.gain;
@@ -2525,6 +2525,23 @@ test "processTrack captures post-chain audio before mixer routing" {
     engine.processTrack(0, &out);
 
     try std.testing.expectEqualSlices(Sample, &.{ 0.25, 0.25, 0, 0, 0, 0, 0, 0 }, &out);
+}
+
+test "offline render of one track keeps its pre-fader signal while resampling" {
+    var impulse: LatentImpulse = .{ .latency = 0 };
+    const engine = try testEngine();
+    defer destroyTestEngine(engine);
+    engine.trackAt(0).* = .{ .active = true, .gain = 0, .group = 0 };
+    engine.groups[0].active = true;
+    engine.setTrackChain(0, &.{impulse.device()});
+    for ([_]ResampleSource{ .{ .group = 0 }, .{ .track = 0 } }) |source| {
+        engine.setResampleSource(source);
+        impulse.reset();
+        var out: [8]Sample = undefined;
+        engine.processTrack(0, &out);
+        try std.testing.expectEqual(@as(Sample, 0.25), out[0]);
+        try std.testing.expect(engine.popResample() == null);
+    }
 }
 
 test "audio float mode flushes subnormal tails inside live and isolated device chains" {
