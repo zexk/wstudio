@@ -121,7 +121,7 @@ pub fn drawSamplerEditor(
         try endLine(w);
         written += 1;
         if (is_slice and app.slicerInst().hasAudio())
-            try w.writeAll(acc ++ "  enter" ++ rst ++ dim ++ "  chop audio" ++ rst)
+            try w.writeAll(acc ++ "  enter" ++ rst ++ dim ++ "  open slicer grid" ++ rst)
         else
             try w.writeAll(acc ++ "  enter" ++ rst ++ dim ++ " / " ++ rst ++ acc ++ ":load" ++ rst ++ dim ++ "  browse samples" ++ rst);
         try endLine(w);

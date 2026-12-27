@@ -5202,6 +5202,31 @@ test "sampler envelope and fade modified nudges change curves" {
     try std.testing.expectEqual(@as(u8, 10), app.sampler_param);
 }
 
+test "slicer panel points to chop commands before the first slice" {
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var app = try appRootedAt(&tmp);
+    defer app.deinit();
+    try app.session.setInstrument(0, .slicer);
+    app.openTrack(0);
+
+    var wav: [64]u8 = undefined;
+    var w = std.Io.Writer.fixed(&wav);
+    try ws.wav.write(&w, app.session.project.sample_rate, 1, &.{ 0.1, 0.2, 0.3 }, .pcm16);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "loop.wav", .data = w.buffered() });
+    var path: [128]u8 = undefined;
+    commands_load.loadSliceFromPath(&app, try std.fmt.bufPrint(&path, ".zig-cache/tmp/{s}/loop.wav", .{&tmp.sub_path}));
+    try std.testing.expect(app.slicerInst().hasAudio());
+    try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], ":chop") != null);
+    app.status_len = 0;
+    const hint = footerText(&app, status_view.drawSamplerStatus);
+    try std.testing.expect(std.mem.indexOf(u8, hint, "enter grid") != null);
+    try std.testing.expect(std.mem.indexOf(u8, hint, "select") == null);
+    app.handleKey(.enter, 0);
+    try std.testing.expectEqual(AppView.slicer_grid, app.view);
+    try std.testing.expectEqual(@as(u8, 0), app.slicerInst().slice_count);
+}
+
 test "draw renders slicer control panel without overflowing" {
     var app = try testApp();
     defer app.deinit();

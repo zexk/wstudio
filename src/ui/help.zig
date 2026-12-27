@@ -364,7 +364,7 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.key("gt",           "next pad or slice; with a count, that one (12gt = slot 12)");
     t.key("J / K",        "jump a whole bank of 8 pads/slices (same slot, next/prev bank)");
     t.key("a",            "audition current pad/slice");
-    t.key("enter",        "with no sample loaded yet, open the file browser (nothing to edit until then)");
+    t.key("enter",        "load an empty slot or open the grid for an unchopped clip");
     t.key("s",            "FX chain for this track");
     t.key("p",            "note editor for this track - piano roll for a Sampler, step grid for a pad/slice");
     t.key("esc / e",      "back to the view that opened this editor (tracks, or the grid that sequences the pad/slice)");
