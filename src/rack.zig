@@ -805,10 +805,13 @@ pub const Rack = struct {
             .drum_machine => |*dm| {
                 const drum_machine = try dm.dupe();
                 rack.instrument = .{ .drum_machine = drum_machine };
+                // Unfreeze destroys the source session as soon as the copy is installed.
+                rack.instrument.drum_machine.transport = transport;
             },
             .slicer => |*sl| {
                 const slicer = try sl.dupe();
                 rack.instrument = .{ .slicer = slicer };
+                rack.instrument.slicer.transport = transport;
             },
             .clap => |plugin| {
                 const copy = try ClapPlugin.load(allocator, plugin.pluginPath(), plugin.id(), sr);
@@ -1315,6 +1318,22 @@ fn dupeDrumRackForAllocationTest(allocator: std.mem.Allocator) !void {
     const copy = try rack.dupe(allocator, 48_000, &transport);
     copy.deinit(allocator);
     allocator.destroy(copy);
+}
+
+test "rack duplication binds drum and slicer playback to the destination transport" {
+    const allocator = std.testing.allocator;
+    var source: Transport = .{ .sample_rate = 48_000 };
+    var live: Transport = .{ .sample_rate = 48_000 };
+    inline for (.{ "drum_machine", "slicer" }) |kind| {
+        const instrument = try @FieldType(Instrument, kind).init(allocator, 48_000, &source);
+        var rack: Rack = .{ .instrument = @unionInit(Instrument, kind, instrument), .label = kind };
+        defer rack.deinit(allocator);
+        const copy = try rack.dupe(allocator, 48_000, &live);
+        defer allocator.destroy(copy);
+        defer copy.deinit(allocator);
+        try std.testing.expect(@field(copy.instrument, kind).transport == &live);
+        try std.testing.expect(@field(rack.instrument, kind).transport == &source);
+    }
 }
 
 test "rack duplication cleans partial instruments after allocation failure" {
