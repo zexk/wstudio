@@ -51,8 +51,19 @@ pub const PitchBendCurve = struct {
         var result: PitchBendCurve = .{};
         for (self.points[0..@min(self.count, max_pitch_bend_points)]) |point| {
             if (!std.math.isFinite(point.position) or !std.math.isFinite(point.semitones)) continue;
-            _ = result.setPoint(point.position, point.semitones);
+            result.points[result.count] = .{
+                .position = std.math.clamp(point.position, 0, 1),
+                .semitones = point.semitones,
+            };
+            result.count += 1;
         }
+        // A dragged point can meet its neighbour. Stable sorting keeps
+        // both sides of that jump where setPoint would replace one.
+        std.mem.sort(PitchBendPoint, result.points[0..result.count], {}, struct {
+            fn lessThan(_: void, a: PitchBendPoint, b: PitchBendPoint) bool {
+                return a.position < b.position;
+            }
+        }.lessThan);
         return result;
     }
 
@@ -89,6 +100,7 @@ pub const PitchBendCurve = struct {
             var move = index;
             while (move + 1 < self.count) : (move += 1) self.points[move] = self.points[move + 1];
             self.count -= 1;
+            self.points[self.count] = .{}; // The snapshot includes the entire array.
             return true;
         }
         return false;
@@ -122,6 +134,7 @@ test "PitchBendCurve sorts, keeps unbounded values, interpolates, and removes po
     try std.testing.expect(curve.movePoint(0, 0.25, -1.0));
     try std.testing.expect(curve.removePoint(0.25));
     try std.testing.expectEqual(@as(u8, 1), curve.count);
+    try std.testing.expectEqualDeep(curve, curve.sanitized());
 }
 
 /// A step position (already multiplied out to `beats * steps_per_beat`) as

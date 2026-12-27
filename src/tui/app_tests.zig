@@ -4398,6 +4398,24 @@ test "undo/redo round-trips a drum edit including velocity and variants" {
     try std.testing.expectEqual(@as(u8, 2), dm.variant_count);
 }
 
+test "undo and redo keep row loops with a shorter variant active" {
+    var app = try slicerGridApp();
+    defer app.deinit();
+    app.session.racks.items[0].instrument.slicer.sliceInto(2);
+    inline for (.{ &app.session.racks.items[2].instrument.drum_machine, &app.session.racks.items[0].instrument.slicer }, .{ 2, 0 }) |grid, track| {
+        grid.setStepCount(128);
+        grid.setLaneLen(0, 95);
+        try std.testing.expect(grid.addVariant());
+        grid.setStepCount(64);
+        if (track == 2) history.recordDrum(&app, track) else history.recordSlicer(&app, track);
+        grid.setLaneLen(0, 33);
+        history.doUndo(&app);
+        try std.testing.expectEqual(95, grid.laneLen(0));
+        history.doRedo(&app);
+        try std.testing.expectEqual(33, grid.laneLen(0));
+    }
+}
+
 test "undo restores clips a stamp evicted" {
     var app = try testApp();
     defer app.deinit();

@@ -98,6 +98,27 @@ const AudioCacheSnap = persist_types.AudioCacheSnap;
 const LaneSnap = persist_types.LaneSnap;
 const SectionSnap = persist_types.SectionSnap;
 const Snapshot = persist_types.Snapshot;
+
+// A send is edited and saved in dB but mixed in linear gain. log10 and
+// pow can round in opposite directions. Look for an adjacent dB value
+// that decodes exactly, stopping if the gain skips over the target.
+fn sendLevelDb(level: f32) f32 {
+    const rounded = types.gainToDb(level);
+    if (rounded < -60 or rounded > 12) return rounded;
+    const gain = types.dbToGain(rounded);
+    if (gain == level) return rounded;
+
+    const limit: f32 = if (gain < level) 12 else -60;
+    var db = rounded;
+    while (db != limit) {
+        db = std.math.nextAfter(f32, db, limit);
+        const candidate = types.dbToGain(db);
+        if (candidate == level) return db;
+        if ((candidate < level) != (gain < level)) break;
+    }
+    return rounded;
+}
+
 /// Serialise `session` to `path` as a .wsj container: header, audio cache,
 /// then the binary snapshot (see `persist_types.bundle_magic`
 /// and `exportSamples`). Writes to a unique sibling and renames over the target
@@ -122,8 +143,8 @@ pub fn save(
         for (t.sends, 0..) |maybe_send, slot| {
             const snd = maybe_send orelse continue;
             sends_buf[sends_len] = switch (snd.target) {
-                .master => .{ .slot = @intCast(slot), .is_group = false, .group = 0, .level_db = types.gainToDb(snd.level), .pre_fader = snd.pre_fader },
-                .group => |g| .{ .slot = @intCast(slot), .is_group = true, .group = g, .level_db = types.gainToDb(snd.level), .pre_fader = snd.pre_fader },
+                .master => .{ .slot = @intCast(slot), .is_group = false, .group = 0, .level_db = sendLevelDb(snd.level), .pre_fader = snd.pre_fader },
+                .group => |g| .{ .slot = @intCast(slot), .is_group = true, .group = g, .level_db = sendLevelDb(snd.level), .pre_fader = snd.pre_fader },
             };
             sends_len += 1;
         }

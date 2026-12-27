@@ -481,6 +481,26 @@ test "save/load round-trip persists a track's aux sends (master + group)" {
     try testing.expectApproxEqAbs(types.dbToGain(-18.0), last.level, 1e-4);
 }
 
+test "save/load keeps exact send gains at the limits and between them" {
+    const testing = std.testing;
+    var path = TestProjectPath.init();
+    defer path.deinit();
+    var session = try Session.initDefault(testing.allocator);
+    defer session.deinit();
+    const group = try session.addGroup("echo");
+    const levels = [_]f32{ -60, -11.5, -12.25, -6.25, -10.25, 10.25, 11, 12 };
+    for (levels, 0..) |db, i| {
+        session.setTrackSend(0, @intCast(i), if (i % 2 == 0) .master else .{ .group = group }, db, i % 3 == 0);
+    }
+
+    var loaded = try testRoundTrip(&session, try path.get());
+    defer loaded.deinit();
+    for (session.project.tracks.items[0].sends, loaded.project.tracks.items[0].sends, levels) |a, b, db| {
+        errdefer std.debug.print("send level {d} dB\n", .{db});
+        try testing.expectEqual(a, b);
+    }
+}
+
 test "sidechain defaults to a track source without sends" {
     const testing = std.testing;
     const snap: Snapshot = .{
@@ -730,6 +750,20 @@ test "a loaded project keeps its own pattern shape, not the config defaults" {
     try testing.expectEqual(@as(u8, 24), loaded.racks.items[2].instrument.slicer.step_count);
 }
 
+test "save/load keeps a slicer name before audio is loaded" {
+    const testing = std.testing;
+    var path = TestProjectPath.init();
+    defer path.deinit();
+    var session = try Session.initDefault(testing.allocator);
+    defer session.deinit();
+    try session.setInstrument(0, .slicer);
+    session.racks.items[0].instrument.slicer.rename("Break");
+
+    var loaded = try testRoundTrip(&session, try path.get());
+    defer loaded.deinit();
+    try testing.expectEqualStrings("Break", loaded.racks.items[0].instrument.slicer.clipName());
+}
+
 test "save/load round-trip persists a slicer's slices, pattern, and swing" {
     const testing = std.testing;
     var project_path = TestProjectPath.init();
@@ -838,6 +872,33 @@ test "save/load round-trip persists pad modes across sampler, drum, and slicer" 
     try testing.expectEqual(pad_mod.WarpMethod.tones, sl.slices[1].warp_method);
 }
 
+test "save/load keeps row loops with a shorter variant active" {
+    const testing = std.testing;
+    var path = TestProjectPath.init();
+    defer path.deinit();
+    var session = try Session.initDefault(testing.allocator);
+    defer session.deinit();
+    try session.setInstrument(0, .drum_machine);
+    _ = try session.addTrack("chops");
+    try session.setInstrument(1, .slicer);
+    session.racks.items[1].instrument.slicer.sliceInto(2);
+    inline for (.{ &session.racks.items[0].instrument.drum_machine, &session.racks.items[1].instrument.slicer }) |grid| {
+        grid.setStepCount(128);
+        grid.setLaneLen(0, 95);
+        try testing.expect(grid.addVariant());
+        grid.setStepCount(64);
+    }
+
+    var loaded = try testRoundTrip(&session, try path.get());
+    defer loaded.deinit();
+    inline for (.{ &loaded.racks.items[0].instrument.drum_machine, &loaded.racks.items[1].instrument.slicer }) |grid| {
+        try testing.expectEqual(64, grid.step_count);
+        grid.selectVariant(0);
+        try testing.expectEqual(128, grid.step_count);
+        try testing.expectEqual(95, grid.laneLen(0));
+    }
+}
+
 test "save/load round-trip persists a slicer's variant bank and choke groups" {
     const testing = std.testing;
     var project_path = TestProjectPath.init();
@@ -930,6 +991,26 @@ test "save/load keeps short chops at both ends of a sample" {
     const restored = &loaded.racks.items[0].instrument.slicer;
     try testing.expectEqual(sl.slices[0].end_norm, restored.slices[0].end_norm);
     try testing.expectEqual(sl.slices[1].start_norm, restored.slices[1].start_norm);
+}
+
+test "save/load keeps a slice release shorter than a millisecond" {
+    const testing = std.testing;
+    var path = TestProjectPath.init();
+    defer path.deinit();
+    var session = try Session.initDefaultWithSampleRate(testing.allocator, 48_000);
+    defer session.deinit();
+    try session.setInstrument(0, .slicer);
+    const sl = &session.racks.items[0].instrument.slicer;
+    const samples = try testing.allocator.alloc(f32, 48);
+    @memset(samples, 0);
+    sl.setSamples(samples, "click");
+    sl.sliceInto(2);
+    sl.setParamAbsolute(Slicer.paramId(0, 6), 0.005);
+    try testing.expectEqual(@as(f32, 0.0005), sl.slices[0].release_s);
+
+    var loaded = try testRoundTrip(&session, try path.get());
+    defer loaded.deinit();
+    try testing.expectEqual(sl.slices[0].release_s, loaded.racks.items[0].instrument.slicer.slices[0].release_s);
 }
 
 test "save/load keeps a split slice's inherited attack" {
@@ -2207,6 +2288,32 @@ test "a project's samples survive the file being moved on its own" {
     try testing.expectApproxEqAbs(@as(f32, -0.25), pad.samples[3], wav_eps);
 }
 
+test "save/load keeps factory hits after splitting drums into samplers" {
+    const testing = std.testing;
+    var path = TestProjectPath.init();
+    defer path.deinit();
+    var session = try Session.initDefault(testing.allocator);
+    defer session.deinit();
+    try session.setInstrument(0, .drum_machine);
+    const dm = &session.racks.items[0].instrument.drum_machine;
+    try dm.loadKitVariant(drum_kit.byName("digital").?);
+    dm.toggleStep(0, 0);
+    const count = try session.splitDrumTrack(0);
+
+    var loaded = try testRoundTrip(&session, try path.get());
+    defer loaded.deinit();
+    try testing.expectEqual(count, loaded.racks.items.len);
+    for (session.racks.items, loaded.racks.items) |before, after| {
+        const samples = before.instrument.sampler.pad.samples;
+        const restored = after.instrument.sampler.pad.samples;
+        try testing.expect(samples.len > 0);
+        try testing.expectEqual(samples.len, restored.len);
+        for (samples, restored) |a, b| {
+            try testing.expectApproxEqAbs(std.math.clamp(a, -1, 1), b, 0.0001);
+        }
+    }
+}
+
 test "save/load round-trip regenerates the kit rather than shipping its audio" {
     const testing = std.testing;
     var project_path = TestProjectPath.init();
@@ -2931,6 +3038,31 @@ test "a loaded project renders sample-identical to the session that saved it" {
         try testing.expect(peak > 1e-4);
         for (live, reloaded) |a, b| try testing.expectApproxEqAbs(a, b, 1e-6);
     }
+}
+
+test "save/load keeps both sides of a vertical pitch bend" {
+    const testing = std.testing;
+    var path = TestProjectPath.init();
+    defer path.deinit();
+    var session = try Session.initDefault(testing.allocator);
+    defer session.deinit();
+    try session.setInstrument(0, .poly_synth);
+    const pp = &session.racks.items[0].pattern_player.?;
+    pp.addNote(.{ .pitch = 60, .start_beat = 0, .duration_beat = 2 });
+    const curve = &pp.notes[0].pitch_bend;
+    try testing.expect(curve.setPoint(0, 0));
+    try testing.expect(curve.setPoint(0.5, 2));
+    try testing.expect(curve.setPoint(1, 9));
+    try testing.expect(curve.movePoint(1, 1, 2));
+    try testing.expectEqual(1, curve.valueAt(0.5));
+    try session.stampClip(0, 0);
+
+    var loaded = try testRoundTrip(&session, try path.get());
+    defer loaded.deinit();
+    const restored = loaded.racks.items[0].pattern_player.?.notes[0].pitch_bend;
+    try testing.expectEqual(1, restored.valueAt(0.5));
+    try testing.expectEqualDeep(curve.*, restored);
+    try testing.expectEqualDeep(curve.*, loaded.arrangement.lane(0).?.clips.items[0].content.melodic.notes[0].pitch_bend);
 }
 
 test "save/load preserves per-note pitch bend breakpoints" {

@@ -564,11 +564,13 @@ pub fn buildSession(allocator: std.mem.Allocator, snap: *const Snapshot) !Sessio
                     }
                     // Same "the file is the source of truth even when silent"
                     // rule as the choke groups above.
+                    // Row loops belong to the whole bank. The active variant
+                    // can be too short to hear an override that others use.
                     for (&dmp.pad_len) |*l| l.* = 0;
                     for (ds.pad_len, 0..) |l, pad| {
                         if (pad >= DrumMachine.max_pads) break;
                         const source_spb = std.math.clamp(ds.variants[dmp.variant].steps_per_beat, 1, 32);
-                        dmp.setPadLen(@intCast(pad), scaleStep(l, source_spb));
+                        dmp.pad_len[pad] = scaleStep(l, source_spb);
                     }
                     // Only materialize a pad the file actually marked `used`
                     // (see PadSnap's doc comment) - an omitted entry or an
@@ -592,6 +594,7 @@ pub fn buildSession(allocator: std.mem.Allocator, snap: *const Snapshot) !Sessio
                 const slicer = try Slicer.init(allocator, sr, &engine.transport);
                 rack.instrument = .{ .slicer = slicer };
                 const sl = &rack.instrument.slicer;
+                    sl.rename(sls.name);
                     const count: u8 = @intCast(@min(sls.slices.len, Slicer.max_slices));
                     sl.slice_count = count;
                     for (sls.slices[0..count], sl.slices[0..count]) |ps, *p| {
@@ -625,14 +628,12 @@ pub fn buildSession(allocator: std.mem.Allocator, snap: *const Snapshot) !Sessio
                         if (i >= Slicer.max_slices) break;
                         sl.choke_group[i] = @min(g, Slicer.max_choke_groups);
                     }
-                    // After the step count is settled above - setSliceLen
-                    // reads it to decide whether a length is an override at
-                    // all (same order the drum load uses).
+                    // As with drum pads, keep overrides for longer variants.
                     for (&sl.slice_len) |*l| l.* = 0;
                     for (sls.slice_len, 0..) |l, i| {
                         if (i >= Slicer.max_slices) break;
                         const source_spb = std.math.clamp(sls.variants[sl.variant].steps_per_beat, 1, 32);
-                        sl.setSliceLen(@intCast(i), scaleStep(l, source_spb));
+                        sl.slice_len[i] = scaleStep(l, source_spb);
                     }
                     sl.setSwing(sls.swing);
             },
@@ -1010,7 +1011,8 @@ pub fn applyPadSnap(p: *Pad, ps: PadSnap) void {
     p.attack_s        = finiteClamp(f32, ps.attack_s, 0.0, 5.0, 0.001);
     p.decay_s         = finiteClamp(f32, ps.decay_s, 0.0, 5.0, 0.0);
     p.sustain         = finiteClamp(f32, ps.sustain, 0.0, 1.0, 1.0);
-    p.release_s       = finiteClamp(f32, ps.release_s, 0.001, 5.0, 0.005);
+    // Trimming a hit can cap its release below the 1 ms nudge minimum.
+    p.release_s       = finiteClamp(f32, ps.release_s, 0.0, 5.0, 0.005);
     p.env_curve       = finiteClamp(f32, ps.env_curve, -1.0, 1.0, 0.0);
     p.fade_in_s       = finiteClamp(f32, ps.fade_in_s, 0.0, 5.0, 0.0);
     p.fade_out_s      = finiteClamp(f32, ps.fade_out_s, 0.0, 5.0, 0.0);
