@@ -190,7 +190,7 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.key("M",            "jump to the master row and open its FX chain");
     t.key("< / >",        "pan left / right  (5% per step)");
     t.key("- / +",        "track gain −1 dB / +1 dB  (= also works) - group row: bus fader; MASTER: master gain");
-    t.key("a",            "add synth track - joins the group under the cursor (or the cursor track's own group)");
+    t.key("a",            "add an empty track in the current group, if any");
     t.key("I",            "change selected track's instrument - opens the picker, keeps notes when the old/new kinds are compatible");
     t.key("f",            "preset picker for the selected track - synth patch + its FX chain, drum kit, or SoundFont preset");
     t.key("dd",           "delete selected track, no confirm - on a group row: delete the group (members ungroup)");
@@ -677,6 +677,15 @@ test "help names the arrangement yank operator and counted bar jump" {
     try expectBinding(&t, .arrangement, "dd / yy", "lane");
     try expectBinding(&t, .arrangement, "v / V", "yank");
     try expectBinding(&t, .arrangement, "G / gG", "3G");
+}
+
+test "help for track creation describes an empty instrument slot" {
+    const commands = @import("commands.zig");
+    var t = HelpText{};
+    buildHelp(&t, commands.cmds, &.{});
+    try expectBinding(&t, .tracks, "a", "empty track");
+    const i = search(commands.cmds, &.{}, ":track-add", 0, 1) orelse return error.MissingCommand;
+    try std.testing.expect(std.mem.indexOf(u8, t.line(i), "empty track") != null);
 }
 
 test "help section jumps land on each section's spacer line" {
