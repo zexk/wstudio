@@ -2248,6 +2248,10 @@ pub const App = struct {
 
     fn handleKeyBuiltin(self: *App, key_in: modal_mod.Key, now_ns: i96) void {
         self.now_ns = now_ns;
+        const browser_search = self.view == .file_browser and self.modal.mode == .search;
+        defer if (browser_search and self.view == .file_browser and self.modal.mode == .normal and self.browser_visual_anchor != null) {
+            self.modal.mode = .visual;
+        };
         if (key_in == .ctrl_c) {
             if (self.modal.mode == .command or self.modal.mode == .search) {
                 self.applyAction(self.modal.handle(key_in), now_ns);

@@ -9437,6 +9437,28 @@ test "editor command state records a prompt cancellation inside a macro" {
     try std.testing.expectEqual(@as(u16, 1), app.piano_cursor_step);
 }
 
+test "editor command state keeps a browser pad selection visible after / search" {
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    for ([_][]const u8{ "a.wav", "b.wav" }) |name|
+        try tmp.dir.writeFile(std.testing.io, .{ .sub_path = name, .data = "" });
+    var app = try appRootedAt(&tmp);
+    defer app.deinit();
+    try app.session.setInstrument(0, .drum_machine);
+    app.view = .drum_grid;
+    app.drum_track = 0;
+    app.openBrowser(.{ .load_pad = 0 });
+    for ([_]ws.input.Key{ .enter, .escape, .ctrl_c }) |key| {
+        typeKeys(&app, "gv/b");
+        app.handleKey(key, 0);
+        try std.testing.expectEqual(ws.input.Mode.visual, app.modal.mode);
+        try std.testing.expectEqual(@as(?usize, 0), app.browser_visual_anchor);
+        app.handleKey(.escape, 0);
+        try std.testing.expect(app.browser_visual_anchor == null);
+        try std.testing.expectEqual(AppView.file_browser, app.view);
+    }
+}
+
 test "pendingCmdText renders operator, count, and visual width" {
     var app = try testApp();
     defer app.deinit();
