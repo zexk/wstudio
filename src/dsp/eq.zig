@@ -666,14 +666,17 @@ pub const ParametricEq = struct {
             self.auto_gain_db = 0.0;
             return;
         }
-        var sum_db: f32 = 0.0;
-        for (auto_gain_probe_freqs) |f| {
-            var mag: f32 = 1.0;
-            for (&self.bands) |*b| if (b.enabled) {
-                mag *= bandMagnitude(b, f, self.sr);
-            };
-            sum_db += types.gainToDb(mag);
+        var magnitudes: [auto_gain_probe_freqs.len]f32 = @splat(1);
+        for (&self.bands) |*band| {
+            if (!band.enabled) continue;
+            // The live coefficients include the last detector window.
+            // Measure the knob settings without disturbing that window.
+            var fixed = band.*;
+            if (fixed.dyn_enabled) fixed.recompute(self.sr);
+            for (auto_gain_probe_freqs, &magnitudes) |f, *mag| mag.* *= bandMagnitude(&fixed, f, self.sr);
         }
+        var sum_db: f32 = 0.0;
+        for (magnitudes) |mag| sum_db += types.gainToDb(mag);
         const avg = sum_db / @as(f32, @floatFromInt(auto_gain_probe_freqs.len));
         self.auto_gain_db = std.math.clamp(-avg, -18.0, 18.0);
     }
@@ -1320,4 +1323,27 @@ test "broadening a narrow bell cannot boost a stored tone past its gain" {
     @memset(&buf, 0);
     eq.processBlock(&buf);
     try std.testing.expectApproxEqAbs(@as(f32, 0), std.mem.max(Sample, &buf), 2);
+}
+
+test "auto gain ignores active dynamic cuts when a different knob is touched" {
+    var eq = ParametricEq.init(48_000);
+    eq.setType(3, .lowshelf, 1);
+    eq.setFreq(3, 1000);
+    eq.setDynEnabled(3, true);
+    eq.setDynThreshold(3, -40);
+    eq.setDynAmount(3, -18);
+    eq.setAutoGain(true);
+    const before = eq.auto_gain_db;
+    var buf: [4800 * 2]Sample = undefined;
+    for (0..4800) |i| {
+        const x = 0.5 * @sin(2 * std.math.pi * @as(f32, @floatFromInt(i)) / 48);
+        buf[2 * i] = x;
+        buf[2 * i + 1] = x;
+    }
+    eq.processBlock(&buf);
+    try std.testing.expect(eq.bands[3].dyn_factor > 0.9);
+    const live = eq.bands[3].coeffs;
+    eq.setGain(0, 0);
+    try std.testing.expectApproxEqAbs(before, eq.auto_gain_db, 1e-4);
+    try std.testing.expectEqual(live, eq.bands[3].coeffs);
 }
