@@ -179,7 +179,7 @@ const RenderRun = struct {
         if (self.frames_rendered < self.content_frames)
             frames = @intCast(@min(frames, self.content_frames - self.frames_rendered));
         const samples = block[0 .. frames * engine_mod.channels];
-        if (self.isolated_track) |track| engine.processTrack(track, samples) else engine.process(samples);
+        engine.processOffline(self.isolated_track, samples);
         self.frames_left -= frames;
         self.frames_rendered += frames;
         return samples;
@@ -614,4 +614,45 @@ test "rendering the same session twice gives the same audio" {
     for (first) |s| peak = @max(peak, @abs(s));
     try std.testing.expect(peak > 0.01); // the notes actually sounded
     try std.testing.expectEqualSlices(types.Sample, first, second);
+}
+
+test "offline render excludes the click, preview, monitored input and live MIDI" {
+    var session = try Session.initDefaultWithSampleRate(std.testing.allocator, 48_000);
+    defer session.deinit();
+    try session.setInstrument(0, .poly_synth);
+    const engine = session.engine;
+    const clip = try std.testing.allocator.alloc(f32, 4_800);
+    @memset(clip, 0.125);
+    engine.preview.setSamples(clip, "audition");
+    session.setMetronome(true);
+    _ = engine.send(.preview_play);
+    engine.monitorInput(&.{0.25});
+    _ = engine.sendMidi(.{ .note_on = .{ .track = 0, .note = 60, .velocity = 1 } });
+    engine.setResampleSource(.master);
+
+    var buffer: [256 * engine_mod.channels]types.Sample = undefined;
+    render(&session, &buffer, 0);
+    try std.testing.expect(std.mem.allEqual(types.Sample, &buffer, 0));
+    try std.testing.expect(engine.popResample() == null);
+    try std.testing.expect(engine.metronome_enabled);
+    engine.process(&buffer);
+    try std.testing.expect(buffer[0] >= 0.25);
+    try std.testing.expect(engine.track_peak[0][0] > 0);
+    try std.testing.expect(engine.popResample() != null);
+}
+
+test "offline render leaves an armed count-in and live playhead untouched" {
+    var session = try Session.initDefaultWithSampleRate(std.testing.allocator, 48_000);
+    defer session.deinit();
+    const engine = session.engine;
+    _ = engine.send(.{ .seek_frames = 321 });
+    _ = engine.send(.{ .record = 1 });
+    var buffer: [256 * engine_mod.channels]types.Sample = undefined;
+    engine.process(&buffer);
+    const remaining = engine.pre_roll_frames_remaining;
+    try std.testing.expect(remaining > 0);
+    render(&session, &buffer, 0);
+    try std.testing.expectEqual(remaining, engine.pre_roll_frames_remaining);
+    try std.testing.expectEqual(321, engine.uiSnapshot().position_frames);
+    try std.testing.expect(std.mem.allEqual(types.Sample, &buffer, 0));
 }

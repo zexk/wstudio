@@ -36,6 +36,7 @@ pub const max_sends_per_track = @import("../project.zig").max_sends_per_track;
 
 pub const SpectrumSource = enum { none, track, master, group };
 pub const ResampleSource = union(enum) { off, track: u16, group: u8, master };
+const RenderTarget = union(enum) { live, mix, track: u16 };
 
 pub const Command = union(enum) {
     play,
@@ -1336,13 +1337,13 @@ pub const Engine = struct {
             const roll = out[0 .. roll_frames * channels];
             for (&self.sidechain_captures) |*c| c.captured = false;
             self.firePreRoll(roll, roll_frames);
-            self.renderMaster(roll, roll_frames);
+            self.renderMaster(roll, roll_frames, true);
         }
-        if (frames > roll_frames) self.renderPlayback(out[roll_frames * channels ..], frames - roll_frames, null);
+        if (frames > roll_frames) self.renderPlayback(out[roll_frames * channels ..], frames - roll_frames, .live);
         self.publishBlock(out, track_count);
     }
 
-    fn renderPlayback(self: *Engine, out: []Sample, frames: u32, isolated_track: ?u16) void {
+    fn renderPlayback(self: *Engine, out: []Sample, frames: u32, render_target: RenderTarget) void {
         const t = &self.transport;
         const looping = t.playing and t.loop_enabled and t.loop_end_frames > t.loop_start_frames;
         if (looping) t.advance(0); // A seek may have landed at or beyond the loop end.
@@ -1350,32 +1351,36 @@ pub const Engine = struct {
         while (offset < frames) {
             const count: u32 = if (looping) @intCast(@min(frames - offset, t.loop_end_frames - t.position_frames)) else frames - offset;
             const span = out[offset * channels ..][0 .. count * channels];
-            if (isolated_track != null) @memset(self.resample_scratch[0..span.len], 0);
-            self.renderTracks(span, count, isolated_track);
-            if (isolated_track != null) {
+            if (render_target == .track) @memset(self.resample_scratch[0..span.len], 0);
+            self.renderTracks(span, count, render_target);
+            if (render_target == .track) {
                 @memcpy(span, self.resample_scratch[0..span.len]);
             } else {
-                if (self.metronome_enabled) {
-                    self.fireMetronome(span, count);
-                } else {
-                    self.metronome.active = false;
+                if (render_target == .live) {
+                    if (self.metronome_enabled) {
+                        self.fireMetronome(span, count);
+                    } else {
+                        self.metronome.active = false;
+                    }
                 }
-                self.renderMaster(span, count);
+                self.renderMaster(span, count, render_target == .live);
             }
             t.advance(count);
             offset += count;
         }
     }
 
-    fn renderMaster(self: *Engine, out: []Sample, frames: u32) void {
+    fn renderMaster(self: *Engine, out: []Sample, frames: u32, live: bool) void {
         const master_tap: ?SpectrumTap = if (self.active_spectrum_source == .master and self.active_spectrum_target != null)
             .{ .target = self.active_spectrum_target.?, .analyzer = &self.master_spectrum, .pre = self.spectrum_pre }
         else
             null;
         self.processChainWithSidechain(self.master_chain.slice(), &self.master_sidechain_sources, out, frames, master_tap, &.{});
 
-        self.preview.processBlock(out);
-        self.mixMonitoredInput(out);
+        if (live) {
+            self.preview.processBlock(out);
+            self.mixMonitoredInput(out);
+        }
 
         const master_gains = self.automation_bus[0..frames];
         const master_automated = self.master_gain_automation.fillValues(master_gains, self.transport.positionBeats(), 1.0 / self.transport.framesPerBeat(), self.master_gain);
@@ -1385,7 +1390,7 @@ pub const Engine = struct {
             out[frame * channels + 1] *= gain;
         }
         self.limiter.processBlock(out);
-        if (self.resample_source_kind.load(.acquire) == 3) self.captureResample(out, frames);
+        if (live and self.resample_source_kind.load(.acquire) == 3) self.captureResample(out, frames);
 
         if (master_tap == null) {
             self.master_spectrum.push(out);
@@ -1431,18 +1436,24 @@ pub const Engine = struct {
     /// sends, groups, and master processing. Other tracks still run so any
     /// sidechain detector feeding this track has its normal signal.
     pub fn processTrack(self: *Engine, track: u16, out: []Sample) void {
+        self.processOffline(track, out);
+    }
+
+    /// The caller owns the engine. Keep live MIDI, count-in, monitoring,
+    /// capture and playhead publication on the realtime callback.
+    pub fn processOffline(self: *Engine, track: ?u16, out: []Sample) void {
         const frames: u32 = @intCast(out.len / channels);
         std.debug.assert(frames <= types.max_block_frames);
         @memset(out, 0.0);
-        if (track >= self.track_count.load(.acquire)) return;
+        if (track) |ti| if (ti >= self.track_count.load(.acquire)) return;
 
         self.lockGraph();
         defer self.unlockGraph();
         const mode = FloatMode.enter();
         defer mode.restore();
 
-        self.drainCommands();
-        self.renderPlayback(out, frames, track);
+        self.drainControls();
+        self.renderPlayback(out, frames, if (track) |ti| .{ .track = ti } else .mix);
     }
 
     fn lockGraph(self: *Engine) void {
@@ -1889,7 +1900,7 @@ pub const Engine = struct {
     /// chain that reads its captured signal, never twice (that would
     /// double-tick a stateful instrument's envelopes/oscillator phase within
     /// one block).
-    fn renderOneTrack(self: *Engine, ti: u16, out: []Sample, frames: u32, beat_pos: f64, any_solo: bool, max_route_latency: u32, isolated_track: ?u16) void {
+    fn renderOneTrack(self: *Engine, ti: u16, out: []Sample, frames: u32, beat_pos: f64, any_solo: bool, max_route_latency: u32, render_target: RenderTarget) void {
         const track = self.trackAt(ti);
         // One snapshot for this whole render pass - the control thread may
         // flip `track.chain`'s active buffer between calls to `slice()`, so
@@ -2014,7 +2025,7 @@ pub const Engine = struct {
         else
             null;
         self.processChainWithSidechain(chain, &self.track_sidechain[ti], scratch, frames, track_tap, parameter_events[0..parameter_event_count]);
-        if (isolated_track == ti) @memcpy(self.resample_scratch[0 .. frames * channels], scratch);
+        if (render_target == .track and render_target.track == ti) @memcpy(self.resample_scratch[0 .. frames * channels], scratch);
         // If this track is itself a registered sidechain-detector source,
         // finalize its capture now - before `scratch` gets reused by the
         // next track rendered. Captured regardless of mute/solo (a muted
@@ -2093,7 +2104,7 @@ pub const Engine = struct {
         // read back out of `track_peak` on every frame.
         var peak_l = self.track_peak[ti][0];
         var peak_r = self.track_peak[ti][1];
-        const resample_track = isolated_track == null and self.resample_source_kind.load(.acquire) == 1 and self.resample_source_index.load(.acquire) == ti;
+        const resample_track = render_target == .live and self.resample_source_kind.load(.acquire) == 1 and self.resample_source_index.load(.acquire) == ti;
         const resample_signal = self.resample_scratch[0 .. frames * channels];
         if (automated) {
             for (0..frames) |i| {
@@ -2251,7 +2262,7 @@ pub const Engine = struct {
         }
     }
 
-    fn renderTracks(self: *Engine, out: []Sample, frames: u32, isolated_track: ?u16) void {
+    fn renderTracks(self: *Engine, out: []Sample, frames: u32, render_target: RenderTarget) void {
         const track_count = self.track_count.load(.acquire);
         // When any track OR any bus is soloed, only soloed tracks/buses are
         // audible - a bus solo is folded into the same global flag rather
@@ -2333,7 +2344,7 @@ pub const Engine = struct {
                 };
             }
             if (dup) continue;
-            self.renderOneTrack(ti, out, frames, beat_pos, any_solo, max_route_latency, isolated_track);
+            self.renderOneTrack(ti, out, frames, beat_pos, any_solo, max_route_latency, render_target);
         }
 
         // Phase 2: every other track, in original order, skipping whatever
@@ -2353,7 +2364,7 @@ pub const Engine = struct {
                 };
             }
             if (already_done) continue;
-            self.renderOneTrack(ti, out, frames, beat_pos, any_solo, max_route_latency, isolated_track);
+            self.renderOneTrack(ti, out, frames, beat_pos, any_solo, max_route_latency, render_target);
         }
 
         // Each active group's FX chain applies to its submix, then the
@@ -2395,7 +2406,7 @@ pub const Engine = struct {
             // track peak gives.
             var peak_l = self.group_peak[gi][0];
             var peak_r = self.group_peak[gi][1];
-            const resample_group = isolated_track == null and self.resample_source_kind.load(.acquire) == 2 and self.resample_source_index.load(.acquire) == gi;
+            const resample_group = render_target == .live and self.resample_source_kind.load(.acquire) == 2 and self.resample_source_index.load(.acquire) == gi;
             const resample_signal = self.resample_scratch[0 .. frames * channels];
             for (0..frames) |frame| {
                 const gain = if (group_automated) group_gains[frame] else g.gain;
