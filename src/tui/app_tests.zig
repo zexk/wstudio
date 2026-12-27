@@ -9095,6 +9095,19 @@ test "piano roll count paste works from visual mode and dot keeps the original c
     try std.testing.expectEqual(@as(u16, 4), pp.note_count);
 }
 
+test "piano roll range paste keeps offsets in the last step and skips later notes" {
+    var app = try pianoRollApp();
+    defer app.deinit();
+    const pp = &app.session.racks.items[0].pattern_player.?;
+    pp.length_beats = 4;
+    pp.addNote(.{ .pitch = 60, .start_beat = 1.0 / 32.0, .duration_beat = 0.125 });
+    pp.addNote(.{ .pitch = 62, .start_beat = 0.25, .duration_beat = 0.25 });
+    typeKeys(&app, "VlygGp");
+    try std.testing.expectEqual(@as(u16, 3), pp.note_count);
+    try std.testing.expect(pp.noteAt(60, 3.75 + 1.0 / 32.0) != null);
+    try std.testing.expect(pp.noteAt(62, 3.75) == null);
+}
+
 test "piano roll count paste tiles the range yank back-to-back" {
     var app = try pianoRollApp();
     defer app.deinit();

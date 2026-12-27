@@ -1463,8 +1463,7 @@ fn deleteSelection(app: *App, pp: *pattern_mod.PatternPlayer) void {
 /// Paste the range clipboard starting at the cursor step, overwriting
 /// whatever already sits at each destination pitch/step. A count tiles
 /// the yank back-to-back (`3p` = three copies, each one yank-length
-/// later) - the loop-building gesture; copies clamp against the pattern
-/// end like a single paste always has.
+/// later). Keep the original offsets up to the end of the pattern.
 fn pasteSelection(app: *App, pp: *pattern_mod.PatternPlayer, reps: u32) void {
     const clip = app.piano_range_clip orelse {
         app.setStatus("nothing yanked - select a range and y first", .{});
@@ -1481,7 +1480,8 @@ fn pasteSelection(app: *App, pp: *pattern_mod.PatternPlayer, reps: u32) void {
         if (base_beat >= pp.length_beats) break;
         for (clip.notes[0..clip.count]) |n| {
             var note = n;
-            note.start_beat = std.math.clamp(base_beat + n.start_beat, 0, @max(0, pp.length_beats - 1.0 / stepsPerBeatF(app)));
+            note.start_beat = base_beat + n.start_beat;
+            if (note.start_beat >= pp.length_beats - 1e-9) continue;
             pp.removeNote(note.pitch, note.start_beat);
             if (!pp.tryAddNote(note)) {
                 if (pasted > 0) {
@@ -1501,6 +1501,8 @@ fn pasteSelection(app: *App, pp: *pattern_mod.PatternPlayer, reps: u32) void {
     app.last_edit = .{ .piano_range_paste = reps_wanted };
     if (rep < reps_wanted)
         app.setStatus("pasted {d} notes ({d} of {d} copies) - ran out of pattern", .{ pasted, rep, reps_wanted })
+    else if (cursor_beat + clip.length_beats * @as(f64, @floatFromInt(rep)) > pp.length_beats + 1e-9)
+        app.setStatus("pasted {d} notes - ran out of pattern", .{pasted})
     else
         app.setStatus("pasted {d} notes", .{pasted});
     syncLinkedClip(app);
