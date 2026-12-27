@@ -361,6 +361,8 @@ pub const SoundfontPlayer = struct {
             }
             self.spawnVoice(region, note, gain, block_start);
         }
+        // Stereo and layered regions belong to one key strike.
+        self.next_age +%= 1;
     }
 
     fn spawnVoice(self: *SoundfontPlayer, region: Region, note: u7, vel: f32, block_start: u32) void {
@@ -417,17 +419,17 @@ pub const SoundfontPlayer = struct {
             else
                 .{},
         };
-        self.next_age +%= 1;
     }
 
-    /// Start the release phase for every active, not-yet-releasing voice at
-    /// `note` - a note may be several voices (layered/stereo regions), all
-    /// release together. Doesn't touch `font`, so no lock needed (only the
-    /// audio thread ever mutates `voices`).
+    /// Release every layer of the oldest held strike on this key.
     fn noteOff(self: *SoundfontPlayer, note: u7) void {
         const sr: f64 = @floatFromInt(self.sample_rate);
+        var oldest: u64 = std.math.maxInt(u64);
         for (&self.voices) |*v| {
-            if (v.active and v.note == note and !v.releasing) {
+            if (v.active and v.note == note and !v.releasing) oldest = @min(oldest, v.age);
+        }
+        for (&self.voices) |*v| {
+            if (v.active and v.note == note and !v.releasing and v.age == oldest) {
                 const t = v.elapsed_frames / sr;
                 v.release_level = volEnvLevel(t, v.region);
                 v.release_start_frames = v.elapsed_frames;
@@ -803,6 +805,23 @@ test "one note-on's layered regions sharing an exclusive class don't choke each 
     for (p.voices) |v| {
         if (v.active) try std.testing.expectEqual(@as(u7, 64), v.note);
     }
+}
+
+test "note-off releases both layers of the oldest strike without cutting a retrigger" {
+    var p = try testPlayer();
+    defer p.deinit();
+    try installRoundRobinPair(&p);
+    for (p.font.?.presets[0].regions) |*r| {
+        r.seq_length = 1;
+        r.seq_position = 1;
+    }
+    p.trigger(60, 1, 0);
+    p.trigger(60, 1, 0);
+    for (p.voices[0..4]) |v| try std.testing.expect(v.active);
+    p.device().sendEvent(.{ .note_off = .{ .note = 60 } });
+    for (p.voices[0..4], 0..) |v, i| try std.testing.expectEqual(i < 2, v.releasing);
+    p.device().sendEvent(.{ .note_off = .{ .note = 60 } });
+    for (p.voices[0..4]) |v| try std.testing.expect(v.releasing);
 }
 
 test "voice stealing takes a released voice before a still-held older one" {
