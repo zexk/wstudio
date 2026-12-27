@@ -79,6 +79,7 @@ pub const Limiter = struct {
     deque: []usize,
     deque_head: usize = 0,
     deque_len: usize = 0,
+    window_start: usize = 0,
     /// Frames processed since init/reset - the absolute index new frames
     /// are written under and old ones expire from the deque against.
     frame_counter: usize = 0,
@@ -127,6 +128,7 @@ pub const Limiter = struct {
         @memset(self.peaks, 0.0);
         self.deque_head = 0;
         self.deque_len = 0;
+        self.window_start = 0;
         self.frame_counter = 0;
         self.tp.reset();
         self.tp_delay = .{ [_]Sample{0.0} ** tp_frames, [_]Sample{0.0} ** tp_frames };
@@ -148,6 +150,17 @@ pub const Limiter = struct {
         const lookahead_frames: usize = @intFromFloat(lookahead_ms * 0.001 * self.sample_rate);
         const true_peak = dsp.sanitizeParam(self.true_peak, 0.0, 1.0, 0.0) >= 0.5;
         const cap = self.delay[0].len;
+
+        // A longer lookahead moves the read head back into peaks that
+        // have expired. Only older peaks above the current maximum can win.
+        const start = self.frame_counter -| lookahead_frames;
+        while (self.window_start > start) {
+            self.window_start -= 1;
+            if (self.peaks[self.window_start % cap] <= self.peaks[self.deque[self.deque_head] % cap]) continue;
+            self.deque_head = (self.deque_head + cap - 1) % cap;
+            self.deque[self.deque_head] = self.window_start;
+            self.deque_len += 1;
+        }
 
         const alr_on = dsp.sanitizeParam(self.alr, 0.0, 1.0, 0.0) >= 0.5;
         const alr_knee_db = dsp.sanitizeParam(self.alr_knee_db, 0.0, 24.0, 6.0);
@@ -217,8 +230,8 @@ pub const Limiter = struct {
             // the ring has and overwrite the front (reachable at maximum
             // lookahead on a level that decays monotonically for a whole
             // window, which never pops anything off the back).
-            const window_start = self.frame_counter -| lookahead_frames;
-            while (self.deque_len > 0 and self.deque[self.deque_head] < window_start) {
+            self.window_start = self.frame_counter -| lookahead_frames;
+            while (self.deque_len > 0 and self.deque[self.deque_head] < self.window_start) {
                 self.deque_head = (self.deque_head + 1) % cap;
                 self.deque_len -= 1;
             }
@@ -560,4 +573,23 @@ test "a lower ceiling also limits peaks already waiting in lookahead" {
     try std.testing.expectEqual(@as(Sample, -0.25), buf[200]);
     try std.testing.expectEqual(@as(Sample, 0.125), buf[201]);
     try std.testing.expectEqual(@as(Sample, 0.125 * 0.25), buf[0]);
+}
+
+test "increasing lookahead catches peaks that left the shorter window" {
+    var lim = try Limiter.init(std.testing.allocator, 48_000);
+    defer lim.deinit(std.testing.allocator);
+    lim.ceiling = 0.5;
+    lim.release_ms = 1;
+    var buf = [_]Sample{0.25} ** (240 * 2);
+    buf[40] = 4;
+    buf[140] = -2;
+    lim.processBlock(&buf);
+    try std.testing.expect(lim.gain > 0.9);
+
+    lim.lookahead_ms = 5;
+    @memset(&buf, 0);
+    lim.processBlock(&buf);
+    try std.testing.expectEqual(@as(Sample, 0.5), buf[40]);
+    try std.testing.expectEqual(@as(Sample, 0.25 / 8.0), buf[0]);
+    try std.testing.expect(@abs(buf[140]) <= lim.ceiling);
 }
