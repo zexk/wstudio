@@ -358,7 +358,7 @@ pub const FxUnit = struct {
                 if (self.payload == .sidechain) self.payload.sidechain.reset();
                 return;
             }
-            self.processPayload(buf);
+            self.withModulation(.render, buf);
             return;
         }
         // Fading: keep a dry copy to blend against. Chunked so the copy is
@@ -377,7 +377,7 @@ pub const FxUnit = struct {
             if (detector) |d| {
                 self.payload.sidechain.detector = if (d.len == buf.len) d[off..][0..len] else null;
             }
-            self.processPayload(slice);
+            self.withModulation(.render, slice);
             var f: usize = 0;
             while (f + 1 < len) : (f += 2) {
                 self.wet = if (target > self.wet)
@@ -395,7 +395,9 @@ pub const FxUnit = struct {
         }
     }
 
-    fn processPayload(self: *FxUnit, buf: []types.Sample) void {
+    /// Delay compensation must see the same effective knobs as rendering.
+    /// Both calls run on the audio thread and restore the saved controls.
+    fn withModulation(self: *FxUnit, comptime action: enum { render, latency }, buf: []types.Sample) if (action == .render) void else u32 {
         const max_params = 256;
         var modded_idx: [max_params]u16 = undefined;
         var modded_base: [max_params]f32 = undefined;
@@ -404,7 +406,7 @@ pub const FxUnit = struct {
         // An EQ kind changes which knob shares the gain/slope row and can
         // turn dynamics off. Solo also changes the other bands' switches.
         var eq_base: [eq_mod.num_eq_bands]struct { gain: f32, slope: u8, dyn: bool, solo: bool } = undefined;
-        const count = fx_params.paramCount(self.kind());
+        const count = if (self.mod_bus != null and self.mod_bus.?.count != 0) fx_params.paramCount(self.kind()) else 0;
         std.debug.assert(count <= max_params);
         for (0..count) |idx| {
             if (!fx_params.isAutomatable(self.kind(), idx)) continue;
@@ -438,11 +440,11 @@ pub const FxUnit = struct {
             fx_params.setParamAbsolute(&self.payload, idx, value);
         }
 
-        switch (self.payload) {
+        const result = if (action == .latency) self.payload.device().latencyFrames() else switch (self.payload) {
             .clap => |v| v.device().process(buf),
             .vst3 => |v| v.device().process(buf),
             inline else => |*v| v.processBlock(buf),
-        }
+        };
 
         // Twice, because a setter can clamp against a sibling field that is
         // still holding *its* modulated value on the first pass - the same
@@ -464,6 +466,7 @@ pub const FxUnit = struct {
                 b.solo = base.solo;
             }
         }
+        return result;
     }
 
     fn reset(self: *FxUnit) void {
@@ -475,6 +478,10 @@ pub const FxUnit = struct {
         // it must not claim the payload's latency and have the engine
         // compensate for a unit that is not running.
         if (self.bypassed and self.wet == 0.0) return 0;
+        if (self.mod_bus != null and self.mod_bus.?.count != 0) switch (self.payload) {
+            .pitch_shift, .limiter, .sat, .tape => return self.withModulation(.latency, &.{}),
+            else => {},
+        };
         return self.payload.device().latencyFrames();
     }
 
@@ -1498,7 +1505,7 @@ test "rack duplication cleans partial instruments after allocation failure" {
 }
 
 test "modulating a cross-clamped param pair puts both bases back" {
-    // `processPayload` saves each modulated param's base, writes the
+    // `withModulation` saves each modulated param's base, writes the
     // modulated value, and writes the base back after the block. That round
     // trip is not the identity for a param whose setter clamps against a
     // sibling: the crossover's `setXoverLo` clamps against `xover_hi_hz`,
@@ -1631,5 +1638,36 @@ test "modulating both crossover points uses the pair for the current block" {
         for (expected, actual) |want, got| try std.testing.expectApproxEqAbs(want, got, 1e-5);
         try std.testing.expectEqual(@as(f32, 200), fx_params.getParam(&unit.payload, 0));
         try std.testing.expectEqual(@as(f32, 2000), fx_params.getParam(&unit.payload, 1));
+    }
+}
+
+test "rack latency reflects modulation without changing the saved controls" {
+    const cases = [_]struct { kind: FxKind, id: u16, amount: f32 }{
+        .{ .kind = .pitch_shift, .id = 2, .amount = 1.0 / 24.0 },
+        .{ .kind = .limiter, .id = 2, .amount = 0.5 },
+        .{ .kind = .limiter, .id = 3, .amount = 1 },
+        .{ .kind = .tape, .id = 4, .amount = -1 },
+        .{ .kind = .sat, .id = 2, .amount = -1 },
+    };
+    for (cases) |case| {
+        var fx: Fx = .{};
+        defer fx.deinit(std.testing.allocator);
+        const unit = try fx.insert(std.testing.allocator, 0, case.kind, 48_000);
+        const ref = try fx.insert(std.testing.allocator, 1, case.kind, 48_000);
+        var bus: FxModBus = .{};
+        unit.mod_bus = &bus;
+        const base = fx_params.getParam(&unit.payload, case.id);
+        const range = fx_params.paramRange(&unit.payload, case.id);
+        fx_params.setParamAbsolute(&ref.payload, case.id, base + case.amount * (range[1] - range[0]));
+        const expected = ref.latencyFrames();
+        try std.testing.expect(expected != unit.latencyFrames());
+        bus.add(unit.instance_id, case.id, case.amount);
+        try std.testing.expectEqual(expected, unit.latencyFrames());
+        var buf = [_]types.Sample{0} ** 1024;
+        unit.processBlock(&buf);
+        try std.testing.expectEqual(expected, unit.latencyFrames());
+        try std.testing.expectEqual(base, fx_params.getParam(&unit.payload, case.id));
+        unit.setBypassed(true);
+        try std.testing.expectEqual(@as(u32, 0), unit.latencyFrames());
     }
 }
