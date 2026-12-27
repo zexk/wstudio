@@ -629,6 +629,9 @@ pub const PolySynth = struct {
     // zig fmt: off
     held_notes:      [16]u7  = [_]u7{0}  ** 16,
     held_velocities: [16]f32 = [_]f32{0} ** 16,
+    /// Overlapping presses share a pitch in the stack and arp sequence,
+    /// but each has a matching key-up.
+    held_repeats:    [16]u16 = @splat(0),
     /// Per-note expression of each held key, so a mono/legato re-trigger and
     /// the arp both replay the note the roll actually wrote rather than a
     /// neutral copy of its pitch.
@@ -1525,6 +1528,7 @@ pub const PolySynth = struct {
             // envelope or recalculate a glide already in progress.
             if (oldest != null and self.held_count > 0) {
                 const i = self.held_count - 1;
+                if (self.held_notes[i] == note) return;
                 self.noteOnMono(self.held_notes[i], self.held_velocities[i], self.held_art[i], self.voice_mode == .mono);
                 return;
             }
@@ -1622,11 +1626,12 @@ pub const PolySynth = struct {
     }
 
     fn pushHeld(self: *PolySynth, note: u7, velocity: f32, art: dsp.Articulation) void {
+        var repeats: u16 = 0;
         for (0..self.held_count) |i| {
             if (self.held_notes[i] == note) {
-                self.held_velocities[i] = velocity;
-                self.held_art[i] = art;
-                return;
+                repeats = self.held_repeats[i] +| 1;
+                self.removeHeldAt(i);
+                break;
             }
         }
         if (self.held_count < self.held_notes.len) {
@@ -1634,6 +1639,7 @@ pub const PolySynth = struct {
             self.held_notes[self.held_count]      = note;
             // zig fmt: on
             self.held_velocities[self.held_count] = velocity;
+            self.held_repeats[self.held_count] = repeats;
             self.held_art[self.held_count] = art;
             self.held_count += 1;
         }
@@ -1642,16 +1648,23 @@ pub const PolySynth = struct {
     fn popHeld(self: *PolySynth, note: u7) void {
         for (0..self.held_count) |i| {
             if (self.held_notes[i] == note) {
-                self.held_count -= 1;
-                for (i..self.held_count) |j| {
-                    // zig fmt: off
-                    self.held_notes[j]      = self.held_notes[j + 1];
-                    // zig fmt: on
-                    self.held_velocities[j] = self.held_velocities[j + 1];
-                    self.held_art[j] = self.held_art[j + 1];
-                }
+                if (self.held_repeats[i] > 0) {
+                    self.held_repeats[i] -= 1;
+                } else self.removeHeldAt(i);
                 return;
             }
+        }
+    }
+
+    fn removeHeldAt(self: *PolySynth, i: usize) void {
+        self.held_count -= 1;
+        for (i..self.held_count) |j| {
+            // zig fmt: off
+            self.held_notes[j]      = self.held_notes[j + 1];
+            // zig fmt: on
+            self.held_velocities[j] = self.held_velocities[j + 1];
+            self.held_repeats[j] = self.held_repeats[j + 1];
+            self.held_art[j] = self.held_art[j + 1];
         }
     }
 
@@ -4616,6 +4629,38 @@ test "releasing a poly key after switching to legato leaves the first key held" 
     s.noteOff(64);
     try std.testing.expectEqual(.release, s.voices[1].stage);
     try std.testing.expect(s.voices[0].stage != .release);
+}
+
+test "overlapping strikes of one key keep mono and legato priority until the last release" {
+    for ([_]VoiceMode{ .mono, .legato }) |mode| {
+        var s = try testSynth();
+        defer s.deinit();
+        s.voice_mode = mode;
+        s.noteOn(60, 0.25);
+        s.noteOn(64, 0.5);
+        s.noteOn(60, 0.75);
+        const id = s.voices[0].id;
+        s.noteOff(60);
+        try std.testing.expectEqual(60, s.voices[0].note);
+        try std.testing.expectEqual(id, s.voices[0].id);
+        s.noteOff(60);
+        try std.testing.expectEqual(64, s.voices[0].note);
+        s.noteOff(64);
+        try std.testing.expectEqual(.release, s.voices[0].stage);
+    }
+}
+
+test "overlapping strikes of an arp key stay in rotation until the last release" {
+    var s = try testSynth();
+    defer s.deinit();
+    s.arp_on = true;
+    s.noteOn(60, 0.25);
+    s.noteOn(60, 0.75);
+    s.noteOff(60);
+    try std.testing.expectEqual(1, s.arp_latch_count);
+    try std.testing.expectEqual(0.75, s.arp_latch_vel[0]);
+    s.noteOff(60);
+    try std.testing.expectEqual(0, s.arp_latch_count);
 }
 
 test "poly mode note-off releases only oldest same-pitch voice" {
