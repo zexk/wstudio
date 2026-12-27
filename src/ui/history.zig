@@ -567,6 +567,8 @@ pub fn dropGroupPending(app: *App, idx: u8) usize {
         if (p.target == .group and p.target.group == idx) {
             p.deinit(app.allocator);
             app.pending_fx_nudge = null;
+        } else {
+            p.before.fx.clearGroupSidechains(idx);
         }
     }
     return app.history.dropGroup(app.allocator, idx);

@@ -1510,19 +1510,9 @@ pub const Session = struct {
         // track reorder never moves it. A delete does: the slot is freed in
         // place and the next `addGroup` takes the first free one, so a
         // reference left behind would duck to a group the user never picked.
-        const clearSc = struct {
-            fn go(fx: *rack_mod.Fx, gone: u8) void {
-                for (fx.units.items) |u| switch (u.payload) {
-                    .sidechain => |*c| if (c.sidechain_source) |sc| {
-                        if (sc.is_group and sc.track == gone) c.sidechain_source = null;
-                    },
-                    else => {},
-                };
-            }
-        }.go;
-        for (self.racks.items) |rack| clearSc(&rack.fx, idx);
-        for (&self.groups) |*slot| if (slot.*) |*grp| clearSc(&grp.fx, idx);
-        clearSc(&self.master_fx, idx);
+        for (self.racks.items) |rack| rack.fx.clearGroupSidechains(idx);
+        for (&self.groups) |*slot| if (slot.*) |*grp| grp.fx.clearGroupSidechains(idx);
+        self.master_fx.clearGroupSidechains(idx);
         for (self.racks.items, 0..) |rack, i| {
             var sc_buf: [rack_mod.Rack.chain_cap]?Compressor.SidechainSource = undefined;
             self.engine.setTrackSidechainSources(@intCast(i), rack.sidechainSources(&sc_buf));

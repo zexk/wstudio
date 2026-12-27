@@ -443,9 +443,22 @@ fn dropGroupStack(stack: *std.ArrayListUnmanaged(Entry), allocator: std.mem.Allo
     while (i > 0) {
         i -= 1;
         const drop = switch (stack.items[i]) {
-            .fx => |f| switch (f.target) {
-                .group => |g| g == idx,
-                else => false,
+            .fx => |*f| blk: {
+                f.fx.clearGroupSidechains(idx);
+                break :blk f.target == .group and f.target.group == idx;
+            },
+            .track_insert => |*s| blk: {
+                if (s.group == idx) s.group = null;
+                for (&s.sends) |*slot| {
+                    const send = slot.* orelse continue;
+                    if (send.target == .group and send.target.group == idx) slot.* = null;
+                }
+                s.rack.fx.clearGroupSidechains(idx);
+                break :blk false;
+            },
+            .track_kind_swap => |s| blk: {
+                s.rack.fx.clearGroupSidechains(idx);
+                break :blk false;
             },
             .mixer => |m| switch (m.target) {
                 .group => |g| g == idx,

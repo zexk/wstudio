@@ -1110,6 +1110,40 @@ test "reference mix survives track deletion without retargeting saved solos" {
     try std.testing.expect(app.session.project.tracks.items[0].soloed);
 }
 
+test "deleted group slot does not inherit a restored track's membership, sends or sidechains" {
+    var app = try testApp();
+    defer app.deinit();
+    const group = try app.session.addGroup("old bus");
+    app.session.assignTrackGroup(0, group);
+    app.session.setTrackSend(0, 0, .{ .group = group }, -6, false);
+    const duck = try app.session.racks.items[1].fx.insert(app.allocator, 0, .sidechain, app.session.project.sample_rate);
+    duck.payload.sidechain.sidechain_source = .{ .track = group, .is_group = true };
+    app.doTrackDel(0);
+    app.doTrackDel(0);
+    commands.run(&app, "group-del 1");
+    try std.testing.expectEqual(group, try app.session.addGroup("new bus"));
+    history.doUndo(&app);
+    history.doUndo(&app);
+
+    try std.testing.expectEqual(null, app.session.project.tracks.items[0].group);
+    try std.testing.expectEqual(null, app.session.project.tracks.items[0].sends[0]);
+    try std.testing.expectEqual(null, app.session.racks.items[1].fx.units.items[0].payload.sidechain.sidechain_source);
+}
+
+test "deleted group slot does not inherit a sidechain through FX undo" {
+    var app = try testApp();
+    defer app.deinit();
+    const group = try app.session.addGroup("old bus");
+    const duck = try app.session.master_fx.insert(app.allocator, 0, .sidechain, app.session.project.sample_rate);
+    duck.payload.sidechain.sidechain_source = .{ .track = group, .is_group = true };
+    history.recordFx(&app, .master);
+    duck.payload.sidechain.sidechain_source = null;
+    commands.run(&app, "group-del 1");
+    try std.testing.expectEqual(group, try app.session.addGroup("new bus"));
+    history.doUndo(&app);
+    try std.testing.expectEqual(null, app.session.master_fx.units.items[0].payload.sidechain.sidechain_source);
+}
+
 test "deleted group slot does not inherit saved reference solo" {
     var app = try testApp();
     defer app.deinit();

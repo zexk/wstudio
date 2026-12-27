@@ -692,6 +692,15 @@ pub const Fx = struct {
         return buf[0..len];
     }
 
+    pub fn clearGroupSidechains(self: *Fx, gone: u8) void {
+        for (self.units.items) |u| switch (u.payload) {
+            .sidechain => |*c| if (c.sidechain_source) |sc| {
+                if (sc.is_group and sc.track == gone) c.sidechain_source = null;
+            },
+            else => {},
+        };
+    }
+
     /// Sidechain-detector source per chain slot, parallel to `chain()`'s own
     /// device ordering (same units, same order, so the two always line up).
     /// Only `.sidechain` payloads with `sidechain_source` set produce a non-null
