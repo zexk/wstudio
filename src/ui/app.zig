@@ -307,6 +307,7 @@ pub const StepRangeClip = struct {
     /// spans every row. Only this band is allocated, and only it is freed.
     row_lo: u8 = 0,
     row_hi: u8 = DrumMachine.max_pads - 1,
+    linewise: bool,
     notes: [DrumMachine.max_pads][]?DrumMachine.MidiNote,
 
     pub fn deinit(self: *const StepRangeClip, allocator: std.mem.Allocator) void {
@@ -360,11 +361,11 @@ pub const RepeatOp = union(enum) {
     piano_resize: struct { delta: f64 },
     piano_drag: struct { dstep: i32, dpitch: i32 },
     piano_range_delete: struct { width: u16, row_offset: ?i32 },
-    piano_range_paste,
+    piano_range_paste: u32,
     drum_range_delete: struct { width: u16, row_offset: ?i32 },
-    drum_range_paste,
+    drum_range_paste: u32,
     slicer_range_delete: struct { width: u16, row_offset: ?i32 },
-    slicer_range_paste,
+    slicer_range_paste: u32,
     arr_move_clip: struct { delta: i32 },
     arr_resize_clip: struct { delta: i32 },
     arr_range_delete: struct { width: u32, row_offset: ?i32 },
@@ -1479,6 +1480,10 @@ pub const App = struct {
         return if (self.piano_grid == .triplet) 6 else @as(u16, self.piano_division.denominator()) / 4;
     }
 
+    pub fn pianoGridLabel(self: *const App) []const u8 {
+        return if (self.piano_grid == .triplet) "1/16T" else self.piano_division.label();
+    }
+
     /// Terminal columns per step, from `wstudio.o.tui_piano_cell_width`.
     /// Every column-width computation in editors/piano.zig and
     /// views/piano.zig goes through this.
@@ -1600,7 +1605,9 @@ pub const App = struct {
             }
         }
         if (self.modal.mode == .normal and key == .char and workspaceView(self.view)) {
-            if (key.char == 'q' and self.macro_recording == null and !replaying) {
+            // The slicer owns q for transient chopping. A running
+            // recording still stops on q in every normal-mode view.
+            if (key.char == 'q' and self.view != .slicer_grid and self.macro_recording == null and !replaying) {
                 self.cancelPendingCommand();
                 self.macro_pending = .record;
                 self.setStatus("record macro: name it a-z", .{});
@@ -1678,8 +1685,8 @@ pub const App = struct {
         if (self.modal.mode == .visual) {
             const width: ?u64 = switch (self.view) {
                 .piano_roll => spanOf(self.piano_visual_anchor, self.piano_cursor_step),
-                .drum_grid => spanOf(self.drum_visual_anchor, self.drum_cursor[1]),
-                .slicer_grid => spanOf(self.slicer_visual_anchor, self.slicer_cursor[1]),
+                .drum_grid => gridSpan(self.drum_visual_anchor, self.drum_cursor[1], self.drum_grid.ticks()),
+                .slicer_grid => gridSpan(self.slicer_visual_anchor, self.slicer_cursor[1], self.slicer_grid.ticks()),
                 .arrangement => spanOf(self.arr_visual_anchor, self.arr_cursor_bar),
                 .automation => spanOf(self.automation_visual_anchor, self.automation_cursor_step),
                 .tracks => spanOf(self.tracks_visual_anchor, self.track_row),
@@ -1747,6 +1754,11 @@ pub const App = struct {
             if (!e.is_dir) n += 1;
         }
         return n;
+    }
+
+    fn gridSpan(anchor: ?u16, cursor: u16, stride: u32) ?u64 {
+        const a = anchor orelse return null;
+        return spanOf(@as(?u32, a / stride), cursor / stride);
     }
 
     fn spanOf(anchor: anytype, cursor: anytype) ?u64 {
@@ -4857,9 +4869,7 @@ pub const App = struct {
                 };
                 if (!ok) self.view = .tracks;
             },
-            .piano_roll => if (self.piano_track >= racks.len or
-                switch (racks[self.piano_track].instrument) { .poly_synth, .sampler, .soundfont, .acoustic => false, else => true })
-            {
+            .piano_roll => if (self.piano_track >= racks.len or racks[self.piano_track].pattern_player == null) {
                 self.view = .tracks;
             },
             .soundfont_editor => if (!kindIs(racks, self.soundfont_track, .soundfont) and

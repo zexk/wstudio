@@ -1115,7 +1115,8 @@ pub const Slicer = struct {
     }
 
     pub fn shiftRange(self: *Slicer, row_lo: u8, row_hi: u8, step_lo: u16, step_hi: u16, drow: i32, dstep: i32) ?u32 {
-        return step_grid_ops.shiftRange(&self.midi, self.step_count, row_lo, row_hi, step_lo, step_hi, drow, dstep);
+        if (row_hi >= self.slice_count) return null;
+        return step_grid_ops.shiftRange(self.midi[0..self.slice_count], self.step_count, row_lo, row_hi, step_lo, step_hi, drow, dstep);
     }
 
     pub fn reverseRange(self: *Slicer, row_lo: u8, row_hi: u8, step_lo: u16, step_hi: u16) u32 {

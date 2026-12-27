@@ -691,7 +691,7 @@ pub fn loadSliceFromPath(app: *App, path: []const u8) void {
     };
     clampSlicerCursor(app, sl);
     app.dirty = true;
-    app.setStatus("clip loaded: {s}  q chop or :slice <n>", .{stem});
+    app.setStatus("clip loaded: {s}  :chop or :slice <n>", .{stem});
 }
 
 pub fn cmdSlice(app: *App, args: []const u8) void {

@@ -127,7 +127,7 @@ pub const cmds: []const cmd_mod.Def = &.{
     .{ .name = "new",         .desc = "start a blank project (refuses if unsaved changes)", .run = wrap(cmdNew) },
     .{ .name = "new!",        .desc = "start a blank project, discarding unsaved changes", .run = wrap(cmdNewForce) },
     .{ .name = "help",        .desc = "list all commands",                   .run = wrap(cmdHelp) },
-    .{ .name = "track-add",   .desc = "[name]  add a synth track",           .run = wrap(commands_tracks.cmdTrackAdd) },
+    .{ .name = "track-add",   .desc = "[name]  add an empty track",           .run = wrap(commands_tracks.cmdTrackAdd) },
     .{ .name = "track-del",   .desc = "[n]  delete track n (default: cursor)", .run = wrap(commands_tracks.cmdTrackDel) },
     .{ .name = "rename",      .desc = "[<n>] <name>  rename what the open editor is editing - a drum pad, a slicer/sampler clip, a group (cursor on a group row), else a track; n picks a different pad or track", .run = wrap(commands_tracks.cmdRename) },
     .{ .name = "track-instrument", .desc = "[<n>] <audio|synth|sampler|drum|slicer|soundfont|acoustic>  change track n's instrument, keeping its notes where the old and new kinds are compatible (no n: cursor track)", .run = wrap(commands_tracks.cmdTrackInstrument) },
@@ -370,7 +370,8 @@ pub fn cmdClapGui(app: *App, _: []const u8) void {
                 else => null,
             };
         }
-        const track = app.cursorTrack() orelse break :blk null;
+        const track = app.currentTrack();
+        if (track >= app.session.racks.items.len) break :blk null;
         break :blk switch (app.session.racks.items[track].instrument) {
             .clap => |plugin| plugin,
             else => null,
@@ -396,7 +397,8 @@ pub fn cmdVst3Gui(app: *App, _: []const u8) void {
                 else => null,
             };
         }
-        const track = app.cursorTrack() orelse break :blk null;
+        const track = app.currentTrack();
+        if (track >= app.session.racks.items.len) break :blk null;
         break :blk switch (app.session.racks.items[track].instrument) {
             .vst3 => |plugin| plugin,
             else => null,
@@ -555,7 +557,7 @@ fn cmdQuantize(app: *App, args: []const u8) void {
     history.recordMelodic(app, @intCast(m.track));
     const step_beats = 1.0 / @as(f64, @floatFromInt(app.pianoStepsPerBeat()));
     m.pp.quantize(step_beats, strength);
-    app.setStatus("quantized to {s} ({d:.0}%)", .{ app.piano_division.label(), strength });
+    app.setStatus("quantized to {s} ({d:.0}%)", .{ app.pianoGridLabel(), strength });
     piano_ed.syncLinkedClip(app);
 }
 

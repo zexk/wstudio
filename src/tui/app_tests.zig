@@ -1668,22 +1668,29 @@ test "slicer grid: q/Q chop shortcuts and A switches playback mode" {
     defer app.deinit();
 
     commands.run(&app, "slice 8");
-    for ("qQA") |c| _ = slicer_ed.handleKey(&app, .{ .char = c });
+    typeKeys(&app, "qQA");
+    try std.testing.expectEqual(app_mod.MacroPending.none, app.macro_pending);
     try std.testing.expectEqual(@as(u8, 0), app.slicerInst().slice_count);
     try std.testing.expect(!app.dirty);
 
     try installSlicerTestClip(&app);
 
-    _ = slicer_ed.handleKey(&app, .{ .char = 'Q' });
+    typeKeys(&app, "Q");
     try std.testing.expectEqual(@as(u8, 8), app.slicerInst().slice_count);
     // A fresh chop is retrigger; A walks the cycle on to one-shot.
-    _ = slicer_ed.handleKey(&app, .{ .char = 'A' });
+    typeKeys(&app, "A");
     for (app.slicerInst().slices[0..8]) |slice| {
         try std.testing.expectEqual(ws.dsp.pad.PlayMode.one_shot, ws.dsp.pad.playMode(&slice));
     }
-    _ = slicer_ed.handleKey(&app, .{ .char = 'q' });
+    typeKeys(&app, "q");
     try std.testing.expectEqual(@as(u8, 1), app.slicerInst().slice_count);
     try std.testing.expectEqual(ws.dsp.pad.PlayMode.retrigger, ws.dsp.pad.playMode(&app.slicerInst().slices[0]));
+
+    app.handleKey(.escape, 0);
+    typeKeys(&app, "qapQq");
+    try std.testing.expectEqual(AppView.slicer_grid, app.view);
+    try std.testing.expect(app.macro_recording == null);
+    try std.testing.expectEqual(@as(u8, 8), app.slicerInst().slice_count);
 }
 
 test "slicer grid: velocity cycle + fine nudge on an active step only" {
@@ -1914,6 +1921,45 @@ test "slicer grid: split undo and redo keep choke groups with their slices" {
     _ = slicer_ed.handleKey(&app, .{ .char = 'C' });
     history.doUndo(&app);
     try std.testing.expectEqual(2, sl.choke_group[0]);
+}
+
+test "slicer grid: visual edits respect the current slice count" {
+    var app = try slicerGridApp();
+    defer app.deinit();
+    const sl = app.slicerInst();
+    sl.sliceInto(4);
+    sl.toggleStep(3, 0);
+    sl.sliceInto(2);
+    sl.toggleStep(0, 0);
+    typeKeys(&app, "V");
+    app.handleKey(.enter, 0);
+    typeKeys(&app, "i");
+    try std.testing.expect(sl.stepActive(1, 0));
+    typeKeys(&app, "j");
+    try std.testing.expect(sl.stepActive(1, 0));
+    app.handleKey(.escape, 0);
+    typeKeys(&app, "d");
+    try std.testing.expect(!sl.stepActive(1, 0));
+    sl.sliceInto(4);
+    try std.testing.expect(sl.stepActive(3, 0));
+}
+
+test "slicer grid: visual pastes clamp blocks and keep linewise rows after resizing" {
+    var app = try slicerGridApp();
+    defer app.deinit();
+    const sl = app.slicerInst();
+    sl.sliceInto(2);
+    sl.toggleStep(0, 0);
+    sl.toggleStep(1, 1);
+    typeKeys(&app, "vjylp");
+    try std.testing.expect(sl.stepActive(0, 8));
+    try std.testing.expect(sl.stepActive(1, 9));
+    typeKeys(&app, "Vy");
+    sl.sliceInto(4);
+    typeKeys(&app, "lp");
+    try std.testing.expect(sl.stepActive(0, 16));
+    try std.testing.expect(sl.stepActive(1, 17));
+    try std.testing.expect(!sl.stepActive(2, 9));
 }
 
 test "slicer grid: visual-line range yank/paste and dot-repeat" {
@@ -3094,6 +3140,25 @@ test "piano roll char/word tiers: x deletes the note under the cursor, w/b jump 
     try std.testing.expectEqual(@as(u16, 1), pp.note_count);
 }
 
+test "triplet piano grid and command feedback name the active snap after zoom" {
+    var app = try pianoRollApp();
+    defer app.deinit();
+    typeKeys(&app, "zgT");
+    try std.testing.expectEqual(@as(u16, 6), app.pianoStepsPerBeat());
+    app.status_len = 0;
+    var buf: [64 * 1024]u8 = undefined;
+    var w = std.Io.Writer.fixed(&buf);
+    try tui_mod.draw(&app, &w, .{ .cols = 120, .rows = 32 });
+    try std.testing.expect(std.mem.count(u8, w.buffered(), "1/16T") >= 2);
+
+    typeKeys(&app, "n");
+    commands.run(&app, "quantize");
+    try std.testing.expectStringStartsWith(app.status_buf[0..app.status_len], "quantized to 1/16T");
+    typeKeys(&app, "T");
+    try std.testing.expectEqual(@as(u16, 8), app.pianoStepsPerBeat());
+    try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], "1/32") != null);
+}
+
 test "T toggles the piano roll grid between straight and triplet" {
     var app = try pianoRollApp();
     defer app.deinit();
@@ -3360,6 +3425,26 @@ test "arrangement: held enter resizes the fresh clip, release places it" {
     app.handleKey(.enter_release, 0);
     try std.testing.expect(!app.arr_stamp);
     try std.testing.expectEqual(lane.clips.items[0].endTick() / app.arr_grid.ticks(), app.arr_cursor_bar);
+}
+
+test "visual hints name the active piano field" {
+    var app = try pianoRollApp();
+    defer app.deinit();
+    typeKeys(&app, "fv");
+    app.handleKey(.enter, 0);
+    try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], app.piano_note_field.label()) != null);
+}
+
+test "visual hints name the automation time motions" {
+    var app = try testApp();
+    defer app.deinit();
+    try app.session.stampClip(0, 0);
+    automation_ed.switchTo(&app, 0, 0);
+    typeKeys(&app, "v");
+    try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], "h/l extend") != null);
+    typeKeys(&app, "jkl");
+    try std.testing.expectEqual(@as(u32, 1), app.automation_cursor_step);
+    try std.testing.expectEqual(@as(usize, 0), automation_ed.currentClip(&app).?.automation.gain.len);
 }
 
 test "automation editor: nudge, `.` repeat, and visual range yank/delete/paste" {
@@ -4090,10 +4175,10 @@ test "step-grid visual edit moves reverses and inverts selected hits" {
 test "linewise pastes keep their own rows, blockwise pastes follow the cursor row" {
     // A full-height yank must not slide down just because the cursor sits
     // on row 3 - that would turn a whole-grid copy into a transposition.
-    const linewise = .{ .row_lo = @as(u8, 0), .row_hi = @as(u8, 15) };
+    const linewise = .{ .linewise = true, .row_lo = @as(u8, 0), .row_hi = @as(u8, 15) };
     try std.testing.expectEqual(@as(usize, 0), step_grid.pasteBaseRow(linewise, 3, 16));
     // A 2-row block lands on the cursor row, clamped so it stays in-grid.
-    const block = .{ .row_lo = @as(u8, 4), .row_hi = @as(u8, 5) };
+    const block = .{ .linewise = false, .row_lo = @as(u8, 4), .row_hi = @as(u8, 5) };
     try std.testing.expectEqual(@as(usize, 3), step_grid.pasteBaseRow(block, 3, 16));
     try std.testing.expectEqual(@as(usize, 14), step_grid.pasteBaseRow(block, 15, 16));
 }
@@ -4255,6 +4340,45 @@ test "drum grid operator+motion: d3l / y3l act on a range without entering visua
     app.drum_cursor = .{ 3, 0 };
     typeKeys(&app, "dd");
     try std.testing.expect(!dm.stepActive(3, 40));
+}
+
+test "step grids: counted pastes tile the range, undo together and keep the count on dot" {
+    inline for (.{ drumGridApp, slicerGridApp }) |makeApp| {
+        var app = try makeApp();
+        defer app.deinit();
+        const grid = if (makeApp == drumGridApp) app.drumMachine() else app.slicerInst();
+        if (makeApp == slicerGridApp) grid.sliceInto(2);
+        grid.toggleStep(0, 0);
+        grid.toggleStep(0, 17);
+        typeKeys(&app, "vyl3p4l.");
+        for ([_]u16{ 8, 16, 24, 40, 48, 56 }) |tick| {
+            try std.testing.expect(grid.stepActive(0, tick));
+            try std.testing.expectEqual(tick, grid.midi[0][tick].?.step);
+        }
+        try std.testing.expect(!grid.stepActive(0, 17));
+        typeKeys(&app, "u");
+        for ([_]u16{ 40, 48, 56 }) |tick| try std.testing.expect(!grid.stepActive(0, tick));
+        try std.testing.expect(grid.stepActive(0, 24));
+        typeKeys(&app, "v3P");
+        try std.testing.expect(grid.stepActive(0, 56));
+        typeKeys(&app, "gG999999p");
+        try std.testing.expect(grid.stepActive(0, grid.step_count - 8));
+    }
+}
+
+test "step grids: visual width and yank messages count visible cells at each snap" {
+    inline for (.{ drumGridApp, slicerGridApp }) |makeApp| {
+        var app = try makeApp();
+        defer app.deinit();
+        if (makeApp == slicerGridApp) app.slicerInst().sliceInto(2);
+        var buf: [16]u8 = undefined;
+        for ([_][]const u8{ "vl", "0zgvl", "0zGzGvl" }) |keys| {
+            typeKeys(&app, keys);
+            try std.testing.expectEqualStrings("v2", app.pendingCmdText(&buf));
+            typeKeys(&app, "y");
+            try std.testing.expectStringStartsWith(app.status_buf[0..app.status_len], "yanked 2 cell");
+        }
+    }
 }
 
 test "step grids: jumping past the last beat stays on the last cell" {
@@ -4477,6 +4601,18 @@ test "clip edits act on the clip the cursor names, not the bottom of a stack" {
         if (c.layer == 1) try std.testing.expectEqual(cell, c.start_tick);
         if (c.layer == 0) try std.testing.expectEqual(@as(u32, 0), c.start_tick);
     }
+}
+
+test "arrangement status counts the bars touched by a yank or cut" {
+    var app = try arrangementApp();
+    defer app.deinit();
+    try stampArrangementTestClip(&app);
+    typeKeys(&app, "v3ly");
+    try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], "over 1 bar") != null);
+    typeKeys(&app, "0v3ld");
+    try std.testing.expectStringStartsWith(app.status_buf[0..app.status_len], "cut 1 bar");
+    typeKeys(&app, "uvly");
+    try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], "over 2 bar") != null);
 }
 
 test "arrangement status lines report bars, not grid cells or ticks" {
@@ -5147,6 +5283,29 @@ test "audio panel keys turn selected region into slicer or sampler" {
     try std.testing.expectApproxEqAbs(@as(f32, 0.3), app.session.racks.items[0].instrument.sampler.pad.samples[0], 1e-6);
 }
 
+test "audio editor undo and both redo keys restore a region edit in place" {
+    var app = try testApp();
+    defer app.deinit();
+    try app.session.setInstrument(0, .audio);
+    const source = try app.session.project.addAudioSource("a", app.session.project.sample_rate, 1, &.{0.5});
+    const lane = app.session.arrangement.lane(0).?;
+    try lane.place(app.allocator, ws.Clip.initAudio(0, 32, .{
+        .source_id = source,
+        .source_start_frame = 0,
+        .source_length_frames = 1,
+    }));
+    app.openTrack(0);
+    typeKeys(&app, "v");
+    try std.testing.expect(lane.clips.items[0].content.audio.reverse);
+    for ([_]modal_mod.Key{ .{ .char = 'U' }, .ctrl_r }) |redo| {
+        typeKeys(&app, "u");
+        try std.testing.expect(!lane.clips.items[0].content.audio.reverse);
+        app.handleKey(redo, 0);
+        try std.testing.expect(lane.clips.items[0].content.audio.reverse);
+        try std.testing.expectEqual(AppView.audio_editor, app.view);
+    }
+}
+
 test "audio editor take key reports empty selection in its status row" {
     var app = try testApp();
     defer app.deinit();
@@ -5519,6 +5678,31 @@ test "sampler envelope and fade modified nudges change curves" {
     try std.testing.expectEqual(@as(u8, 10), app.sampler_param);
 }
 
+test "slicer panel points to chop commands before the first slice" {
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var app = try appRootedAt(&tmp);
+    defer app.deinit();
+    try app.session.setInstrument(0, .slicer);
+    app.openTrack(0);
+
+    var wav: [64]u8 = undefined;
+    var w = std.Io.Writer.fixed(&wav);
+    try ws.wav.write(&w, app.session.project.sample_rate, 1, &.{ 0.1, 0.2, 0.3 }, .pcm16);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "loop.wav", .data = w.buffered() });
+    var path: [128]u8 = undefined;
+    commands_load.loadSliceFromPath(&app, try std.fmt.bufPrint(&path, ".zig-cache/tmp/{s}/loop.wav", .{&tmp.sub_path}));
+    try std.testing.expect(app.slicerInst().hasAudio());
+    try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], ":chop") != null);
+    app.status_len = 0;
+    const hint = footerText(&app, status_view.drawSamplerStatus);
+    try std.testing.expect(std.mem.indexOf(u8, hint, "enter grid") != null);
+    try std.testing.expect(std.mem.indexOf(u8, hint, "select") == null);
+    app.handleKey(.enter, 0);
+    try std.testing.expectEqual(AppView.slicer_grid, app.view);
+    try std.testing.expectEqual(@as(u8, 0), app.slicerInst().slice_count);
+}
+
 test "draw renders slicer control panel without overflowing" {
     var app = try testApp();
     defer app.deinit();
@@ -5648,6 +5832,25 @@ test "draw renders standalone sampler editor with root row" {
     const frame = w.buffered();
     try std.testing.expect(std.mem.indexOf(u8, frame, "SAMPLER") != null);
     try std.testing.expect(std.mem.indexOf(u8, frame, "root") != null);
+}
+
+test "plugin instruments with a pattern player open and retain the piano roll" {
+    var app = try testApp();
+    defer app.deinit();
+    const rack = app.session.racks.items[0];
+    const original = rack.instrument;
+    defer rack.instrument = original;
+
+    // Routing only needs the instrument tag and the existing pattern player.
+    inline for (.{ "clap", "vst3" }) |kind| {
+        var instance: std.meta.Child(@FieldType(ws.Instrument, kind)) = undefined;
+        rack.instrument = @unionInit(ws.Instrument, kind, &instance);
+        typeKeys(&app, "p");
+        try std.testing.expectEqual(AppView.piano_roll, app.view);
+        app.exitStaleEditors();
+        try std.testing.expectEqual(AppView.piano_roll, app.view);
+        app.handleKey(.escape, 0);
+    }
 }
 
 test "sampler/soundfont editors reach the FX chain and piano roll the way the synth editor does" {
@@ -5823,6 +6026,17 @@ test "blank track row shows the empty hint" {
     try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "? help") != null);
 }
 
+test "picker footer offers deletion only for saved patch and kit lists" {
+    var app = try testApp();
+    defer app.deinit();
+    app.view = .preset_picker;
+    for ([_]preset_ed.Kind{ .acoustic, .soundfont, .drum_hit, .drum, .synth }) |kind| {
+        app.preset_picker_kind = kind;
+        const text = footerText(&app, status_view.drawPresetPickerStatus);
+        try std.testing.expectEqual(kind == .drum or kind == .synth, std.mem.indexOf(u8, text, "d delete") != null);
+    }
+}
+
 test "picker footers preserve mode, view identity, and live feedback" {
     var app = try testApp();
     defer app.deinit();
@@ -5842,6 +6056,27 @@ test "picker footers preserve mode, view identity, and live feedback" {
         try std.testing.expect(std.mem.indexOf(u8, frame, case.label) != null);
         try std.testing.expect(std.mem.indexOf(u8, frame, "picker feedback") != null);
         try std.testing.expect(std.mem.indexOf(u8, frame, "j/k move") != null);
+    }
+}
+
+test "tracks view distinguishes the pad or slice editor from the step grid" {
+    var app = try testApp();
+    defer app.deinit();
+    try app.session.setInstrument(0, .slicer);
+    var buf: [32 * 1024]u8 = undefined;
+    for ([_]usize{ 2, 0 }) |index| {
+        app.tracksRowSync();
+        app.setTrackRow(index);
+        var w = std.Io.Writer.fixed(&buf);
+        try tui_mod.draw(&app, &w, .{ .cols = 120, .rows = 24 });
+        try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "[enter edit]") != null);
+        try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "p steps") != null);
+        app.handleKey(.enter, 0);
+        try std.testing.expectEqual(AppView.sampler_editor, app.view);
+        app.handleKey(.escape, 0);
+        typeKeys(&app, "p");
+        try std.testing.expectEqual(if (index == 2) AppView.drum_grid else AppView.slicer_grid, app.view);
+        app.handleKey(.escape, 0);
     }
 }
 
@@ -9222,6 +9457,31 @@ test "piano roll visual o bounces between the selection's ends" {
     app.handleKey(.escape, 0);
 }
 
+test "piano roll count paste works from visual mode and dot keeps the original count" {
+    var app = try pianoRollApp();
+    defer app.deinit();
+    const pp = &app.session.racks.items[0].pattern_player.?;
+    pp.addNote(.{ .pitch = 60, .start_beat = 0, .duration_beat = 0.25 });
+    typeKeys(&app, "vylv3P4l2.");
+    for ([_]f64{ 0.25, 0.5, 0.75, 1.25, 1.5, 1.75 }) |beat| try std.testing.expect(pp.noteAt(60, beat) != null);
+    try std.testing.expectEqual(@as(u16, 7), pp.note_count);
+    typeKeys(&app, "u");
+    try std.testing.expectEqual(@as(u16, 4), pp.note_count);
+}
+
+test "piano roll range paste keeps offsets in the last step and skips later notes" {
+    var app = try pianoRollApp();
+    defer app.deinit();
+    const pp = &app.session.racks.items[0].pattern_player.?;
+    pp.length_beats = 4;
+    pp.addNote(.{ .pitch = 60, .start_beat = 1.0 / 32.0, .duration_beat = 0.125 });
+    pp.addNote(.{ .pitch = 62, .start_beat = 0.25, .duration_beat = 0.25 });
+    typeKeys(&app, "VlygGp");
+    try std.testing.expectEqual(@as(u16, 3), pp.note_count);
+    try std.testing.expect(pp.noteAt(60, 3.75 + 1.0 / 32.0) != null);
+    try std.testing.expect(pp.noteAt(62, 3.75) == null);
+}
+
 test "piano roll count paste tiles the range yank back-to-back" {
     var app = try pianoRollApp();
     defer app.deinit();
@@ -9240,6 +9500,40 @@ test "piano roll count paste tiles the range yank back-to-back" {
     try std.testing.expect(pp.noteAt(60, 1.5) != null);
     try std.testing.expect(pp.noteAt(60, 2.0) != null);
     try std.testing.expect(pp.noteAt(60, 2.5) == null);
+}
+
+test "visual zero jumps to the start and continues counts in every time editor" {
+    var app = try testApp();
+    defer app.deinit();
+    try app.session.stampClip(0, 0);
+    for ([_]AppView{ .piano_roll, .drum_grid, .arrangement, .automation, .slicer_grid }) |view| {
+        switch (view) {
+            .piano_roll => app.openStepEditor(0),
+            .drum_grid => app.openStepEditor(2),
+            .arrangement => app.view = .arrangement,
+            .automation => automation_ed.switchTo(&app, 0, 0),
+            .slicer_grid => {
+                try app.session.setInstrument(1, .slicer);
+                app.openStepEditor(1);
+                app.slicerInst().sliceInto(2);
+            },
+            else => unreachable,
+        }
+        for ([_][]const u8{ "3lv0", "10l" }, [_]u32{ 0, 10 }) |keys, expected| {
+            typeKeys(&app, keys);
+            try std.testing.expectEqual(modal_mod.Mode.visual, app.modal.mode);
+            const cell = switch (view) {
+                .piano_roll => app.piano_cursor_step,
+                .drum_grid => app.drum_cursor[1] / app.drum_grid.ticks(),
+                .arrangement => app.arr_cursor_bar,
+                .automation => app.automation_cursor_step,
+                .slicer_grid => app.slicer_cursor[1] / app.slicer_grid.ticks(),
+                else => unreachable,
+            };
+            try std.testing.expectEqual(expected, cell);
+        }
+        app.handleKey(.escape, 0);
+    }
 }
 
 test "pendingCmdText renders operator, count, and visual width" {
@@ -11158,6 +11452,22 @@ test "piano-roll draw-drag sizes only the note it just placed" {
     // And the whole gesture is one undo entry, not insert-then-resize.
     app.handleKey(.{ .char = 'u' }, 0);
     try std.testing.expectEqual(@as(u16, 0), pp.note_count);
+}
+
+test "piano-roll alt scroll nudges the pointed note and ignores empty cells" {
+    var app = try pianoMouseApp();
+    defer app.deinit();
+    const pp = &app.session.racks.items[0].pattern_player.?;
+    pp.addNote(.{ .pitch = 60, .start_beat = 0, .duration_beat = 0.25 });
+    pp.addNote(.{ .pitch = 72, .start_beat = 0.25, .duration_beat = 0.5 });
+    app.piano_cursor_pitch = 60;
+    const row = app_mod.content_top + 3;
+    app.handleMouse(.{ .x = 13, .y = row, .button = .none, .kind = .scroll_down, .alt = true }, 80, 24, 0);
+    try std.testing.expect(pp.noteAt(60, 0) != null);
+    try std.testing.expect(pp.noteAt(72, 0.28125) != null);
+    app.handleMouse(.{ .x = 22, .y = row + 1, .button = .none, .kind = .scroll_up, .alt = true }, 80, 24, 0);
+    try std.testing.expect(pp.noteAt(72, 0.28125) != null);
+    try std.testing.expectEqual(@as(usize, 1), app.history.undo_stack.items.len);
 }
 
 test "piano-roll right-drag erases every note it sweeps, as one undo entry" {

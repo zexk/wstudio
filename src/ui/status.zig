@@ -400,7 +400,7 @@ pub fn drawPianoRollStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Write
 
     // zig fmt: off
     try writeModeBadge(w, app);
-    try right.print(bcyn ++ "{s}" ++ rst ++ "  ", .{app.piano_division.label()});
+    try right.print(bcyn ++ "{s}" ++ rst ++ "  ", .{app.pianoGridLabel()});
     try writeViewBadge(right, "PIANO", app.modal.mode);
     try w.writeAll(dim ++ "  " ++ rst);
     try w.print("{s}", .{label});
@@ -462,9 +462,8 @@ pub fn drawSamplerStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Writer)
     try writeModeBadge(w, app);
     try writeViewBadge(right, if (is_drum) "DRUM" else if (is_slice) "SLICER" else "SAMPLER", app.modal.mode);
     if (is_slice and !app.slicerInst().hasAudio()) {
-        try w.writeAll(dim);
-        try w.writeAll(if (app.slicerInst().hasAudio()) "  no slices  enter chop  e/esc back" else "  no slices  enter load  e/esc back");
-        try w.writeAll(rst);
+        if (app.status_len > 0) return writeStatus(w, app);
+        try w.writeAll(dim ++ "  no slices  enter load  e/esc back" ++ rst);
         return;
     }
     if (is_drum) {
@@ -527,6 +526,8 @@ pub fn drawSamplerStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Writer)
     if (app.status_len > 0) {
         try w.writeAll(dim ++ "  " ++ rst);
         try w.writeAll(app.status_buf[0..app.status_len]);
+    } else if (is_slice and app.slicerInst().slice_count == 0) {
+        try w.writeAll(dim ++ "  enter grid  :chop  :slice <n>" ++ rst);
     } else if (pad.samples.len == 0) {
         try w.writeAll(dim ++ "  enter load  e/esc back" ++ rst);
     } else if (is_drum or is_slice) {
@@ -765,5 +766,7 @@ pub fn drawPresetPickerStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Wr
         .soundfont, .acoustic => try w.writeAll("  a audition"),
         .drum => {},
     }
-    try w.writeAll("  enter apply  / filter  d delete  esc close");
+    try w.writeAll("  enter apply  / filter");
+    if (app.preset_picker_kind == .drum or app.preset_picker_kind == .synth) try w.writeAll("  d delete save");
+    try w.writeAll("  esc close");
 }

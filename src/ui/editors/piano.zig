@@ -62,12 +62,9 @@ fn noteAtCursor(app: *App, pp: *pattern_mod.PatternPlayer) ?*pattern_mod.Note {
 
 pub fn switchTo(app: *App, track: u16) void {
     if (track >= app.session.racks.items.len) return;
-    switch (app.session.racks.items[track].instrument) {
-        .poly_synth, .sampler, .soundfont, .acoustic => {},
-        else => {
-            app.setStatus("piano roll: melodic tracks only", .{});
-            return;
-        },
+    if (app.session.racks.items[track].pattern_player == null) {
+        app.setStatus("piano roll: melodic tracks only", .{});
+        return;
     }
     app.piano_track = track;
     app.piano_chord_last = .{};
@@ -369,8 +366,8 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
                 return true;
             },
             'e' => {
-                // Jump to the instrument editor for this track (synth, sampler, or soundfont).
                 switch (app.session.racks.items[app.piano_track].instrument) {
+                    .clap, .vst3 => app.openTrack(app.piano_track),
                     .sampler => {
                         app.sampler_target = .{ .sampler = app.piano_track };
                         app.sampler_param = 0;
@@ -432,6 +429,10 @@ fn nudgeNoteMicro(app: *App, ticks: i32) void {
         app.setStatus("no note under cursor", .{});
         return;
     };
+    nudgeOnset(app, pp, note.*, ticks);
+}
+
+pub fn nudgeOnset(app: *App, pp: *pattern_mod.PatternPlayer, note: pattern_mod.Note, ticks: i32) void {
     const tick_beat = 1.0 / @as(f64, ws.time_grid.ticks_per_beat);
     const wanted = std.math.clamp(note.start_beat + @as(f64, @floatFromInt(ticks)) * tick_beat, 0.0, @max(0.0, pp.length_beats - tick_beat));
     if (@abs(wanted - note.start_beat) < 1e-9) return;
@@ -439,13 +440,13 @@ fn nudgeNoteMicro(app: *App, ticks: i32) void {
         app.setStatus("note already at target", .{});
         return;
     }
-    const moved = note.*;
     history.push(app, history.captureMelodic(app, app.piano_track));
-    pp.removeNote(moved.pitch, moved.start_beat);
-    var replacement = moved;
+    pp.removeNote(note.pitch, note.start_beat);
+    var replacement = note;
     replacement.start_beat = wanted;
     if (!pp.tryAddNote(replacement)) return;
-    app.piano_cursor_step = pattern_mod.clampStep(@round(wanted * stepsPerBeatF(app)));
+    app.piano_cursor_pitch = note.pitch;
+    app.piano_cursor_step = pattern_mod.clampStep(@floor(wanted * stepsPerBeatF(app)));
     app.setStatus("note offset: {d:.3} beats", .{wanted - stepToBeat(app, app.piano_cursor_step)});
     syncLinkedClip(app);
 }
@@ -533,7 +534,7 @@ fn repeatLastEdit(app: *App, pp: *pattern_mod.PatternPlayer, max_step: u16) void
             app.piano_visual_pitch_anchor = step_grid.repeatRow(u7, v.row_offset, app.piano_cursor_pitch, 128);
             deleteSelection(app, pp);
         },
-        .piano_range_paste => pasteSelection(app, pp, 1),
+        .piano_range_paste => |reps| pasteSelection(app, pp, reps),
         else => app.setStatus("nothing to repeat", .{}),
     }
 }
@@ -570,7 +571,7 @@ fn toggleGrid(app: *App) void {
     app.piano_cursor_step = pattern_mod.clampStep(@round(old_beat * stepsPerBeatF(app)));
     app.piano_note_len = 1.0 / stepsPerBeatF(app);
     ensureVisible(app);
-    app.setStatus("grid: {s}", .{if (app.piano_grid == .triplet) "triplet (6/beat)" else "straight (4/beat)"});
+    app.setStatus("grid: {s}", .{app.pianoGridLabel()});
 }
 
 /// `z`/`Z`: enlarge/compact horizontal cells without moving step indices.
@@ -581,7 +582,7 @@ fn zoom(app: *App, delta: i8) void {
     app.piano_cursor_step = pattern_mod.clampStep(@round(old_beat * stepsPerBeatF(app)));
     app.piano_note_len = 1.0 / stepsPerBeatF(app);
     ensureVisible(app);
-    app.setStatus("grid: {s}", .{app.piano_division.label()});
+    app.setStatus("grid: {s}", .{app.pianoGridLabel()});
 }
 
 // zig fmt: off
@@ -1193,7 +1194,7 @@ fn handleVisual(app: *App, key: modal_mod.Key, pp: *pattern_mod.PatternPlayer, m
     if (app.piano_visual_edit) return handleVisualEdit(app, key, pp, max_step);
     switch (key) {
         .escape => { exitVisual(app); app.setStatus("selection cancelled", .{}); return true; },
-        .enter => { app.piano_visual_edit = true; app.setStatus("editing selection: hjkl moves the notes (HJKL by beat/octave), [] resize, <> velocity, r reverse, i invert, enter/esc stops", .{}); return true; },
+        .enter => { app.piano_visual_edit = true; app.setStatus("editing notes: hjkl/HJKL move, [] resize, <> {s}, f/F field, r reverse, i invert, enter/esc stops", .{app.piano_note_field.label()}); return true; },
         .char => |c| switch (c) {
             'h' => { moveStep(app, max_step, -app.takeCount()); return true; },
             'l' => { moveStep(app, max_step, app.takeCount()); return true; },
@@ -1245,7 +1246,7 @@ fn handleVisual(app: *App, key: modal_mod.Key, pp: *pattern_mod.PatternPlayer, m
             },
             'y' => { yankSelection(app, pp); return true; },
             'd' => { deleteSelection(app, pp); return true; },
-            'p', 'P' => { pasteSelection(app, pp, 1); return true; },
+            'p', 'P' => { pasteSelection(app, pp, @intCast(app.takeCount())); return true; },
             '1'...'9' => return false,
             else => return true,
         },
@@ -1462,8 +1463,7 @@ fn deleteSelection(app: *App, pp: *pattern_mod.PatternPlayer) void {
 /// Paste the range clipboard starting at the cursor step, overwriting
 /// whatever already sits at each destination pitch/step. A count tiles
 /// the yank back-to-back (`3p` = three copies, each one yank-length
-/// later) - the loop-building gesture; copies clamp against the pattern
-/// end like a single paste always has.
+/// later). Keep the original offsets up to the end of the pattern.
 fn pasteSelection(app: *App, pp: *pattern_mod.PatternPlayer, reps: u32) void {
     const clip = app.piano_range_clip orelse {
         app.setStatus("nothing yanked - select a range and y first", .{});
@@ -1480,7 +1480,8 @@ fn pasteSelection(app: *App, pp: *pattern_mod.PatternPlayer, reps: u32) void {
         if (base_beat >= pp.length_beats) break;
         for (clip.notes[0..clip.count]) |n| {
             var note = n;
-            note.start_beat = std.math.clamp(base_beat + n.start_beat, 0, @max(0, pp.length_beats - 1.0 / stepsPerBeatF(app)));
+            note.start_beat = base_beat + n.start_beat;
+            if (note.start_beat >= pp.length_beats - 1e-9) continue;
             pp.removeNote(note.pitch, note.start_beat);
             if (!pp.tryAddNote(note)) {
                 if (pasted > 0) {
@@ -1497,9 +1498,11 @@ fn pasteSelection(app: *App, pp: *pattern_mod.PatternPlayer, reps: u32) void {
         }
     }
     history.push(app, before);
-    app.last_edit = .piano_range_paste;
+    app.last_edit = .{ .piano_range_paste = reps_wanted };
     if (rep < reps_wanted)
         app.setStatus("pasted {d} notes ({d} of {d} copies) - ran out of pattern", .{ pasted, rep, reps_wanted })
+    else if (cursor_beat + clip.length_beats * @as(f64, @floatFromInt(rep)) > pp.length_beats + 1e-9)
+        app.setStatus("pasted {d} notes - ran out of pattern", .{pasted})
     else
         app.setStatus("pasted {d} notes", .{pasted});
     syncLinkedClip(app);
@@ -1553,18 +1556,18 @@ fn stepAt(scroll_step: u16, x: usize, cw: usize) ?u16 {
 /// sweep one undo entry. A click in the key gutter previews the pitch.
 /// Scroll moves the pitch cursor, **ctrl**+scroll an octave at a time,
 /// **shift**+scroll the step cursor, and **alt**+scroll micro-nudges the
-/// current note. Same modifier set as GUI roll.
+/// note under the pointer.
 pub fn handleMouse(app: *App, ev: modal_mod.MouseEvent, row: usize, cols: u16) void {
     _ = cols; // column count is derived from scroll + cell width, not terminal-width-dependent
     const pp = currentPatternPlayer(app) orelse return;
     const max_step: u16 = pattern_mod.clampStep(pp.length_beats * stepsPerBeatF(app));
 
     // zig fmt: off
-    switch (ev.kind) {
-        .scroll_up   => { if (ev.alt) nudgeNoteMicro(app, -app.takeCount()) else if (ev.shift) moveStep(app, max_step, -1) else movePitch(app, if (ev.ctrl) 12 else 1); return; },
-        .scroll_down => { if (ev.alt) nudgeNoteMicro(app,  app.takeCount()) else if (ev.shift) moveStep(app, max_step,  1) else movePitch(app, if (ev.ctrl) -12 else -1); return; },
+    if (!ev.alt) switch (ev.kind) {
+        .scroll_up   => { if (ev.shift) moveStep(app, max_step, -1) else movePitch(app, if (ev.ctrl) 12 else 1); return; },
+        .scroll_down => { if (ev.shift) moveStep(app, max_step,  1) else movePitch(app, if (ev.ctrl) -12 else -1); return; },
         else => {},
-    }
+    };
     // zig fmt: on
 
     if (ev.kind == .release) {
@@ -1596,6 +1599,13 @@ pub fn handleMouse(app: *App, ev: modal_mod.MouseEvent, row: usize, cols: u16) v
 
     const step = stepAt(app.piano_scroll_step, ev.x, app.pianoCellWidth()) orelse return;
     if (step >= max_step) return;
+    if (ev.kind == .scroll_up or ev.kind == .scroll_down) {
+        if (app.modal.mode != .normal) return;
+        app.piano_cursor_pitch = pitch;
+        app.piano_cursor_step = step;
+        nudgeNoteMicro(app, if (ev.kind == .scroll_up) -app.takeCount() else app.takeCount());
+        return;
+    }
 
     // Right button: the erase brush, on press and for as long as it's held.
     if (ev.button == .right and (ev.kind == .press or ev.kind == .drag)) {

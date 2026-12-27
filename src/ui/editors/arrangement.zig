@@ -450,6 +450,11 @@ fn handleVisual(app: *App, key: modal_mod.Key, lane_count: usize) bool {
             'L' => { moveBar(app, 4 * app.takeCount()); return true; },
             'w' => { jumpBar(app, app.takeCount()); return true; },
             'b' => { jumpBar(app, -app.takeCount()); return true; },
+            '0' => {
+                if (app.modal.count > 0) return false;
+                app.arr_cursor_bar = 0;
+                return true;
+            },
             'g' => { app.arr_cursor_bar = 0; return true; },
             'G' => { gotoEnd(app); return true; },
             'W' => { moveClipEdge(app, 1, app.takeCount()); return true; },
@@ -589,7 +594,7 @@ fn yankSelection(app: *App) void {
         .lane_lo = @intCast(lanes.lo),
         .lane_span = @intCast(lanes.height()),
     };
-    app.setStatus("yanked {d} clip(s) over {d} bars x {d} lane(s)", .{ owned.len, r.hi - r.lo + 1, lanes.height() });
+    app.setStatus("yanked {d} clip(s) over {d} bar(s) x {d} lane(s)", .{ owned.len, barsSpanned(&app.session.project, r.lo, hi - r.lo), lanes.height() });
     exitVisual(app);
 }
 
@@ -606,10 +611,11 @@ fn deleteSelection(app: *App) void {
     } else history.recordLane(app, @intCast(lanes.lo));
     const r = selectionRange(app);
     const width = (r.hi - r.lo) / app.arr_grid.ticks() + 1;
+    const hi = r.hi +| app.arr_grid.ticks();
     var cut: usize = 0;
     for (lanes.lo..lanes.hi + 1) |track| {
         const lane = app.session.arrangement.lane(track) orelse continue;
-        lane.cutRange(app.allocator, r.lo, r.hi +| app.arr_grid.ticks(), audioCursor(app)) catch {
+        lane.cutRange(app.allocator, r.lo, hi, audioCursor(app)) catch {
             app.setStatus("cut failed (out of memory)", .{});
             return;
         };
@@ -619,7 +625,7 @@ fn deleteSelection(app: *App) void {
         .width = width,
         .row_offset = step_grid.rowOffset(app.arr_visual_lane_anchor, app.cursor),
     } };
-    app.setStatus("cut {d} bar(s) on {d} lane(s)", .{ width, cut });
+    app.setStatus("cut {d} bar(s) on {d} lane(s)", .{ barsSpanned(&app.session.project, r.lo, hi - r.lo), cut });
     if (app.session.song_mode) app.session.rebuildSongData();
     exitVisual(app);
 }

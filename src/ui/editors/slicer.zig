@@ -167,8 +167,7 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
                     } });
                     app.setStatus("preview: slice {d}", .{slice.* + 1});
                 },
-                // Resize by a whole beat, not a single step -
-                // the drum grid's same rule (see editors/drum.zig).
+                // Resizing by bars keeps the duration independent of grid zoom.
                 '-' => {
                     history.recordSlicer(app, app.slicer_track);
                     sl.setStepCount(step_grid.resizeByUnits(sl.step_count, step_grid.barSteps(app.session.project.quarterBeatsPerBar(), sl.steps_per_beat), app.takeCount(), false));
@@ -287,7 +286,7 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
                 },
                 'u' => history.doUndo(app),
                 'U' => history.doRedo(app),
-                'p', 'P' => if (hasCursorSlice(app)) pasteSelection(app),
+                'p', 'P' => if (hasCursorSlice(app)) pasteSelection(app, @intCast(app.takeCount())),
                 '.' => if (hasCursorSlice(app)) repeatLastEdit(app),
                 // [/] cycle the pattern variant - the same pair as the drum
                 // grid; ( ) nudge the slice start instead (see above).
@@ -538,7 +537,7 @@ fn doublePattern(app: *App) void {
     }
     history.recordSlicer(app, app.slicer_track);
     _ = step_grid.doublePattern(sl, Slicer.max_slices, Slicer.max_steps);
-    app.setStatus("doubled loop to {d} steps", .{sl.step_count});
+    app.setStatus("doubled loop to {d} cells", .{step_grid.cellCount(sl.step_count, app.slicer_grid.ticks())});
 }
 
 /// Rebuild the grid as the source-order staircase produced by conventional
@@ -619,8 +618,7 @@ fn clearSliceRow(app: *App) void {
     app.setStatus("cleared slice {d}'s row", .{@as(u32, app.slicer_cursor[0]) + 1});
 }
 
-/// `yy`: yank the whole pattern as a full-width range (the slicer has no
-/// pattern variants, so range paste at step 0 reproduces it exactly).
+/// `yy` yanks all active rows as a full-width range.
 fn yankWholePattern(app: *App) void {
     const sl = app.slicerInst();
     const save_cursor = app.slicer_cursor[1];
@@ -628,7 +626,7 @@ fn yankWholePattern(app: *App) void {
     app.slicer_cursor[1] = sl.step_count -| 1;
     yankSelection(app);
     app.slicer_cursor[1] = save_cursor;
-    app.setStatus("yanked the whole pattern ({d} steps)", .{sl.step_count});
+    app.setStatus("yanked the whole pattern ({d} cells)", .{step_grid.cellCount(sl.step_count, app.slicer_grid.ticks())});
 }
 
 /// Visual mode's reduced key set - same shape as the drum grid's.
@@ -675,7 +673,7 @@ fn handleVisual(app: *App, key: modal_mod.Key) bool {
             },
             'y' => { yankSelection(app); return true; },
             'd' => { deleteSelection(app); return true; },
-            'p', 'P' => { pasteSelection(app); return true; },
+            'p', 'P' => { pasteSelection(app, @intCast(app.takeCount())); return true; },
             // zig fmt: on
             '1'...'9' => return false,
             else => return true,
@@ -773,7 +771,7 @@ fn exitVisual(app: *App) void {
 /// `v`, every slice under `V` (a null anchor) - and every slice for the
 /// operator forms too, which never set one.
 fn sliceRange(app: *App) step_grid.RowRange {
-    return step_grid.rowRange(u8, app.slicer_visual_slice_anchor, @intCast(app.slicer_cursor[0]), Slicer.max_slices);
+    return step_grid.rowRange(u8, app.slicer_visual_slice_anchor, @intCast(app.slicer_cursor[0]), app.slicerInst().slice_count);
 }
 
 /// Yank the selected slice band's steps within the selected range into the
@@ -783,14 +781,14 @@ fn yankSelection(app: *App) void {
     const sl = app.slicerInst();
     const r = step_grid.gridSelectionRange(u16, app.slicer_visual_anchor, app.slicer_cursor[1], app.slicer_grid.ticks(), sl.step_count);
     const rows = sliceRange(app);
-    const clip = step_grid.yankRangeDyn(StepRangeClip, app.allocator, sl, rows, r) catch {
+    const clip = step_grid.yankRangeDyn(StepRangeClip, app.allocator, sl, rows, r, app.slicer_visual_slice_anchor == null) catch {
         app.setStatus("yank failed - out of memory", .{});
         exitVisual(app);
         return;
     };
     if (app.slicer_range_clip) |*old| old.deinit(app.allocator);
     app.slicer_range_clip = clip;
-    app.setStatus("yanked {d} steps x {d} slice(s)", .{ clip.width, rows.height() });
+    app.setStatus("yanked {d} cells x {d} slice(s)", .{ step_grid.cellCount(clip.width, app.slicer_grid.ticks()), rows.height() });
     exitVisual(app);
 }
 
@@ -808,7 +806,7 @@ fn deleteSelection(app: *App) void {
 fn deleteRange(app: *App, r: step_grid.StepRange(u16)) void {
     history.recordSlicer(app, app.slicer_track);
     step_grid.clearRange(app.slicerInst(), sliceRange(app), r);
-    app.setStatus("cleared {d} steps", .{r.hi - r.lo + 1});
+    app.setStatus("cleared {d} cells", .{step_grid.cellCount(r.hi - r.lo + 1, app.slicer_grid.ticks())});
     exitVisual(app);
 }
 
@@ -816,7 +814,7 @@ fn deleteRange(app: *App, r: step_grid.StepRange(u16)) void {
 /// whatever already sits at each destination cell. A linewise (`V`) yank
 /// keeps its own slice rows; a blockwise (`v`) one lands with its top row
 /// on the cursor slice - see `step_grid.pasteBaseRow`.
-fn pasteSelection(app: *App) void {
+fn pasteSelection(app: *App, reps: u32) void {
     const clip = app.slicer_range_clip orelse {
         app.setStatus("nothing yanked - select a range and y first", .{});
         exitVisual(app);
@@ -824,13 +822,14 @@ fn pasteSelection(app: *App) void {
     };
     const sl = app.slicerInst();
     history.recordSlicer(app, app.slicer_track);
-    const base_row = step_grid.pasteBaseRow(clip, app.slicer_cursor[0], Slicer.max_slices);
-    const n = step_grid.pasteRangeDyn(sl, Slicer.max_slices, clip, app.slicer_cursor[1], base_row);
-    app.last_edit = .slicer_range_paste;
-    if (n < clip.width)
-        app.setStatus("pasted {d} of {d} steps - ran out of pattern", .{ n, clip.width })
+    const base_row = step_grid.pasteBaseRow(clip, app.slicer_cursor[0], sl.slice_count);
+    const n = step_grid.pasteRangeDyn(sl, sl.slice_count, clip, app.slicer_cursor[1], base_row, reps);
+    app.last_edit = .{ .slicer_range_paste = reps };
+    const wanted = @as(u32, clip.width) * reps;
+    if (n < wanted)
+        app.setStatus("pasted {d} of {d} ticks - ran out of pattern", .{ n, wanted })
     else
-        app.setStatus("pasted {d} steps", .{n});
+        app.setStatus("pasted {d} cells", .{step_grid.cellCount(n, app.slicer_grid.ticks())});
     exitVisual(app);
 }
 
@@ -844,7 +843,7 @@ fn repeatLastEdit(app: *App) void {
             app.slicer_visual_slice_anchor = step_grid.repeatRow(u8, v.row_offset, app.slicer_cursor[0], sl.slice_count);
             deleteRange(app, .{ .lo = app.slicer_cursor[1], .hi = hi });
         },
-        .slicer_range_paste => pasteSelection(app),
+        .slicer_range_paste => |reps| pasteSelection(app, reps),
         else => app.setStatus("nothing to repeat", .{}),
     }
 }

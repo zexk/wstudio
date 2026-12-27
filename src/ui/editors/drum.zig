@@ -232,8 +232,7 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
                     } });
                     app.setStatus("preview: pad {d}", .{pad.* + 1});
                 },
-                // Resize by a whole beat, not a single step -
-                // one cell would make resize duration change with grid zoom.
+                // Resizing by bars keeps the duration independent of grid zoom.
                 // Trailing notes past a shrink are dropped (see setStepCount's doc).
                 '-' => {
                     const dm = app.drumMachine();
@@ -316,7 +315,7 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
                 // cursor step.
                 'p', 'P' => {
                     if (app.drum_last_yank == .range) {
-                        pasteSelection(app);
+                        pasteSelection(app, @intCast(app.takeCount()));
                     } else if (app.drum_clip) |clip| {
                         const dm = app.drumMachine();
                         history.recordDrum(app, app.drum_track);
@@ -442,7 +441,7 @@ fn doublePattern(app: *App) void {
     }
     history.recordDrum(app, app.drum_track);
     _ = step_grid.doublePattern(dm, DrumMachine.max_pads, DrumMachine.max_steps);
-    app.setStatus("doubled loop to {d} steps", .{dm.step_count});
+    app.setStatus("doubled loop to {d} cells", .{step_grid.cellCount(dm.step_count, app.drum_grid.ticks())});
 }
 
 fn zoom(app: *App, delta: i8) void {
@@ -620,6 +619,11 @@ fn handleVisual(app: *App, key: modal_mod.Key) bool {
             'K' => { movePad(app, -8 * app.takeCount()); return true; },
             'w' => { jumpBar(app, app.takeCount()); return true; },
             'b' => { jumpBar(app, -app.takeCount()); return true; },
+            '0' => {
+                if (app.modal.count > 0) return false;
+                app.drum_cursor[1] = 0;
+                return true;
+            },
             'g' => { app.drum_cursor[1] = 0; return true; },
             'G' => {
                 const dm = app.drumMachine();
@@ -643,7 +647,7 @@ fn handleVisual(app: *App, key: modal_mod.Key) bool {
             },
             'y' => { yankSelection(app); return true; },
             'd' => { deleteSelection(app); return true; },
-            'p', 'P' => { pasteSelection(app); return true; },
+            'p', 'P' => { pasteSelection(app, @intCast(app.takeCount())); return true; },
             // zig fmt: on
             '1'...'9' => return false,
             else => return true,
@@ -752,7 +756,7 @@ fn yankSelection(app: *App) void {
     const dm = app.drumMachine();
     const r = step_grid.gridSelectionRange(u16, app.drum_visual_anchor, app.drum_cursor[1], app.drum_grid.ticks(), dm.step_count);
     const rows = padRange(app);
-    const clip = step_grid.yankRangeDyn(StepRangeClip, app.allocator, dm, rows, r) catch {
+    const clip = step_grid.yankRangeDyn(StepRangeClip, app.allocator, dm, rows, r, app.drum_visual_pad_anchor == null) catch {
         app.setStatus("yank failed - out of memory", .{});
         exitVisual(app);
         return;
@@ -760,7 +764,7 @@ fn yankSelection(app: *App) void {
     if (app.drum_range_clip) |*old| old.deinit(app.allocator);
     app.drum_range_clip = clip;
     app.drum_last_yank = .range;
-    app.setStatus("yanked {d} steps x {d} pad(s)", .{ clip.width, rows.height() });
+    app.setStatus("yanked {d} cells x {d} pad(s)", .{ step_grid.cellCount(clip.width, app.drum_grid.ticks()), rows.height() });
     exitVisual(app);
 }
 
@@ -778,7 +782,7 @@ fn deleteSelection(app: *App) void {
 fn deleteRange(app: *App, r: step_grid.StepRange(u16)) void {
     history.recordDrum(app, app.drum_track);
     step_grid.clearRange(app.drumMachine(), padRange(app), r);
-    app.setStatus("cleared {d} steps", .{r.hi - r.lo + 1});
+    app.setStatus("cleared {d} cells", .{step_grid.cellCount(r.hi - r.lo + 1, app.drum_grid.ticks())});
     exitVisual(app);
 }
 
@@ -786,7 +790,7 @@ fn deleteRange(app: *App, r: step_grid.StepRange(u16)) void {
 /// whatever already sits at each destination cell. A linewise (`V`) yank
 /// keeps its own pad rows; a blockwise (`v`) one lands with its top row on
 /// the cursor pad - see `step_grid.pasteBaseRow`.
-fn pasteSelection(app: *App) void {
+fn pasteSelection(app: *App, reps: u32) void {
     const clip = app.drum_range_clip orelse {
         app.setStatus("nothing yanked - select a range and y first", .{});
         exitVisual(app);
@@ -795,12 +799,13 @@ fn pasteSelection(app: *App) void {
     const dm = app.drumMachine();
     history.recordDrum(app, app.drum_track);
     const base_row = step_grid.pasteBaseRow(clip, app.drum_cursor[0], DrumMachine.max_pads);
-    const n = step_grid.pasteRangeDyn(dm, DrumMachine.max_pads, clip, app.drum_cursor[1], base_row);
-    app.last_edit = .drum_range_paste;
-    if (n < clip.width)
-        app.setStatus("pasted {d} of {d} steps - ran out of pattern", .{ n, clip.width })
+    const n = step_grid.pasteRangeDyn(dm, DrumMachine.max_pads, clip, app.drum_cursor[1], base_row, reps);
+    app.last_edit = .{ .drum_range_paste = reps };
+    const wanted = @as(u32, clip.width) * reps;
+    if (n < wanted)
+        app.setStatus("pasted {d} of {d} ticks - ran out of pattern", .{ n, wanted })
     else
-        app.setStatus("pasted {d} steps", .{n});
+        app.setStatus("pasted {d} cells", .{step_grid.cellCount(n, app.drum_grid.ticks())});
     exitVisual(app);
 }
 
@@ -815,7 +820,7 @@ fn repeatLastEdit(app: *App) void {
             app.drum_visual_pad_anchor = step_grid.repeatRow(u8, v.row_offset, app.drum_cursor[0], DrumMachine.max_pads);
             deleteRange(app, .{ .lo = app.drum_cursor[1], .hi = hi });
         },
-        .drum_range_paste => pasteSelection(app),
+        .drum_range_paste => |reps| pasteSelection(app, reps),
         else => app.setStatus("nothing to repeat", .{}),
     }
 }

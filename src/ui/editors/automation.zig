@@ -400,7 +400,7 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
             // curve.
             'd' => { armOperator(app, 'd'); return true; },
             'y' => { armOperator(app, 'y'); return true; },
-            // Open the synth-param picker (poly_synth tracks only) to start
+            // Open the instrument parameter picker to start
             // automating a param that isn't on this clip yet - tab only
             // cycles curves that already have a lane (see nextTarget).
             'p' => { openParamPicker(app); return true; },
@@ -415,7 +415,7 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
             'v', 'V' => {
                 app.automation_visual_anchor = app.automation_cursor_step;
                 app.modal.mode = .visual;
-                app.setStatus("visual: hjkl extend, y/d/p act on the range, esc cancels", .{});
+                app.setStatus("visual: h/l extend, w/b beat, o swap, y/d/p yank/cut/paste, esc cancels", .{});
                 return true;
             },
             '.' => { repeatLastEdit(app, clip); return true; },
@@ -439,6 +439,11 @@ fn handleVisual(app: *App, key: modal_mod.Key, clip: *ws.Clip) bool {
             'l' => { moveCursor(app, clip, app.takeCount()); return true; },
             'H' => { moveCursor(app, clip, -4 * app.takeCount()); return true; },
             'L' => { moveCursor(app, clip, 4 * app.takeCount()); return true; },
+            '0' => {
+                if (app.modal.count > 0) return false;
+                app.automation_cursor_step = 0;
+                return true;
+            },
             'g' => { app.automation_cursor_step = 0; return true; },
             'G' => { app.automation_cursor_step = maxStep(app, clip); return true; },
             'w' => { jumpBar(app, clip, app.takeCount()); return true; },

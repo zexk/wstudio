@@ -112,6 +112,10 @@ pub fn gridSelectionRange(comptime T: type, anchor: ?T, cursor: T, stride: usize
     return .{ .lo = r.lo, .hi = @intCast(@min(count - 1, @as(usize, r.hi) + stride - 1)) };
 }
 
+pub fn cellCount(ticks: u32, stride: u32) u32 {
+    return std.math.divCeil(u32, ticks, stride) catch unreachable;
+}
+
 /// The row half of a 2D grid selection - the other axis to `StepRange`.
 pub const RowRange = struct {
     lo: usize,
@@ -319,7 +323,7 @@ pub fn repeatRow(comptime T: type, offset: ?i32, cursor: usize, count: usize) ?T
 /// clamped so the block stays inside the grid.
 pub fn pasteBaseRow(clip: anytype, cursor_row: usize, max_rows: usize) usize {
     const h = @as(usize, clip.row_hi) - @as(usize, clip.row_lo) + 1;
-    if (h >= max_rows) return clip.row_lo;
+    if (clip.linewise or h >= max_rows) return 0;
     return @min(cursor_row, max_rows - h);
 }
 
@@ -607,15 +611,16 @@ pub fn clearRange(inst: anytype, rows: RowRange, r: anytype) void {
 /// Yank the `rows` band's steps within `r` into a heap-allocated `Clip`
 /// whose `notes` fields are per-row slices sized to the range's actual width.
 /// See `StepRangeClip`. Rows are stored at their absolute index; the band is
-/// recorded as `row_lo`/`row_hi` so paste knows how tall the block is and
-/// whether it was linewise (see `pasteBaseRow`). `r` may be any width; the
+/// recorded separately from `linewise` since the slice count can change
+/// between yank and paste (see `pasteBaseRow`). `r` may be any width; the
 /// caller owns the result and must free it with `Clip.deinit`.
-pub fn yankRangeDyn(comptime Clip: type, allocator: std.mem.Allocator, inst: anytype, rows: RowRange, r: anytype) !Clip {
+pub fn yankRangeDyn(comptime Clip: type, allocator: std.mem.Allocator, inst: anytype, rows: RowRange, r: anytype, linewise: bool) !Clip {
     const width: u32 = @as(u32, r.hi) - @as(u32, r.lo) + 1;
     var clip: Clip = .{
         .width = @intCast(width),
         .row_lo = @intCast(rows.lo),
         .row_hi = @intCast(rows.hi),
+        .linewise = linewise,
         .notes = undefined,
     };
     // Only the selected band is allocated, so deinit must free exactly that
@@ -638,13 +643,13 @@ pub fn yankRangeDyn(comptime Clip: type, allocator: std.mem.Allocator, inst: any
 
 /// `pasteRange`'s counterpart for a dynamically-sized `clip` (see
 /// `yankRangeDyn`/`StepRangeClip`).
-pub fn pasteRangeDyn(inst: anytype, max_rows: usize, clip: anytype, base: anytype, base_row: usize) @TypeOf(base) {
+pub fn pasteRangeDyn(inst: anytype, max_rows: usize, clip: anytype, base: anytype, base_row: usize, reps: u32) @TypeOf(base) {
     const T = @TypeOf(base);
     var i: T = 0;
-    while (i < clip.width) : (i += 1) {
-        const target = base +| i;
-        if (target >= inst.step_count) break;
-        const idx: usize = i;
+    const width = @min(inst.step_count -| base, @as(u32, clip.width) * reps);
+    while (i < width) : (i += 1) {
+        const target = base + i;
+        const idx: usize = i % clip.width;
         for (clip.row_lo..@as(usize, clip.row_hi) + 1) |row| {
             const dest = base_row + (row - clip.row_lo);
             if (dest >= max_rows) break;

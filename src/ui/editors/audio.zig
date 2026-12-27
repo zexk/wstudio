@@ -138,7 +138,19 @@ pub fn handleKey(app: *App, key: ws.input.Key) bool {
             app.openBrowser(.import_audio);
             return true;
         },
+        .ctrl_r => {
+            history.doRedo(app);
+            return true;
+        },
         .char => |c| switch (c) {
+            'u' => {
+                history.doUndo(app);
+                return true;
+            },
+            'U' => {
+                history.doRedo(app);
+                return true;
+            },
             'j' => {
                 if (clips.len > 0) app.audio_clip = @min(app.audio_clip +| @as(usize, @intCast(app.takeCount())), clips.len - 1);
                 return true;

@@ -238,7 +238,7 @@ fn drawToolbar(app: anytype) void {
     }
 
     zgui.sameLine(.{ .spacing = 8 });
-    widgets.noteGridControls(&app.core, if (triplet) "1/16T" else app.core.piano_division.label(), true);
+    widgets.noteGridControls(&app.core, app.core.pianoGridLabel(), true);
 }
 
 pub fn draw(app: anytype) void {
@@ -456,20 +456,21 @@ pub fn draw(app: anytype) void {
     if (hovered and gui_style.wheel_delta != 0) {
         gui_style.wheel_consumed = true;
         const up = gui_style.wheel_delta > 0;
-        const key: u8 = if (zgui.isKeyDown(.mod_alt)) blk: {
-            const pointer_beat = @as(f64, @floatCast((mouse[0] - grid_x) / beat_w));
-            if (mouse[0] >= grid_x) if (pp.noteCovering(pointer_pitch, pointer_beat)) |note| {
-                app.core.piano_cursor_pitch = note.pitch;
-                app.core.piano_cursor_step = ws.dsp.pattern.clampStep(@round(note.start_beat * @as(f64, @floatFromInt(steps_per_beat))));
-            };
-            break :blk if (up) ';' else '\'';
-        } else if (zgui.isKeyDown(.mod_shift))
-            (if (up) 'h' else 'l')
-        else if (gui_style.modDown())
-            (if (up) 'K' else 'J')
-        else
-            (if (up) 'k' else 'j');
-        app.core.handleKey(.{ .char = key }, std.Io.Timestamp.now(app.core.io, .awake).nanoseconds);
+        if (zgui.isKeyDown(.mod_alt)) {
+            if (app.core.modal.mode == .normal and mouse[0] >= grid_x and mouse[1] >= grid_y) {
+                const beat: f64 = (mouse[0] - grid_x) / beat_w;
+                if (pp.noteCovering(pointer_pitch, beat)) |note|
+                    piano_ed.nudgeOnset(&app.core, pp, note, if (up) -app.core.takeCount() else app.core.takeCount());
+            }
+        } else {
+            const key: u8 = if (zgui.isKeyDown(.mod_shift))
+                (if (up) 'h' else 'l')
+            else if (gui_style.modDown())
+                (if (up) 'K' else 'J')
+            else
+                (if (up) 'k' else 'j');
+            app.core.handleKey(.{ .char = key }, std.Io.Timestamp.now(app.core.io, .awake).nanoseconds);
+        }
     }
 
     if (!app.piano_pitch_bend and hovered and mouse[0] >= grid_x and mouse[1] >= grid_y) {
