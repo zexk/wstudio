@@ -114,6 +114,7 @@ pub const SoundfontPlayer = struct {
         use_filter: bool = false,
         filt: Biquad = .{},
         filt_state: FiltState = .{},
+        filt_state_r: FiltState = .{},
 
         /// Last stereo pair this voice wrote, kept so that whoever steals its
         /// slot can fade the interrupted waveform out instead of dropping it
@@ -531,7 +532,17 @@ fn volEnvLevel(t: f64, region: Region) f32 {
     return region.sustain;
 }
 
-/// Play one voice into `buf`: fractional pitched read with linear
+/// Cubic taps stay inside one channel of one region. Across a loop seam
+/// the next tap is the first frame of the loop.
+fn readChannel(samples: []const f32, pos: f64, looping: bool) f32 {
+    if (looping and pos > @as(f64, @floatFromInt(samples.len - 1))) {
+        const t: f32 = @floatCast(pos - @as(f64, @floatFromInt(samples.len - 1)));
+        return samples[samples.len - 1] * (1 - t) + samples[0] * t;
+    }
+    return pad_dsp.sampleAtCubic(samples, pos);
+}
+
+/// Play one voice into `buf`: fractional pitched read with cubic
 /// interpolation, optional looping, the static per-region filter, the
 /// envelope above (or its release fade), and a linear pan law - mirrors
 /// dsp/pad.zig's renderVoice's shape closely, but against a shared sample
@@ -556,8 +567,8 @@ fn renderVoice(
     const loop_start_f: f64 = @floatFromInt(region.loop_start);
     const loop_end_f: f64 = @floatFromInt(region.loop_end);
     const can_loop = region.loops and loop_end_f > loop_start_f;
-    const body = samples[region.start..if (can_loop) region.loop_end else region.end];
-    const loop = if (can_loop) samples[region.loop_start..region.loop_end] else &.{};
+    const stop = if (can_loop) region.loop_end else region.end;
+    const channel_stride = region.end - region.start;
 
     // Master balance acts on the stereo mix. Adding it to a region's pan
     // would move a hard-panned layer into its partner's channel.
@@ -587,16 +598,16 @@ fn renderVoice(
             break;
         }
 
-        // Cubic taps must not reach into the next sample in the bank.
-        // On the seam the next tap is the first frame of the loop.
-        var s = if (can_loop and v.read_pos >= loop_start_f) blk: {
-            if (v.read_pos > loop_end_f - 1) {
-                const t: f32 = @floatCast(v.read_pos - (loop_end_f - 1));
-                break :blk loop[loop.len - 1] * (1 - t) + loop[0] * t;
-            }
-            break :blk pad_dsp.sampleAtCubic(loop, v.read_pos - loop_start_f);
-        } else pad_dsp.sampleAtCubic(body, v.read_pos - start_f);
-        if (v.use_filter) s = v.filt.process(s, &v.filt_state);
+        const looping = can_loop and v.read_pos >= loop_start_f;
+        const first = if (looping) region.loop_start else region.start;
+        const pos = v.read_pos - (if (looping) loop_start_f else start_f);
+        var left = readChannel(samples[first..stop], pos, looping);
+        if (v.use_filter) left = v.filt.process(left, &v.filt_state);
+        var right = left;
+        if (region.stereo) {
+            right = readChannel(samples[first + channel_stride .. stop + channel_stride], pos, looping);
+            if (v.use_filter) right = v.filt.process(right, &v.filt_state_r);
+        }
 
         const env: f32 = blk: {
             if (v.releasing) {
@@ -611,8 +622,8 @@ fn renderVoice(
         };
         if (!v.active) break;
 
-        v.prev_l = s * env * gl;
-        v.prev_r = s * env * gr;
+        v.prev_l = left * env * gl;
+        v.prev_r = right * env * gr;
         buf[i * channels] += v.prev_l;
         buf[i * channels + 1] += v.prev_r;
 
@@ -835,6 +846,66 @@ test "a high SoundFont key can jump several short loop lengths per frame" {
     renderVoice(&v, &pool, &buf, 2, 4, 44_100, 1, 0);
     try std.testing.expect(v.active);
     try std.testing.expectEqualSlices(Sample, &.{ 1, 1, 3, 3, 2, 2, 1, 1 }, &buf);
+}
+
+test "stereo SFZ samples preserve both pitches and channel levels at 48 kHz" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    for ([_]u32{ 44_100, 96_000 }) |rate| {
+        const frames = rate / 100;
+        var src: [960 * 2]f32 = undefined;
+        for (0..frames) |i| {
+            const phase = 2 * std.math.pi * 1000 * @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(rate));
+            src[i * 2] = 0.6 * @sin(phase);
+            src[i * 2 + 1] = -0.3 * @cos(phase * 2);
+        }
+        var bytes: [4096]u8 = undefined;
+        var writer = std.Io.Writer.fixed(&bytes);
+        try @import("../core/wav.zig").write(&writer, rate, 2, src[0 .. frames * 2], .pcm16);
+        try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "pair.wav", .data = writer.buffered() });
+        var p = SoundfontPlayer.init(std.testing.allocator, 48_000);
+        defer p.deinit();
+        p.font = try @import("sfz.zig").parse(p.allocator, std.testing.io, tmp.dir, "<region> key=60 sample=pair.wav", "Stereo", p.sample_rate);
+        p.trigger(60, 1, 0);
+        var out = [_]Sample{0} ** (482 * 2);
+        p.processBlock(out[0 .. 137 * 2]);
+        try std.testing.expect(p.voices[0].active);
+        try std.testing.expect(!p.voices[1].active);
+        p.processBlock(out[137 * 2 ..]);
+        for (2..478) |i| {
+            const phase = 2 * std.math.pi * @as(f32, @floatFromInt(i)) / 48;
+            try std.testing.expectApproxEqAbs(@as(f32, 0.6) * @sin(phase), out[i * 2], 0.001);
+            try std.testing.expectApproxEqAbs(@as(f32, -0.3) * @cos(phase * 2), out[i * 2 + 1], 0.001);
+        }
+        try std.testing.expect(@abs(out[479 * 2 + 1]) > 0.25);
+        try std.testing.expect(std.mem.allEqual(f32, out[480 * 2 ..], 0));
+        try std.testing.expect(!p.voices[0].active);
+    }
+}
+
+test "stereo SFZ offsets and loops stay in frame units inside a shared bank" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const src = [_]f32{ 0.9, 0.8, 0.1, -0.5, 0.2, -0.6, 0.3, -0.7, 0.9, 0.8 };
+    var bytes: [128]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&bytes);
+    try @import("../core/wav.zig").write(&writer, 48_000, 2, &src, .pcm16);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "pair.wav", .data = writer.buffered() });
+    const text =
+        \\<region> key=59 sample=pair.wav
+        \\<region> key=60 sample=pair.wav offset=1 loop_mode=loop_continuous loop_start=2 loop_end=3
+        \\<region> key=61 sample=pair.wav
+    ;
+    var p = SoundfontPlayer.init(std.testing.allocator, 48_000);
+    defer p.deinit();
+    p.font = try @import("sfz.zig").parse(p.allocator, std.testing.io, tmp.dir, text, "Loop", p.sample_rate);
+    p.trigger(60, 1, 0);
+    var out = [_]Sample{0} ** 14;
+    p.processBlock(&out);
+    for ([_]usize{ 1, 2, 3, 2, 3, 2, 3 }, 0..) |source, i| {
+        try std.testing.expectApproxEqAbs(src[source * 2], out[i * 2], 0.0001);
+        try std.testing.expectApproxEqAbs(src[source * 2 + 1], out[i * 2 + 1], 0.0001);
+    }
 }
 
 test "higher note plays back faster (chromatic transpose from the region's root key)" {

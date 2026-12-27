@@ -145,17 +145,17 @@ pub fn load(allocator: std.mem.Allocator, io: std.Io, id: Id, sample_rate: u32) 
     // Keep dynamics within each bank. FreePats winds arrive near full scale,
     // while the orchestral takes leave considerable room for ensemble playing.
     const trim: f32 = switch (id) {
-        .grand => 0.82,
-        .concert_harp => 0.69,
+        .grand => 0.51,
+        .concert_harp => 0.56,
         .kalimba => 1,
-        .upright => 0.54,
+        .upright => 0.41,
         .harpsichord => 1.15,
         .pipe_organ => 0.4,
         .glockenspiel, .marimba, .xylophone => 0.72,
         .vibraphone => 0.76,
         .harmonica => 0.88,
         .nylon_guitar, .electric_guitar => 0.3,
-        .honky_tonk => 0.37,
+        .honky_tonk => 0.34,
         .ukulele => 0.6,
         .finger_bass => 0.47,
         .picked_bass => 0.58,
@@ -174,7 +174,7 @@ pub fn load(allocator: std.mem.Allocator, io: std.Io, id: Id, sample_rate: u32) 
         // Leave headroom for interpolation without raising softer takes.
         if (region.attenuation_gain > 0.82) {
             var peak: f32 = 0;
-            for (bank.sample_data[region.start..region.end]) |s| peak = @max(peak, @abs(s));
+            for (bank.sample_data[region.start..region.poolEnd()]) |s| peak = @max(peak, @abs(s));
             if (peak * region.attenuation_gain > 0.82) region.attenuation_gain = 0.82 / peak;
         }
     }

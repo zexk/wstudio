@@ -149,6 +149,9 @@ pub const Region = struct {
     /// Absolute frame indices into the owning `SoundFont.sample_data`.
     start: u32,
     end: u32,
+    /// Stereo SFZ recordings store the right channel immediately after
+    /// the left. Both share frame offsets, loop points, and one voice.
+    stereo: bool = false,
     loop_start: u32,
     loop_end: u32,
     /// True when `sampleModes`' bit 0 is set (modes 1 or 3): the voice loops
@@ -206,6 +209,10 @@ pub const Region = struct {
     /// which is what SF2 regions and non-sequenced SFZ regions get.
     seq_position: u8 = 1,
     seq_length: u8 = 1,
+
+    pub fn poolEnd(self: *const Region) u32 {
+        return if (self.stereo) self.end + (self.end - self.start) else self.end;
+    }
 
     pub const Velocity = struct {
         in_lo: u8 = 0,

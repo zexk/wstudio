@@ -179,21 +179,30 @@ fn appendRegion(allocator: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, sampl
     defer allocator.free(bytes);
     // Whatever libsndfile makes of the bytes, rather than a branch per
     // extension: an SFZ pack can point at any of the formats it reads.
-    const raw = try audio_file.parseAlloc(allocator, bytes);
+    const raw = try audio_file.parseMonoOrStereoAlloc(allocator, bytes);
     defer allocator.free(raw.samples);
     if (raw.sample_rate == 0) return error.InvalidValue;
-    const offset: usize = @min(s.offset, raw.samples.len);
+    const frames = raw.samples.len / raw.channel_count;
+    const offset: usize = @min(s.offset, frames);
     // Kept at its recorded rate: the voice already reads the pool at an
     // arbitrary pitch ratio, so a 44.1k sample in a 48k project is one more
     // constant folded into that ratio. Band-limiting all of it up front
     // instead cost 31 of the grand piano's 33 second load.
-    const decoded = raw.samples[offset..];
+    const decoded = raw.samples[offset * raw.channel_count ..];
     const rate_cents: f32 = @floatCast(1200.0 * std.math.log2(
         @as(f64, @floatFromInt(raw.sample_rate)) / @as(f64, @floatFromInt(sample_rate)),
     ));
     const start = samples.items.len;
-    try samples.appendSlice(allocator, decoded);
-    if (samples.items.len > std.math.maxInt(u32)) return error.OutputTooLarge;
+    if (decoded.len > std.math.maxInt(u32) - start) return error.OutputTooLarge;
+    const count = frames - offset;
+    const end = start + count;
+    if (raw.channel_count == 2) {
+        const planes = try samples.addManyAsSlice(allocator, decoded.len);
+        for (0..count) |i| {
+            planes[i] = decoded[2 * i];
+            planes[count + i] = decoded[2 * i + 1];
+        }
+    } else try samples.appendSlice(allocator, decoded);
     // SFZ counts loop points in source frames from the file start and calls
     // the last looped frame `loop_end`; the pool wants pool indices and an
     // exclusive end. A loop that `offset` already cut past, or one the file
@@ -201,12 +210,13 @@ fn appendRegion(allocator: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, sampl
     const loop_lo = (start + @as(usize, s.loop_start)) -| offset;
     const loop_hi = (start + @as(usize, s.loop_end) + 1) -| offset;
     const loops = s.loops and s.loop_end > s.loop_start and
-        s.loop_start >= offset and loop_hi <= samples.items.len;
+        s.loop_start >= offset and loop_hi <= end;
     try regions.append(allocator, .{
         .start = @intCast(start),
-        .end = @intCast(samples.items.len),
-        .loop_start = @intCast(if (loops) loop_lo else samples.items.len),
-        .loop_end = @intCast(if (loops) loop_hi else samples.items.len),
+        .end = @intCast(end),
+        .stereo = raw.channel_count == 2,
+        .loop_start = @intCast(if (loops) loop_lo else end),
+        .loop_end = @intCast(if (loops) loop_hi else end),
         .loops = loops,
         .key_lo = s.key_lo,
         .key_hi = s.key_hi,
