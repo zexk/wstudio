@@ -1799,6 +1799,27 @@ test "doubleLength copies the pattern after itself and doubles the loop" {
     try std.testing.expectApproxEqAbs(@as(f64, 8.0), pp.length_beats, 1e-9);
 }
 
+test "dedupe cannot strand a sounding duplicate past the surviving note" {
+    var synth = try testSynth();
+    defer synth.deinit();
+    var transport: Transport = .{ .sample_rate = 48_000, .playing = true };
+    var pp = PatternPlayer.init(synth.device(), &transport);
+    pp.addNote(.{ .pitch = 60, .start_beat = 0, .duration_beat = 0.125 });
+    pp.addNote(.{ .pitch = 60, .start_beat = 0, .duration_beat = 0.25 });
+    pp.addNote(.{ .pitch = 64, .start_beat = 0, .duration_beat = 1 });
+
+    var buf = [_]types.Sample{0} ** 512;
+    pp.processBlock(&buf);
+    try std.testing.expectEqual(2, pp.sounding[60]);
+    try std.testing.expectEqual(1, pp.dedupe(.{ .lo_beat = 0, .hi_beat = 4 }));
+    for (0..24) |_| {
+        transport.advance(256);
+        pp.processBlock(&buf);
+    }
+    try std.testing.expectEqual(0, pp.sounding[60]);
+    try std.testing.expectEqual(1, pp.sounding[64]);
+}
+
 test "dedupe keeps the longest of each stacked pile" {
     var synth = try testSynth();
     defer synth.deinit();

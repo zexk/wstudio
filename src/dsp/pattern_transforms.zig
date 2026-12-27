@@ -292,6 +292,7 @@ pub fn dedupe(self: *PatternPlayer, sel: Sel) u16 {
                     (@abs(b.duration_beat - a.duration_beat) < 1e-9 and b.velocity > a.velocity) or
                     (tie and j > i);
                 if (!better) continue;
+                self.queueNoteOff(a.pitch);
                 self.notes[i] = self.notes[self.note_count - 1];
                 self.note_count -= 1;
                 removed += 1;
