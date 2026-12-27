@@ -486,6 +486,8 @@ pub const Engine = struct {
     /// Publish both channels together so a partial read cannot shift stereo.
     monitor_frames: Spsc([channels]Sample, 8192) = .{},
     resample_blocks: capture_types.Queue = .{},
+    /// Audio-thread capture time never rewinds with the playhead.
+    resample_next_frame: u64 = 0,
     resample_source_kind: std.atomic.Value(u8) = .init(0),
     resample_source_index: std.atomic.Value(u16) = .init(0),
     /// Commands are realtime messages and cannot block their producer. Count
@@ -1313,6 +1315,8 @@ pub const Engine = struct {
     }
 
     fn captureResample(self: *Engine, signal: []const Sample, frames: u32) void {
+        // Keep dropped frames in the clock so the recovery WAV preserves gaps.
+        defer self.resample_next_frame +|= frames;
         var offset: u32 = 0;
         while (offset < frames) {
             const count = @min(capture_types.chunk_frames, frames - offset);
@@ -1321,7 +1325,7 @@ pub const Engine = struct {
             var block: capture_types.CaptureBlock = .{
                 .frames = count,
                 .channels = channels,
-                .start_frame = self.transport.position_frames + offset,
+                .start_frame = self.resample_next_frame +| offset,
             };
             @memcpy(block.samples[0..sample_count], signal[sample_offset..][0..sample_count]);
             if (!self.resample_blocks.push(block)) break;
@@ -3877,6 +3881,29 @@ test "grouped tracks submix through their group's FX chain; ungrouped tracks are
 
     try std.testing.expect(ungrouped_loud > 0.05); // reaches `out` at all - routing works
     try std.testing.expect(grouped_loud < ungrouped_loud * 0.5); // crushed by the group's compressor
+}
+
+test "resample frame offsets stay contiguous across loop wraps and seeks" {
+    const engine = try testEngine();
+    defer destroyTestEngine(engine);
+    engine.setResampleSource(.master);
+    engine.transport.loop_enabled = true;
+    engine.transport.loop_start_frames = 100;
+    engine.transport.loop_end_frames = 108;
+    engine.transport.seekFrames(106);
+    engine.transport.play();
+    var out: [6 * channels]Sample = undefined;
+    engine.process(&out);
+    const first = engine.popResample().?;
+    const second = engine.popResample().?;
+    try std.testing.expectEqual(2, first.frames);
+    try std.testing.expectEqual(4, second.frames);
+    try std.testing.expectEqual(first.start_frame + 2, second.start_frame);
+
+    engine.transport.loop_enabled = false;
+    engine.transport.seekFrames(40_000);
+    engine.process(&out);
+    try std.testing.expectEqual(first.start_frame + 6, engine.popResample().?.start_frame);
 }
 
 test "resample taps group and master output into control-thread blocks" {
