@@ -301,9 +301,8 @@ pub const FxUnit = struct {
     ///
     /// Once the fade has settled at 0 the unit stops processing entirely,
     /// so a bypassed chain still costs nothing and still passes audio
-    /// through bit for bit. The payload's state does go stale while it sits
-    /// there (a reverb tail decays to nothing, a filter forgets); fading
-    /// back in from dry is what keeps that from clicking on the way back.
+    /// through bit for bit. Clear built-in tails once the fade is inaudible
+    /// so they cannot resume minutes later on the way back in.
     wet: f32 = 1.0,
     mod_bus: ?*const FxModBus = null,
 
@@ -365,6 +364,10 @@ pub const FxUnit = struct {
                 slice[f + 1] = chunk[f + 1] * (1.0 - self.wet) + slice[f + 1] * self.wet;
             }
             off += len;
+            if (self.wet == 0.0 and self.payload != .clap and self.payload != .vst3) {
+                self.reset();
+                return;
+            }
         }
     }
 
@@ -1369,4 +1372,23 @@ test "modulating a cross-clamped param pair puts both bases back" {
 
     try std.testing.expectApproxEqAbs(lo, xo.payload.crossover.xover_lo_hz, 1e-3);
     try std.testing.expectApproxEqAbs(hi, xo.payload.crossover.xover_hi_hz, 1e-3);
+}
+
+test "a long bypass cannot postpone an echo until the effect returns" {
+    var fx: Fx = .{};
+    defer fx.deinit(std.testing.allocator);
+    const unit = try fx.insert(std.testing.allocator, 0, .delay, 48_000);
+    unit.payload.delay.mix = 1;
+    unit.payload.delay.feedback = 0;
+    unit.payload.delay.time_s = 0.02;
+    var hit = [_]f32{ 1, -0.5 };
+    unit.device().process(&hit);
+    unit.bypassed = true;
+    var silence = [_]f32{0} ** 512;
+    for (0..100) |_| unit.device().process(&silence);
+    unit.bypassed = false;
+    for (0..8) |_| {
+        unit.device().process(&silence);
+        for (silence) |x| try std.testing.expectEqual(@as(f32, 0), x);
+    }
 }
