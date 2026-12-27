@@ -3891,6 +3891,37 @@ test "drum grid operator+motion: d3l / y3l act on a range without entering visua
     try std.testing.expect(!dm.stepActive(3, 40));
 }
 
+test "step grids: jumping past the last beat stays on the last cell" {
+    inline for (.{ drumGridApp, slicerGridApp }) |makeApp| {
+        var app = try makeApp();
+        defer app.deinit();
+        const grid = if (makeApp == drumGridApp) app.drumMachine() else app.slicerInst();
+        grid.setStepCount(52);
+        typeKeys(&app, "99w");
+        const cursor = if (makeApp == drumGridApp) app.drum_cursor else app.slicer_cursor;
+        try std.testing.expectEqual(@as(u16, 48), cursor[1]);
+    }
+}
+
+test "step grids: dw and yw stop before the next downbeat" {
+    inline for (.{ drumGridApp, slicerGridApp }) |makeApp| {
+        var app = try makeApp();
+        defer app.deinit();
+        const grid = if (makeApp == drumGridApp) app.drumMachine() else app.slicerInst();
+        if (makeApp == slicerGridApp) grid.sliceInto(2);
+        grid.toggleStep(0, 31);
+        grid.toggleStep(0, 32);
+        typeKeys(&app, "dw");
+        try std.testing.expect(!grid.stepActive(0, 31));
+        try std.testing.expect(grid.stepActive(0, 32));
+        typeKeys(&app, "0y2w");
+        const clip = if (makeApp == drumGridApp) app.drum_range_clip else app.slicer_range_clip;
+        const cursor = if (makeApp == drumGridApp) app.drum_cursor else app.slicer_cursor;
+        try std.testing.expectEqual(@as(u16, 64), clip.?.width);
+        try std.testing.expectEqual(@as(u16, 56), cursor[1]);
+    }
+}
+
 test "drum grid char/word tiers: x clears just this cell, w/b jump by beat" {
     var app = try drumGridApp();
     defer app.deinit();

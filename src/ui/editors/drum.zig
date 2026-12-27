@@ -459,12 +459,15 @@ fn zoom(app: *App, delta: i8) void {
 fn jumpBar(app: *App, delta: i32) void {
     const dm = app.drumMachine();
     step_grid.jumpBar(&app.drum_cursor[1], delta, dm.step_count, dm.steps_per_beat);
+    moveStep(app, 0);
 }
 
 /// dw/yw's range end - see step_grid.operatorBarForward.
 fn operatorBarForward(app: *App, n: i32) void {
     const dm = app.drumMachine();
     step_grid.operatorBarForward(&app.drum_cursor[1], n, dm.step_count, dm.steps_per_beat);
+    // The selection includes the whole cell containing the beat's last tick.
+    moveStep(app, 0);
 }
 
 /// db/yb's range start - see step_grid.operatorBarBackward.

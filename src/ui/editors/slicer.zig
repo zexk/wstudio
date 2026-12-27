@@ -570,12 +570,14 @@ fn sequenceSourceOrder(app: *App) void {
 fn jumpBar(app: *App, delta: i32) void {
     const sl = app.slicerInst();
     step_grid.jumpBar(&app.slicer_cursor[1], delta, sl.step_count, sl.steps_per_beat);
+    moveStep(app, 0);
 }
 
 /// dw/yw's range end - see step_grid.operatorBarForward.
 fn operatorBarForward(app: *App, n: i32) void {
     const sl = app.slicerInst();
     step_grid.operatorBarForward(&app.slicer_cursor[1], n, sl.step_count, sl.steps_per_beat);
+    moveStep(app, 0);
 }
 
 /// db/yb's range start - see step_grid.operatorBarBackward.
