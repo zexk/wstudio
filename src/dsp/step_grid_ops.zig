@@ -494,13 +494,14 @@ fn scanSteps(self: anytype, lane_len: []const u16, lane_count: usize, frames: u3
     // A tempo change alters the length of future steps only.
     const step = self.transport.beatsAtFrames(position) / step_beats;
     const tolerance: f64 = @floatFromInt(@max(2, steps_per_beat / 2));
-    if (position < self.last_pos_frames or @abs(@as(f64, @floatFromInt(rank)) - step) > tolerance) {
+    if (position != self.last_pos_frames or @abs(@as(f64, @floatFromInt(rank)) - step) > tolerance) {
         rank = @intFromFloat(@ceil(step));
         // Hits scheduled off the old position belong to a timeline that no
         // longer runs; dropping them is what a seek does to a roll's tail.
         for (&self.rolls) |*r| r.* = null;
     }
-    self.last_pos_frames = position;
+    // A one-block loop starts every pass at the same frame.
+    self.last_pos_frames = position +| frames;
 
     // "Could" rather than "does": a step's own `micro` can pull a hit up to
     // half a step ahead of its boundary, so a step whose boundary is still in
@@ -576,6 +577,54 @@ fn swingDelay(step: u64, tick_duration: f64, steps_per_beat: u8, percent: f32) f
     const ticks_per_sixteenth = @max(@as(u8, 1), steps_per_beat / 4);
     if (step % ticks_per_sixteenth != 0 or (step / ticks_per_sixteenth) & 1 == 0) return 0;
     return tick_duration * ticks_per_sixteenth * @as(f64, percent - 50.0) / 50.0;
+}
+
+fn checkStepLoop(comptime Grid: type, mapped: bool) !void {
+    const allocator = std.testing.allocator;
+    var transport: @import("../transport.zig").Transport = .{
+        .sample_rate = 48_000,
+        .tempo_bpm = 120,
+        .playing = true,
+        .loop_enabled = true,
+    };
+    if (mapped) transport.setTempoPoint(.{ .beat = 1, .bpm = 60 });
+    transport.loop_start_frames = if (mapped) 168_000 else 96_000;
+    transport.loop_end_frames = transport.loop_start_frames + 128;
+    transport.seekFrames(transport.loop_start_frames);
+    var grid = try Grid.init(allocator, 48_000, &transport);
+    defer grid.deinit();
+    const samples = try allocator.alloc(f32, 32);
+    @memset(samples, 0.5);
+    if (Grid == DrumMachine) grid.setPadSamples(0, samples, "rim") else grid.setSamples(samples, "rim");
+    grid.setStepCount(128);
+    grid.toggleStep(0, 0);
+    for (0..3) |pass| {
+        var block = [_]f32{0} ** 256;
+        grid.processBlock(&block);
+        if (std.mem.allEqual(f32, block[0..64], 0)) {
+            if (pass == 0) return error.MissedSeek;
+            return error.MissedWrap;
+        }
+        try std.testing.expect(std.mem.allEqual(f32, block[64..], 0));
+        transport.advance(128);
+        try std.testing.expectEqual(transport.loop_start_frames, transport.position_frames);
+    }
+}
+
+test "slicer step zero repeats on a 128-frame loop after a mapped seek" {
+    try checkStepLoop(@import("slicer.zig").Slicer, true);
+}
+
+test "slicer step zero repeats on a 128-frame loop at constant tempo" {
+    try checkStepLoop(@import("slicer.zig").Slicer, false);
+}
+
+test "drum step zero repeats on a 128-frame loop after a mapped seek" {
+    try checkStepLoop(DrumMachine, true);
+}
+
+test "drum step zero repeats on a 128-frame loop at constant tempo" {
+    try checkStepLoop(DrumMachine, false);
 }
 
 test "swing delays off-beat sixteenths at canonical tick resolution" {
