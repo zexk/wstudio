@@ -11,7 +11,8 @@ const MultibandComp = @import("dsp/multiband_comp.zig").MultibandComp;
 const Ott = @import("dsp/ott.zig").Ott;
 const StereoDelay = @import("dsp/delay.zig").StereoDelay;
 const Reverb = @import("dsp/reverb.zig").Reverb;
-const ParametricEq = @import("dsp/eq.zig").ParametricEq;
+const eq_mod = @import("dsp/eq.zig");
+const ParametricEq = eq_mod.ParametricEq;
 const Gate = @import("dsp/gate.zig").Gate;
 const Saturator = @import("dsp/saturator.zig").Saturator;
 const Amp = @import("dsp/amp.zig").Amp;
@@ -179,9 +180,8 @@ pub const FxPayload = union(enum) {
         }
     }
 
-    /// Deep-copies one payload: chorus/pitch_shift/delay/reverb get fresh lines (only
-    /// their params carry over - matches what project save/load already
-    /// does); the rest are plain value state and copy directly.
+    /// Match save/load: keep the settings without carrying input audio
+    /// or borrowed detector buffers into another chain.
     pub fn dupe(self: *const FxPayload, allocator: std.mem.Allocator, sr: u32) !FxPayload {
         switch (self.*) {
             .chorus => |c| {
@@ -231,6 +231,10 @@ pub const FxPayload = union(enum) {
                 nl.ceiling = l.ceiling;
                 nl.release_ms = l.release_ms;
                 nl.lookahead_ms = l.lookahead_ms;
+                nl.true_peak = l.true_peak;
+                nl.alr = l.alr;
+                nl.alr_knee_db = l.alr_knee_db;
+                nl.alr_release_ms = l.alr_release_ms;
                 return .{ .limiter = nl };
             },
             .utility => |u| {
@@ -238,6 +242,7 @@ pub const FxPayload = union(enum) {
                 nu.gain_db = u.gain_db;
                 nu.invert = u.invert;
                 nu.mono = u.mono;
+                nu.mono_below_hz = u.mono_below_hz;
                 nu.channel = u.channel;
                 nu.swap = u.swap;
                 nu.delay_frames = u.delay_frames;
@@ -269,7 +274,11 @@ pub const FxPayload = union(enum) {
                 try copy.loadState(component, controller orelse &.{});
                 return .{ .vst3 = copy };
             },
-            else => return self.*,
+            else => {
+                var copy = self.*;
+                copy.device().reset();
+                return copy;
+            },
         }
     }
 };
@@ -296,9 +305,8 @@ pub const FxUnit = struct {
     ///
     /// Once the fade has settled at 0 the unit stops processing entirely,
     /// so a bypassed chain still costs nothing and still passes audio
-    /// through bit for bit. The payload's state does go stale while it sits
-    /// there (a reverb tail decays to nothing, a filter forgets); fading
-    /// back in from dry is what keeps that from clicking on the way back.
+    /// through bit for bit. Clear built-in tails once the fade is inaudible
+    /// so they cannot resume minutes later on the way back in.
     wet: f32 = 1.0,
     mod_bus: ?*const FxModBus = null,
 
@@ -360,6 +368,10 @@ pub const FxUnit = struct {
                 slice[f + 1] = chunk[f + 1] * (1.0 - self.wet) + slice[f + 1] * self.wet;
             }
             off += len;
+            if (self.wet == 0.0 and self.payload != .clap and self.payload != .vst3) {
+                self.reset();
+                return;
+            }
         }
     }
 
@@ -368,12 +380,20 @@ pub const FxUnit = struct {
         var modded_idx: [max_params]u16 = undefined;
         var modded_base: [max_params]f32 = undefined;
         var modded_count: usize = 0;
+        // An EQ kind changes which knob shares the gain/slope row and can
+        // turn dynamics off. Solo also changes the other bands' switches.
+        var eq_base: [eq_mod.num_eq_bands]struct { gain: f32, slope: u8, dyn: bool, solo: bool } = undefined;
         const count = fx_params.paramCount(self.kind());
         std.debug.assert(count <= max_params);
         for (0..count) |idx| {
             if (!fx_params.isAutomatable(self.kind(), idx)) continue;
             const amount = self.mod(@intCast(idx));
             if (amount == 0.0) continue;
+            if (modded_count == 0 and self.payload == .eq) {
+                for (&eq_base, &self.payload.eq.bands) |*base, *b| {
+                    base.* = .{ .gain = b.gain_db, .slope = b.slope, .dyn = b.dyn_enabled, .solo = b.solo };
+                }
+            }
             const range = fx_params.paramRange(&self.payload, idx);
             modded_idx[modded_count] = @intCast(idx);
             modded_base[modded_count] = fx_params.getParam(&self.payload, idx);
@@ -401,6 +421,15 @@ pub const FxUnit = struct {
         for (0..2) |_| {
             for (modded_idx[0..modded_count], modded_base[0..modded_count]) |idx, base|
                 fx_params.setParamAbsolute(&self.payload, idx, base);
+        }
+        if (modded_count != 0 and self.payload == .eq) {
+            const eq = &self.payload.eq;
+            for (eq_base, &eq.bands, 0..) |base, *b, i| {
+                if (b.slope != base.slope) eq.setType(i, b.kind, base.slope);
+                if (b.gain_db != base.gain) eq.setGain(i, base.gain);
+                if (b.dyn_enabled != base.dyn) eq.setDynEnabled(i, base.dyn);
+                b.solo = base.solo;
+            }
         }
     }
 
@@ -1163,6 +1192,27 @@ const internal_fx_kinds = [_]FxKind{
     .expander, .clipper, .chorus,    .phaser,  .flanger, .tape,    .freq_shift,       .pitch_shift, .delay,  .reverb,    .amp,
 };
 
+test "Fx.dupe preserves every built-in control in an undo snapshot" {
+    const allocator = std.testing.allocator;
+    for (internal_fx_kinds) |kind| {
+        var source = try Fx.initPayload(allocator, kind, 48_000);
+        defer source.deinit(allocator);
+        const count = fx_params.paramCount(kind);
+        for (0..count) |i| {
+            if (!fx_params.isAutomatable(kind, i)) continue;
+            const range = fx_params.paramRange(&source, i);
+            const value = if (fx_params.getParam(&source, i) == range[1]) range[0] else range[1];
+            fx_params.setParamAbsolute(&source, i, value);
+        }
+        var copy = try source.dupe(allocator, 48_000);
+        defer copy.deinit(allocator);
+        for (0..count) |i| {
+            if (!fx_params.isAutomatable(kind, i)) continue;
+            try std.testing.expectEqual(fx_params.getParam(&source, i), fx_params.getParam(&copy, i));
+        }
+    }
+}
+
 test "every FX payload stays finite when constructed with zero sample rate" {
     const allocator = std.testing.allocator;
     for (internal_fx_kinds) |kind| {
@@ -1343,4 +1393,61 @@ test "modulating a cross-clamped param pair puts both bases back" {
 
     try std.testing.expectApproxEqAbs(lo, xo.payload.crossover.xover_lo_hz, 1e-3);
     try std.testing.expectApproxEqAbs(hi, xo.payload.crossover.xover_hi_hz, 1e-3);
+}
+
+test "a long bypass cannot postpone an echo until the effect returns" {
+    var fx: Fx = .{};
+    defer fx.deinit(std.testing.allocator);
+    const unit = try fx.insert(std.testing.allocator, 0, .delay, 48_000);
+    unit.payload.delay.mix = 1;
+    unit.payload.delay.feedback = 0;
+    unit.payload.delay.time_s = 0.02;
+    var hit = [_]f32{ 1, -0.5 };
+    unit.device().process(&hit);
+    unit.bypassed = true;
+    var silence = [_]f32{0} ** 512;
+    for (0..100) |_| unit.device().process(&silence);
+    unit.bypassed = false;
+    for (0..8) |_| {
+        unit.device().process(&silence);
+        for (silence) |x| try std.testing.expectEqual(@as(f32, 0), x);
+    }
+}
+
+test "copying tape copies its settings without past audio" {
+    var fx: Fx = .{};
+    defer fx.deinit(std.testing.allocator);
+    const unit = try fx.insert(std.testing.allocator, 0, .tape, 48_000);
+    unit.payload.tape.wow_depth = 0;
+    unit.payload.tape.flutter_depth = 0;
+    var hit = [_]f32{ 1, -0.5 };
+    unit.device().process(&hit);
+    const copy = try fx.insertDupe(std.testing.allocator, 1, unit, 48_000);
+    var silence = [_]f32{0} ** (Tape.len * 2);
+    copy.device().process(&silence);
+    for (silence) |x| try std.testing.expectEqual(@as(f32, 0), x);
+    unit.device().process(&silence);
+    try std.testing.expectEqual(@as(f32, 1), silence[Tape.len - 2]);
+}
+
+test "temporary EQ modulation preserves the saved kind, slope, dynamics and solo" {
+    var fx: Fx = .{};
+    defer fx.deinit(std.testing.allocator);
+    const unit = try fx.insert(std.testing.allocator, 0, .eq, 48_000);
+    var bus: FxModBus = .{};
+    unit.mod_bus = &bus;
+    const eq = &unit.payload.eq;
+    eq.setGain(0, -6);
+    eq.setDynEnabled(0, true);
+    eq.setSolo(1, true);
+    bus.add(unit.instance_id, fx_params.eq_field_kind, 1.0 / 6.0);
+    bus.add(unit.instance_id, fx_params.eq_field_gain, 1);
+    bus.add(unit.instance_id, fx_params.eq_field_solo, 1);
+    var buf = [_]f32{0} ** 1024;
+    unit.device().process(&buf);
+    try std.testing.expectEqual(.peak, eq.bands[0].kind);
+    try std.testing.expectEqual(@as(f32, -6), eq.bands[0].gain_db);
+    try std.testing.expectEqual(@as(u8, 1), eq.bands[0].slope);
+    try std.testing.expect(eq.bands[0].dyn_enabled);
+    try std.testing.expect(eq.bands[1].solo);
 }

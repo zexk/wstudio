@@ -34,6 +34,7 @@ pub const Tape = struct {
     /// Flanger's, which is why the swing shrinks to fit at high rates
     /// instead of the ring growing - see `fit` in `processBlock`.
     pub const len: usize = 1024;
+    const center_frames = len / 2;
     const max_wow_ms: f32 = 8.0;
     const max_flutter_ms: f32 = 1.5;
 
@@ -43,9 +44,12 @@ pub const Tape = struct {
 
     pub const device = dsp.deviceOf(@This());
 
+    pub fn latencyFrames(self: *const Tape) u32 {
+        return if (dsp.sanitizeParam(self.mix, 0.0, 1.0, 1.0) == 0) 0 else center_frames;
+    }
+
     pub fn processBlock(self: *Tape, buf: []Sample) void {
-        const len_f: f32 = @floatFromInt(len);
-        const center = len_f / 2.0;
+        const center: f32 = @floatFromInt(center_frames);
         const max_wow_samples = max_wow_ms * 0.001 * self.sample_rate;
         const max_flutter_samples = max_flutter_ms * 0.001 * self.sample_rate;
         const wow_rate = dsp.sanitizeParam(self.wow_rate_hz, 0.05, 3.0, 0.6);
@@ -75,8 +79,9 @@ pub const Tape = struct {
                 flutter * flutter_depth * max_flutter_samples);
             inline for (0..2) |ch| {
                 const tap = delay_line.readInterp(&self.ring[ch], self.pos, delay);
-                const dry = buf[i + ch];
-                self.ring[ch][self.pos] = dry;
+                // Only the wobble should move the two voices apart.
+                const dry = if (mix == 0) buf[i + ch] else self.ring[ch][(self.pos + center_frames) % len];
+                self.ring[ch][self.pos] = buf[i + ch];
                 buf[i + ch] = dry * (1.0 - mix) + tap * mix;
             }
             self.pos = (self.pos + 1) % len;
@@ -163,4 +168,21 @@ test "invalid parameters cannot trap or poison output" {
     var buf = [_]Sample{ 0.3, -0.7, 0.05, 0.9 };
     tape.processBlock(&buf);
     for (buf) |sample| try std.testing.expect(std.math.isFinite(sample));
+}
+
+test "the center delay lines up dry, wet and compensated tracks" {
+    var tape = Tape.init(48_000);
+    tape.wow_depth = 0;
+    tape.flutter_depth = 0;
+    for ([_]f32{ 0.5, 1, 0 }) |mix| {
+        tape.reset();
+        tape.mix = mix;
+        var buf = [_]Sample{ 1, -0.5 } ++ [_]Sample{ 0, 0 } ** Tape.len;
+        tape.processBlock(&buf);
+        const at: usize = if (mix > 0) Tape.len / 2 else 0;
+        try std.testing.expectEqual(@as(Sample, 1), buf[2 * at]);
+        try std.testing.expectEqual(@as(Sample, -0.5), buf[2 * at + 1]);
+        try std.testing.expectEqual(at, tape.device().latencyFrames());
+        for (buf, 0..) |s, i| if (i / 2 != at) try std.testing.expectEqual(@as(Sample, 0), s);
+    }
 }

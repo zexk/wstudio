@@ -15,8 +15,8 @@
 //! clamps to the minimum required gain over the upcoming window, so gain
 //! reduction can start ramping down *before* an anticipated peak arrives
 //! instead of snapping to it - the standard lookahead-limiter technique.
-//! The per-frame required-gain minimum over that sliding window is tracked
-//! with a monotonic deque (Ascending Minima), O(1) amortised per frame.
+//! A monotonic deque tracks the highest peak in that sliding window in
+//! O(1) amortised time per frame.
 
 const std = @import("std");
 const types = @import("../core/types.zig");
@@ -72,15 +72,14 @@ pub const Limiter = struct {
     gain: f32 = 1.0,
     /// Per-channel audio delay ring, sized for `max_lookahead_ms` at init.
     delay: [2][]Sample,
-    /// Per-frame required gain (ceiling/level, or 1 under it), same ring
-    /// indexing as `delay` - stereo-linked, so one value per frame.
-    target: []f32,
-    /// Ring-buffer-backed monotonic deque of absolute frame indices into
-    /// `target`, ascending by index, non-decreasing by target value - the
-    /// front always holds the current window's minimum.
+    /// Store the detected levels so a ceiling change applies to the whole
+    /// lookahead window, including peaks that were under the old ceiling.
+    peaks: []f32,
+    /// Absolute frame indices in decreasing order of peak level.
     deque: []usize,
     deque_head: usize = 0,
     deque_len: usize = 0,
+    window_start: usize = 0,
     /// Frames processed since init/reset - the absolute index new frames
     /// are written under and old ones expire from the deque against.
     frame_counter: usize = 0,
@@ -89,6 +88,7 @@ pub const Limiter = struct {
     tp: oversample.Peak2x = .{},
     tp_delay: [2][tp_frames]Sample = .{ [_]Sample{0.0} ** tp_frames, [_]Sample{0.0} ** tp_frames },
     tp_idx: usize = 0,
+    tp_active: bool = false,
 
     pub fn init(allocator: std.mem.Allocator, sample_rate: u32) !Limiter {
         const safe_rate = @max(sample_rate, 1);
@@ -100,16 +100,16 @@ pub const Limiter = struct {
         errdefer allocator.free(left);
         const right = try allocator.alloc(Sample, cap);
         errdefer allocator.free(right);
-        const target = try allocator.alloc(f32, cap);
-        errdefer allocator.free(target);
+        const peaks = try allocator.alloc(f32, cap);
+        errdefer allocator.free(peaks);
         const deque = try allocator.alloc(usize, cap);
         @memset(left, 0.0);
         @memset(right, 0.0);
-        @memset(target, 1.0);
+        @memset(peaks, 0.0);
         return .{
             .sample_rate = @floatFromInt(safe_rate),
             .delay = .{ left, right },
-            .target = target,
+            .peaks = peaks,
             .deque = deque,
         };
     }
@@ -117,7 +117,7 @@ pub const Limiter = struct {
     pub fn deinit(self: *Limiter, allocator: std.mem.Allocator) void {
         allocator.free(self.delay[0]);
         allocator.free(self.delay[1]);
-        allocator.free(self.target);
+        allocator.free(self.peaks);
         allocator.free(self.deque);
     }
 
@@ -126,19 +126,24 @@ pub const Limiter = struct {
         self.alr_env = 0.0;
         @memset(self.delay[0], 0.0);
         @memset(self.delay[1], 0.0);
-        @memset(self.target, 1.0);
+        @memset(self.peaks, 0.0);
         self.deque_head = 0;
         self.deque_len = 0;
+        self.window_start = 0;
         self.frame_counter = 0;
+        self.resetTruePeak();
+    }
+
+    fn resetTruePeak(self: *Limiter) void {
+        self.tp_active = false;
         self.tp.reset();
         self.tp_delay = .{ [_]Sample{0.0} ** tp_frames, [_]Sample{0.0} ** tp_frames };
         self.tp_idx = 0;
     }
 
-    /// Target-gain ring index (not the raw absolute frame counter) of the
-    /// deque's current back entry.
-    fn dequeBackTargetIdx(self: *const Limiter) usize {
-        return self.deque[(self.deque_head + self.deque_len - 1) % self.deque.len] % self.target.len;
+    fn dequeBackPeak(self: *const Limiter) f32 {
+        const back = (self.deque_head + self.deque_len - 1) % self.deque.len;
+        return self.peaks[self.deque[back] % self.peaks.len];
     }
 
     /// Limit an interleaved stereo buffer in place.
@@ -150,7 +155,20 @@ pub const Limiter = struct {
         const release = @exp(-1.0 / (release_ms * 0.001 * self.sample_rate));
         const lookahead_frames: usize = @intFromFloat(lookahead_ms * 0.001 * self.sample_rate);
         const true_peak = dsp.sanitizeParam(self.true_peak, 0.0, 1.0, 0.0) >= 0.5;
+        if (self.tp_active and !true_peak) self.resetTruePeak();
+        self.tp_active = true_peak;
         const cap = self.delay[0].len;
+
+        // A longer lookahead moves the read head back into peaks that
+        // have expired. Only older peaks above the current maximum can win.
+        const start = self.frame_counter -| lookahead_frames;
+        while (self.window_start > start) {
+            self.window_start -= 1;
+            if (self.peaks[self.window_start % cap] <= self.peaks[self.deque[self.deque_head] % cap]) continue;
+            self.deque_head = (self.deque_head + cap - 1) % cap;
+            self.deque[self.deque_head] = self.window_start;
+            self.deque_len += 1;
+        }
 
         const alr_on = dsp.sanitizeParam(self.alr, 0.0, 1.0, 0.0) >= 0.5;
         const alr_knee_db = dsp.sanitizeParam(self.alr_knee_db, 0.0, 24.0, 6.0);
@@ -207,12 +225,11 @@ pub const Limiter = struct {
                 r *= alr_gain;
                 regulated = level * alr_gain;
             }
-            const target_gain: f32 = if (regulated > ceiling) ceiling / regulated else 1.0;
 
             const write_idx = self.frame_counter % cap;
             self.delay[0][write_idx] = l;
             self.delay[1][write_idx] = r;
-            self.target[write_idx] = target_gain;
+            self.peaks[write_idx] = regulated;
 
             // Expire entries that fell out of the trailing window *before*
             // pushing this frame, not after: the window holds at most
@@ -221,17 +238,14 @@ pub const Limiter = struct {
             // the ring has and overwrite the front (reachable at maximum
             // lookahead on a level that decays monotonically for a whole
             // window, which never pops anything off the back).
-            const window_start = self.frame_counter -| lookahead_frames;
-            while (self.deque_len > 0 and self.deque[self.deque_head] < window_start) {
+            self.window_start = self.frame_counter -| lookahead_frames;
+            while (self.deque_len > 0 and self.deque[self.deque_head] < self.window_start) {
                 self.deque_head = (self.deque_head + 1) % cap;
                 self.deque_len -= 1;
             }
 
-            // Ascending Minima: drop every back entry whose target is no
-            // smaller than this frame's - they can never be the window
-            // minimum again once a smaller-or-equal value exists ahead of
-            // them - then push this frame.
-            while (self.deque_len > 0 and self.target[self.dequeBackTargetIdx()] >= target_gain) self.deque_len -= 1;
+            // A newer peak at least as high outlasts the old one.
+            while (self.deque_len > 0 and self.dequeBackPeak() <= regulated) self.deque_len -= 1;
             self.deque[(self.deque_head + self.deque_len) % cap] = self.frame_counter;
             self.deque_len += 1;
 
@@ -246,11 +260,8 @@ pub const Limiter = struct {
                 continue;
             }
 
-            const min_target = self.target[self.deque[self.deque_head] % cap];
-            // Recover toward unity, but never past the window's minimum
-            // required gain - with lookahead_frames = 0 this reduces to the
-            // exact old formula (window minimum is always this frame's own
-            // target_gain).
+            const peak = self.peaks[self.deque[self.deque_head] % cap];
+            const min_target: f32 = if (peak > ceiling) ceiling / peak else 1.0;
             self.gain = @min(min_target, 1.0 - release * (1.0 - self.gain));
             const read_idx = (self.frame_counter - 1 - lookahead_frames) % cap;
             buf[i] = self.delay[0][read_idx] * self.gain;
@@ -552,4 +563,56 @@ test "a long monotonic decay at maximum lookahead cannot overflow the minima deq
         lim.processBlock(&buf);
         try std.testing.expect(lim.deque_len <= cap);
     }
+}
+
+test "a lower ceiling also limits peaks already waiting in lookahead" {
+    var lim = try Limiter.init(std.testing.allocator, 48_000);
+    defer lim.deinit(std.testing.allocator);
+    lim.lookahead_ms = 5;
+    lim.ceiling = 1;
+    var buf = [_]Sample{0.125} ** (240 * 2);
+    buf[200] = -1;
+    buf[201] = 0.5;
+    lim.processBlock(&buf);
+
+    lim.ceiling = 0.25;
+    @memset(&buf, 0);
+    lim.processBlock(&buf);
+    try std.testing.expectEqual(@as(Sample, -0.25), buf[200]);
+    try std.testing.expectEqual(@as(Sample, 0.125), buf[201]);
+    try std.testing.expectEqual(@as(Sample, 0.125 * 0.25), buf[0]);
+}
+
+test "increasing lookahead catches peaks that left the shorter window" {
+    var lim = try Limiter.init(std.testing.allocator, 48_000);
+    defer lim.deinit(std.testing.allocator);
+    lim.ceiling = 0.5;
+    lim.release_ms = 1;
+    var buf = [_]Sample{0.25} ** (240 * 2);
+    buf[40] = 4;
+    buf[140] = -2;
+    lim.processBlock(&buf);
+    try std.testing.expect(lim.gain > 0.9);
+
+    lim.lookahead_ms = 5;
+    @memset(&buf, 0);
+    lim.processBlock(&buf);
+    try std.testing.expectEqual(@as(Sample, 0.5), buf[40]);
+    try std.testing.expectEqual(@as(Sample, 0.25 / 8.0), buf[0]);
+    try std.testing.expect(@abs(buf[140]) <= lim.ceiling);
+}
+
+test "re-enabling true peak cannot replay audio from before it was off" {
+    var lim = try Limiter.init(std.testing.allocator, 48_000);
+    defer lim.deinit(std.testing.allocator);
+    lim.true_peak = 1;
+    var hit = [_]Sample{ 0.5, -0.5 };
+    lim.processBlock(&hit);
+
+    var silence = [_]Sample{0} ** 256;
+    lim.true_peak = 0;
+    lim.processBlock(&silence);
+    lim.true_peak = 1;
+    lim.processBlock(&silence);
+    for (silence) |s| try std.testing.expectEqual(@as(Sample, 0), s);
 }

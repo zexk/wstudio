@@ -58,10 +58,11 @@ pub const PitchShift = struct {
     in_channels: [2][]f32,
     out_channels: [2][]f32,
 
-    /// Input waiting to fill a shifter block, and output waiting to be
-    /// handed back to the engine.
-    pending: [2][]f32,
     pending_len: usize = 0,
+    /// Keep the original in time with the shifted voice, even when
+    /// the mix knob moves partway through a phrase.
+    pending: [2][]f32,
+    dry_pos: usize = 0,
     ready: [2][]f32,
     ready_len: usize = 0,
     ready_read: usize = 0,
@@ -107,6 +108,15 @@ pub const PitchShift = struct {
         const block_size: usize = c.rubberband_live_get_block_size(state);
         if (block_size == 0 or block_size > ring_frames) return error.OutOfMemory;
 
+        // The slowest pitch can need more than two engine blocks of dry
+        // history. Size it for both extremes, including the fine control.
+        const max_scale = std.math.pow(f64, 2.0, 25.0 / 12.0);
+        c.rubberband_live_set_pitch_scale(state, 1.0 / max_scale);
+        const down = c.rubberband_live_get_start_delay(state);
+        c.rubberband_live_set_pitch_scale(state, max_scale);
+        const dry_frames = block_size + @max(down, c.rubberband_live_get_start_delay(state));
+        c.rubberband_live_set_pitch_scale(state, 1.0);
+
         var self: PitchShift = .{
             .sample_rate = safe_rate,
             .state = state,
@@ -119,7 +129,11 @@ pub const PitchShift = struct {
         var allocated: usize = 0;
         errdefer for (0..allocated) |i| allocator.free(self.bufferAt(i));
         for (0..8) |i| {
-            const len = if (i < 4) block_size else ring_frames;
+            const len = switch (i) {
+                0...3 => block_size,
+                4, 5 => dry_frames,
+                else => ring_frames,
+            };
             const buf = try allocator.alloc(f32, len);
             @memset(buf, 0.0);
             self.setBufferAt(i, buf);
@@ -155,6 +169,7 @@ pub const PitchShift = struct {
 
     pub fn reset(self: *PitchShift) void {
         c.rubberband_live_reset(self.state);
+        self.dry_pos = 0;
         self.pending_len = 0;
         self.ready_len = 0;
         self.ready_read = 0;
@@ -164,60 +179,76 @@ pub const PitchShift = struct {
 
     pub const device = dsp.deviceOf(@This());
 
-    /// True when neither knob asks for anything, so `processBlock` returns
-    /// before the shifter runs. Shared with `latencyFrames`, which must
-    /// agree with it exactly: reporting a delay the unit is not adding
-    /// makes the engine pull every other track `latencyFrames` early.
-    fn isUnity(self: *const PitchShift) bool {
-        const semis = dsp.sanitizeParam(self.semitones, -24.0, 24.0, 0.0) +
+    fn transposition(self: *const PitchShift) f32 {
+        return dsp.sanitizeParam(self.semitones, -24.0, 24.0, 0.0) +
             dsp.sanitizeParam(self.cents, -100.0, 100.0, 0.0) / 100.0;
-        const formant = dsp.sanitizeParam(self.formant, min_formant, max_formant, 0.0);
-        return @abs(semis) < unity_epsilon and @abs(formant) < unity_epsilon;
     }
 
-    /// One shifter block plus its start-up delay: what the engine has to
-    /// delay every other chain by to keep this one in time. Zero while the
-    /// unit is a wire - a freshly inserted one is, and 65 ms of phantom
-    /// compensation on an untouched insert is worse than none.
-    pub fn latencyFrames(self: *const PitchShift) u32 {
-        if (self.isUnity()) return 0;
-        return @intCast(self.block_size + c.rubberband_live_get_start_delay(self.state));
+    fn isUnity(self: *const PitchShift) bool {
+        const formant = dsp.sanitizeParam(self.formant, min_formant, max_formant, 0.0);
+        return @abs(self.transposition()) < unity_epsilon and @abs(formant) < unity_epsilon;
+    }
+
+    fn pitchScale(self: *const PitchShift) f64 {
+        return std.math.pow(f64, 2.0, @as(f64, self.transposition()) / 12.0);
+    }
+
+    fn shiftDelay(self: *const PitchShift) usize {
+        // The frame that fills the first block already returns its first sample.
+        return self.block_size - 1 + c.rubberband_live_get_start_delay(self.state);
+    }
+
+    pub fn latencyFrames(self: *PitchShift) u32 {
+        if (self.isUnity() or dsp.sanitizeParam(self.mix, 0.0, 1.0, 1.0) == 0) return 0;
+        // The engine asks before processing, and Rubber Band bases its
+        // start delay on the pitch scale currently set on the shifter.
+        if (self.first_shift) {
+            self.wanted_scale = self.pitchScale();
+            self.applyPitchScale();
+        }
+        return @intCast(self.shiftDelay());
     }
 
     /// Pitch-shift an interleaved stereo buffer in place.
     pub fn processBlock(self: *PitchShift, buf: []Sample) void {
-        const semis = dsp.sanitizeParam(self.semitones, -24.0, 24.0, 0.0) +
-            dsp.sanitizeParam(self.cents, -100.0, 100.0, 0.0) / 100.0;
         const mix = dsp.sanitizeParam(self.mix, 0.0, 1.0, 1.0);
         const formant = dsp.sanitizeParam(self.formant, min_formant, max_formant, 0.0);
 
         if (self.isUnity()) {
+            if (!self.first_shift or self.pending_len != 0) self.reset();
             // Nothing to do, and running the shifter at unity would still
             // cost its latency and a little smearing.
             for (buf) |*s| s.* = dsp.sanitizeParam(s.*, -16.0, 16.0, 0.0);
             return;
         }
 
-        self.wanted_scale = std.math.pow(f64, 2.0, @as(f64, semis) / 12.0);
+        self.wanted_scale = self.pitchScale();
         const formant_scale = std.math.pow(f64, 2.0, @as(f64, formant) / 12.0);
         if (formant_scale != self.applied_formant) {
             c.rubberband_live_set_formant_scale(self.state, formant_scale);
             self.applied_formant = formant_scale;
         }
 
+        const capacity = self.pending[0].len;
+        var delay = self.shiftDelay();
         const frames = buf.len / 2;
         for (0..frames) |i| {
             const dry_l = dsp.sanitizeParam(buf[i * 2], -16.0, 16.0, 0.0);
             const dry_r = dsp.sanitizeParam(buf[i * 2 + 1], -16.0, 16.0, 0.0);
-            self.pending[0][self.pending_len] = dry_l;
-            self.pending[1][self.pending_len] = dry_r;
+            self.in_channels[0][self.pending_len] = dry_l;
+            self.in_channels[1][self.pending_len] = dry_r;
             self.pending_len += 1;
-            if (self.pending_len == self.block_size) self.shiftPending();
+            if (self.pending_len == self.block_size) {
+                self.shiftPending();
+                delay = self.shiftDelay();
+            }
 
-            const wet_l = self.takeReady(0);
-            const wet_r = self.takeReady(1);
-            buf[i * 2] = dry_l * (1.0 - mix) + wet_l * mix;
-            buf[i * 2 + 1] = dry_r * (1.0 - mix) + wet_r * mix;
+            self.pending[0][self.dry_pos] = dry_l;
+            self.pending[1][self.dry_pos] = dry_r;
+            const read = if (mix == 0) self.dry_pos else (self.dry_pos + capacity - @min(delay, capacity - 1)) % capacity;
+            self.dry_pos = (self.dry_pos + 1) % capacity;
+            buf[i * 2] = self.pending[0][read] * (1.0 - mix) + self.takeReady(0) * mix;
+            buf[i * 2 + 1] = self.pending[1][read] * (1.0 - mix) + self.takeReady(1) * mix;
         }
     }
 
@@ -239,8 +270,6 @@ pub const PitchShift = struct {
     /// Hand one full block to Rubber Band and queue what comes back.
     fn shiftPending(self: *PitchShift) void {
         self.applyPitchScale();
-        @memcpy(self.in_channels[0], self.pending[0][0..self.block_size]);
-        @memcpy(self.in_channels[1], self.pending[1][0..self.block_size]);
         self.pending_len = 0;
 
         var in_ptrs = [_][*c]const f32{ self.in_channels[0].ptr, self.in_channels[1].ptr };
@@ -424,4 +453,87 @@ test "an idle shifter reports no latency, because it adds none" {
 
     shifter.semitones = 7.0;
     try std.testing.expect(shifter.device().latencyFrames() > 0);
+}
+
+test "returning to unity discards the previous shifted audio" {
+    var shifter = try PitchShift.init(std.testing.allocator, 48_000);
+    defer shifter.deinit(std.testing.allocator);
+    shifter.semitones = 7;
+    var tone = [_]Sample{ 0.5, -0.5 } ** 1025;
+    shifter.processBlock(&tone);
+
+    shifter.semitones = 0;
+    var silence = [_]Sample{0} ** (8192 * 2);
+    shifter.processBlock(&silence);
+    shifter.semitones = 7;
+    shifter.processBlock(&silence);
+    for (silence) |s| try std.testing.expect(@abs(s) < 1e-6);
+}
+
+test "the reported shift delay matches the audible path" {
+    var shifter = try PitchShift.init(std.testing.allocator, 48_000);
+    defer shifter.deinit(std.testing.allocator);
+    shifter.formant = 1;
+    var buf = [_]Sample{0} ** (12000 * 2);
+    const at = 6000;
+    buf[at * 2] = 1;
+    const latency = shifter.device().latencyFrames();
+    shifter.processBlock(&buf);
+    const peak = std.mem.indexOfMax(Sample, &buf) / 2;
+    try std.testing.expectEqual(at + @as(usize, latency), peak);
+}
+
+test "a fully dry harmony reports no delay" {
+    var shifter = try PitchShift.init(std.testing.allocator, 48_000);
+    defer shifter.deinit(std.testing.allocator);
+    shifter.semitones = 7;
+    shifter.mix = 0;
+    var buf = [_]Sample{ 0.25, -0.5 };
+    shifter.processBlock(&buf);
+    try std.testing.expectEqualSlices(Sample, &.{ 0.25, -0.5 }, &buf);
+    try std.testing.expectEqual(@as(u32, 0), shifter.device().latencyFrames());
+}
+
+test "the initial latency accounts for the requested pitch" {
+    var shifter = try PitchShift.init(std.testing.allocator, 48_000);
+    defer shifter.deinit(std.testing.allocator);
+    shifter.semitones = -12;
+    const before = shifter.device().latencyFrames();
+    var silence = [_]Sample{0} ** 4096;
+    shifter.processBlock(&silence);
+    try std.testing.expectEqual(before, shifter.device().latencyFrames());
+}
+
+test "the original voice in a harmony follows the shifter delay" {
+    for ([_]u32{ 48000, 192000 }) |sr| {
+        var wet = try PitchShift.init(std.testing.allocator, sr);
+        defer wet.deinit(std.testing.allocator);
+        var half = try PitchShift.init(std.testing.allocator, sr);
+        defer half.deinit(std.testing.allocator);
+        for ([_]*PitchShift{ &wet, &half }) |shifter| {
+            shifter.formant = 1;
+            if (sr == 192000) {
+                shifter.semitones = -24;
+                shifter.cents = -100;
+            }
+        }
+        half.mix = 0.5;
+        const delay = half.latencyFrames();
+        var frame: usize = 0;
+        while (frame < delay + 1024) : (frame += 237) {
+            var a = [_]Sample{0} ** (237 * 2);
+            if (frame == 0) {
+                a[0] = 1;
+                a[1] = -0.5;
+            }
+            var b = a;
+            wet.processBlock(&a);
+            half.processBlock(&b);
+            for (0..237) |i| {
+                const dry: f32 = if (frame + i == delay) 1 else 0;
+                try std.testing.expectApproxEqAbs((a[2 * i] + dry) / 2, b[2 * i], 1e-6);
+                try std.testing.expectApproxEqAbs((a[2 * i + 1] - dry * 0.5) / 2, b[2 * i + 1], 1e-6);
+            }
+        }
+    }
 }

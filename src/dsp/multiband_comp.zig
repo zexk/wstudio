@@ -143,10 +143,13 @@ pub const MultibandComp = struct {
         const release = dsp.smoothingCoefMs(release_ms, self.sample_rate);
 
         for (0..frames) |i| {
-            const dry_l = buf[i * 2];
-            const dry_r = buf[i * 2 + 1];
-            const bands_l = self.crossover[0].split(dry_l);
-            const bands_r = self.crossover[1].split(dry_r);
+            const bands_l = self.crossover[0].split(buf[i * 2]);
+            const bands_r = self.crossover[1].split(buf[i * 2 + 1]);
+            // The crossover rotates phase even at unity gain. Blend against
+            // the same split before compression to avoid cancelling the bass.
+            const parallel = mix > 0 and mix < 1;
+            const dry_l = if (parallel) bands_l[low] + bands_l[mid] + bands_l[high] else buf[i * 2];
+            const dry_r = if (parallel) bands_r[low] + bands_r[mid] + bands_r[high] else buf[i * 2 + 1];
 
             var wet_l: f32 = 0.0;
             var wet_r: f32 = 0.0;
@@ -438,5 +441,30 @@ test "a hard-kneed OTT band is unchanged by the continuity fix" {
         else
             Compressor.upwardBoostDb(over_db, 5.0, 0.0);
         try std.testing.expectApproxEqAbs(types.dbToGain(want_db), got, 1e-4);
+    }
+}
+
+test "parallel compression preserves both crossover frequencies at unity gain" {
+    var mb = MultibandComp.init(48_000);
+    for (&mb.bands) |*band| band.ratio = 1;
+    mb.mix = 0.5;
+    for ([_]Style{ .classic, .ott }) |style| {
+        mb.reset();
+        mb.style = style;
+        var buf: [4800 * 2]Sample = undefined;
+        for (0..4800) |i| {
+            const t = 2.0 * std.math.pi * @as(f32, @floatFromInt(i)) / 48_000.0;
+            buf[i * 2] = @sin(mb.xover_lo_hz * t);
+            buf[i * 2 + 1] = @sin(mb.xover_hi_hz * t);
+        }
+        mb.processBlock(&buf);
+        for (0..2) |ch| {
+            var power: f64 = 0;
+            for (2400..4800) |i| {
+                const sample: f64 = buf[i * 2 + ch];
+                power += sample * sample;
+            }
+            try std.testing.expectApproxEqAbs(@as(f64, 0.5), power / 2400.0, 0.01);
+        }
     }
 }

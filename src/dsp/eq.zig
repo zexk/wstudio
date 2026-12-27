@@ -58,32 +58,70 @@ pub const StereoMode = enum(u8) { stereo, mid, side };
 
 /// One biquad section's delay line. A band keeps a state per cascade
 /// stage per channel; the coefficients are shared (identical cascade).
+/// At 20 Hz and 192 kHz, rounding a shelf's denominator to f32 can move
+/// a pole outside the unit circle. Keep the feedback path in f64 too.
 const BiquadState = struct {
-    x1: f32 = 0.0,
-    x2: f32 = 0.0,
-    y1: f32 = 0.0,
-    y2: f32 = 0.0,
+    band: f64 = 0,
+    low: f64 = 0,
+    last_input: f64 = 0,
+    damping: f64 = 0,
 };
 
 /// One RBJ-cookbook biquad's normalized coefficients.
 const Coeffs = struct {
-    b0: f32 = 1.0,
-    b1: f32 = 0.0,
-    b2: f32 = 0.0,
-    a1: f32 = 0.0,
-    a2: f32 = 0.0,
+    b0: f64 = 1.0,
+    b1: f64 = 0.0,
+    b2: f64 = 0.0,
+    a1: f64 = 0.0,
+    a2: f64 = 0.0,
 };
 
-fn biquadStep(c: Coeffs, st: *BiquadState, x: f32) f32 {
-    // zig fmt: off
-    const y = c.b0 * x + c.b1 * st.x1 + c.b2 * st.x2
-            - c.a1 * st.y1 - c.a2 * st.y2;
-            // zig fmt: on
-    st.x2 = st.x1;
-    st.x1 = x;
-    st.y2 = st.y1;
-    st.y1 = y;
-    return y;
+/// The same biquad in state-variable form. The integrator states survive
+/// cutoff changes without multiplying the slope of the old waveform by
+/// the new period, which can be a thousand times longer.
+const Section = struct {
+    g: f64 = 0,
+    h: f64 = 1,
+    damping: f64 = 0,
+    direct: f64 = 1,
+    band_mix: f64 = 0,
+    low_mix: f64 = 0,
+
+    fn from(c: Coeffs) Section {
+        // Substitute z^-1 = (1-s)/(1+s). The denominator becomes
+        // d2*s^2 + 2*(1-a2)*s + d0, with g^2 = d0/d2.
+        const d0 = 1 + c.a1 + c.a2;
+        const d2 = 1 - c.a1 + c.a2;
+        const norm = @sqrt(d0 * d2);
+        const direct = (c.b0 - c.b1 + c.b2) / d2;
+        return .{
+            .g = d0 / norm,
+            .h = d2 / 4,
+            .damping = 2 * (1 - c.a2) / norm,
+            .direct = direct,
+            .band_mix = 2 * (c.b0 - c.b2 - direct * (1 - c.a2)) / norm,
+            .low_mix = (c.b0 + c.b1 + c.b2) / d0 - direct,
+        };
+    }
+};
+
+fn biquadStep(c: *const Section, st: *BiquadState, x: f32) f32 {
+    // At resonance the stored swing scales as 1/damping. Widening the
+    // band multiplies it by the new damping, so shrink the swing around
+    // the DC equilibrium first. Narrowing must never add energy.
+    if (st.damping > 0 and c.damping > st.damping) {
+        const ratio = st.damping / c.damping;
+        st.band *= ratio;
+        st.low = st.last_input + (st.low - st.last_input) * ratio;
+    }
+    st.damping = c.damping;
+    st.last_input = x;
+    const high = (x - (c.damping + c.g) * st.band - st.low) * c.h;
+    const band = st.band + c.g * high;
+    const low = st.low + c.g * band;
+    st.band = band + c.g * high;
+    st.low = low + c.g * band;
+    return @floatCast(c.direct * x + c.band_mix * band + c.low_mix * low);
 }
 
 const EqBand = struct {
@@ -100,6 +138,7 @@ const EqBand = struct {
     /// `ParametricEq.processSolo`) - exclusive, enforced by `setSolo`.
     solo: bool = false,
     stereo_mode: StereoMode = .stereo,
+    state_mode: StereoMode = .stereo,
     /// Mirrored from `ParametricEq.analog` on every edit, so `recompute` can
     /// stay a band-local call. Not saved per band - the EQ-level flag is.
     analog: bool = false,
@@ -115,6 +154,8 @@ const EqBand = struct {
     /// attack/release-smoothed 0..1 openness factor it drives.
     dyn_env: f32 = 0.0,
     dyn_factor: f32 = 0.0,
+    dyn_peak: f32 = 0,
+    dyn_frames: usize = 0,
     detector_state: BiquadState = .{},
 
     /// Primary filter coefficients - the whole shape for every kind except
@@ -122,24 +163,27 @@ const EqBand = struct {
     /// stage.
     coeffs: Coeffs = .{},
     coeffs2: Coeffs = .{},
+    section: Section = .{},
+    section2: Section = .{},
     /// Constant 0dB-peak bandpass at this band's freq/Q, recomputed alongside
     /// `coeffs` - shared by the solo-audition path and the dynamic-EQ
     /// detector, neither of which cares about this band's own kind/gain.
-    bp: Coeffs = .{},
+    bp: Section = .{},
 
+    state_stages: usize = 0,
     state: [max_slope][2]BiquadState = std.mem.zeroes([max_slope][2]BiquadState),
 
     /// Recomputes `coeffs`/`coeffs2`/`bp` for the current freq/q/kind, using
     /// `gain_db_for_calc` in place of the stored `gain_db` - the static path
     /// (`recompute`) passes `gain_db` itself; the dynamic path passes the
     /// envelope-modulated effective gain without touching the stored value.
-    fn recomputeWithGain(band: *EqBand, sr: f32, gain_db_for_calc: f32) void {
+    fn recomputeWithGain(band: *EqBand, sr: f32, gain_db_for_calc: f64) void {
         // A band's own knob clamps to 20 kHz, which is already above Nyquist
         // on any device under 40 kHz - and a project may be loaded at any
         // rate down to 8 kHz. Past Nyquist `w0` wraps, `alpha` can come out
         // negative, and the cookbook biquad turns into an oscillator, so the
         // design frequency is pinned here rather than in each setter.
-        const w0 = 2.0 * std.math.pi * @min(band.freq, sr * 0.45) / sr;
+        const w0 = 2.0 * std.math.pi * @as(f64, @min(band.freq, sr * 0.45)) / sr;
         const cos_w0 = std.math.cos(w0);
         const sin_w0 = std.math.sin(w0);
         const alpha = sin_w0 / (2.0 * band.q);
@@ -153,15 +197,18 @@ const EqBand = struct {
             band.coeffs = mainCoeffs(band.kind, gain_db_for_calc, band.q, cos_w0, sin_w0, alpha);
         }
 
+        band.section = Section.from(band.coeffs);
+        if (band.kind == .tiltshelf) band.section2 = Section.from(band.coeffs2);
+
         // Constant 0dB-peak bandpass (RBJ cookbook), gain-independent.
         const bp_a0 = 1.0 + alpha;
-        band.bp = .{
+        band.bp = Section.from(.{
             .b0 = alpha / bp_a0,
             .b1 = 0.0,
             .b2 = -alpha / bp_a0,
             .a1 = (-2.0 * cos_w0) / bp_a0,
             .a2 = (1.0 - alpha) / bp_a0,
-        };
+        });
     }
 
     fn recompute(band: *EqBand, sr: f32) void {
@@ -176,13 +223,9 @@ const EqBand = struct {
         };
     }
 
-    fn coeffsForStage(band: *const EqBand, stage: usize) Coeffs {
-        if (band.kind == .tiltshelf and stage == 1) return band.coeffs2;
-        return band.coeffs;
-    }
-
     fn processStage(band: *EqBand, stage: usize, ch: usize, x: f32) f32 {
-        return biquadStep(band.coeffsForStage(stage), &band.state[stage][ch], x);
+        const section = if (band.kind == .tiltshelf and stage == 1) &band.section2 else &band.section;
+        return biquadStep(section, &band.state[stage][ch], x);
     }
 
     fn applySample(band: *EqBand, ch: usize, x: f32) f32 {
@@ -192,27 +235,60 @@ const EqBand = struct {
         return s;
     }
 
-    /// Scans this block through the band's detector bandpass to update the
-    /// peak-with-decay envelope and the attack/release-smoothed openness
-    /// factor - same recipe `Gate.processBlock` uses for its own detector,
-    /// except the smoothing runs once per block instead of per sample (a
-    /// dynamic band's coefficients only get recomputed block-rate anyway),
-    /// so the coefficients are scaled by this block's frame count rather
-    /// than 1 sample - otherwise a bigger block would converge that many
-    /// times slower.
-    fn updateDynamicEnvelope(band: *EqBand, sr: f32, buf: []const Sample) void {
-        const frames: f32 = @floatFromInt(buf.len / 2);
+    fn processSamples(band: *EqBand, buf: []Sample) void {
+        if (band.stereo_mode == .stereo) {
+            var i: usize = 0;
+            while (i + 1 < buf.len) : (i += 2) {
+                inline for (0..2) |ch| buf[i + ch] = band.applySample(ch, buf[i + ch]);
+            }
+        } else {
+            var i: usize = 0;
+            while (i + 1 < buf.len) : (i += 2) {
+                const l = buf[i];
+                const r = buf[i + 1];
+                const mid = (l + r) * 0.5;
+                const side = (l - r) * 0.5;
+                const target_in = if (band.stereo_mode == .mid) mid else side;
+                const target_out = band.applySample(0, target_in);
+                const new_mid = if (band.stereo_mode == .mid) target_out else mid;
+                const new_side = if (band.stereo_mode == .side) target_out else side;
+                buf[i] = new_mid + new_side;
+                buf[i + 1] = new_mid - new_side;
+            }
+        }
+    }
+
+    /// Keep a one-millisecond detector window across host calls. Only the
+    /// next window can use its gain, so a late hit cannot duck earlier audio.
+    fn processDynamic(band: *EqBand, sr: f32, buf: []Sample) void {
+        const window = @max(1, @as(usize, @intFromFloat(@round(sr * 0.001))));
+        var offset: usize = 0;
+        while (offset + 1 < buf.len) {
+            const n = @min(window - band.dyn_frames, (buf.len - offset) / 2);
+            const chunk = buf[offset..][0 .. n * 2];
+            band.recomputeWithGain(sr, band.gain_db + band.dyn_amount_db * band.dyn_factor);
+            for (0..n) |i| {
+                const l = chunk[2 * i];
+                const r = chunk[2 * i + 1];
+                const input = if (band.stereo_mode == .side) l - r else l + r;
+                const y = biquadStep(&band.bp, &band.detector_state, input * 0.5);
+                band.dyn_peak = @max(band.dyn_peak, @abs(y));
+            }
+            band.processSamples(chunk);
+            offset += n * 2;
+            band.dyn_frames += n;
+            if (band.dyn_frames == window) band.updateDynamicEnvelope(sr);
+        }
+    }
+
+    fn updateDynamicEnvelope(band: *EqBand, sr: f32) void {
+        const frames: f32 = @floatFromInt(band.dyn_frames);
         const det_decay = @exp(-frames / (0.050 * sr));
         const attack = @exp(-frames / (dyn_attack_ms * 0.001 * sr));
         const release = @exp(-frames / (dyn_release_ms * 0.001 * sr));
-        var peak: f32 = 0.0;
-        var i: usize = 0;
-        while (i + 1 < buf.len) : (i += 2) {
-            const mono = (buf[i] + buf[i + 1]) * 0.5;
-            const y = biquadStep(band.bp, &band.detector_state, mono);
-            peak = @max(peak, @abs(y));
-        }
-        band.dyn_env = @max(peak, band.dyn_env * det_decay);
+        band.dyn_env = @max(band.dyn_peak, band.dyn_env * det_decay);
+        band.dyn_frames = 0;
+        band.dyn_peak = 0;
         const env_db = types.gainToDb(band.dyn_env);
         const target: f32 = if (env_db >= band.dyn_threshold_db) 1.0 else 0.0;
         const coef = if (target > band.dyn_factor) attack else release;
@@ -220,17 +296,25 @@ const EqBand = struct {
     }
 
     fn reset(band: *EqBand) void {
+        band.state_mode = band.stereo_mode;
+        band.state_stages = 0;
         band.state = std.mem.zeroes([max_slope][2]BiquadState);
+        band.resetDetector();
+    }
+
+    fn resetDetector(band: *EqBand) void {
         band.detector_state = .{};
         band.dyn_env = 0.0;
         band.dyn_factor = 0.0;
+        band.dyn_peak = 0;
+        band.dyn_frames = 0;
     }
 };
 
 /// One conjugate (or real) root pair of the analog prototype, mapped to z by
 /// `z = e^(sT)` and written as the `1 + c1·z⁻¹ + c2·z⁻²` it factors into.
 /// `w0` is ω0·T, so every exponent below is already in sample time.
-fn matchedRoots(w0: f32, damping: f32) struct { c1: f32, c2: f32 } {
+fn matchedRoots(w0: f64, damping: f64) struct { c1: f64, c2: f64 } {
     if (damping < 1.0) {
         const decay = @exp(-damping * w0);
         const angle = w0 * @sqrt(1.0 - damping * damping);
@@ -260,9 +344,9 @@ fn matchedRoots(w0: f32, damping: f32) struct { c1: f32, c2: f32 } {
 /// The analog prototype, with A = 10^(gain/40), so |H(jω0)| = A²:
 ///
 ///     H(s) = (s² + (A·ω0/Q)·s + ω0²) / (s² + (ω0/(A·Q))·s + ω0²)
-fn matchedPeakCoeffs(gain_db: f32, q: f32, w0: f32) Coeffs {
-    const target = std.math.pow(f32, 10.0, gain_db / 20.0);
-    var a = std.math.pow(f32, 10.0, gain_db / 40.0);
+fn matchedPeakCoeffs(gain_db: f64, q: f64, w0: f64) Coeffs {
+    const target = std.math.pow(f64, 10.0, gain_db / 20.0);
+    var a = std.math.pow(f64, 10.0, gain_db / 40.0);
     var result = matchedPeakFor(a, q, w0);
     // Mapping the roots keeps the shape but not the centre level: near
     // Nyquist the response picks up enough of the prototype's mirror image
@@ -280,7 +364,7 @@ fn matchedPeakCoeffs(gain_db: f32, q: f32, w0: f32) Coeffs {
     return result;
 }
 
-fn matchedPeakFor(a: f32, q: f32, w0: f32) Coeffs {
+fn matchedPeakFor(a: f64, q: f64, w0: f64) Coeffs {
     const zero = matchedRoots(w0, a / (2.0 * q));
     const pole = matchedRoots(w0, 1.0 / (2.0 * a * q));
     // The mapping preserves shape, not level, so normalize the numerator to
@@ -300,10 +384,10 @@ fn matchedPeakFor(a: f32, q: f32, w0: f32) Coeffs {
 /// RBJ-cookbook peak/notch/lowpass/highpass coefficients for `kind` at the
 /// given angle - shared by `EqBand.recomputeWithGain` and (for shelves)
 /// routed through `shelfCoeffs`.
-fn mainCoeffs(kind: BandKind, gain_db: f32, q: f32, cos_w0: f32, sin_w0: f32, alpha: f32) Coeffs {
+fn mainCoeffs(kind: BandKind, gain_db: f64, q: f64, cos_w0: f64, sin_w0: f64, alpha: f64) Coeffs {
     switch (kind) {
         .peak => {
-            const a = std.math.pow(f32, 10.0, gain_db / 40.0);
+            const a = std.math.pow(f64, 10.0, gain_db / 40.0);
             const a0 = 1.0 + alpha / a;
             return .{
                 .b0 = (1.0 + alpha * a) / a0,
@@ -358,8 +442,8 @@ fn mainCoeffs(kind: BandKind, gain_db: f32, q: f32, cos_w0: f32, sin_w0: f32, al
 /// high-shelf at `+gain/2`, unity at the corner frequency - the classic
 /// Baxandall tilt shape, built from filters this module already has instead
 /// of deriving a dedicated one-biquad tilt prototype.
-fn shelfCoeffs(kind: enum { lowshelf, highshelf }, gain_db: f32, cos_w0: f32, sin_w0: f32, q: f32) Coeffs {
-    const a = std.math.pow(f32, 10.0, gain_db / 40.0);
+fn shelfCoeffs(kind: enum { lowshelf, highshelf }, gain_db: f64, cos_w0: f64, sin_w0: f64, q: f64) Coeffs {
+    const a = std.math.pow(f64, 10.0, gain_db / 40.0);
     const sqrt_a = std.math.sqrt(a);
     const shelf_alpha = sin_w0 / (2.0 * q);
     const alpha_term = 2.0 * sqrt_a * shelf_alpha;
@@ -387,6 +471,7 @@ pub const ParametricEq = struct {
     sr: f32,
     bands: [num_eq_bands]EqBand,
     bypass: bool = false,
+    last_solo: ?usize = null,
     /// Estimates the combined curve's average dB offset across the audible
     /// range and applies its inverse as output makeup - see
     /// `recomputeAutoGain`. Recomputed on any band edit, not per-block, so
@@ -494,10 +579,6 @@ pub const ParametricEq = struct {
             // on, so switching it off has to put the static gain back
             // itself - otherwise the band stays stuck wherever the detector
             // last left it, playing a gain the editor no longer shows.
-            // Clearing the detector too, so re-enabling starts from silence
-            // rather than an envelope frozen from minutes ago.
-            band.dyn_env = 0.0;
-            band.dyn_factor = 0.0;
             band.recompute(self.sr);
         }
     }
@@ -531,42 +612,38 @@ pub const ParametricEq = struct {
         var i: usize = 0;
         while (i + 1 < buf.len) : (i += 2) {
             inline for (0..2) |ch| {
-                buf[i + ch] = biquadStep(band.bp, &band.state[0][ch], buf[i + ch]);
+                buf[i + ch] = biquadStep(&band.bp, &band.state[0][ch], buf[i + ch]);
             }
         }
     }
 
     pub fn processBlock(self: *ParametricEq, buf: []Sample) void {
         if (self.bypass) return;
-        if (self.anySolo()) |idx| {
+        const solo = self.anySolo();
+        if (solo != self.last_solo) {
+            // Solo borrows a stage for a different filter and pauses every
+            // other band. Neither history belongs in the next signal path.
+            self.reset();
+            self.last_solo = solo;
+        }
+        if (solo) |idx| {
             self.processSolo(idx, buf);
             return;
         }
         for (&self.bands) |*band| {
             if (!band.enabled) continue;
+            // A stored mid sample must never become a side sample. Check at
+            // render time since modulation restores the knob after each block.
+            if (band.state_mode != band.stereo_mode) band.reset();
+            const stages = band.stages();
+            if (stages < band.state_stages) @memset(band.state[stages..], @splat(.{}));
+            band.state_stages = stages;
             if (band.dyn_enabled and usesGain(band.kind)) {
-                band.updateDynamicEnvelope(self.sr, buf);
-                band.recomputeWithGain(self.sr, band.gain_db + band.dyn_amount_db * band.dyn_factor);
-            }
-            if (band.stereo_mode == .stereo) {
-                var i: usize = 0;
-                while (i + 1 < buf.len) : (i += 2) {
-                    inline for (0..2) |ch| buf[i + ch] = band.applySample(ch, buf[i + ch]);
-                }
+                band.processDynamic(self.sr, buf);
             } else {
-                var i: usize = 0;
-                while (i + 1 < buf.len) : (i += 2) {
-                    const l = buf[i];
-                    const r = buf[i + 1];
-                    const mid = (l + r) * 0.5;
-                    const side = (l - r) * 0.5;
-                    const target_in = if (band.stereo_mode == .mid) mid else side;
-                    const target_out = band.applySample(0, target_in);
-                    const new_mid = if (band.stereo_mode == .mid) target_out else mid;
-                    const new_side = if (band.stereo_mode == .side) target_out else side;
-                    buf[i] = new_mid + new_side;
-                    buf[i + 1] = new_mid - new_side;
-                }
+                // Both the switch and a change of kind can bypass the detector.
+                band.resetDetector();
+                band.processSamples(buf);
             }
         }
         if (self.auto_gain and self.auto_gain_db != 0.0) {
@@ -602,6 +679,7 @@ pub const ParametricEq = struct {
     }
 
     pub fn reset(self: *ParametricEq) void {
+        self.last_solo = null;
         for (&self.bands) |*b| b.reset();
     }
 
@@ -609,10 +687,10 @@ pub const ParametricEq = struct {
 };
 
 fn coeffsMagnitude(c: Coeffs, freq: f32, sample_rate: f32) f32 {
-    return coeffsMagnitudeAt(c, 2.0 * std.math.pi * freq / sample_rate);
+    return @floatCast(coeffsMagnitudeAt(c, 2.0 * std.math.pi * @as(f64, freq) / sample_rate));
 }
 
-fn coeffsMagnitudeAt(c: Coeffs, omega: f32) f32 {
+fn coeffsMagnitudeAt(c: Coeffs, omega: f64) f64 {
     const z1_re = std.math.cos(omega);
     const z1_im = -std.math.sin(omega);
     const z2_re = std.math.cos(2.0 * omega);
@@ -1028,4 +1106,218 @@ test "a band above the device's Nyquist does not blow the EQ up" {
         eq.processBlock(&buf);
         for (buf) |s| try std.testing.expect(std.math.isFinite(s) and @abs(s) < 16.0);
     }
+}
+
+test "a bass notch at 192 kHz removes its center tone" {
+    var eq = ParametricEq.init(192_000);
+    eq.setType(0, .notch, 1);
+    eq.setFreq(0, 20);
+    var buf: [9600 * 2]Sample = undefined;
+    for (0..6) |_| {
+        for (0..9600) |i| {
+            const x: f32 = @floatCast(@sin(2 * std.math.pi * @as(f64, @floatFromInt(i)) / 9600));
+            buf[2 * i] = x;
+            buf[2 * i + 1] = x;
+        }
+        eq.processBlock(&buf);
+    }
+    for (buf) |s| try std.testing.expect(@abs(s) < 1e-4);
+}
+
+test "a narrow bass bell still reaches its gain at 192 kHz" {
+    var eq = ParametricEq.init(192_000);
+    eq.setFreq(0, 20);
+    eq.setQ(0, 10);
+    eq.setGain(0, 18);
+    for ([_]bool{ false, true }) |analog| {
+        eq.setAnalog(analog);
+        try std.testing.expectApproxEqRel(types.dbToGain(18), bandMagnitude(&eq.bands[0], 20, eq.sr), 0.001);
+    }
+}
+
+test "a dynamic bass shelf keeps its poles inside the unit circle" {
+    var eq = ParametricEq.init(192_000);
+    eq.setType(0, .lowshelf, 1);
+    eq.setFreq(0, 21);
+    eq.setQ(0, 0.1);
+    eq.setGain(0, 18);
+    eq.setDynAmount(0, 6.1);
+    eq.setDynEnabled(0, true);
+    const band = &eq.bands[0];
+    band.recomputeWithGain(eq.sr, band.gain_db + band.dyn_amount_db);
+    try std.testing.expect(1 + band.coeffs.a1 + band.coeffs.a2 > 0);
+}
+
+test "leaving band solo cannot play audition audio through a flat EQ" {
+    var eq = ParametricEq.init(48_000);
+    eq.setSolo(0, true);
+    var hit = [_]Sample{ 1, -0.5 };
+    eq.processBlock(&hit);
+    eq.setSolo(0, false);
+    var silence = [_]Sample{0} ** 2048;
+    eq.processBlock(&silence);
+    for (silence) |s| try std.testing.expectEqual(@as(Sample, 0), s);
+}
+
+test "other bands do not replay old tails after a long solo" {
+    var eq = ParametricEq.init(48_000);
+    eq.setGain(0, 12);
+    var hit = [_]Sample{ 1, -0.5 };
+    eq.processBlock(&hit);
+    eq.setSolo(1, true);
+    var silence = [_]Sample{0} ** 8192;
+    eq.processBlock(&silence);
+    eq.setSolo(1, false);
+    eq.processBlock(&silence);
+    for (silence) |s| try std.testing.expectEqual(@as(Sample, 0), s);
+}
+
+test "a dynamic side band hears the difference and ignores mono" {
+    var eq = ParametricEq.init(48_000);
+    eq.setStereoMode(3, .side);
+    eq.setDynEnabled(3, true);
+    eq.setDynThreshold(3, -20);
+    eq.setDynAmount(3, -12);
+    for ([_]bool{ true, false }) |side| {
+        eq.reset();
+        var buf: [4800 * 2]Sample = undefined;
+        for (0..4800) |i| {
+            const x = 0.5 * @sin(2 * std.math.pi * @as(f32, @floatFromInt(i)) / 48);
+            buf[2 * i] = x;
+            buf[2 * i + 1] = if (side) -x else x;
+        }
+        eq.processBlock(&buf);
+        try std.testing.expectApproxEqAbs(if (side) @as(f32, 1) else 0, eq.bands[3].dyn_factor, 0.01);
+        const peak = std.mem.max(Sample, buf[8000..]);
+        try std.testing.expectApproxEqAbs(if (side) @as(f32, 0.126) else 0.5, peak, 0.005);
+    }
+}
+
+test "switching from mid to side cannot turn mono history into stereo" {
+    var eq = ParametricEq.init(48_000);
+    eq.setStereoMode(3, .mid);
+    eq.setGain(3, 12);
+    var hit = [_]Sample{ 1, 1 };
+    eq.processBlock(&hit);
+    eq.setStereoMode(3, .side);
+    var mono = [_]Sample{ 0.25, 0.25 } ** 256;
+    eq.processBlock(&mono);
+    for (0..256) |i| try std.testing.expectEqual(mono[2 * i], mono[2 * i + 1]);
+}
+
+test "enabling a dynamic band starts with a silent detector" {
+    for ([_]bool{ true, false }) |change_kind| {
+        var eq = ParametricEq.init(48_000);
+        eq.setDynEnabled(3, true);
+        eq.setDynThreshold(3, -60);
+        eq.setDynAmount(3, 12);
+        var hit = [_]Sample{ 1, 1 };
+        eq.processBlock(&hit);
+        if (change_kind) eq.setType(3, .lowpass, 1) else eq.setDynEnabled(3, false);
+        var silence = [_]Sample{0} ** 4096;
+        eq.processBlock(&silence);
+        if (change_kind) eq.setType(3, .peak, 1);
+        eq.setDynEnabled(3, true);
+        @memset(&silence, 0);
+        eq.processBlock(&silence);
+        try std.testing.expectEqual(@as(f32, 0), eq.bands[3].dyn_factor);
+    }
+}
+
+test "moving a bell into the bass cannot amplify its old history" {
+    var eq = ParametricEq.init(48_000);
+    eq.setFreq(0, 3000);
+    eq.setGain(0, 6);
+    var buf: [4096 * 2]Sample = undefined;
+    for (0..4096) |i| {
+        const x = @sin(2 * std.math.pi * @as(f32, @floatFromInt(i)) / 16);
+        buf[i * 2] = x;
+        buf[i * 2 + 1] = -x;
+    }
+    eq.processBlock(&buf);
+    eq.setFreq(0, 20);
+    @memset(&buf, 0);
+    eq.processBlock(&buf);
+    try std.testing.expectApproxEqAbs(@as(f32, 0), std.mem.max(Sample, &buf), 2);
+}
+
+test "all band kinds follow their designed magnitude response" {
+    var eq = ParametricEq.init(48_000);
+    eq.setFreq(0, 1000);
+    eq.setGain(0, 12);
+    eq.setQ(0, 0.8);
+    for (std.enums.values(BandKind)) |kind| {
+        eq.setType(0, kind, 2);
+        for ([_]f32{ 200, 1000, 5000 }) |hz| {
+            eq.reset();
+            var buf: [4800 * 2]Sample = undefined;
+            for (0..4800) |i| {
+                const x: f32 = @floatCast(@sin(2 * std.math.pi * hz * @as(f64, @floatFromInt(i)) / 48000));
+                buf[i * 2] = x;
+                buf[i * 2 + 1] = x;
+            }
+            eq.processBlock(&buf);
+            var power: f64 = 0;
+            for (buf[4800..]) |x| power += @as(f64, x) * x;
+            const gain: f32 = @floatCast(@sqrt(power / 2400));
+            try std.testing.expectApproxEqAbs(bandMagnitude(&eq.bands[0], hz, eq.sr), gain, 0.0001);
+        }
+    }
+}
+
+test "unused slope stages cannot replay old audio when brought back" {
+    var eq = ParametricEq.init(48_000);
+    eq.setType(3, .lowpass, 4);
+    var tone = [_]Sample{ 0.5, -0.5 } ** 256;
+    eq.processBlock(&tone);
+    eq.setType(3, .lowpass, 1);
+    var silence = [_]Sample{0} ** 8192;
+    eq.processBlock(&silence);
+    eq.setType(3, .lowpass, 4);
+    @memset(&silence, 0);
+    eq.processBlock(&silence);
+    for (silence) |x| try std.testing.expect(@abs(x) < 1e-6);
+}
+
+test "dynamic EQ does not anticipate a hit or depend on host block size" {
+    var whole = ParametricEq.init(48_000);
+    whole.setDynEnabled(3, true);
+    whole.setDynThreshold(3, -20);
+    whole.setDynAmount(3, -18);
+    var split = whole;
+    var a: [4096 * 2]Sample = undefined;
+    for (0..4096) |i| {
+        const level: f32 = if (i < 2048) 0.01 else 0.75;
+        const x = level * @sin(2 * std.math.pi * @as(f32, @floatFromInt(i)) / 48);
+        a[2 * i] = x;
+        a[2 * i + 1] = x;
+    }
+    const original = a;
+    var b = a;
+    whole.processBlock(&a);
+    var start: usize = 0;
+    while (start < b.len) : (start += 2 * 73) split.processBlock(b[start..@min(b.len, start + 2 * 73)]);
+    try std.testing.expectApproxEqAbs(original[2000], a[2000], 1e-6);
+    try std.testing.expect(whole.bands[3].dyn_factor > 0.95);
+    try std.testing.expectEqualSlices(Sample, &a, &b);
+}
+
+test "broadening a narrow bell cannot boost a stored tone past its gain" {
+    var eq = ParametricEq.init(48_000);
+    eq.setFreq(0, 200);
+    eq.setQ(0, 10);
+    eq.setGain(0, 6);
+    var buf: [240 * 2]Sample = undefined;
+    for (0..32) |_| {
+        for (0..240) |i| {
+            const x = @cos(2 * std.math.pi * @as(f32, @floatFromInt(i)) / 240);
+            buf[2 * i] = x;
+            buf[2 * i + 1] = -x;
+        }
+        eq.processBlock(&buf);
+    }
+    eq.setQ(0, 0.1);
+    @memset(&buf, 0);
+    eq.processBlock(&buf);
+    try std.testing.expectApproxEqAbs(@as(f32, 0), std.mem.max(Sample, &buf), 2);
 }

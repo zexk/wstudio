@@ -15,10 +15,20 @@
 const types = @import("../core/types.zig");
 const Sample = types.Sample;
 
-/// `@mod` rather than a single conditional add: Tape's wow+flutter swing
-/// can exceed one full ring length at high sample rates (see its "high
-/// sample rates wrap taps that span more than one ring" test), so the read
-/// position may need more than one wrap back into range.
+/// A pole at 1 holds the last sample as DC forever. Stop at 20 Hz,
+/// the bottom of the audible range, even at maximum damping.
+pub fn maxDamping(sample_rate: u32) f32 {
+    return @exp(-2.0 * std.math.pi * 20.0 / @as(f32, @floatFromInt(sample_rate)));
+}
+
+/// Feedback lines read before writing, so the latest available sample
+/// is one frame back and the write slot is the oldest.
+pub fn readFeedback(line: []const Sample, write_pos: usize, delay_frames: f32) Sample {
+    const latest = if (write_pos == 0) line.len - 1 else write_pos - 1;
+    return readInterp(line, latest, delay_frames - 1);
+}
+
+/// `write_pos` holds the most recent sample.
 pub fn readInterp(line: []const Sample, write_pos: usize, delay_frames: f32) Sample {
     const len_f: f32 = @floatFromInt(line.len);
     const pos = @mod(@as(f32, @floatFromInt(write_pos)) - delay_frames, len_f);
@@ -29,8 +39,12 @@ pub fn readInterp(line: []const Sample, write_pos: usize, delay_frames: f32) Sam
     // never had the magnitude to trigger it). Clamp defensively.
     const idx0: usize = @min(@as(usize, @intFromFloat(pos)), line.len - 1);
     const t = pos - @as(f32, @floatFromInt(idx0));
-    const idx_m1 = (idx0 + line.len - 1) % line.len;
     const idx1 = (idx0 + 1) % line.len;
+    // At either end a cubic neighbour would cross the write head. That
+    // ghost tap can push the feedback loop above unity at short delays.
+    if (delay_frames < 1 or delay_frames > len_f - 2)
+        return line[idx0] * (1 - t) + line[idx1] * t;
+    const idx_m1 = (idx0 + line.len - 1) % line.len;
     const idx2 = (idx0 + 2) % line.len;
     const p0 = line[idx_m1];
     const p1 = line[idx0];
@@ -54,4 +68,9 @@ test "interpolates exactly on-grid and stays close on a linear ramp" {
     // A straight ramp is inside the interpolator's polynomial order, so the
     // fractional read should land on the ramp value exactly too.
     try std.testing.expectApproxEqAbs(@as(Sample, 3.5), readInterp(&line, 5, 1.5), 1e-5);
+}
+
+test "a sub-frame predelay cannot pull in the oldest sample" {
+    const line = [_]Sample{ 0, 1, 0, 0, 0, 0, 0, 0 };
+    try std.testing.expectEqual(@as(Sample, 0), readInterp(&line, 0, 0.5));
 }
