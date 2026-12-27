@@ -119,7 +119,7 @@ test "panGains: centre is unity, ends are constant power" {
 /// has decayed to zero during release; the amp-envelope caller uses
 /// that to kill the whole voice, while filter/env3 just let `level`
 /// stay parked at zero (this function's own floor already handles it).
-pub fn advanceEnv(stage: *Stage, level: *f32, sustain_v: f32, sh: EnvShape) bool {
+pub fn advanceEnv(stage: *Stage, level: *f64, sustain_v: f64, sh: EnvShape) bool {
     switch (stage.*) {
         .attack => {
             if (sh.curves[0] < 0.0)
@@ -145,7 +145,7 @@ pub fn advanceEnv(stage: *Stage, level: *f32, sustain_v: f32, sh: EnvShape) bool
                 stage.* = .sustain;
             }
         },
-        .sustain => {},
+        .sustain => level.* += sh.sustain_step,
         .release => {
             if (sh.curves[2] < 0.0)
                 level.* -= (level.* + sh.ov[2]) * sh.kr
@@ -166,25 +166,28 @@ pub fn advanceEnv(stage: *Stage, level: *f32, sustain_v: f32, sh: EnvShape) bool
 const EnvShape = struct {
     attack: f32,
     decay: f32,
+    sustain_step: f64 = 0,
     release: f32,
     curves: [3]f32 = @splat(0.0),
-    ka: f32 = 0.0,
-    kd: f32 = 0.0,
-    kr: f32 = 0.0,
-    ov: [3]f32 = @splat(0.0),
+    ka: f64 = 0.0,
+    kd: f64 = 0.0,
+    kr: f64 = 0.0,
+    ov: [3]f64 = @splat(0.0),
 };
 
 pub fn envShape(attack_inc: f32, decay_inc: f32, release_inc: f32, sustain_v: f32, curves: [3]f32) EnvShape {
     var out: EnvShape = .{ .attack = attack_inc, .decay = decay_inc, .release = release_inc };
     const span = 1.0 - sustain_v;
-    const steps = [3]f32{ attack_inc, if (span > 1e-6) decay_inc / span else decay_inc, release_inc };
+    const steps = [3]f32{ attack_inc, if (span > 0) decay_inc / span else 0, release_inc };
     for (curves, steps, 0..) |curve, step, i| {
         const c = std.math.clamp(curve, -1.0, 1.0);
-        out.curves[i] = c;
         if (!(c < 0.0 or c > 0.0)) continue;
-        const r = std.math.pow(f32, 0.01, @abs(c));
-        out.ov[i] = r / (1.0 - r);
-        const k = if (c < 0.0) 1.0 - std.math.pow(f32, r, step) else std.math.pow(f32, r, -step) - 1.0;
+        out.curves[i] = c;
+        // A nearly linear curve over a long segment has a per-sample
+        // multiplier indistinguishable from 1 at audio precision.
+        const exponent = @log(@as(f64, 100)) * @abs(c);
+        out.ov[i] = 1.0 / std.math.expm1(exponent);
+        const k = if (c < 0.0) -std.math.expm1(-exponent * step) else std.math.expm1(exponent * step);
         switch (i) {
             0 => out.ka = k,
             1 => out.kd = k,
@@ -232,9 +235,9 @@ pub const lfo_bend_scale: f32 = 7.051;
 /// (fast then flat), positive holds it back (flat then fast).
 pub fn bendShape(t: f32, curve: f32) f32 {
     const c = std.math.clamp(curve, -1.0, 1.0);
-    if (c == 0.0) return t;
+    if (@abs(c) < 1e-7) return t;
     const k = c * lfo_bend_scale;
-    return (@exp(k * t) - 1.0) / (@exp(k) - 1.0);
+    return std.math.expm1(k * t) / std.math.expm1(k);
 }
 
 /// Moves `cur` by `steps` variants in declaration order, wrapping at both
@@ -364,6 +367,8 @@ pub fn oscWave(wf: PrimitiveWaveform, phase: f32, pw: f32, dt: f32) Sample {
 }
 
 test "bendShape: straight at 0, monotone, and a quarter sine at ±0.25" {
+    for ([_]f32{ -1e-10, 1e-10, -1e-7, 1e-7 }) |curve|
+        try std.testing.expectApproxEqAbs(@as(f32, 0.375), bendShape(0.375, curve), 1e-6);
     try std.testing.expectApproxEqAbs(@as(f32, 0.5), bendShape(0.5, 0.0), 1e-6);
     for ([_]f32{ -1.0, -0.25, 0.0, 0.4, 1.0 }) |curve| {
         try std.testing.expectApproxEqAbs(@as(f32, 0.0), bendShape(0.0, curve), 1e-6);

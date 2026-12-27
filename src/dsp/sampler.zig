@@ -68,6 +68,7 @@ pub const Sampler = struct {
     mono: bool = false,
 
     // Audio-thread-only state:
+    note_queue: dsp.NoteQueue = .{},
     voices: [max_voices]NoteVoice,
     /// Monotonic trigger counter for voice-stealing order.
     next_age: u64 = 0,
@@ -96,6 +97,7 @@ pub const Sampler = struct {
         copy.pad.samples = try self.allocator.dupe(f32, self.pad.samples);
         copy.pad.cached_flac = null;
         copy.pad_lock = .unlocked;
+        copy.note_queue = .{};
         copy.voices = [_]NoteVoice{.{}} ** max_voices;
         copy.next_age = 0;
         return copy;
@@ -342,6 +344,10 @@ pub const Sampler = struct {
     }
 
     pub fn processBlock(self: *Sampler, buf: []Sample) void {
+        self.note_queue.render(self, buf, renderSpan);
+    }
+
+    fn renderSpan(self: *Sampler, buf: []Sample) void {
         const sr: f64 = @floatFromInt(self.sample_rate);
 
         // Sample swaps run on control thread. Missing one render block is
@@ -368,6 +374,7 @@ pub const Sampler = struct {
     /// `deviceOf`'s expected name; forwards to `resetAll` since a Sampler
     /// has exactly one thing to reset (its voices).
     pub fn reset(self: *Sampler) void {
+        self.note_queue = .{};
         self.resetAll();
     }
 
@@ -383,7 +390,7 @@ pub const Sampler = struct {
             .set_param_abs => |e| self.setParamAbsolute(e.id, e.value),
             .automation_param => |e| if (e.instance_id == 0 and e.id <= std.math.maxInt(u16)) self.setParamAbsolute(@intCast(e.id), e.value),
             .cc, .pitch_bend, .midi2_cc, .midi2_pitch_bend, .midi2_per_note_pitch_bend, .channel_pressure, .poly_pressure, .program_change, .set_mod_target, .clap_param, .vst3_param, .set_sidechain_buf, .capture_pad, .note_repeat => {},
-            .all_off   => self.resetAll(),
+            .all_off   => self.reset(),
             // zig fmt: on
         }
     }
@@ -734,6 +741,58 @@ test "adjustParam edits clip params and root note" {
     try std.testing.expectApproxEqAbs(@as(f32, 0.04), s.pad.fade_in_s, 1e-4);
     s.adjustParam(11, 4);
     try std.testing.expectApproxEqAbs(@as(f32, 0.04), s.pad.fade_out_s, 1e-4);
+}
+
+test "mapped pattern gates on a sampler keep their frames through automation splits" {
+    const Transport = @import("../transport.zig").Transport;
+    const PatternPlayer = @import("pattern.zig").PatternPlayer;
+    var t: Transport = .{ .sample_rate = 48_000, .playing = true };
+    t.setTempoPoint(.{ .beat = 0, .bpm = 120, .ramp_to_next = true });
+    t.setTempoPoint(.{ .beat = 4, .bpm = 180 });
+    var s = try Sampler.init(std.testing.allocator, t.sample_rate);
+    defer s.deinit();
+    const samples = try std.testing.allocator.alloc(f32, 1024);
+    @memset(samples, 0.5);
+    s.setSamples(samples, "DC");
+    s.pad.attack_s = 0;
+    s.pad.release_s = 0;
+    s.pad.gate = true;
+    var pp = PatternPlayer.init(s.device(), &t);
+    pp.addNote(.{ .pitch = 60, .start_beat = 0, .duration_beat = 0.01, .velocity = 1 });
+    const start = t.framesAtBeats(4);
+    const stop = t.framesAtBeats(4.01);
+    t.seekFrames(start - 100);
+    var block: [512 * 2]Sample = @splat(0);
+    pp.processBlock(&block);
+    for (0..8) |i| s.processBlock(block[i * 128 ..][0..128]);
+    const release = 100 + stop - start;
+    try std.testing.expect(std.mem.allEqual(f32, block[0..200], 0));
+    try std.testing.expect(std.mem.allEqual(f32, block[200 .. release * 2], 0.5));
+    // Gated pads have a minimum 1 ms release.
+    try std.testing.expectApproxEqAbs(@as(f32, 0.25), block[(release + 24) * 2], 1e-6);
+    try std.testing.expect(std.mem.allEqual(f32, block[(release + 48) * 2 ..], 0));
+}
+
+test "mapped pattern gates render out-of-order retriggers in playback order" {
+    const Transport = @import("../transport.zig").Transport;
+    const PatternPlayer = @import("pattern.zig").PatternPlayer;
+    var t: Transport = .{ .sample_rate = 48_000, .playing = true };
+    var s = try Sampler.init(std.testing.allocator, t.sample_rate);
+    defer s.deinit();
+    const samples = try std.testing.allocator.alloc(f32, 1024);
+    @memset(samples, 0.5);
+    s.setSamples(samples, "DC");
+    s.pad.attack_s = 0;
+    s.mono = true;
+    var pp = PatternPlayer.init(s.device(), &t);
+    pp.addNote(.{ .pitch = 62, .start_beat = 0.01, .duration_beat = 1, .velocity = 0.5 });
+    pp.addNote(.{ .pitch = 60, .start_beat = 0.005, .duration_beat = 1, .velocity = 1 });
+    var block: [512 * 2]Sample = @splat(0);
+    pp.processBlock(&block);
+    s.processBlock(&block);
+    try std.testing.expect(std.mem.allEqual(f32, block[0 .. 120 * 2], 0));
+    try std.testing.expect(std.mem.allEqual(f32, block[120 * 2 .. 240 * 2], 0.5));
+    try std.testing.expect(std.mem.allEqual(f32, block[300 * 2 ..], 0.25));
 }
 
 test "a mid-block trigger renders from its block_start offset, not the block top" {

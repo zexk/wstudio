@@ -636,6 +636,8 @@ pub const PolySynth = struct {
     /// the arp both replay the note the roll actually wrote rather than a
     /// neutral copy of its pitch.
     held_art: [16]dsp.Articulation = [_]dsp.Articulation{.neutral} ** 16,
+    held_bend: [16]f32 = @splat(0),
+    held_pressure: [16]f32 = @splat(0),
     held_count: u8 = 0,
 
     // ── SUB ─────────────────────────────────────────────────────────────────
@@ -668,6 +670,8 @@ pub const PolySynth = struct {
     /// field: `dupe` copies the pointer because the Transport outlives every
     /// rack that points at it.
     transport: ?*const Transport = null,
+    note_queue: dsp.NoteQueue = .{},
+    render_offset: u32 = 0,
 
     // ── ARP ─────────────────────────────────────────────────────────────────
     // A step sequencer sitting in front of note triggering, one step per
@@ -692,19 +696,17 @@ pub const PolySynth = struct {
     arp_hold:    bool    = false,
 
     // Runtime state only - not part of Patch, same as held_notes/lfo_phase.
-    arp_phase:       f32     = 0.0,
+    arp_phase:       f64     = 0.0,
     arp_index:       usize   = 0,
     arp_gate_open:   bool    = false,
     arp_rand:        u32     = 0x2545F491,
-    /// Notes currently in rotation: mirrors held_notes while any key is
-    /// down, frozen at its last value across a release when arp_hold is on.
+    /// Hold freezes the chord on key-up. A new press rebuilds it from
+    /// the keys physically down, replacing it after the last key-up.
     arp_latch_notes: [16]u7  = [_]u7{0} ** 16,
     arp_latch_vel:   [16]f32 = [_]f32{0} ** 16,
     arp_latch_art:   [16]dsp.Articulation = [_]dsp.Articulation{.neutral} ** 16,
     arp_latch_count: u8      = 0,
-    /// On->off edge detector so turning the arp off mid-note releases
-    /// whatever it was sounding instead of leaving it stuck (see
-    /// processBlock's arp block).
+    /// Which mode owns the current key stack and open gates.
     arp_was_on:      bool    = false,
     // zig fmt: on
 
@@ -884,9 +886,9 @@ pub const PolySynth = struct {
                 for (&self.env_stage) |*stage| stage.store(silent, .monotonic);
                 return;
             };
-            const envs = [3]struct { Stage, f32 }{ .{ v.stage, v.env }, .{ v.stage2, v.env2 }, .{ v.stage3, v.env3 } };
+            const envs = [3]struct { Stage, f64 }{ .{ v.stage, v.env }, .{ v.stage2, v.env2 }, .{ v.stage3, v.env3 } };
             for (envs, 0..) |env, i| {
-                self.env_level[i].store(env[1], .monotonic);
+                self.env_level[i].store(@floatCast(env[1]), .monotonic);
                 self.env_stage[i].store(@intFromEnum(env[0]), .monotonic);
             }
         }
@@ -924,9 +926,8 @@ pub const PolySynth = struct {
 
     const FilterCoeffs = struct {
         // zig fmt: off
-        // biquad (lp/hp/bp/notch)
-        b0: f32 = 1.0, b1: f32 = 0.0, b2: f32 = 0.0,
-        a1: f32 = 0.0, a2: f32 = 0.0,
+        // Trapezoidal state-variable filter (lp/hp/bp/notch)
+        a1: f32 = 0.0, a2: f32 = 0.0, a3: f32 = 0.0, damp: f32 = 0.0,
         // ladder: one-pole coefficient + feedback amount (res*4, self-osc at 4)
         g: f32 = 0.0, k: f32 = 0.0,
         // comb: delay in samples (fractional) + feedback amount
@@ -937,7 +938,7 @@ pub const PolySynth = struct {
     };
 
     /// Per-channel state for one filter slot, covering every filter model:
-    /// biquad history, the ladder's 4 one-pole stages, and the comb's delay
+    /// biquad integrators (s1/s2), ladder stages, and the comb's delay
     /// ring. `diode` reuses the ladder's s1-s4. `formant` reuses x1/x2,
     /// y1/y2, s1/s2 as 3 independent 2-state SVF resonators (s3/s4 unused).
     /// Only active model's fields advance. `syncFilterTypes` clears shared
@@ -974,13 +975,14 @@ pub const PolySynth = struct {
         /// Current filter input drives, ramped before nonlinear stages.
         filter_drives: [2]f32 = @splat(1.0),
         // Amplitude envelope
-        env:   f32   = 0.0,
+        // A long decay near full sustain advances by less than one f32 ulp.
+        env:   f64   = 0.0,
         stage: Stage = .attack,
         // Filter envelope
-        env2:   f32   = 0.0,
+        env2:   f64   = 0.0,
         stage2: Stage = .attack,
         // ENV 3: free-assignable, no fixed destination - pure matrix source.
-        env3:   f32   = 0.0,
+        env3:   f64   = 0.0,
         stage3: Stage = .attack,
         // zig fmt: on
         /// Filter state per slot per channel (same coefficients L/R,
@@ -993,8 +995,9 @@ pub const PolySynth = struct {
         filter_types: [2]FilterType = .{ .lp, .lp },
         // Glide: current log2(freq) sliding toward log2(noteToFreq(note)).
         glide_log: f32 = 0.0,
-        /// log2(freq) change per sample. 0 when glide is off or complete.
-        glide_rate: f32 = 0.0,
+        glide_start: f32 = 0,
+        /// A slow one-frame advance can be smaller than an f32 pitch ulp.
+        glide_progress: f64 = 1,
         // Sub oscillator
         sub_phase: f32 = 0.0,
         // Noise oscillator - xorshift32 (must never be 0)
@@ -1052,6 +1055,7 @@ pub const PolySynth = struct {
     pub fn dupe(self: *const PolySynth) !PolySynth {
         var copy = self.*;
         copy.wt_lock = .unlocked;
+        copy.note_queue = .{};
         copy.wt = try wavetable.dupe(self.wt, self.allocator);
         errdefer wavetable.deinit(&copy.wt, self.allocator);
         copy.osc_b_wt = try wavetable.dupe(self.osc_b_wt, self.allocator);
@@ -1471,19 +1475,25 @@ pub const PolySynth = struct {
     /// test - has nothing to say about pan, tuning or release and shouldn't
     /// have to spell out that it doesn't.
     pub fn noteOnArt(self: *PolySynth, note: u7, velocity: f32, art: dsp.Articulation) void {
+        self.syncArpMode();
         const safe_velocity = if (std.math.isFinite(velocity)) std.math.clamp(velocity, 0.0, 1.0) else 0.0;
         const safe_art = art.clamped();
         if (self.arp_on) {
-            const was_empty = self.held_count == 0;
+            const before = self.held_count;
             self.pushHeld(note, safe_velocity, safe_art);
             self.arpUpdateLatch();
             // Fresh press from silence: trigger immediately and restart the
             // step clock, rather than waiting out whatever phase happened
             // to be left over (also how a hold-latched arp gets replaced).
-            if (was_empty) {
+            if (before == 0) {
                 self.arp_phase = 0.0;
                 self.arp_index = 0;
                 self.arpFireStep();
+            } else if (self.arp_mode == .chord and self.arp_phase == 0 and
+                self.arp_gate_open and self.held_count > before)
+            {
+                // Simultaneous key presses arrive one at a time.
+                self.noteOnPoly(note, safe_velocity, safe_art);
             }
             return;
         }
@@ -1494,7 +1504,7 @@ pub const PolySynth = struct {
             // zig fmt: on
             .legato => {
                 // A release tail stays active after the last key is up.
-                const first_key = self.held_count == 0;
+                const first_key = self.held_count == 0 or self.voices[0].stage == .release;
                 self.pushHeld(note, safe_velocity, safe_art);
                 self.noteOnMono(note, safe_velocity, safe_art, first_key);
             },
@@ -1502,15 +1512,10 @@ pub const PolySynth = struct {
     }
 
     pub fn noteOff(self: *PolySynth, note: u7) void {
+        self.syncArpMode();
         if (self.arp_on) {
             self.popHeld(note);
-            if (self.held_count > 0) {
-                self.arpUpdateLatch();
-            } else if (!self.arp_hold) {
-                self.releaseActiveVoices();
-                self.arp_latch_count = 0;
-                self.arp_index = 0;
-            }
+            self.arpFollowHeld();
             return;
         }
         var oldest: ?*Voice = null;
@@ -1520,16 +1525,16 @@ pub const PolySynth = struct {
         }
         // A mode change can leave earlier poly voices outside slot zero.
         // Their key-ups must bypass the mono stack, even on the same key.
-        if (self.voice_mode != .poly and self.held_count > 0 and
-            (oldest == null or oldest == &self.voices[0]))
-        {
+        if (self.held_count > 0 and (oldest == null or oldest == &self.voices[0])) {
             self.popHeld(note);
             // Releasing a background key must not restart the current
             // envelope or recalculate a glide already in progress.
-            if (oldest != null and self.held_count > 0) {
+            if (self.voice_mode != .poly and oldest != null and self.held_count > 0) {
                 const i = self.held_count - 1;
                 if (self.held_notes[i] == note) return;
                 self.noteOnMono(self.held_notes[i], self.held_velocities[i], self.held_art[i], self.voice_mode == .mono);
+                self.voices[0].per_note_bend = self.held_bend[i];
+                self.voices[0].poly_pressure = self.held_pressure[i];
                 return;
             }
         }
@@ -1555,7 +1560,7 @@ pub const PolySynth = struct {
         self.retriggerLfos();
         self.mod_alternate = !self.mod_alternate;
         const target_log = self.noteLog2(note);
-        const start_log = if (was_active and self.glide_s > 0.0) prev_log else target_log;
+        const start_log = if (was_active) prev_log else target_log;
         const random = nextNoise(&self.mod_rand_state);
         const noise_seed = self.mod_rand_state | 1;
         // zig fmt: off
@@ -1567,10 +1572,9 @@ pub const PolySynth = struct {
             .stage            = .attack,
             .stage2           = .attack,
             .stage3           = .attack,
-            .glide_log   = start_log,
-            .glide_rate       = if (was_active and self.glide_s > 0.0)
-                (target_log - start_log) / @max(self.glide_s * self.sample_rate, 1.0)
-            else 0.0,
+            .glide_log        = if (self.glide_s > 0) start_log else target_log,
+            .glide_start      = start_log,
+            .glide_progress   = if (start_log != target_log) 0 else 1,
             .noise_rand_state = noise_seed,
             .random           = random,
             .alternate        = if (self.mod_alternate) 1.0 else -1.0,
@@ -1612,16 +1616,13 @@ pub const PolySynth = struct {
             // Legato: update pitch only, envelope continues - the new key's
             // own expression rides along, since that key is what sounds now.
             v.note = note;
+            v.velocity = velocity;
             v.art = art;
-            if (self.glide_s > 0.0) {
-                v.glide_rate = (target_log - v.glide_log) /
-                    @max(self.glide_s * self.sample_rate, 1.0);
-            } else {
-                v.glide_log = target_log;
-                // zig fmt: off
-                v.glide_rate     = 0.0;
-                // zig fmt: on
-            }
+            v.per_note_bend = 0;
+            v.poly_pressure = 0;
+            v.glide_start = v.glide_log;
+            v.glide_progress = if (v.glide_start != target_log) 0 else 1;
+            if (self.glide_s <= 0) v.glide_log = target_log;
         }
     }
 
@@ -1641,6 +1642,8 @@ pub const PolySynth = struct {
             self.held_velocities[self.held_count] = velocity;
             self.held_repeats[self.held_count] = repeats;
             self.held_art[self.held_count] = art;
+            self.held_bend[self.held_count] = 0;
+            self.held_pressure[self.held_count] = 0;
             self.held_count += 1;
         }
     }
@@ -1665,7 +1668,26 @@ pub const PolySynth = struct {
             self.held_velocities[j] = self.held_velocities[j + 1];
             self.held_repeats[j] = self.held_repeats[j + 1];
             self.held_art[j] = self.held_art[j + 1];
+            self.held_bend[j] = self.held_bend[j + 1];
+            self.held_pressure[j] = self.held_pressure[j + 1];
         }
+    }
+
+    // Both modes reuse the same voice slots. Retire the old gates before
+    // a key in the new mode can arrive, even between two render calls.
+    fn syncArpMode(self: *PolySynth) void {
+        if (self.arp_on == self.arp_was_on) return;
+        self.arp_was_on = self.arp_on;
+        self.releaseKeys();
+    }
+
+    fn releaseKeys(self: *PolySynth) void {
+        self.releaseActive();
+        self.held_count = 0;
+        self.arp_latch_count = 0;
+        self.arp_index = 0;
+        self.arp_phase = 0;
+        self.arp_gate_open = false;
     }
 
     fn arpUpdateLatch(self: *PolySynth) void {
@@ -1675,7 +1697,18 @@ pub const PolySynth = struct {
         @memcpy(self.arp_latch_art[0..self.held_count], self.held_art[0..self.held_count]);
     }
 
-    fn releaseActiveVoices(self: *PolySynth) void {
+    fn arpFollowHeld(self: *PolySynth) void {
+        if (self.arp_hold or self.arp_latch_count == self.held_count) return;
+        self.arpUpdateLatch();
+        if (self.held_count == 0) {
+            self.releaseActive();
+            self.arp_gate_open = false;
+            self.arp_index = 0;
+        }
+    }
+
+    /// Close all three envelopes without truncating release tails.
+    fn releaseActive(self: *PolySynth) void {
         for (&self.voices) |*v| {
             if (v.active and v.stage != .release) {
                 // zig fmt: off
@@ -1737,7 +1770,7 @@ pub const PolySynth = struct {
         if (n == 0) return;
 
         if (self.arp_mode == .chord) {
-            self.releaseActiveVoices();
+            self.releaseActive();
             for (0..n) |i| self.noteOnPoly(self.arp_latch_notes[i], self.arp_latch_vel[i], self.arp_latch_art[i]);
             self.arp_gate_open = true;
             return;
@@ -1774,7 +1807,7 @@ pub const PolySynth = struct {
         };
         // zig fmt: on
 
-        self.releaseActiveVoices();
+        self.releaseActive();
         self.noteOnPoly(seq_notes[idx], seq_vels[idx], seq_art[idx]);
         self.arp_gate_open = true;
     }
@@ -1820,8 +1853,8 @@ pub const PolySynth = struct {
                 .lfo      => lfo_vals[0],
                 .lfo2     => lfo_vals[1],
                 .lfo3     => lfo_vals[2],
-                .fenv     => if (v) |vv| vv.env2 else 0.0,
-                .aenv     => if (v) |vv| vv.env else 0.0,
+                .fenv     => if (v) |vv| @floatCast(vv.env2) else 0.0,
+                .aenv     => if (v) |vv| @floatCast(vv.env) else 0.0,
                 .velocity => if (v) |vv| vv.velocity else 0.0,
                 .keytrack => if (v) |vv| (@as(f32, @floatFromInt(vv.note)) - 60.0) / 64.0 else 0.0,
                 .wheel    => self.controller_smooth[0],
@@ -1829,7 +1862,7 @@ pub const PolySynth = struct {
                 .mac2     => self.controller_smooth[2],
                 .mac3     => self.controller_smooth[3],
                 .mac4     => self.controller_smooth[4],
-                .env3     => if (v) |vv| vv.env3 else 0.0,
+                .env3     => if (v) |vv| @floatCast(vv.env3) else 0.0,
                 .random    => if (v) |vv| vv.random else 0.0,
                 .alternate => if (v) |vv| vv.alternate else 0.0,
                 .channel_pressure => self.channel_pressure,
@@ -1871,14 +1904,117 @@ pub const PolySynth = struct {
     }
 
     pub fn processBlock(self: *PolySynth, buf: []Sample) void {
+        self.processBlockAt(buf, 0);
+    }
+
+    pub fn processBlockAt(self: *PolySynth, buf: []Sample, frame_offset: u32) void {
+        self.render_offset = frame_offset;
+        self.note_queue.render(self, buf, renderSpan);
+    }
+
+    fn renderSpan(self: *PolySynth, buf: []Sample) void {
         const frames = buf.len / 2;
         if (frames == 0) return;
+        const origin = self.render_offset;
+        defer self.render_offset = origin +| @as(u32, @intCast(frames));
         if (!self.wt_lock.tryLock()) return;
         defer self.wt_lock.unlock();
+        self.syncArpMode();
+        // Hold can be switched off after the last key-up.
+        if (self.arp_on) self.arpFollowHeld();
+        if (!self.arp_on or self.arp_latch_count == 0) return self.renderVoices(buf);
+
+        var cursor: usize = 0;
+        while (cursor < frames) {
+            self.render_offset = origin +| @as(u32, @intCast(cursor));
+            const close = self.arp_gate_open and self.arp_gate < 1;
+            const target: f64 = if (close) self.arp_gate else 1;
+            const span = self.arpSpan(frames - cursor, target);
+            if (span.frames != 0) self.renderVoices(buf[cursor * 2 .. (cursor + span.frames) * 2]);
+            cursor += span.frames;
+            self.arp_phase += span.cycles;
+            if (!span.reached) break;
+            if (close) {
+                self.releaseActive();
+                self.arp_gate_open = false;
+            } else {
+                // Keep fractional-frame overshoot for the next step.
+                self.arp_phase -= 1;
+                self.arpFireStep();
+            }
+        }
+    }
+
+    const ArpSpan = struct { frames: usize, cycles: f64, reached: bool };
+
+    fn arpSpan(self: *const PolySynth, available: usize, target: f64) ArpSpan {
+        const remaining = target - self.arp_phase;
+        if (remaining <= 0 and target < 1) return .{ .frames = 0, .cycles = 0, .reached = true };
+        if (self.transport) |t| if (t.playing) {
+            if (self.arp_sync.beatsPerCycle()) |beats| {
+                const pos = t.position_frames +| self.render_offset;
+                const start = t.beatsAtFrames(pos);
+                const delta = @max(1, t.framesAtBeats(start + remaining * beats) -| pos);
+                const count: usize = @intCast(@min(delta, available));
+                const elapsed = t.beatsAtFrames(pos +| count) - start;
+                return .{ .frames = count, .cycles = elapsed / beats, .reached = delta <= available };
+            }
+        };
+        const rate: f64 = self.syncedRate(self.arp_sync, self.arp_rate_hz);
+        if (!(rate > 0) or !std.math.isFinite(rate)) return .{ .frames = available, .cycles = 0, .reached = false };
+        const period = @max(1, self.sample_rate / rate);
+        const delta = @max(1, @ceil(remaining * period - 1e-9));
+        const reached = delta <= @as(f64, @floatFromInt(available));
+        const count: usize = if (reached) @intFromFloat(delta) else available;
+        return .{ .frames = count, .cycles = @as(f64, @floatFromInt(count)) / period, .reached = reached };
+    }
+
+    // Scale phase increments from the lower endpoint so a sweep across
+    // Nyquist clips only the part above it. A constant ratio per sample
+    // gives a straight line in pitch without evaluating exp2 in the loop.
+    const Glide = struct {
+        base: f32,
+        ratio: f64 = 1,
+        step: f64 = 1,
+        limit: f64 = 1,
+
+        fn begin(v: *Voice, target: f32, duration: f64, frames: usize) Glide {
+            if (v.glide_progress >= 1 or duration <= 1) {
+                v.glide_progress = 1;
+                v.glide_log = target;
+                return .{ .base = target };
+            }
+            const delta: f64 = target - v.glide_start;
+            const base = @min(target, v.glide_start);
+            const start = v.glide_start + delta * v.glide_progress;
+            v.glide_progress = @min(1, v.glide_progress + @as(f64, @floatFromInt(frames)) / duration);
+            v.glide_log = if (v.glide_progress >= 1) target else @floatCast(v.glide_start + delta * v.glide_progress);
+            return .{
+                .base = base,
+                .ratio = @exp2(start - base),
+                .step = @exp2(delta / duration),
+                .limit = @exp2(@as(f64, target - base)),
+            };
+        }
+
+        fn advance(self: *Glide) f32 {
+            self.ratio *= self.step;
+            self.ratio = if (self.step > 1) @min(self.ratio, self.limit) else @max(self.ratio, self.limit);
+            return @floatCast(self.ratio);
+        }
+    };
+
+    fn renderVoices(self: *PolySynth, buf: []Sample) void {
+        const frames = buf.len / 2;
         self.smoothControllers(frames);
 
         // Block-rate LFOs: sample once before the voice loop so all voices
         // receive the same values, avoiding inter-voice phase desync.
+        const locked = [3]bool{
+            self.lockLfo(0, &self.lfo_phase, self.lfo_sync, self.lfo_retrig),
+            self.lockLfo(1, &self.lfo2_phase, self.lfo2_sync, self.lfo2_retrig),
+            self.lockLfo(2, &self.lfo3_phase, self.lfo3_sync, self.lfo3_retrig),
+        };
         var lfo_vals = [3]f32{
             self.lfoVal(0, self.lfo_shape, offsetPhase(self.lfo_phase, self.lfo_phase_offset)),
             self.lfoVal(1, self.lfo2_shape, offsetPhase(self.lfo2_phase, self.lfo2_phase_offset)),
@@ -1926,27 +2062,25 @@ pub const PolySynth = struct {
             const env3_decay_inc   = (1.0 - env3_sustain_v) / @max(eff(&mods, 123, self.env3_decay_s) * self.sample_rate, 1.0);
             const env3_release_inc = 1.0 / @max(eff(&mods, 125, self.env3_release_s) * self.sample_rate, 1.0);
 
-            const amp_shape  = envShape(attack_inc, decay_inc, release_inc, sustain_v, .{ eff(&mods, 246, self.env_curve), eff(&mods, 400, self.env_decay_curve), eff(&mods, 401, self.env_release_curve) });
-            const fenv_shape = envShape(fenv_attack_inc, fenv_decay_inc, fenv_release_inc, fenv_sustain_v, .{ eff(&mods, 247, self.fenv_curve), eff(&mods, 402, self.fenv_decay_curve), eff(&mods, 403, self.fenv_release_curve) });
-            const env3_shape = envShape(env3_attack_inc, env3_decay_inc, env3_release_inc, env3_sustain_v, .{ eff(&mods, 248, self.env3_curve), eff(&mods, 404, self.env3_decay_curve), eff(&mods, 405, self.env3_release_curve) });
+            var amp_shape  = envShape(attack_inc, decay_inc, release_inc, sustain_v, .{ eff(&mods, 246, self.env_curve), eff(&mods, 400, self.env_decay_curve), eff(&mods, 401, self.env_release_curve) });
+            var fenv_shape = envShape(fenv_attack_inc, fenv_decay_inc, fenv_release_inc, fenv_sustain_v, .{ eff(&mods, 247, self.fenv_curve), eff(&mods, 402, self.fenv_decay_curve), eff(&mods, 403, self.fenv_release_curve) });
+            var env3_shape = envShape(env3_attack_inc, env3_decay_inc, env3_release_inc, env3_sustain_v, .{ eff(&mods, 248, self.env3_curve), eff(&mods, 404, self.env3_decay_curve), eff(&mods, 405, self.env3_release_curve) });
+            // Ramp edits on held notes. Decays ending inside this block
+            // already land on the new sustain level.
+            const span: f64 = @floatFromInt(frames);
+            if (v.stage == .sustain) amp_shape.sustain_step = (sustain_v - v.env) / span;
+            if (v.stage2 == .sustain) fenv_shape.sustain_step = (fenv_sustain_v - v.env2) / span;
+            if (v.stage3 == .sustain) env3_shape.sustain_step = (env3_sustain_v - v.env3) / span;
 
             const drive1_v = eff(&mods, 249, self.filter_drive);
             const drive2_v = eff(&mods, 250, self.filter2_drive);
             // zig fmt: on
 
-            // Glide: advance current log-freq toward target at block rate.
-            const target_log = self.noteLog2(v.note);
-            if (eff(&mods, 33, self.glide_s) > 0.0 and v.glide_rate != 0.0) {
-                v.glide_log += v.glide_rate * @as(f32, @floatFromInt(frames));
-                // zig fmt: off
-                const overshot = (v.glide_rate > 0.0 and v.glide_log >= target_log) or
-                                 (v.glide_rate < 0.0 and v.glide_log <= target_log);
-                if (overshot) { v.glide_log = target_log; v.glide_rate = 0.0; }
-            } else {
-                v.glide_log = target_log;
-                v.glide_rate     = 0.0;
-            }
+            // The matrix can turn glide on even with the knob at zero.
+            const duration = if (v.glide_progress < 1) eff(&mods, 33, self.glide_s) * self.sample_rate else 0;
+            var glide = Glide.begin(v, self.noteLog2(v.note), duration, frames);
 
+            // zig fmt: off
             // Cutoff = base × 2^(4 × matrix amount): a full-depth row spans
             // ±4 octaves (what the retired fenv_amount spanned at ±4).
             const effective_cutoff = std.math.clamp(
@@ -1968,7 +2102,7 @@ pub const PolySynth = struct {
             // The note's own fine tuning sits alongside the patch's detune -
             // both are fixed cent offsets, so they simply add.
             const base_freq = std.math.pow(f32, 2.0,
-                v.glide_log + (eff(&mods, 2, self.detune_cents) + v.art.fine_cents) / 1200.0 + mods.amt(dest_pitch) +
+                glide.base + (eff(&mods, 2, self.detune_cents) + v.art.fine_cents) / 1200.0 + mods.amt(dest_pitch) +
                 (self.pitch_bend_smooth + v.per_note_bend) / 12.0);
 
             // Amp: virtual dest is a gain factor about unity (tremolo when
@@ -2045,7 +2179,11 @@ pub const PolySynth = struct {
             }
 
             // Per-voice sub phase increment (half-frequency = one octave below).
-            const sub_phase_inc = phaseInc(base_freq * 0.5, self.sample_rate);
+            const sub_base = phaseInc(base_freq * 0.5, self.sample_rate);
+            var sub_phase_inc = sub_base;
+            const base_a = phase_incs_a;
+            const base_b = phase_incs_b;
+            const base_c = phase_incs_c;
 
             // Noise color: one-pole LP pole coefficient. color=1 → white, color=0 → dark.
             // A pole is a per-sample figure, so the bare number is a different
@@ -2112,6 +2250,13 @@ pub const PolySynth = struct {
             } else false;
 
             for (0..frames) |i| {
+                if (glide.step != 1) {
+                    const ratio = glide.advance();
+                    for (0..n_a) |ui| phase_incs_a[ui] = @min(0.5, base_a[ui] * ratio);
+                    for (0..n_b) |ui| phase_incs_b[ui] = @min(0.5, base_b[ui] * ratio);
+                    for (0..n_c) |ui| phase_incs_c[ui] = @min(0.5, base_c[ui] * ratio);
+                    sub_phase_inc = @min(0.5, sub_base * ratio);
+                }
                 var a_l: f32 = 0.0;
                 var a_r: f32 = 0.0;
                 var a_mono: f32 = 0.0; // arithmetic mean of A voices - used by mod modes
@@ -2234,7 +2379,7 @@ pub const PolySynth = struct {
                     filt_r = if (self.filter_routing == .series) filt2_r else (filt1_r + filt2_r) * 0.5;
                 }
 
-                const sg = v.env * v.velocity * v.out_gain * amp_mod;
+                const sg = @as(f32, @floatCast(v.env)) * v.velocity * v.out_gain * amp_mod;
                 const out_l = filt_l * sg * art_pan[0] + v.steal_tail_l * v.steal_fade;
                 const out_r = filt_r * sg * art_pan[1] + v.steal_tail_r * v.steal_fade;
                 buf[i * 2] += out_l;
@@ -2277,34 +2422,9 @@ pub const PolySynth = struct {
 
         // Advance the LFOs once per block after all voices are done.
         const frames_f: f32 = @floatFromInt(frames);
-        self.advanceLfo(0, &self.lfo_phase, self.lfo_sync, self.lfo_rate_hz, self.lfo_retrig, frames_f);
-        self.advanceLfo(1, &self.lfo2_phase, self.lfo2_sync, self.lfo2_rate_hz, self.lfo2_retrig, frames_f);
-        self.advanceLfo(2, &self.lfo3_phase, self.lfo3_sync, self.lfo3_rate_hz, self.lfo3_retrig, frames_f);
-
-        // Arp step timer: block-rate like the LFOs above. The gate check
-        // runs before the wrap loop so a step fired earlier this same block
-        // can still close before a later block's wrap retriggers it.
-        if (self.arp_on) {
-            self.arp_phase += self.syncedRate(self.arp_sync, self.arp_rate_hz) * frames_f / self.sample_rate;
-            if (self.arp_gate_open and self.arp_phase >= self.arp_gate) {
-                self.releaseActiveVoices();
-                self.arp_gate_open = false;
-            }
-            while (self.arp_phase >= 1.0) {
-                self.arp_phase -= 1.0;
-                self.arpFireStep();
-            }
-        } else if (self.arp_was_on) {
-            // Toggled off mid-note: release whatever it was sounding rather
-            // than leaving a voice stuck (its held note may be pitched an
-            // octave+ away from anything a normal noteOff would match).
-            self.releaseActiveVoices();
-            self.arp_latch_count = 0;
-            self.arp_index = 0;
-            self.arp_phase = 0.0;
-            self.arp_gate_open = false;
-        }
-        self.arp_was_on = self.arp_on;
+        self.advanceLfo(0, &self.lfo_phase, self.lfo_sync, self.lfo_rate_hz, self.lfo_retrig, frames_f, locked[0]);
+        self.advanceLfo(1, &self.lfo2_phase, self.lfo2_sync, self.lfo2_rate_hz, self.lfo2_retrig, frames_f, locked[1]);
+        self.advanceLfo(2, &self.lfo3_phase, self.lfo3_sync, self.lfo3_rate_hz, self.lfo3_retrig, frames_f, locked[2]);
     }
 
     /// Lorenz attractor state (x, y, z) for one .chaos LFO slot. Defaults
@@ -2425,9 +2545,6 @@ pub const PolySynth = struct {
         self.lfo_custom_count[slot] = preset.count;
     }
 
-    /// Advance one LFO's phase by a block; a wrap redraws the slot's sample
-    /// & hold level, and the slot's chaos attractor always integrates
-    /// (cheap enough to do regardless of the active shape, same as sh).
     /// A slot's effective rate in Hz: `rate_hz` unless `sync` names a
     /// division and a Transport is attached, in which case the project
     /// tempo decides. Shared by the LFOs and the arp step clock.
@@ -2438,19 +2555,19 @@ pub const PolySynth = struct {
         return @floatCast(bpm / 60.0 / beats);
     }
 
-    /// Phase the transport itself dictates for a `.free` tempo-synced slot,
-    /// or null when the slot has to free-run instead (no division, no
-    /// transport, stopped, or a retrigger mode that owns the phase). Locking
-    /// to the playhead is what makes a synced wobble land on the same beat
-    /// every pass through a loop, rather than wherever the phase drifted to.
-    fn gridPhase(self: *const PolySynth, sync: LfoSync, retrig: LfoRetrig) ?f32 {
-        if (retrig != .free) return null;
-        const beats = sync.beatsPerCycle() orelse return null;
-        const t = self.transport orelse return null;
-        if (!t.playing) return null;
-        const cycles = t.positionBeats() / beats;
-        if (!std.math.isFinite(cycles)) return null;
-        return @floatCast(cycles - @floor(cycles));
+    // Sample the playhead before reading the waveform. Both automation
+    // and scheduled notes can split the block without moving the transport.
+    fn lockLfo(self: *PolySynth, slot: usize, phase: *f32, sync: LfoSync, retrig: LfoRetrig) bool {
+        if (retrig != .free) return false;
+        const beats = sync.beatsPerCycle() orelse return false;
+        const t = self.transport orelse return false;
+        if (!t.playing) return false;
+        const cycles = t.beatsAtFrames(t.position_frames +| self.render_offset) / beats;
+        if (!std.math.isFinite(cycles)) return false;
+        const locked: f32 = @floatCast(cycles - @floor(cycles));
+        if (locked < phase.*) self.lfo_sh[slot] = nextNoise(&self.lfo_sh_rand);
+        phase.* = locked;
+        return true;
     }
 
     fn advanceLfo(
@@ -2461,30 +2578,25 @@ pub const PolySynth = struct {
         rate_hz: f32,
         retrig: LfoRetrig,
         frames: f32,
+        locked: bool,
     ) void {
         const phase_inc = self.syncedRate(sync, rate_hz) * frames / self.sample_rate;
-        if (self.gridPhase(sync, retrig)) |locked| {
-            // A jump backwards is a wrap (or a seek) - either way the S&H
-            // level is due a fresh draw, same as the free-running branch.
-            if (locked < phase.*) self.lfo_sh[slot] = nextNoise(&self.lfo_sh_rand);
-            phase.* = locked;
-        } else if (retrig == .one_shot and self.lfo_oneshot_done[slot]) {
+        if (locked) return advanceChaos(&self.lfo_chaos[slot], phase_inc);
+        if (retrig == .one_shot and self.lfo_oneshot_done[slot]) {
             phase.* = 1.0;
-        } else {
-            phase.* += phase_inc;
-            if (phase.* >= 1.0) {
-                self.lfo_sh[slot] = nextNoise(&self.lfo_sh_rand);
-                // One-shot parks at the end of its single cycle instead of
-                // wrapping; the next note-on retrigger clears the flag.
-                if (retrig == .one_shot) {
-                    self.lfo_oneshot_done[slot] = true;
-                    phase.* = 1.0;
-                    advanceChaos(&self.lfo_chaos[slot], phase_inc);
-                    return;
-                }
-            }
-            phase.* -= @floor(phase.*);
+            return;
         }
+        const remaining = 1.0 - phase.*;
+        phase.* += phase_inc;
+        if (phase.* >= 1.0) {
+            self.lfo_sh[slot] = nextNoise(&self.lfo_sh_rand);
+            if (retrig == .one_shot) {
+                self.lfo_oneshot_done[slot] = true;
+                phase.* = 1.0;
+                return advanceChaos(&self.lfo_chaos[slot], remaining);
+            }
+        }
+        phase.* -= @floor(phase.*);
         advanceChaos(&self.lfo_chaos[slot], phase_inc);
     }
 
@@ -2507,40 +2619,13 @@ pub const PolySynth = struct {
         const q = 0.5 + res * 19.5;
         const c = std.math.clamp(cutoff, 20.0, self.sample_rate * 0.49);
         const w0 = 2.0 * std.math.pi * c / self.sample_rate;
-        const cos_w0 = @cos(w0);
-        const sin_w0 = @sin(w0);
-        const alpha = sin_w0 / (2.0 * q);
-        const a0_inv = 1.0 / (1.0 + alpha);
-        const neg2cos = -2.0 * cos_w0;
 
         return switch (filter_type) {
-            .lp => .{
-                .b0 = ((1.0 - cos_w0) * 0.5) * a0_inv,
-                .b1 = (1.0 - cos_w0) * a0_inv,
-                .b2 = ((1.0 - cos_w0) * 0.5) * a0_inv,
-                .a1 = neg2cos * a0_inv,
-                .a2 = (1.0 - alpha) * a0_inv,
-            },
-            .hp => .{
-                .b0 = ((1.0 + cos_w0) * 0.5) * a0_inv,
-                .b1 = -(1.0 + cos_w0) * a0_inv,
-                .b2 = ((1.0 + cos_w0) * 0.5) * a0_inv,
-                .a1 = neg2cos * a0_inv,
-                .a2 = (1.0 - alpha) * a0_inv,
-            },
-            .bp => .{
-                .b0 = (sin_w0 * 0.5) * a0_inv,
-                .b1 = 0.0,
-                .b2 = -(sin_w0 * 0.5) * a0_inv,
-                .a1 = neg2cos * a0_inv,
-                .a2 = (1.0 - alpha) * a0_inv,
-            },
-            .notch => .{
-                .b0 = a0_inv,
-                .b1 = neg2cos * a0_inv,
-                .b2 = a0_inv,
-                .a1 = neg2cos * a0_inv,
-                .a2 = (1.0 - alpha) * a0_inv,
+            .lp, .hp, .bp, .notch => blk: {
+                const g = @tan(w0 * 0.5);
+                const damp = 1.0 / q;
+                const a1 = 1.0 / (1.0 + g * (g + damp));
+                break :blk .{ .a1 = a1, .a2 = g * a1, .a3 = g * g * a1, .damp = damp };
             },
             .ladder => .{
                 .g = 1.0 - @exp(-w0),
@@ -2618,11 +2703,20 @@ pub const PolySynth = struct {
     fn filterSample(ft: FilterType, fc: FilterCoeffs, st: *FilterState, x: f32) f32 {
         switch (ft) {
             .lp, .hp, .bp, .notch => {
-                // zig fmt: off
-                const y = fc.b0 * x + fc.b1 * st.x1 + fc.b2 * st.x2 - fc.a1 * st.y1 - fc.a2 * st.y2;
-                st.x2 = st.x1; st.x1 = x; st.y2 = st.y1; st.y1 = y;
-                // zig fmt: on
-                return y;
+                // Store integrator states so cutoff jumps cannot feed output
+                // history from one resonance back into another.
+                const delta = x - st.s2;
+                const band = fc.a1 * st.s1 + fc.a2 * delta;
+                const low = st.s2 + fc.a2 * st.s1 + fc.a3 * delta;
+                st.s1 = 2 * band - st.s1;
+                st.s2 = 2 * low - st.s2;
+                return switch (ft) {
+                    .lp => low,
+                    .hp => x - fc.damp * band - low,
+                    .bp => band,
+                    .notch => x - fc.damp * band,
+                    else => unreachable,
+                };
             },
             .ladder => {
                 // tanh on the feedback-summed input bounds the loop, so
@@ -2737,7 +2831,9 @@ pub const PolySynth = struct {
         c_r.* *= c_gain;
     }
 
-    fn clearHeldNotes(self: *PolySynth) void {
+    pub fn resetAll(self: *PolySynth) void {
+        self.note_queue = .{};
+        for (&self.voices) |*v| v.* = .{};
         self.held_count = 0;
         self.arp_latch_count = 0;
         self.arp_index = 0;
@@ -2812,10 +2908,7 @@ pub const PolySynth = struct {
             .fenv_sustain      => self.fenv_sustain   = v01,
             .fenv_release      => self.fenv_release_s = v01 * 4.0,
             .all_sound_off     => self.resetAll(),
-            .all_notes_off, .omni_mode_off, .omni_mode_on, .mono_mode_on, .poly_mode_on => {
-                self.clearHeldNotes();
-                self.releaseActiveVoices();
-            },
+            .all_notes_off, .omni_mode_off, .omni_mode_on, .mono_mode_on, .poly_mode_on => self.releaseKeys(),
             .local_control     => {},
             // MIDI 1.0 Reset All Controllers resets performance controllers,
             // not program parameters such as volume, pan, or envelope times.
@@ -2889,11 +2982,7 @@ pub const PolySynth = struct {
             .cont, .log, .skew_zero => @field(self.*, spec.field) = std.math.clamp(value, spec.min, spec.max),
             .toggle => @field(self.*, spec.field) = value >= 0.5,
             .cycle => @field(self.*, spec.field) = enumFromValue(spec.enum_type, value),
-            .int_cont => {
-                const lo: i32 = @intFromFloat(spec.min);
-                const hi: i32 = @intFromFloat(spec.max);
-                @field(self.*, spec.field) = @intCast(std.math.clamp(@as(i32, @intFromFloat(@round(value))), lo, hi));
-            },
+            .int_cont => @field(self.*, spec.field) = @intFromFloat(@round(std.math.clamp(value, spec.min, spec.max))),
         }
     }
 
@@ -3173,7 +3262,7 @@ pub const PolySynth = struct {
             // only matters for keyboard-only editing).
             lfo_custom_id_base...lfo_custom_id_base + 3 * lfo_custom_ids_per_slot - 1 => {
                 switch (decodeLfoCustomId(id)) {
-                    .count => |c| self.setLfoCustomCount(c.slot, @intCast(std.math.clamp(@as(i32, @intFromFloat(@round(value))), 0, @as(i32, max_lfo_shape_points)))),
+                    .count => |c| self.setLfoCustomCount(c.slot, @intFromFloat(@round(std.math.clamp(value, 0, max_lfo_shape_points)))),
                     .point => |p| {
                         const pt = &self.lfo_custom[p.slot][p.index];
                         if (p.is_value) {
@@ -3456,12 +3545,18 @@ pub const PolySynth = struct {
     }
 
     pub fn applyPerNotePitchBend(self: *PolySynth, note: u7, value: f32, range_semitones: f32) void {
+        for (0..self.held_count) |i| {
+            if (self.held_notes[i] == note) self.held_bend[i] = value * range_semitones;
+        }
         for (&self.voices) |*voice| {
             if (voice.active and voice.note == note) voice.per_note_bend = value * range_semitones;
         }
     }
 
     pub fn applyPolyPressure(self: *PolySynth, note: u7, value: f32) void {
+        for (0..self.held_count) |i| {
+            if (self.held_notes[i] == note) self.held_pressure[i] = value;
+        }
         for (&self.voices) |*voice| {
             if (voice.active and voice.note == note) voice.poly_pressure = value;
         }
@@ -3558,6 +3653,37 @@ test "the monitor follows the newest voice and goes silent with it" {
 test "A4 tuning" {
     try std.testing.expectApproxEqAbs(@as(f32, 440.0), PolySynth.noteToFreq(69), 1e-3);
     try std.testing.expectApproxEqAbs(@as(f32, 261.63), PolySynth.noteToFreq(60), 0.01);
+}
+
+test "filter: repeated cutoff jumps at full resonance cannot amplify an impulse without bound" {
+    var s = try testSynth();
+    defer s.deinit();
+    for (std.enums.values(FilterType)) |ft| {
+        var state = PolySynth.FilterState{};
+        for (0..100) |block| {
+            const fc = s.computeFilterCoeffs(if (block % 2 == 0) 20_000 else 20, ft, 1);
+            for (0..64) |i| {
+                const y = PolySynth.filterSample(ft, fc, &state, if (block == 0 and i == 0) 1 else 0);
+                try std.testing.expect(@abs(y) < 100);
+            }
+        }
+    }
+}
+
+test "filter: low, high and band pass peak at Q at cutoff while the notch cancels" {
+    var s = try testSynth();
+    defer s.deinit();
+    for ([_]FilterType{ .lp, .hp, .bp, .notch }) |ft| {
+        const fc = s.computeFilterCoeffs(1000, ft, 1);
+        var state = PolySynth.FilterState{};
+        var peak: f32 = 0;
+        for (0..4800) |i| {
+            const x = @sin(2.0 * std.math.pi * @as(f32, @floatFromInt(i % 48)) / 48.0);
+            const y = PolySynth.filterSample(ft, fc, &state, x);
+            if (i >= 4704) peak = @max(peak, @abs(y));
+        }
+        try std.testing.expectApproxEqAbs(@as(f32, if (ft == .notch) 0 else 20), peak, 0.01);
+    }
 }
 
 test "filter: high-Q sweep near Nyquist stays finite" {
@@ -4130,6 +4256,7 @@ test "LFO tempo sync: a free-running synced slot locks phase to the playhead" {
     @memset(&buf, 0.0);
     s.processBlock(&buf);
     try std.testing.expectApproxEqAbs(@as(f32, 0.25), s.lfo_phase, 1e-4);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.25), s.monitor.lfo_phase[0].load(.monotonic), 1e-4);
 
     // Jumping the playhead jumps the LFO with it - that's the point: the
     // same wobble lands on the same beat every pass through a loop.
@@ -4137,6 +4264,25 @@ test "LFO tempo sync: a free-running synced slot locks phase to the playhead" {
     @memset(&buf, 0.0);
     s.processBlock(&buf);
     try std.testing.expectApproxEqAbs(@as(f32, 0.75), s.lfo_phase, 1e-4);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.75), s.monitor.lfo_phase[0].load(.monotonic), 1e-4);
+}
+
+test "LFO tempo sync uses the mapped start of each automation span" {
+    var s = try testSynth();
+    defer s.deinit();
+    var t: Transport = .{ .sample_rate = 48_000, .playing = true };
+    t.setTempoPoint(.{ .beat = 0, .bpm = 95, .ramp_to_next = true });
+    t.setTempoPoint(.{ .beat = 4, .bpm = 170 });
+    t.seekFrames(t.framesAtBeats(2));
+    s.attachTransport(&t);
+    s.lfo_sync = .n1_4;
+    s.lfo2_sync = .n1_4;
+    s.lfo3_sync = .n1_4;
+    var buf: [128]Sample = @splat(0);
+    s.device().processAt(&buf, 512);
+    const expected: f32 = @floatCast(t.beatsAtFrames(t.position_frames + 512) - 2);
+    for (&s.monitor.lfo_phase) |*phase|
+        try std.testing.expectApproxEqAbs(expected, phase.load(.monotonic), 1e-6);
 }
 
 test "LFO retrigger: key restarts the phase, free does not, legato never does" {
@@ -4190,6 +4336,24 @@ test "LFO one-shot: runs a single cycle, parks, re-arms on the next note" {
     s.noteOn(62, 1.0);
     try std.testing.expect(!s.lfo_oneshot_done[0]);
     try std.testing.expectApproxEqAbs(@as(f32, 0.0), s.lfo_phase, 1e-6);
+}
+
+test "a one-shot chaos LFO parks its modulation until the next trigger" {
+    var s = try testSynth();
+    defer s.deinit();
+    s.lfo_shape = .chaos;
+    s.lfo_retrig = .one_shot;
+    s.lfo_rate_hz = 20;
+    s.noteOn(60, 1);
+    var buf: [256]Sample = @splat(0);
+    for (0..20) |_| s.processBlock(&buf);
+    try std.testing.expect(s.lfo_oneshot_done[0]);
+    const parked = s.lfo_chaos[0];
+    s.processBlock(&buf);
+    try std.testing.expectEqual(parked, s.lfo_chaos[0]);
+    s.noteOn(64, 1);
+    s.processBlock(&buf);
+    try std.testing.expect(parked.x != s.lfo_chaos[0].x);
 }
 
 test "LFO slew: smoothing lags a square's jump instead of following it" {
@@ -4332,6 +4496,72 @@ test "osc_budget: unison capped when many voices active" {
     // With 32 active voices, unison_cap = 32/32 = 1 per voice.
     for (0..PolySynth.max_voices) |i| synth.noteOn(@intCast(48 + i), 1.0);
     try expectStaysFinite(&synth, 4);
+}
+
+test "glide duration follows modulation from zero and mid-slide changes" {
+    var s = try testSynth();
+    defer s.deinit();
+    s.mod_matrix[0] = .{ .source = .velocity, .dest = 33, .depth = 0.1 };
+    for ([_]VoiceMode{ .mono, .legato }) |mode| {
+        s.resetAll();
+        s.voice_mode = mode;
+        s.noteOn(60, 1);
+        s.noteOn(72, 1);
+        var buf: [480 * 2]Sample = @splat(0);
+        s.processBlock(&buf);
+        const start = s.noteLog2(60);
+        try std.testing.expectApproxEqAbs(start + 0.01, s.voices[0].glide_log, 1e-5);
+        s.mod_matrix[0].depth = 0.05;
+        s.processBlock(&buf);
+        try std.testing.expectApproxEqAbs(start + 0.03, s.voices[0].glide_log, 1e-5);
+        s.mod_matrix[0].depth = 0;
+        s.processBlock(&buf);
+        try std.testing.expectEqual(s.noteLog2(72), s.voices[0].glide_log);
+        s.mod_matrix[0].depth = 0.1;
+    }
+}
+
+test "glide progresses on single frames even for a slow semitone" {
+    var s = try testSynth();
+    defer s.deinit();
+    s.voice_mode = .mono;
+    s.glide_s = 10;
+    s.noteOn(60, 1);
+    s.noteOn(61, 1);
+    var frame: [2]Sample = @splat(0);
+    for (0..256) |_| s.processBlock(&frame);
+    try std.testing.expectApproxEqAbs(s.noteLog2(60) + 256.0 / (12.0 * 480_000.0), s.voices[0].glide_log, 1e-6);
+}
+
+test "glide sweeps every oscillator inside a block across buffer sizes" {
+    var s = try testSynth();
+    defer s.deinit();
+    s.voice_mode = .legato;
+    s.glide_s = 0.005;
+    s.osc_b_on = true;
+    s.osc_c_on = true;
+    s.osc_c_semi = -12;
+    s.osc_b_semi = 12;
+    s.sub_level = 1;
+    for ([_][2]u7{ .{ 60, 72 }, .{ 81, 45 } }) |keys| {
+        var expected: [4]f32 = undefined;
+        for ([_]usize{ 1, 37, 512 }) |size| {
+            s.resetAll();
+            s.noteOn(keys[0], 1);
+            s.noteOn(keys[1], 1);
+            var buf: [512 * 2]Sample = @splat(0);
+            var frame: usize = 0;
+            while (frame < 512) : (frame += size) {
+                const end: usize = @min(frame + size, 512);
+                s.processBlock(buf[frame * 2 .. end * 2]);
+            }
+            const v = &s.voices[0];
+            const phases = [4]f32{ v.phases[0], v.phases_b[0], v.phases_c[0], v.sub_phase };
+            if (size == 1) expected = phases;
+            for (phases, expected) |actual, ref| try std.testing.expectApproxEqAbs(ref, actual, 1e-5);
+            try std.testing.expectEqual(s.noteLog2(keys[1]), v.glide_log);
+        }
+    }
 }
 
 test "glide: pitch slides over time (log-linear)" {
@@ -4602,7 +4832,8 @@ test "a background key release leaves the mono attack and legato glide alone" {
         s.noteOff(60);
         try std.testing.expectEqual(before.id, s.voices[0].id);
         try std.testing.expectEqual(before.env, s.voices[0].env);
-        try std.testing.expectEqual(before.glide_rate, s.voices[0].glide_rate);
+        try std.testing.expectEqual(before.glide_progress, s.voices[0].glide_progress);
+        try std.testing.expectEqual(before.glide_start, s.voices[0].glide_start);
         s.noteOff(67);
         try std.testing.expectEqual(.release, s.voices[0].stage);
     }
@@ -4681,6 +4912,46 @@ test "poly mode note-off releases only oldest same-pitch voice" {
 
     synth.noteOff(60);
     try std.testing.expectEqual(.release, synth.voices[second].stage);
+}
+
+test "legato pitch bend, pressure and velocity follow the current key" {
+    var s = try testSynth();
+    defer s.deinit();
+    s.voice_mode = .legato;
+    s.noteOn(60, 0.5);
+    s.applyPerNotePitchBend(60, 1, 2);
+    s.applyPolyPressure(60, 0.75);
+    const v = &s.voices[0];
+    const id = v.id;
+    s.noteOn(64, 0.25);
+    try std.testing.expectEqual(0, v.per_note_bend);
+    try std.testing.expectEqual(0, v.poly_pressure);
+    try std.testing.expectEqual(0.25, v.velocity);
+    s.applyPerNotePitchBend(60, -0.5, 2);
+    s.applyPolyPressure(64, 0.25);
+    s.noteOff(64);
+    try std.testing.expectEqual(id, v.id);
+    try std.testing.expectEqual(60, v.note);
+    try std.testing.expectEqual(-1, v.per_note_bend);
+    try std.testing.expectEqual(0.75, v.poly_pressure);
+    try std.testing.expectEqual(0.5, v.velocity);
+}
+
+test "a legato key released in poly mode cannot return as a held note" {
+    var s = try testSynth();
+    defer s.deinit();
+    s.voice_mode = .legato;
+    s.noteOn(60, 1);
+    s.noteOn(64, 1);
+    s.voice_mode = .poly;
+    s.noteOff(60);
+    s.noteOff(64);
+    s.voice_mode = .legato;
+    s.noteOn(67, 1);
+    try std.testing.expectEqual(.attack, s.voices[0].stage);
+    s.noteOff(67);
+    try std.testing.expectEqual(0, s.held_count);
+    try std.testing.expectEqual(.release, s.voices[0].stage);
 }
 
 test "legato mode: no envelope retrigger on second note" {
@@ -4959,23 +5230,34 @@ test "time parameters nudge by ratio and glide keeps explicit zero" {
     try std.testing.expect(synth.lfo_slew_ms >= 0.05);
 }
 
-test "MIDI channel mode releases doubled voices and clears the arp latch" {
-    var synth = try PolySynth.init(std.testing.allocator, 48_000);
-    defer synth.deinit();
-    for (123..128) |cc| {
-        synth.resetAll();
-        synth.arp_on = false;
-        synth.noteOn(60, 1);
-        synth.noteOn(60, 1);
-        synth.applyCC(@intCast(cc), 0);
-        for (&synth.voices) |*v| try std.testing.expect(!v.active or v.stage == .release);
-
-        synth.arp_on = true;
-        synth.arp_hold = true;
-        synth.noteOn(64, 1);
-        synth.applyCC(@intCast(cc), 0);
-        try std.testing.expectEqual(0, synth.held_count);
-        try std.testing.expectEqual(0, synth.arp_latch_count);
+test "applyCC: all notes off releases stacked strikes and a held arp without muting tails" {
+    var s = try testSynth();
+    defer s.deinit();
+    for ([_]VoiceMode{ .poly, .mono, .legato }) |mode| {
+        s.voice_mode = mode;
+        for ([_]bool{ false, true }) |arp| {
+            s.resetAll();
+            s.arp_on = arp;
+            s.arp_hold = true;
+            s.noteOn(60, 1);
+            s.noteOn(60, 1);
+            if (arp) {
+                s.noteOff(60);
+                s.noteOff(60);
+            }
+            var buf: [128]Sample = @splat(0);
+            s.processBlock(&buf);
+            s.applyCC(123, 0);
+            try std.testing.expectEqual(0, s.held_count);
+            try std.testing.expectEqual(0, s.arp_latch_count);
+            try std.testing.expect(!s.arp_gate_open);
+            try std.testing.expect(s.voices[s.newest_voice].active);
+            for (s.voices) |v| if (v.active) {
+                try std.testing.expectEqual(.release, v.stage);
+                try std.testing.expectEqual(.release, v.stage2);
+                try std.testing.expectEqual(.release, v.stage3);
+            };
+        }
     }
 }
 
@@ -5010,6 +5292,39 @@ test "setParamAbsolute: sets filter cutoff directly and clamps out-of-range" {
     synth.filter_cutoff = 1_000.0;
     synth.setParamAbsolute(0, 5_000.0);
     try std.testing.expectApproxEqAbs(@as(f32, 1_000.0), synth.filter_cutoff, 1e-3);
+}
+
+test "setParamAbsolute bounds extreme finite values across all synth sections" {
+    @setEvalBranchQuota(100_000);
+    for ([_]f32{ std.math.floatMax(f32), -std.math.floatMax(f32) }) |value| {
+        var synth = try testSynth();
+        defer synth.deinit();
+        inline for (PolySynth.param_specs) |spec| {
+            if (!@hasField(PolySynth, spec.field)) continue;
+            synth.setParamAbsolute(spec.id, value);
+            const expected: f32 = switch (spec.kind) {
+                .cycle => if (value > 0) @floatFromInt(@typeInfo(spec.enum_type).@"enum".fields.len - 1) else 0,
+                .toggle => if (value > 0) 1 else 0,
+                else => if (value > 0) spec.max else spec.min,
+            };
+            try std.testing.expectEqual(expected, synth.paramValue(spec.id).?);
+        }
+        synth.noteOn(0, 1);
+        synth.noteOn(127, 1);
+        try expectStaysFinite(&synth, 4);
+    }
+}
+
+test "setParamAbsolute bounds extreme finite values for every LFO point count" {
+    var synth = try testSynth();
+    defer synth.deinit();
+    for (0..3) |slot| {
+        const id: u16 = @intCast(lfo_custom_id_base + slot * lfo_custom_ids_per_slot + 2 * max_lfo_shape_points);
+        synth.setParamAbsolute(id, std.math.floatMax(f32));
+        try std.testing.expectEqual(@as(f32, max_lfo_shape_points), synth.paramValue(id).?);
+        synth.setParamAbsolute(id, -std.math.floatMax(f32));
+        try std.testing.expectEqual(@as(f32, 0), synth.paramValue(id).?);
+    }
 }
 
 test "setParamAbsolute ignores non-finite values for every table-driven parameter" {
@@ -5265,6 +5580,31 @@ test "arp octave range expands the sequence, lowest octave first" {
     try std.testing.expectEqual(@as(u7, 60), arpFiredNote(&synth)); // wraps
 }
 
+test "arp chord mode plays simultaneous keys together on the first step" {
+    var s = try testSynth();
+    defer s.deinit();
+    s.arp_on = true;
+    s.arp_mode = .chord;
+    s.noteOn(60, 1);
+    s.noteOnArt(64, 0.75, .{ .pan = 0.5 });
+    s.noteOn(67, 1);
+    s.noteOn(67, 1);
+    var buf: [128]Sample = @splat(0);
+    s.processBlock(&buf);
+    var notes: [3]u7 = undefined;
+    var count: usize = 0;
+    for (s.voices) |v| if (v.active and v.stage != .release) {
+        try std.testing.expect(count < notes.len);
+        notes[count] = v.note;
+        count += 1;
+        if (v.note == 64) {
+            try std.testing.expectEqual(0.75, v.velocity);
+            try std.testing.expectEqual(0.5, v.art.pan);
+        }
+    };
+    try std.testing.expectEqualSlices(u7, &.{ 60, 64, 67 }, notes[0..count]);
+}
+
 test "arp chord mode retriggers every held note together, ignoring octaves" {
     var synth = try testSynth();
     defer synth.deinit();
@@ -5285,6 +5625,50 @@ test "arp chord mode retriggers every held note together, ignoring octaves" {
         }
     }
     try std.testing.expect(sounding[0] and sounding[1] and sounding[2]);
+}
+
+test "arp gate and step boundaries sound at the same frames in large or split blocks" {
+    var s = try testSynth();
+    defer s.deinit();
+    s.arp_on = true;
+    s.arp_rate_hz = 20;
+    s.arp_gate = 0.25;
+    s.attack_s = 0.005;
+    s.release_s = 0.005;
+    s.sustain = 1;
+    var whole: [2600 * 2]Sample = @splat(0);
+    var split: [whole.len]Sample = @splat(0);
+    s.noteOn(60, 1);
+    s.noteOn(64, 1);
+    s.processBlock(&whole);
+    s.resetAll();
+    s.noteOn(60, 1);
+    s.noteOn(64, 1);
+    s.processBlock(split[0 .. 600 * 2]);
+    s.processBlock(split[600 * 2 .. 2400 * 2]);
+    s.processBlock(split[2400 * 2 ..]);
+    try std.testing.expect(std.mem.allEqual(f32, whole[1000 * 2 .. 2400 * 2], 0));
+    try std.testing.expect(!std.mem.allEqual(f32, whole[2400 * 2 ..], 0));
+    try std.testing.expectEqualSlices(f32, &split, &whole);
+}
+
+test "arp tempo sync tracks a ramp inside the render" {
+    var s = try testSynth();
+    defer s.deinit();
+    var t: Transport = .{ .sample_rate = 48_000, .playing = true };
+    t.setTempoPoint(.{ .beat = 0, .bpm = 120, .ramp_to_next = true });
+    t.setTempoPoint(.{ .beat = 0.125, .bpm = 240 });
+    s.attachTransport(&t);
+    s.arp_on = true;
+    s.arp_sync = .n1_32;
+    s.noteOn(60, 1);
+    s.noteOn(64, 1);
+    var buf: [2600 * 2]Sample = @splat(0);
+    const boundary = t.framesAtBeats(0.125);
+    s.processBlock(buf[0 .. (boundary + 50) * 2]);
+    const v = &s.voices[s.newest_voice];
+    try std.testing.expectEqual(64, v.note);
+    try std.testing.expect(v.env > 0);
 }
 
 test "arp gate closes the voice partway through a step" {
@@ -5316,7 +5700,7 @@ test "arp gate releases every envelope" {
     synth.arp_on = true;
     synth.noteOn(60, 1.0);
 
-    synth.releaseActiveVoices();
+    synth.releaseActive();
 
     try std.testing.expectEqual(PolySynth.Stage.release, synth.voices[0].stage);
     try std.testing.expectEqual(PolySynth.Stage.release, synth.voices[0].stage2);
@@ -5334,6 +5718,55 @@ test "arp hold keeps cycling the last chord after every key releases" {
 
     try std.testing.expectEqual(@as(u8, 1), synth.arp_latch_count);
     try std.testing.expectEqual(@as(u7, 60), arpFiredNote(&synth));
+    var buf: [128]Sample = @splat(0);
+    synth.processBlock(&buf);
+    synth.arp_hold = false;
+    synth.processBlock(&buf);
+    try std.testing.expectEqual(0, synth.arp_latch_count);
+    try std.testing.expect(!synth.arp_gate_open);
+    try std.testing.expectEqual(.release, synth.voices[synth.newest_voice].stage);
+}
+
+test "arp hold keeps a released chord intact until the next chord or Hold off" {
+    var s = try testSynth();
+    defer s.deinit();
+    s.arp_on = true;
+    s.arp_hold = true;
+    s.noteOnArt(60, 0.5, .{ .pan = -0.5 });
+    s.noteOn(64, 0.75);
+    s.noteOn(67, 1);
+    for ([_]u7{ 60, 67, 64 }) |note| s.noteOff(note);
+    try std.testing.expectEqualSlices(u7, &.{ 60, 64, 67 }, s.arp_latch_notes[0..s.arp_latch_count]);
+    try std.testing.expectEqual(0.5, s.arp_latch_vel[0]);
+    try std.testing.expectEqual(-0.5, s.arp_latch_art[0].pan);
+    s.noteOn(69, 1);
+    s.noteOff(69);
+    try std.testing.expectEqualSlices(u7, &.{69}, s.arp_latch_notes[0..s.arp_latch_count]);
+    const id = s.next_voice_id;
+    s.setParamAbsolute(121, 0);
+    var buf: [512]Sample = @splat(0);
+    for (0..32) |_| s.processBlock(&buf);
+    try std.testing.expectEqual(0, s.arp_latch_count);
+    try std.testing.expect(!s.arp_gate_open);
+    try std.testing.expectEqual(id, s.next_voice_id);
+}
+
+test "arp Hold off follows the keys that are still down" {
+    var s = try testSynth();
+    defer s.deinit();
+    s.arp_on = true;
+    s.arp_hold = true;
+    s.noteOn(60, 1);
+    s.noteOn(67, 1);
+    s.noteOff(60);
+    try std.testing.expectEqual(2, s.arp_latch_count);
+    s.adjustParam(121, 1);
+    var buf: [128]Sample = @splat(0);
+    s.processBlock(&buf);
+    try std.testing.expectEqualSlices(u7, &.{67}, s.arp_latch_notes[0..s.arp_latch_count]);
+    s.noteOff(67);
+    try std.testing.expectEqual(0, s.arp_latch_count);
+    try std.testing.expect(!s.arp_gate_open);
 }
 
 test "arp without hold releases and clears the latch once all keys are up" {
@@ -5349,6 +5782,42 @@ test "arp without hold releases and clears the latch once all keys are up" {
     try std.testing.expectEqual(.release, synth.voices[idx].stage);
 }
 
+test "toggling arp on cannot strand a previous poly voice" {
+    var s = try testSynth();
+    defer s.deinit();
+    s.noteOn(60, 1);
+    s.arp_on = true;
+    s.noteOff(60);
+    try std.testing.expectEqual(.release, s.voices[0].stage);
+    try std.testing.expectEqual(0, s.arp_latch_count);
+}
+
+test "toggling arp off releases only the arp before a fresh key" {
+    var s = try testSynth();
+    defer s.deinit();
+    var buf: [128]Sample = @splat(0);
+    for ([_]bool{ true, false }) |render_first| {
+        s.resetAll();
+        s.arp_on = true;
+        s.noteOn(60, 1);
+        if (render_first) s.processBlock(&buf);
+        s.arp_on = false;
+        s.noteOn(67, 1);
+        s.processBlock(&buf);
+        const fresh = s.voices[s.newest_voice];
+        try std.testing.expect(fresh.active and fresh.note == 67 and fresh.stage != .release);
+        try std.testing.expectEqual(0, s.held_count);
+        try std.testing.expectEqual(0, s.arp_latch_count);
+        try std.testing.expect(!s.arp_gate_open);
+        s.noteOff(60);
+        s.noteOff(67);
+        s.arp_on = true;
+        s.noteOn(72, 1);
+        try std.testing.expectEqualSlices(u7, &.{72}, s.arp_latch_notes[0..s.arp_latch_count]);
+        try std.testing.expectEqual(72, s.voices[s.newest_voice].note);
+    }
+}
+
 test "toggling arp off mid-note releases the stuck voice" {
     var synth = try testSynth();
     defer synth.deinit();
@@ -5359,7 +5828,7 @@ test "toggling arp off mid-note releases the stuck voice" {
 
     var buf: [64]Sample = undefined;
     @memset(&buf, 0.0);
-    synth.processBlock(&buf); // arp_was_on becomes true
+    synth.processBlock(&buf);
 
     synth.arp_on = false;
     @memset(&buf, 0.0);
@@ -5368,9 +5837,54 @@ test "toggling arp off mid-note releases the stuck voice" {
     try std.testing.expectEqual(.release, synth.voices[idx].stage);
 }
 
+test "all three envelopes follow live sustain changes on a held note" {
+    var s = try testSynth();
+    defer s.deinit();
+    for ([_]u16{ 16, 17, 24, 25, 122, 123 }) |id| s.setParamAbsolute(id, 0.001);
+    for ([_]u16{ 18, 26, 124 }) |id| s.setParamAbsolute(id, 0.75);
+    s.noteOn(60, 1);
+    try expectStaysFinite(&s, 1);
+    const v = &s.voices[s.newest_voice];
+    try std.testing.expectEqual(PolySynth.Stage.sustain, v.stage);
+    try std.testing.expectEqual(PolySynth.Stage.sustain, v.stage2);
+    try std.testing.expectEqual(PolySynth.Stage.sustain, v.stage3);
+    s.setParamAbsolute(18, 0.25);
+    s.setParamAbsolute(26, 1);
+    s.setParamAbsolute(124, 0);
+    try expectStaysFinite(&s, 1);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.25), v.env, 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f64, 1), v.env2, 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f64, 0), v.env3, 1e-6);
+}
+
+test "long envelope releases finish on time even at nearly linear curves" {
+    const frames = 480_000;
+    for ([_]f32{ 0.001, -0.001, 1e-10, -1e-10, 0, 1, -1 }) |curve| {
+        var v = PolySynth.Voice{ .stage = .release, .env = 1 };
+        const shape = synth_math.envShape(1, 1, 1.0 / @as(f32, frames), 0, @splat(curve));
+        var elapsed: usize = 0;
+        while (elapsed < frames + 2 and v.env > 0) : (elapsed += 1)
+            _ = synth_math.advanceEnv(&v.stage, &v.env, 0, shape);
+        try std.testing.expectEqual(0, v.env);
+        try std.testing.expect(elapsed >= frames - 1 and elapsed <= frames + 1);
+    }
+}
+
+test "long envelope decays reach sustain close to full level" {
+    const frames = 240_000;
+    const sustain: f32 = 0.9999995;
+    for ([_]f32{ 0, 1, -1 }) |curve| {
+        var v = PolySynth.Voice{ .stage = .decay, .env = 1 };
+        const shape = synth_math.envShape(1, (1 - sustain) / frames, 1, sustain, @splat(curve));
+        for (0..frames + 100) |_| _ = synth_math.advanceEnv(&v.stage, &v.env, sustain, shape);
+        try std.testing.expectEqual(PolySynth.Stage.sustain, v.stage);
+        try std.testing.expectEqual(sustain, v.env);
+    }
+}
+
 test "envelope curve spans logarithmic, linear, and exponential shapes" {
     const curves = [_]f32{ -1.0, 0.0, 1.0 };
-    var levels: [3]f32 = @splat(0.0);
+    var levels: [3]f64 = @splat(0.0);
     for (curves, 0..) |curve, i| {
         var stage: PolySynth.Stage = .attack;
         const shape = synth_math.envShape(0.01, 0.005, 0.01, 0.5, @splat(curve));
@@ -5386,8 +5900,8 @@ test "envelope stage curves are independent" {
     const attack_bent = synth_math.envShape(0.01, 0.01, 0.01, 0.5, .{ -1, 0, 0 });
     const decay_bent = synth_math.envShape(0.01, 0.01, 0.01, 0.5, .{ 0, -1, 0 });
 
-    var linear_level: f32 = 0;
-    var bent_level: f32 = 0;
+    var linear_level: f64 = 0;
+    var bent_level: f64 = 0;
     var attack: PolySynth.Stage = .attack;
     var bent_attack: PolySynth.Stage = .attack;
     _ = synth_math.advanceEnv(&attack, &linear_level, 0.5, linear);
@@ -5400,7 +5914,7 @@ test "envelope stage curves are independent" {
     var bent_decay: PolySynth.Stage = .decay;
     _ = synth_math.advanceEnv(&decay, &linear_level, 0.5, attack_bent);
     _ = synth_math.advanceEnv(&bent_decay, &bent_level, 0.5, decay_bent);
-    try std.testing.expectEqual(@as(f32, 0.99), linear_level);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.99), linear_level, 1e-9);
     try std.testing.expect(bent_level < linear_level);
 }
 

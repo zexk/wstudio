@@ -6,6 +6,7 @@ const Spsc = @import("../core/ring_buffer.zig").Spsc;
 const Limiter = @import("../dsp/limiter.zig").Limiter;
 const Metronome = @import("../dsp/metronome.zig").Metronome;
 const Sampler = @import("../dsp/sampler.zig").Sampler;
+const Sinc = @import("../dsp/sinc.zig");
 const Transport = @import("../transport.zig").Transport;
 const Project = @import("../project.zig").Project;
 const automation_mod = @import("../dsp/automation.zig");
@@ -2325,58 +2326,51 @@ pub const Engine = struct {
         if (!self.transport.playing) return;
         const block_start = self.transport.position_frames;
         const block_end = block_start +| frames;
-        const engine_rate = @as(u64, self.transport.sample_rate);
+        const engine_rate: f64 = @floatFromInt(self.transport.sample_rate);
         for (lane.regions) |region| {
-            if (region.loop) {
-                const region_frames = region.end_frame -| region.start_frame;
-                if (region_frames == 0 or block_end <= region.start_frame) continue;
-                for (0..frames) |frame| {
-                    const absolute = block_start +| frame;
-                    if (absolute < region.start_frame) continue;
-                    const relative = (absolute - region.start_frame) % region_frames;
-                    const source_offset: u64 = @intFromFloat(@as(f64, @floatFromInt(relative)) * @as(f64, @floatFromInt(region.source_sample_rate)) / @as(f64, @floatFromInt(engine_rate)) / region.stretch_ratio);
-                    const source_frame = arrangement.audioSourceFrame(region.source_start_frame, region.source_length_frames, source_offset, region.reverse) orelse continue;
-                    if (source_frame >= region.samples.len / @max(region.channel_count, 1)) continue;
-                    const dst = frame * channels;
-                    const src: usize = @intCast(source_frame * region.channel_count);
-                    const fade_in = if (region.fade_in_frames > 0)
-                        arrangement.fadeGain(@as(f32, @floatFromInt(relative)) / @as(f32, @floatFromInt(region.fade_in_frames)), region.fade_curve)
-                    else
-                        1.0;
-                    const remaining = region_frames - relative - 1;
-                    const fade_out = if (region.fade_out_frames > 0)
-                        arrangement.fadeGain(@as(f32, @floatFromInt(remaining)) / @as(f32, @floatFromInt(region.fade_out_frames)), region.fade_curve)
-                    else
-                        1.0;
-                    const gain = region.gain * @min(fade_in, fade_out);
-                    out[dst] += region.samples[src] * gain;
-                    out[dst + 1] += (if (region.channel_count > 1) region.samples[src + 1] else region.samples[src]) * gain;
-                }
-                continue;
-            }
-            if (region.end_frame <= block_start or region.start_frame >= block_end) continue;
+            const region_frames = region.end_frame -| region.start_frame;
+            if (region_frames == 0 or block_end <= region.start_frame) continue;
             const first = @max(block_start, region.start_frame);
-            const last = @min(block_end, region.end_frame);
-            const source_frames = region.samples.len / @max(region.channel_count, 1);
+            const last = if (region.loop) block_end else @min(block_end, region.end_frame);
+            if (first >= last) continue;
+            const stride = region.channel_count;
+            if (stride == 0 or stride > 2) continue;
+            const available = region.samples.len / stride;
+            if (region.source_start_frame >= available) continue;
+            const base: usize = @intCast(region.source_start_frame);
+            const count = @min(available - base, region.source_length_frames);
+            if (count == 0) continue;
+            const samples = region.samples[base * stride .. (base + count) * stride];
+            const right = samples[stride - 1 ..];
+            const source_rate: f64 = @floatFromInt(region.source_sample_rate);
+            const convert = region.source_sample_rate != self.transport.sample_rate;
+            const sinc = Sinc.init(source_rate / engine_rate / region.stretch_ratio);
             for (first..last) |timeline_frame| {
-                const relative = timeline_frame - region.start_frame;
-                const source_offset: u64 = @intFromFloat(@as(f64, @floatFromInt(relative)) * @as(f64, @floatFromInt(region.source_sample_rate)) / @as(f64, @floatFromInt(engine_rate)) / region.stretch_ratio);
-                const source_frame = arrangement.audioSourceFrame(region.source_start_frame, region.source_length_frames, source_offset, region.reverse) orelse break;
-                if (source_frame >= source_frames) break;
-                const dst: usize = @intCast((timeline_frame - block_start) * channels);
-                const src: usize = @intCast(source_frame * region.channel_count);
+                const elapsed = timeline_frame - region.start_frame;
+                const relative = if (region.loop) elapsed % region_frames else elapsed;
+                const pos = @as(f64, @floatFromInt(relative)) * source_rate / engine_rate / region.stretch_ratio;
+                if (!(pos >= 0 and pos < @as(f64, @floatFromInt(count)))) continue;
+                const pair = if (convert) blk: {
+                    const read_pos = if (region.reverse) @as(f64, @floatFromInt(count - 1)) - pos else pos;
+                    break :blk sinc.read(samples, right, stride, read_pos);
+                } else blk: {
+                    const offset: usize = @intFromFloat(pos);
+                    const src = (if (region.reverse) count - 1 - offset else offset) * stride;
+                    break :blk [2]Sample{ samples[src], right[src] };
+                };
                 const fade_in = if (region.fade_in_frames > 0)
                     arrangement.fadeGain(@as(f32, @floatFromInt(relative)) / @as(f32, @floatFromInt(region.fade_in_frames)), region.fade_curve)
                 else
                     1.0;
-                const remaining = region.end_frame - timeline_frame - 1;
+                const remaining = region_frames - relative - 1;
                 const fade_out = if (region.fade_out_frames > 0)
                     arrangement.fadeGain(@as(f32, @floatFromInt(remaining)) / @as(f32, @floatFromInt(region.fade_out_frames)), region.fade_curve)
                 else
                     1.0;
                 const gain = region.gain * @min(fade_in, fade_out);
-                out[dst] += region.samples[src] * gain;
-                out[dst + 1] += (if (region.channel_count > 1) region.samples[src + 1] else region.samples[src]) * gain;
+                const dst: usize = @intCast((timeline_frame - block_start) * channels);
+                out[dst] += pair[0] * gain;
+                out[dst + 1] += pair[1] * gain;
             }
         }
     }
@@ -3000,6 +2994,81 @@ test "plugin latency beyond PDC storage is surfaced" {
     engine.process(&output);
     try std.testing.expectEqual(@as(u32, 37), engine.takeExcessiveLatencyFrames());
     try std.testing.expectEqual(@as(u32, 0), engine.takeExcessiveLatencyFrames());
+}
+
+fn checkStereoRegion(rate: u32) !void {
+    const engine = try testEngine();
+    defer destroyTestEngine(engine);
+    engine.trackAt(0).* = .{ .active = true };
+    const source_frames = rate / 100;
+    var samples = [_]Sample{1} ** ((960 + 2) * 2);
+    const step = 2.0 * std.math.pi * 1000.0 / @as(f64, @floatFromInt(rate));
+    for (0..source_frames) |i| {
+        const phase = step * @as(f64, @floatFromInt(i));
+        samples[(i + 1) * 2] = @floatCast(0.5 * @sin(phase));
+        // A 30 kHz component must not reappear at 18 kHz when halving the rate.
+        const high = if (rate == 96_000) 0.2 * @sin(30 * phase) else 0;
+        samples[(i + 1) * 2 + 1] = @floatCast(-0.25 * @cos(phase * 2) + high);
+    }
+    for ([_]bool{ false, true }) |loop| {
+        for ([_]bool{ false, true }) |reverse| {
+            engine.setTrackAudioRegions(0, &.{.{
+                .start_frame = 1,
+                .end_frame = 481,
+                .source_start_frame = 1,
+                .source_length_frames = source_frames,
+                .source_sample_rate = rate,
+                .channel_count = 2,
+                .loop = loop,
+                .reverse = reverse,
+                .samples = &samples,
+            }});
+            engine.transport.seekFrames(0);
+            engine.transport.play();
+            var out: [482 * 2]Sample = undefined;
+            engine.processTrack(0, out[0 .. 137 * 2]);
+            engine.processTrack(0, out[137 * 2 ..]);
+            try std.testing.expectEqual(0, out[1]);
+            try std.testing.expect(@abs(out[480 * 2 + 1]) > 0.1);
+            try std.testing.expectEqual(if (loop) out[3] else 0, out[481 * 2 + 1]);
+            for (24..456) |i| {
+                const phase = 2.0 * std.math.pi * @as(f64, @floatFromInt(i)) / 48;
+                const angle = if (reverse) -step - phase else phase;
+                try std.testing.expectApproxEqAbs(@as(f32, @floatCast(0.5 * @sin(angle))), out[(i + 1) * 2], 0.002);
+                try std.testing.expectApproxEqAbs(@as(f32, @floatCast(-0.25 * @cos(2 * angle))), out[(i + 1) * 2 + 1], 0.002);
+            }
+        }
+    }
+}
+
+test "audio region keeps 44.1 kHz stereo tones in phase at 48 kHz" {
+    try checkStereoRegion(44_100);
+}
+
+test "audio region rejects aliases from 96 kHz stereo at 48 kHz" {
+    try checkStereoRegion(96_000);
+}
+
+test "audio region holds the final tap of an upsampled mono trim" {
+    const engine = try testEngine();
+    defer destroyTestEngine(engine);
+    engine.trackAt(0).* = .{ .active = true };
+    const samples = [_]Sample{ 1, 0, 0.5, 1 };
+    engine.setTrackAudioRegions(0, &.{.{
+        .start_frame = 0,
+        .end_frame = 8,
+        .source_start_frame = 1,
+        .source_length_frames = 2,
+        .source_sample_rate = 44_100,
+        .channel_count = 1,
+        .samples = &samples,
+    }});
+    engine.transport.play();
+    var out: [8]Sample = undefined;
+    engine.processTrack(0, &out);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), out[4], 1e-6);
+    try std.testing.expectEqual(out[4], out[5]);
+    try std.testing.expectEqual(0, out[6]);
 }
 
 test "audio region renders source trim on its timeline" {

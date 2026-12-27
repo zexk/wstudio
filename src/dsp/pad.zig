@@ -1225,9 +1225,15 @@ pub fn resample(
     var out_len: c_uint = @intCast(dst_len);
     if (speex.speex_resampler_process_float(state, 0, src.ptr, &in_len, out.ptr, &out_len) != 0)
         return error.ResampleFailed;
-    // The converter stops a frame or two short of the rounded-up length.
+    // skip_zeros aligns the start but leaves the filter's lookahead
+    // buffered. Flush that many silent input frames to recover the tail.
     const generated: usize = out_len;
-    if (generated < dst_len) @memset(out[generated..], 0.0);
+    if (generated < dst_len) {
+        var padding: c_uint = @intCast(speex.speex_resampler_get_input_latency(state));
+        var tail: c_uint = @intCast(dst_len - generated);
+        if (speex.speex_resampler_process_float(state, 0, null, &padding, out[generated..].ptr, &tail) != 0 or
+            generated + tail != dst_len) return error.ResampleFailed;
+    }
     return out;
 }
 
@@ -1251,6 +1257,38 @@ test "cubic sample read tracks a sine closer than linear and stays in range" {
         try std.testing.expect(@abs(sampleAtCubic(&src, p)) <= 1.05);
     }
     try std.testing.expect(cubic_err * 4 < linear_err);
+}
+
+test "resample retains clips shorter than the filter latency" {
+    for ([_]u32{ 44_100, 96_000 }) |rate| {
+        const tiny = [_]f32{1} ** 16;
+        const converted = try resample(std.testing.allocator, &tiny, rate, 48_000);
+        defer std.testing.allocator.free(converted);
+        try std.testing.expectApproxEqAbs(@as(f32, 1), converted[converted.len / 2], 0.1);
+    }
+}
+
+test "resample preserves the pitch and full length of the stereo WAV mix" {
+    for ([_]u32{ 44_100, 96_000 }) |rate| {
+        var src: [960 * 2]f32 = undefined;
+        const frames = rate / 100;
+        for (0..frames) |i| {
+            const phase = 2 * std.math.pi * 1000 * @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(rate));
+            src[i * 2] = 0.75 * @sin(phase);
+            src[i * 2 + 1] = -0.25 * @sin(phase);
+        }
+        var wav_buf: [4096]u8 = undefined;
+        var writer = std.Io.Writer.fixed(&wav_buf);
+        try wav.write(&writer, rate, 2, src[0 .. frames * 2], .pcm16);
+        const out = try decodeWav(std.testing.allocator, writer.buffered(), 48_000);
+        defer std.testing.allocator.free(out);
+        try std.testing.expectEqual(480, out.len);
+        // Pads store a mono mix. Check pitch, channel weights, and the final cycle.
+        for (out[8..472], 8..) |sample, i| {
+            const phase = 2 * std.math.pi * @as(f32, @floatFromInt(i)) / 48;
+            try std.testing.expectApproxEqAbs(@as(f32, 0.25) * @sin(phase), sample, 0.003);
+        }
+    }
 }
 
 test "resample preserves amplitude" {

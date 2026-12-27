@@ -50,7 +50,15 @@ pub fn parseAlloc(
     allocator: std.mem.Allocator,
     data: []const u8,
 ) (ParseError || std.mem.Allocator.Error)!ReadResult {
-    return parseAllocMode(allocator, data, true);
+    return parseAllocMode(allocator, data, 1);
+}
+
+/// Keep mono and stereo recordings intact, folding wider sources to mono.
+pub fn parseMonoOrStereoAlloc(
+    allocator: std.mem.Allocator,
+    data: []const u8,
+) (ParseError || std.mem.Allocator.Error)!ReadResult {
+    return parseAllocMode(allocator, data, 2);
 }
 
 /// Decode `data`, keeping its channels interleaved.
@@ -58,13 +66,13 @@ pub fn parseInterleavedAlloc(
     allocator: std.mem.Allocator,
     data: []const u8,
 ) (ParseError || std.mem.Allocator.Error)!ReadResult {
-    return parseAllocMode(allocator, data, false);
+    return parseAllocMode(allocator, data, std.math.maxInt(u16));
 }
 
 fn parseAllocMode(
     allocator: std.mem.Allocator,
     data: []const u8,
-    downmix: bool,
+    max_channels: u16,
 ) (ParseError || std.mem.Allocator.Error)!ReadResult {
     var cursor: Cursor = .{ .bytes = data };
     var vio = virtual_io;
@@ -87,7 +95,7 @@ fn parseAllocMode(
     const decoded = interleaved[0 .. read * channels];
     for (decoded) |sample| if (!std.math.isFinite(sample)) return error.BadFmt;
 
-    if (!downmix) {
+    if (channels <= max_channels) {
         return .{
             .samples = if (read == frames) interleaved else try allocator.realloc(interleaved, decoded.len),
             .sample_rate = @intCast(info.samplerate),
@@ -415,6 +423,21 @@ test "FLAC encode round-trips losslessly and beats 16-bit PCM on size" {
     for (samples, back.samples) |a, b| try testing.expectApproxEqAbs(a, b, 1e-4);
 
     try testing.expect(encoded.len < frames * 2);
+}
+
+test "sample bank decoding keeps stereo and folds wider files to mono" {
+    const src = [_]f32{ 0.25, 0.5, 0, 0.75, -0.5, 0.5 };
+    for ([_]u16{ 1, 2, 3 }) |channels| {
+        var storage: [128]u8 = undefined;
+        var writer = std.Io.Writer.fixed(&storage);
+        try @import("wav.zig").write(&writer, 48_000, channels, &src, .pcm16);
+        const result = try parseMonoOrStereoAlloc(std.testing.allocator, writer.buffered());
+        defer std.testing.allocator.free(result.samples);
+        try std.testing.expectEqual(if (channels == 2) @as(u16, 2) else 1, result.channel_count);
+        const expected: []const f32 = if (channels == 3) &.{ 0.25, 0.25 } else &src;
+        try std.testing.expectEqual(expected.len, result.samples.len);
+        for (expected, result.samples) |a, b| try std.testing.expectApproxEqAbs(a, b, 0.00005);
+    }
 }
 
 test "declines bytes that are not audio at all" {

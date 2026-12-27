@@ -170,9 +170,48 @@ pub const AutomatableParam = struct {
     }
 };
 
+/// PatternPlayer owns the event storage for the immediately following
+/// instrument render. Automation may split that render into several calls.
+pub const NoteQueue = struct {
+    pub const Entry = struct {
+        offset: u32,
+        event: Event,
+
+        fn earlier(_: void, a: Entry, b: Entry) bool {
+            if (a.offset == b.offset) return a.event == .note_off and b.event != .note_off;
+            return a.offset < b.offset;
+        }
+    };
+
+    pending: []const Entry = &.{},
+    elapsed: usize = 0,
+
+    pub fn set(self: *NoteQueue, entries: []Entry) void {
+        // Keep the order of simultaneous chord attacks for as-played arps.
+        if (entries.len > 1) std.mem.sort(Entry, entries, {}, Entry.earlier);
+        self.* = .{ .pending = entries };
+    }
+
+    pub fn render(self: *NoteQueue, instrument: anytype, buf: []types.Sample, comptime renderSpan: anytype) void {
+        const end = self.elapsed + buf.len / 2;
+        var start: usize = 0;
+        while (self.pending.len > 0 and self.pending[0].offset < end) {
+            const entry = self.pending[0];
+            const split = (entry.offset - self.elapsed) * 2;
+            if (start < split) renderSpan(instrument, buf[start..split]);
+            self.pending = self.pending[1..];
+            instrument.handleEvent(entry.event);
+            start = split;
+        }
+        self.elapsed = if (self.pending.len > 0) end else 0;
+        if (start < buf.len) renderSpan(instrument, buf[start..]);
+    }
+};
+
 pub const Device = struct {
     ptr: *anyopaque,
     vtable: *const VTable,
+    note_queue: ?*NoteQueue = null,
 
     pub const VTable = struct {
         /// In-place on interleaved stereo. Instruments add their output
@@ -264,7 +303,11 @@ pub fn deviceOf(comptime T: type) fn (*T) Device {
             .sample_offset_events = sampleOffsetEventsOpaque,
         };
         fn device(self: *T) Device {
-            return .{ .ptr = self, .vtable = &vtable };
+            return .{
+                .ptr = self,
+                .vtable = &vtable,
+                .note_queue = if (@hasField(T, "note_queue")) &self.note_queue else null,
+            };
         }
     }.device;
     return shim;

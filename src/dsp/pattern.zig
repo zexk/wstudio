@@ -359,6 +359,10 @@ pub const PatternPlayer = struct {
     /// Expected transport position at the start of the next block.
     /// 0 = first block or after a reset.
     last_pos_frames: u64 = 0,
+    // At most one attack, initial bend and release per scanned note.
+    events: [max_notes * 3]dsp.NoteQueue.Entry = undefined,
+    event_count: usize = 0,
+    block_origin: f64 = 0,
 
     pub fn init(target: dsp.Device, transport: *const Transport) PatternPlayer {
         return .{ .target = target, .transport = transport };
@@ -734,25 +738,55 @@ pub const PatternPlayer = struct {
         return false;
     }
 
-    /// Delay `beat` by up to a quarter-step if it lands on an off-beat 16th
-    /// (odd step, 0.25 beat each) - same shape as DrumMachine's per-step
-    /// `swing_delay`, just expressed in beats instead of frames. Even steps
-    /// stay exactly on the grid, so boundary positions stay non-decreasing.
-    fn swungBeat(beat: f64, swing_pct: f32) f64 {
-        if (swing_pct == 50.0) return beat; // fast path: dead straight
-        if (@mod(beat, 0.5) < 0.25) return beat;
-        const delay: f64 = 0.25 * @as(f64, swing_pct - 50.0) / 50.0;
-        return beat + delay;
+    fn swingDelay(beat: f64, swing_pct: f32) f64 {
+        if (swing_pct == 50 or @mod(beat, 0.5) < 0.25) return 0;
+        return 0.25 * @as(f64, swing_pct - 50) / 50;
     }
 
     // ── Audio thread ─────────────────────────────────────────────────────────
 
-    // A block straddling a loop boundary uses one continuous interval so a
-    // short note can start before the wrap and end in the same block.
-    fn blockBeat(self: *PatternPlayer, beat: f64, loop: f64, lo: f64) f64 {
-        if (self.song_mode) return beat;
-        const phase = @mod(beat, loop);
-        return if (phase < lo) phase + loop else phase;
+    const Times = struct { older: f64 = -std.math.inf(f64), prev: f64, next: f64 };
+
+    // Swing belongs to the transport grid. A five-sixteenth pattern
+    // alternates which notes land on offbeats, even across a block split.
+    // A release takes the delay of its own attack, possibly a lap earlier.
+    fn eventTimes(self: *const PatternPlayer, beat: f64, duration: f64, loop: f64, lo: f64, swing: f32) Times {
+        if (self.song_mode) {
+            const at = beat + swingDelay(beat, swing) + duration;
+            return .{ .prev = at, .next = at };
+        }
+        if (swing == 50 or @mod(loop, 0.5) == 0) {
+            const phase = @mod(beat + swingDelay(beat, swing) + duration, loop);
+            return if (phase < lo)
+                .{ .prev = phase, .next = phase + loop }
+            else
+                .{ .prev = phase - loop, .next = phase };
+        }
+        const start = @mod(beat, loop);
+        const phase = @mod(start + duration, loop);
+        const source = self.block_origin + start - @floor((start + duration) / loop) * loop;
+        var lap: f64 = if (phase < lo) 0 else -loop;
+        if (phase + lap + swingDelay(source + lap, swing) >= lo) lap -= loop;
+        const older = lap - loop;
+        const next = lap + loop;
+        return .{
+            .older = phase + older + swingDelay(source + older, swing),
+            .prev = phase + lap + swingDelay(source + lap, swing),
+            .next = phase + next + swingDelay(source + next, swing),
+        };
+    }
+
+    fn eventOffset(self: *const PatternPlayer, beat: f64) u32 {
+        if (self.target.note_queue == null) return 0;
+        const pos = self.transport.position_frames;
+        const frame = self.transport.framesAtBeats(self.block_origin + beat);
+        return @intCast(@min(frame, self.last_pos_frames -| 1) -| pos);
+    }
+
+    fn sendAt(self: *PatternPlayer, offset: u32, event: dsp.Event) void {
+        if (offset == 0) return self.target.sendEvent(event);
+        self.events[self.event_count] = .{ .offset = offset, .event = event };
+        self.event_count += 1;
     }
 
     fn scanRange(
@@ -769,15 +803,17 @@ pub const PatternPlayer = struct {
         var held: [128]u16 = @splat(0);
         for (notes) |n| {
             if (self.sounding[n.pitch] == 0) continue;
-            const swung = swungBeat(n.start_beat, swing_pct);
-            const off = self.blockBeat(swung + n.duration_beat, loop_beats, lo);
-            const start = self.blockBeat(swung, loop_beats, lo);
+            const off = self.eventTimes(n.start_beat, n.duration_beat, loop_beats, lo, swing_pct).next;
+            const starts = self.eventTimes(n.start_beat, 0, loop_beats, lo, swing_pct);
             if (off >= lo and off < hi) {
-                if (start >= lo and start + n.duration_beat < hi) continue;
-                self.target.sendEvent(.{ .note_off = .{ .note = n.pitch } });
+                if (starts.next >= lo and starts.next + n.duration_beat < hi) continue;
+                self.sendAt(self.eventOffset(off), .{ .note_off = .{ .note = n.pitch } });
                 self.sounding[n.pitch] -= 1;
-            } else if (!self.song_mode and (off < start or n.duration_beat >= loop_beats)) {
-                held[n.pitch] += 1;
+            }
+            if (!self.song_mode) {
+                // A late attack can overlap the next, straight lap.
+                if (starts.prev + n.duration_beat >= hi) held[n.pitch] += 1;
+                if (starts.older + n.duration_beat >= hi) held[n.pitch] += 1;
             }
         }
         if (!self.song_mode) {
@@ -787,34 +823,39 @@ pub const PatternPlayer = struct {
             }
         }
         for (notes) |n| {
-            const start = self.blockBeat(swungBeat(n.start_beat, swing_pct), loop_beats, lo);
+            const start = self.eventTimes(n.start_beat, 0, loop_beats, lo, swing_pct).next;
             if (start >= lo and start < hi) {
-                // Devices receive events before rendering. Give sub-block
-                // hits one block to sound before sending their note-offs.
-                if (start + n.duration_beat < hi) self.short_releases[n.pitch] +|= 1;
-                self.target.sendEvent(.{ .note_on = .{ .note = n.pitch, .velocity = n.velocity, .art = n.art } });
-                if (n.pitch_bend.count > 0) self.target.sendEvent(.{ .midi2_per_note_pitch_bend = .{
+                const onset = self.eventOffset(start);
+                self.sendAt(onset, .{ .note_on = .{ .note = n.pitch, .velocity = n.velocity, .art = n.art } });
+                if (n.pitch_bend.count > 0) self.sendAt(onset, .{ .midi2_per_note_pitch_bend = .{
                     .note = n.pitch,
                     .value = n.pitch_bend.valueAt(0.0) / pitch_bend_range_semitones,
                 } });
+                if (start + n.duration_beat < hi) {
+                    const off = self.eventOffset(start + n.duration_beat);
+                    if (off > onset) {
+                        self.sendAt(off, .{ .note_off = .{ .note = n.pitch } });
+                        continue;
+                    }
+                    // A zero-frame hit or a block-only device still needs
+                    // one render before the key can be released.
+                    self.short_releases[n.pitch] +|= 1;
+                }
                 self.sounding[n.pitch] +|= 1;
             }
         }
     }
 
-    fn emitPitchBends(notes: []const Note, loop_beats: f64, target: dsp.Device, beat: f64, song_mode: bool, swing_pct: f32) void {
+    fn emitPitchBends(self: *const PatternPlayer, notes: []const Note, loop_beats: f64, beat: f64, swing_pct: f32) void {
         // ponytail: MIDI 2 addresses this message by pitch, so overlapping
         // notes at the same pitch share the last curve. Add note IDs only
         // when the engine event and every hosted-plugin path can carry them.
         for (notes) |n| {
             if (n.pitch_bend.count == 0 or n.duration_beat <= 0.0) continue;
-            const start = swungBeat(n.start_beat, swing_pct);
-            const elapsed = if (song_mode)
-                (if (beat >= start) beat - start else continue)
-            else
-                @mod(beat - @mod(start, loop_beats), loop_beats);
-            if (elapsed >= n.duration_beat) continue;
-            target.sendEvent(.{ .midi2_per_note_pitch_bend = .{
+            const times = self.eventTimes(n.start_beat, 0, loop_beats, beat, swing_pct);
+            const elapsed = beat - (if (times.next == beat) times.next else times.prev);
+            if (elapsed < 0 or elapsed >= n.duration_beat) continue;
+            self.target.sendEvent(.{ .midi2_per_note_pitch_bend = .{
                 .note = n.pitch,
                 .value = n.pitch_bend.valueAt(@floatCast(elapsed / n.duration_beat)) / pitch_bend_range_semitones,
             } });
@@ -829,7 +870,29 @@ pub const PatternPlayer = struct {
         }
     }
 
+    // The inverse tempo map can land a few ulps past a note on this
+    // exact frame. Use the same side of the boundary on a seek and on
+    // the previous block's exclusive end. Bound the work on ramps.
+    fn beatEdge(t: *const Transport, frame: u64) f64 {
+        var beat = t.beatsAtFrames(frame);
+        if (frame == 0) return beat;
+        if (t.framesAtBeats(beat) < frame) {
+            for (0..4) |_| {
+                beat = std.math.nextAfter(f64, beat, std.math.inf(f64));
+                if (t.framesAtBeats(beat) >= frame) break;
+            }
+        } else {
+            for (0..4) |_| {
+                const prev = std.math.nextAfter(f64, beat, 0);
+                if (t.framesAtBeats(prev) < frame) break;
+                beat = prev;
+            }
+        }
+        return beat;
+    }
+
     pub fn processBlock(self: *PatternPlayer, buf: []types.Sample) void {
+        if (self.target.note_queue) |queue| queue.* = .{};
         if (!self.transport.playing) {
             self.releaseSounding();
             self.last_pos_frames = 0;
@@ -876,8 +939,8 @@ pub const PatternPlayer = struct {
             return;
         }
 
-        const start_beat = self.transport.beatsAtFrames(pos);
-        const end_beat = self.transport.beatsAtFrames(end_pos);
+        const start_beat = beatEdge(self.transport, pos);
+        const end_beat = beatEdge(self.transport, end_pos);
 
         if (self.song_mode and start_beat >= loop) {
             // Past the end of the arrangement: silence anything left
@@ -888,11 +951,14 @@ pub const PatternPlayer = struct {
         }
 
         const s = @mod(start_beat, loop);
-        const e = s + (end_beat - start_beat);
+        self.block_origin = start_beat - s;
+        self.event_count = 0;
+        const e = end_beat - self.block_origin;
 
         const swing_pct = self.swing.load(.monotonic);
         self.scanRange(notes, loop, s, if (self.song_mode) @min(e, loop) else e, swing_pct);
-        emitPitchBends(notes, loop, self.target, s, self.song_mode, swing_pct);
+        if (self.target.note_queue) |queue| queue.set(self.events[0..self.event_count]);
+        self.emitPitchBends(notes, loop, s, swing_pct);
     }
 
     pub fn handleEvent(self: *PatternPlayer, ev: dsp.Event) void {
@@ -905,6 +971,7 @@ pub const PatternPlayer = struct {
     }
 
     pub fn reset(self: *PatternPlayer) void {
+        if (self.target.note_queue) |queue| queue.* = .{};
         self.releaseSounding();
         self.last_pos_frames = 0;
     }
@@ -914,11 +981,35 @@ fn testSynth() !PolySynth {
     return PolySynth.init(std.testing.allocator, 48_000);
 }
 
-test "PatternPlayer releases sub-block hits without cutting a longer note at the same pitch" {
+test "PatternPlayer renders a bent synth hit at its mapped frame and releases inside the block" {
+    var synth = try testSynth();
+    defer synth.deinit();
+    var t: Transport = .{ .sample_rate = 48_000, .playing = true };
+    t.setTempoPoint(.{ .beat = 1, .bpm = 150 });
+    t.seekFrames(t.framesAtBeats(5.25) - 100);
+    var pp = PatternPlayer.init(synth.device(), &t);
+    var bend: PitchBendCurve = .{};
+    try std.testing.expect(bend.setPoint(0, 3));
+    pp.addNote(.{ .pitch = 60, .start_beat = 1.25, .duration_beat = 0.005, .pitch_bend = bend });
+    var buf = [_]types.Sample{0} ** 512;
+    pp.processBlock(&buf);
+    synth.processBlock(buf[0 .. 100 * 2]);
+    try std.testing.expect(std.mem.allEqual(f32, buf[0 .. 100 * 2], 0));
+    synth.processBlock(buf[100 * 2 .. 196 * 2]);
+    const voice = &synth.voices[synth.newest_voice];
+    try std.testing.expect(voice.active and voice.stage != .release);
+    try std.testing.expectEqual(3, voice.per_note_bend);
+    synth.processBlock(buf[196 * 2 ..]);
+    try std.testing.expect(voice.stage == .release);
+    try std.testing.expectEqual(0, pp.sounding[60]);
+}
+
+test "PatternPlayer releases sub-block hits on block-only targets without cutting a longer note at the same pitch" {
     var synth = try testSynth();
     defer synth.deinit();
     var transport: Transport = .{ .sample_rate = 48_000 };
     var pp = PatternPlayer.init(synth.device(), &transport);
+    pp.target.note_queue = null;
     pp.addNote(.{ .pitch = 60, .start_beat = 0, .duration_beat = 1 });
     pp.addNote(.{ .pitch = 60, .start_beat = 0.001, .duration_beat = 0.001 });
     transport.play();
@@ -970,7 +1061,7 @@ test "PatternPlayer sends interpolated per-note pitch bend while note sounds" {
     pp.note_count = 1;
 
     pp.scanRange(pp.notes[0..1], 4.0, 0.0, 0.1, 50.0);
-    PatternPlayer.emitPitchBends(pp.notes[0..1], 4.0, synth.device(), 0.5, false, 50.0);
+    pp.emitPitchBends(pp.notes[0..1], 4.0, 0.5, 50.0);
     var found = false;
     for (synth.voices) |voice| {
         if (voice.active and voice.note == 60) {
@@ -1029,6 +1120,56 @@ test "swing delays a note on an off-beat 16th, mirroring DrumMachine's math" {
     pp.notes[0] = .{ .pitch = 62, .start_beat = 0.0, .duration_beat = 0.25 };
     pp.scanRange(pp.notes[0..1], loop, 0.0, 0.1, 75.0);
     try std.testing.expect(pp.sounding[62] > 0);
+}
+
+test "odd-length swing keeps live attacks, bends and releases on the song grid" {
+    var synth = try testSynth();
+    defer synth.deinit();
+    var t: Transport = .{ .sample_rate = 48_000, .playing = true };
+    var pp = PatternPlayer.init(synth.device(), &t);
+    pp.length_beats = 1.25;
+    pp.setSwing(75);
+    var bend: PitchBendCurve = .{};
+    try std.testing.expect(bend.setPoint(0, 0));
+    try std.testing.expect(bend.setPoint(1, 4));
+    pp.addNote(.{ .pitch = 60, .start_beat = 0, .duration_beat = 0.5, .pitch_bend = bend });
+    pp.addNote(.{ .pitch = 62, .start_beat = 0.25, .duration_beat = 0.125 });
+    pp.addNote(.{ .pitch = 64, .start_beat = 1, .duration_beat = 0.5 });
+
+    // Five sixteenths per lap. The second lap starts on an offbeat,
+    // but its second note and the previous lap's release stay straight.
+    t.seekFrames(t.framesAtBeats(1));
+    var buf: [3000 * 2]types.Sample = @splat(0);
+    for (0..8) |i| {
+        pp.processBlock(&buf);
+        synth.processBlock(&buf);
+        try std.testing.expectEqual(@intFromBool(i >= 3 and i < 7), pp.sounding[60]);
+        try std.testing.expectEqual(@intFromBool(i == 4), pp.sounding[62]);
+        try std.testing.expectEqual(@intFromBool(i < 4), pp.sounding[64]);
+        if (i == 5) for (synth.voices) |v| {
+            if (v.active and v.note == 60) try std.testing.expectApproxEqAbs(@as(f32, 2), v.per_note_bend, 1e-6);
+        };
+        t.advance(3000);
+    }
+}
+
+test "odd-length swing lets the previous gate finish over an earlier retrigger" {
+    var synth = try testSynth();
+    defer synth.deinit();
+    var t: Transport = .{ .sample_rate = 48_000, .playing = true };
+    var pp = PatternPlayer.init(synth.device(), &t);
+    pp.length_beats = 1.25;
+    pp.setSwing(75);
+    pp.addNote(.{ .pitch = 60, .start_beat = 0, .duration_beat = 1.25 });
+    t.seekFrames(t.framesAtBeats(1.375));
+    var buf: [1500 * 2]types.Sample = @splat(0);
+    for (0..21) |i| {
+        pp.processBlock(&buf);
+        synth.processBlock(&buf);
+        // The second attack at 2.5 overlaps the first until 2.625.
+        try std.testing.expectEqual(if (i == 18 or i == 19) @as(u16, 2) else 1, pp.sounding[60]);
+        t.advance(1500);
+    }
 }
 
 test "setSwing clamps to [swing_min, swing_max]" {
@@ -1710,6 +1851,35 @@ test "PatternPlayer sequences note against transport" {
     for (scratch) |s| if (@abs(s) > 1e-4) { has_signal = true; break; };
     // zig fmt: on
     try std.testing.expect(has_signal);
+}
+
+test "PatternPlayer hits the mapped frame after a seek or loop wrap" {
+    var transport: Transport = .{ .sample_rate = 48_000, .playing = true };
+    transport.setTempoPoint(.{ .beat = 1, .bpm = 150 });
+    const start = transport.framesAtBeats(5.25);
+    var synth = try testSynth();
+    defer synth.deinit();
+    var pp = PatternPlayer.init(synth.device(), &transport);
+    pp.addNote(.{ .pitch = 60, .start_beat = 1.25, .duration_beat = 0.25 });
+    pp.setSongNotes(&.{.{ .pitch = 60, .start_beat = 5.25, .duration_beat = 0.25 }}, 8);
+    var frame: [2]types.Sample = @splat(0);
+    for ([_]bool{ false, true }) |song_mode| {
+        pp.song_mode = song_mode;
+        transport.seekFrames(start - 1);
+        pp.processBlock(&frame);
+        try std.testing.expectEqual(0, pp.sounding[60]);
+        transport.advance(1);
+        pp.processBlock(&frame);
+        try std.testing.expectEqual(1, pp.sounding[60]);
+        transport.loop_enabled = true;
+        transport.loop_start_frames = start;
+        transport.loop_end_frames = start + 2;
+        transport.advance(2);
+        pp.processBlock(&frame);
+        try std.testing.expectEqual(1, pp.sounding[60]);
+        transport.loop_enabled = false;
+        pp.reset();
+    }
 }
 
 test "PatternPlayer handles final transport frame" {
