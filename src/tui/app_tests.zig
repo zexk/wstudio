@@ -9425,6 +9425,18 @@ test "visual zero jumps to the start and continues counts in every time editor" 
     }
 }
 
+test "editor command state records a prompt cancellation inside a macro" {
+    var app = try pianoRollApp();
+    defer app.deinit();
+    typeKeys(&app, "qa:stop");
+    app.handleKey(.ctrl_c, 0);
+    typeKeys(&app, "lq");
+    app.piano_cursor_step = 0;
+    typeKeys(&app, "@a");
+    try std.testing.expectEqual(ws.input.Mode.normal, app.modal.mode);
+    try std.testing.expectEqual(@as(u16, 1), app.piano_cursor_step);
+}
+
 test "pendingCmdText renders operator, count, and visual width" {
     var app = try testApp();
     defer app.deinit();

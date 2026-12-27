@@ -1597,7 +1597,9 @@ pub const App = struct {
                 }
                 // ctrl-c (quit) and mouse events (coordinates are not a
                 // repeatable edit) execute but stay out of the register.
-                if (key != .ctrl_c and key != .mouse) self.macroAppend(key);
+                if (key == .ctrl_c) {
+                    if (self.modal.mode == .command or self.modal.mode == .search) self.macroAppend(.escape);
+                } else if (key != .mouse) self.macroAppend(key);
             }
         }
         if (self.modal.mode == .normal and key == .char and workspaceView(self.view)) {
