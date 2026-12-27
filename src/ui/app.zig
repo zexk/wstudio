@@ -3653,13 +3653,15 @@ pub const App = struct {
             self.openTrack(self.cursor);
             return;
         }
+        var backup = history.captureTrackKindSwap(self, self.cursor);
         self.session.setInstrument(self.cursor, kind) catch {
+            if (backup) |*b| b.deinit(self.allocator);
             self.setStatus("insert failed (out of memory)", .{});
             self.view = .tracks;
             return;
         };
+        history.push(self, backup);
         const acoustic_ok = kind != .acoustic or self.loadDefaultAcoustic(self.cursor);
-        self.dirty = true;
         const hint: []const u8 = switch (kind) {
             .empty => "? help",
             .audio => "r arm  space record  ? help",

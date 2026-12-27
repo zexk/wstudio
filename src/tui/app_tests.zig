@@ -352,6 +352,8 @@ test "picker inserts the highlighted instrument and opens its editor" {
     var app = try App.init(std.testing.allocator, std.Io.failing);
     defer app.deinit();
 
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
     app.handleKey(.enter, 0); // open picker on the blank track
     // Audio is row 0, Synth row 1, so Sampler is two moves down.
     app.handleKey(.{ .char = 'j' }, 0);
@@ -360,6 +362,7 @@ test "picker inserts the highlighted instrument and opens its editor" {
     app.handleKey(.enter, 0); // insert
     try std.testing.expectEqual(InstrumentKind.sampler, std.meta.activeTag(app.session.racks.items[0].instrument));
     try std.testing.expectEqual(AppView.sampler_editor, app.view);
+    try expectUndoRedo(&app, before);
 }
 
 test "picker opens drum kits after inserting a drum machine" {
