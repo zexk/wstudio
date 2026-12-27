@@ -12,7 +12,7 @@ pub const StereoWidth = struct {
     pub const device = dsp.deviceOf(@This());
 
     pub fn reset(self: *StereoWidth) void {
-        _ = self;
+        self.correlation = 1;
     }
 
     pub fn processBlock(self: *StereoWidth, buf: []types.Sample) void {
@@ -56,4 +56,14 @@ test "stereo width stays finite under hostile input" {
     width.processBlock(&buf);
     for (buf) |sample| try std.testing.expect(std.math.isFinite(sample));
     try std.testing.expect(std.math.isFinite(width.correlation));
+}
+
+test "reset clears the correlation display without changing width" {
+    var width = StereoWidth{ .width = 1.5 };
+    var side = [_]types.Sample{ 1, -1, -1, 1 };
+    width.processBlock(&side);
+    try std.testing.expectEqual(@as(f32, -1), width.correlation);
+    width.reset();
+    try std.testing.expectEqual(@as(f32, 1), width.correlation);
+    try std.testing.expectEqual(@as(f32, 1.5), width.width);
 }
