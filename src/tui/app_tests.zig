@@ -4509,6 +4509,20 @@ test "arrangement e on a slicer stamp opens its grid and edits that stamp only" 
     try std.testing.expect(app.stamp_link == null);
 }
 
+test "punch recording starts at the mapped bar regardless of editor grid" {
+    var app = try testApp();
+    defer app.deinit();
+    try app.session.project.setMeterPoint(.{ .beat = 2.5, .numerator = 3, .denominator = 8 });
+    app.arr_grid = .eighth;
+    app.recording_active_len = 1;
+    app.recording_active_buf[0] = 1;
+    app.recording_punch_start_bar = 2;
+    app.recording_punch_end_bar = 3;
+    try app.recording_accum.append(app.allocator, 0.5);
+    app.finishRecording();
+    try std.testing.expectEqual(128, app.session.arrangement.lane(1).?.clips.items[0].start_tick);
+}
+
 test "loop recording splits passes into alternate takes" {
     var app = try testApp();
     defer app.deinit();
@@ -4523,7 +4537,7 @@ test "loop recording splits passes into alternate takes" {
 
     try std.testing.expectEqual(@as(usize, 3), app.session.project.audio_sources.items.len);
     const clip = &app.session.arrangement.lane(1).?.clips.items[0];
-    try std.testing.expectEqual(@as(u32, 64), clip.start_tick);
+    try std.testing.expectEqual(@as(u32, 256), clip.start_tick);
     try std.testing.expectEqual(@as(usize, 3), clip.content.audio.takeCount());
     try std.testing.expectEqual(@as(u64, 2), clip.content.audio.source_length_frames);
     try std.testing.expectEqual(@as(u64, 8), clip.content.audio.alternate_takes[0].?.source_length_frames);

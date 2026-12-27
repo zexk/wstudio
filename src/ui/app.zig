@@ -3357,8 +3357,8 @@ pub const App = struct {
             captured_frames;
         const loop_samples = loop_frames * channel_count;
         const take_count = (captured.len + loop_samples - 1) / loop_samples;
-        const start_bar = self.recording_punch_start_bar orelse self.recording_loop_start_bar orelse self.arr_cursor_bar;
-        const start_tick = start_bar *| self.arr_grid.ticks();
+        const start_bar = self.recording_punch_start_bar orelse self.recording_loop_start_bar;
+        const start_tick = if (start_bar) |bar| self.session.project.tickAtBar(bar) else self.arr_cursor_bar *| self.arr_grid.ticks();
         const start_frame = self.session.project.framesAtBeat(ws.time_grid.tickToBeat(start_tick));
         for (targets) |track_idx| history.recordLane(self, track_idx);
 
@@ -3371,7 +3371,7 @@ pub const App = struct {
             const take_frames = take_samples.len / channel_count;
             const beats = self.session.project.beatAtFrames(start_frame +| take_frames) - self.session.project.beatAtFrames(start_frame);
             const length_ticks: u32 = if (loop_bars > 0 and take_frames == loop_frames)
-                @intFromFloat(@min((self.session.project.beatAtBar(start_bar +| loop_bars) - self.session.project.beatAtBar(start_bar)) * ws.time_grid.ticks_per_beat, std.math.maxInt(u32)))
+                @max(1, self.session.project.tickAtBar(self.recording_loop_end_bar.?) -| start_tick)
             else
                 @max(1, @as(u32, @intFromFloat(@ceil(beats * ws.time_grid.ticks_per_beat - 1e-9))));
             const source_id = self.session.project.addAudioSource(source_path, self.session.project.sample_rate, channel_count, take_samples) catch continue;
