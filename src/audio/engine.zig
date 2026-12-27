@@ -488,8 +488,7 @@ pub const Engine = struct {
     resample_blocks: capture_types.Queue = .{},
     /// Audio-thread capture time never rewinds with the playhead.
     resample_next_frame: u64 = 0,
-    resample_source_kind: std.atomic.Value(u8) = .init(0),
-    resample_source_index: std.atomic.Value(u16) = .init(0),
+    resample_source: ResampleSource = .off,
     /// Commands are realtime messages and cannot block their producer. Count
     /// queue saturation so the UI can report it instead of failing silently.
     dropped_commands: std.atomic.Value(u32) = .init(0),
@@ -1300,14 +1299,9 @@ pub const Engine = struct {
     }
 
     pub fn setResampleSource(self: *Engine, source: ResampleSource) void {
-        const kind: u8, const index: u16 = switch (source) {
-            .off => .{ 0, 0 },
-            .track => |track| .{ 1, track },
-            .group => |group| .{ 2, group },
-            .master => .{ 3, 0 },
-        };
-        self.resample_source_index.store(index, .release);
-        self.resample_source_kind.store(kind, .release);
+        self.lockGraph();
+        defer self.unlockGraph();
+        self.resample_source = source;
     }
 
     pub fn popResample(self: *Engine) ?capture_types.CaptureBlock {
@@ -1371,10 +1365,14 @@ pub const Engine = struct {
         while (offset < frames) {
             const count: u32 = if (looping) @intCast(@min(frames - offset, t.loop_end_frames - t.position_frames)) else frames - offset;
             const span = out[offset * channels ..][0 .. count * channels];
-            if (render_target == .track) @memset(self.resample_scratch[0..span.len], 0);
+            // Muted and solo-excluded routes skip the mixer. Their silence
+            // still occupies time in the recorded take.
+            const source: ResampleSource = if (render_target == .live) self.resample_source else .off;
+            const scratch = self.resample_scratch[0..span.len];
+            if (render_target == .track or source == .track or source == .group) @memset(scratch, 0);
             self.renderTracks(span, count, render_target);
             if (render_target == .track) {
-                @memcpy(span, self.resample_scratch[0..span.len]);
+                @memcpy(span, scratch);
             } else {
                 if (render_target == .live) {
                     if (self.metronome_enabled) {
@@ -1384,6 +1382,7 @@ pub const Engine = struct {
                     }
                 }
                 self.renderMaster(span, count, render_target == .live);
+                if (source != .off) self.captureResample(if (source == .master) span else scratch, count);
             }
             t.advance(count);
             offset += count;
@@ -1410,7 +1409,6 @@ pub const Engine = struct {
             out[frame * channels + 1] *= gain;
         }
         self.limiter.processBlock(out);
-        if (live and self.resample_source_kind.load(.acquire) == 3) self.captureResample(out, frames);
 
         if (master_tap == null) {
             self.master_spectrum.push(out);
@@ -2126,7 +2124,7 @@ pub const Engine = struct {
         // read back out of `track_peak` on every frame.
         var peak_l = self.track_peak[ti][0];
         var peak_r = self.track_peak[ti][1];
-        const resample_track = render_target == .live and self.resample_source_kind.load(.acquire) == 1 and self.resample_source_index.load(.acquire) == ti;
+        const resample_track = render_target == .live and self.resample_source == .track and self.resample_source.track == ti;
         const resample_signal = self.resample_scratch[0 .. frames * channels];
         if (automated) {
             for (0..frames) |i| {
@@ -2157,7 +2155,6 @@ pub const Engine = struct {
             }
         }
         self.track_peak[ti] = .{ peak_l, peak_r };
-        if (resample_track) self.captureResample(resample_signal, frames);
 
         // Aux sends: the same gain/pan'd signal, tapped in parallel into
         // zero or more OTHER destinations at an independent level - `dest`
@@ -2435,7 +2432,7 @@ pub const Engine = struct {
             // track peak gives.
             var peak_l = self.group_peak[gi][0];
             var peak_r = self.group_peak[gi][1];
-            const resample_group = render_target == .live and self.resample_source_kind.load(.acquire) == 2 and self.resample_source_index.load(.acquire) == gi;
+            const resample_group = render_target == .live and self.resample_source == .group and self.resample_source.group == gi;
             const resample_signal = self.resample_scratch[0 .. frames * channels];
             for (0..frames) |frame| {
                 const gain = if (group_automated) group_gains[frame] else g.gain;
@@ -2451,8 +2448,6 @@ pub const Engine = struct {
                 peak_r = @max(peak_r, @abs(r));
             }
             self.group_peak[gi] = .{ peak_l, peak_r };
-
-            if (resample_group) self.captureResample(resample_signal, frames);
 
             if (group_tap == null and self.active_spectrum_source == .group and @as(u8, @intCast(gi)) == self.active_spectrum_group) {
                 self.track_spectrum.push(gscratch);
@@ -3881,6 +3876,30 @@ test "grouped tracks submix through their group's FX chain; ungrouped tracks are
 
     try std.testing.expect(ungrouped_loud > 0.05); // reaches `out` at all - routing works
     try std.testing.expect(grouped_loud < ungrouped_loud * 0.5); // crushed by the group's compressor
+}
+
+test "resample keeps muted track and group spans as silence" {
+    var impulse: LatentImpulse = .{ .latency = 0 };
+    const engine = try testEngine();
+    defer destroyTestEngine(engine);
+    const track = engine.trackAt(0);
+    track.* = .{ .active = true, .group = 0 };
+    engine.setTrackChain(0, &.{impulse.device()});
+    engine.groups[0].active = true;
+    for ([_]ResampleSource{ .{ .track = 0 }, .{ .group = 0 } }) |source| {
+        engine.setResampleSource(source);
+        track.muted = false;
+        impulse.reset();
+        var out: [8]Sample = undefined;
+        engine.process(&out);
+        try std.testing.expect(engine.popResample().?.samples[0] > 0);
+        track.muted = source == .track;
+        engine.groups[0].muted = source == .group;
+        engine.process(&out);
+        const silent = engine.popResample() orelse return error.MissingSilentSpan;
+        try std.testing.expectEqual(4, silent.frames);
+        try std.testing.expect(std.mem.allEqual(Sample, silent.samples[0..8], 0));
+    }
 }
 
 test "resample frame offsets stay contiguous across loop wraps and seeks" {
