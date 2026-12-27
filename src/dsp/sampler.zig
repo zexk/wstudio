@@ -342,13 +342,6 @@ pub const Sampler = struct {
     }
 
     pub fn processBlock(self: *Sampler, buf: []Sample) void {
-        self.processSlice(buf, true);
-    }
-
-    /// The drum grid can split a block at several hits on the same pad.
-    pub fn processSlice(self: *Sampler, buf: []Sample, first: bool) void {
-        const channels = 2;
-        const frames: u32 = @intCast(buf.len / channels);
         const sr: f64 = @floatFromInt(self.sample_rate);
 
         // Sample swaps run on control thread. Missing one render block is
@@ -356,21 +349,16 @@ pub const Sampler = struct {
         if (!self.pad_lock.tryLock()) return;
         defer self.pad_lock.unlock();
 
-        // One shared LFO phase per block, read by every simultaneously
-        // active voice below (each copies it into its own `eff` snapshot) -
-        // ticking once here, not per-voice, is what keeps polyphonic notes
-        // on this pad in phase with each other.
-        if (first) pad_dsp.tickModLfo(&self.pad, sr);
-
-        for (&self.voices) |*nv| {
+        var spans = pad_dsp.ModSlices{ .pad = &self.pad, .buf = buf, .sr = sr };
+        while (spans.next()) |span| for (&self.voices) |*nv| {
             if (!nv.active) continue;
             // Effective pad: pad params + this voice's chromatic transpose.
             // The value copy shares the `samples` slice (no allocation).
             var eff = self.pad;
             eff.pitch_semitones = std.math.clamp(self.pad.pitch_semitones + nv.semis, -60.0, 60.0);
-            pad_dsp.renderVoice(&nv.v, &eff, buf, channels, frames, sr);
+            pad_dsp.renderVoice(&nv.v, &eff, span, 2, @intCast(span.len / 2), sr);
             if (!nv.v.active) nv.active = false;
-        }
+        };
     }
 
     pub fn resetAll(self: *Sampler) void {
@@ -453,6 +441,39 @@ test "loaded sampler is audible at root note" {
     var peak: f32 = 0;
     for (buf) |x| peak = @max(peak, @abs(x));
     try std.testing.expect(peak > 0.01);
+}
+
+test "pad LFO follows elapsed audio across buffer sizes, silence and overlapping hits" {
+    const Run = struct {
+        fn render(buf: []Sample, frames: usize) !void {
+            var s = try Sampler.init(std.testing.allocator, 48_000);
+            defer s.deinit();
+            const samples = try std.testing.allocator.alloc(f32, 4096);
+            @memset(samples, 0.5);
+            s.setSamples(samples, "DC");
+            s.pad.attack_s = 0;
+            s.pad.mod_dest = .gain;
+            s.pad.mod_depth = 1;
+            s.pad.mod_rate_hz = 12.5;
+
+            // Start the pair one quarter cycle into a free-running LFO.
+            var silence = [_]Sample{0} ** (960 * 2);
+            s.processBlock(&silence);
+            s.trigger(s.root_note, 1, 0);
+            s.trigger(s.root_note, 1, 35);
+            var i: usize = 0;
+            while (i < buf.len) : (i += frames * 2) s.processBlock(buf[i..@min(i + frames * 2, buf.len)]);
+        }
+    };
+    var a = [_]Sample{0} ** (2048 * 2);
+    var b = a;
+    try Run.render(&a, 512);
+    try Run.render(&b, 37);
+    try std.testing.expectApproxEqAbs(@as(f32, 1), a[0], 1e-4);
+    try std.testing.expectApproxEqAbs(2 * a[34 * 2], a[35 * 2], 1e-4);
+    try std.testing.expectApproxEqAbs(@as(f32, 1), a[960 * 2], 1e-4);
+    try std.testing.expectApproxEqAbs(@as(f32, 0), a[1920 * 2], 1e-4);
+    try std.testing.expectEqualSlices(Sample, &a, &b);
 }
 
 test "higher note plays back faster (chromatic transpose)" {

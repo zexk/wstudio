@@ -113,13 +113,10 @@ pub const Pad = struct {
     /// both are set - see `playMode`.
     retrig: bool = false,
 
-    /// Free-running per-pad LFO (see `dsp/lfo.zig`). Ticked once per block
-    /// by the owning engine's `processBlock` (mutable access - `renderVoice`
-    /// only ever borrows `*const Pad`), then read here by `renderVoice` to
-    /// offset whichever field `mod_dest` names. Phase alone, not persisted
-    /// as meaningful state - a reload resumes at phase 0, same as any FX
-    /// unit's own `Lfo` on project load.
+    /// Free-running phase shared by every voice on this pad. ModSlices
+    /// keeps its control interval aligned across hits and buffer splits.
     mod_lfo: Lfo = .{},
+    mod_frames: u32 = 0,
     /// LFO rate in Hz (0.02..20).
     mod_rate_hz: f32 = 2.0,
     /// LFO depth (0..1), scales the bipolar sample before it's added to
@@ -660,13 +657,32 @@ const StretchState = struct {
     out_in_grain: u32 = 0,
 };
 
-/// Advance a pad's shared per-block LFO phase, gated on `mod_dest != .off`
-/// exactly like `renderVoice`'s `mod_val` gate. Call once per block, not per
-/// voice - see the callers in Sampler.processBlock/Slicer.processBlock for
-/// why (keeps simultaneous voices on the same pad in phase).
-pub fn tickModLfo(pad: *Pad, sr: f64) void {
-    if (pad.mod_dest != .off) pad.mod_lfo.tick(pad.mod_rate_hz / @as(f32, @floatCast(sr)));
-}
+/// Sample modulation on a fixed clock so a different buffer size or a
+/// retrigger doesn't change the rate. Each span shares pitch and filter
+/// coefficients, keeping their calculation out of the sample loop.
+pub const ModSlices = struct {
+    pad: *Pad,
+    buf: []Sample,
+    sr: f64,
+
+    pub fn next(self: *ModSlices) ?[]Sample {
+        const interval = 32;
+        const pad = self.pad;
+        if (pad.mod_frames == interval) {
+            pad.mod_lfo.tick(interval * pad.mod_rate_hz / @as(f32, @floatCast(@max(self.sr, 1))));
+            pad.mod_frames = 0;
+        }
+        if (self.buf.len < 2) return null;
+        var frames: u32 = @intCast(self.buf.len / 2);
+        if (pad.mod_dest != .off) {
+            frames = @min(frames, interval - pad.mod_frames);
+            pad.mod_frames += frames;
+        }
+        const span = self.buf[0 .. frames * 2];
+        self.buf = self.buf[span.len..];
+        return span;
+    }
+};
 
 /// Play one pad voice into `buf`: fractional pitched read with linear
 /// interpolation, region trim, optional reverse, amp ADSR + release fade,
@@ -680,6 +696,10 @@ pub fn renderVoice(
     sr: f64,
 ) void {
     const sample_rate = @max(sr, 1.0);
+    if (voice.block_start >= frames) {
+        voice.block_start -= frames;
+        return;
+    }
 
     // ~1ms declick for the waveform this voice interrupted by stealing its
     // slot (see `carryStealTail`). Ahead of every early return below, since a
@@ -706,11 +726,7 @@ pub fn renderVoice(
     if (region_len <= 0.0) { voice.active = false; return; }
     // zig fmt: on
 
-    // The per-pad LFO offsets exactly one of pitch/gain/pan/filter - `.off`
-    // (every pad's default) keeps `mod_val` at 0, so every line below is
-    // byte-identical to before this modulation existed. `mod_lfo.phase` was
-    // already advanced for this block by the owning engine's `processBlock`
-    // (mutable access `renderVoice` doesn't have); this only reads it.
+    // Every voice uses the pad's phase at the start of this span.
     const mod_val: f32 = if (pad.mod_dest == .off) 0.0 else pad.mod_lfo.sample(pad.mod_shape) * pad.mod_depth;
 
     const semis: f64 = @as(f64, pad.pitch_semitones) + @as(f64, @floatFromInt(voice.tune)) +

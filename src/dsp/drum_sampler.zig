@@ -1244,7 +1244,7 @@ pub const DrumMachine = struct {
         step_grid_ops.scanBlock(self, &self.pad_len, max_pads, buf, frame_offset);
     }
 
-    pub fn renderLane(self: *DrumMachine, pad_idx: u8, buf: []Sample, sample_offset: usize, first: bool) void {
+    pub fn renderLane(self: *DrumMachine, pad_idx: u8, buf: []Sample, sample_offset: usize) void {
         const s = if (self.pads[pad_idx]) |*sm| sm else return;
         for (&self.pad_captures) |*c| {
             const cap = c.* orelse continue;
@@ -1255,11 +1255,11 @@ pub const DrumMachine = struct {
             // each voice advances once without a full-block scratch copy.
             const dest = cap.buf[sample_offset..][0..buf.len];
             @memset(dest, 0);
-            s.processSlice(dest, first);
+            s.processBlock(dest);
             for (buf, dest) |*out, sample| out.* += sample;
             return;
         }
-        s.processSlice(buf, first);
+        s.processBlock(buf);
     }
 
     /// Schedule `note` on pad `p` - see `step_grid_ops.scheduleNote`.

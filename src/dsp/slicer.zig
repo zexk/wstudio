@@ -1272,15 +1272,15 @@ pub const Slicer = struct {
         if (self.slice_count > 0) step_grid_ops.scanBlock(self, &self.slice_len, self.slice_count, buf, frame_offset);
     }
 
-    pub fn renderLane(self: *Slicer, index: u8, buf: []Sample, _: usize, first: bool) void {
+    pub fn renderLane(self: *Slicer, index: u8, buf: []Sample, _: usize) void {
         const sr: f64 = @floatFromInt(self.sample_rate);
         const pad = &self.slices[index];
-        if (first) pad_mod.tickModLfo(pad, sr);
-        for (&self.voices[index]) |*sv| {
+        var spans = pad_mod.ModSlices{ .pad = pad, .buf = buf, .sr = sr };
+        while (spans.next()) |span| for (&self.voices[index]) |*sv| {
             if (!sv.active) continue;
-            pad_mod.renderVoice(&sv.v, pad, buf, 2, @intCast(buf.len / 2), sr);
+            pad_mod.renderVoice(&sv.v, pad, span, 2, @intCast(span.len / 2), sr);
             if (!sv.v.active) sv.active = false;
-        }
+        };
     }
 
     /// Schedule `note` on slice `s` - see `step_grid_ops.scheduleNote`.
