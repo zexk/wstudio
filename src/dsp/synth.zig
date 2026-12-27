@@ -704,9 +704,7 @@ pub const PolySynth = struct {
     arp_latch_vel:   [16]f32 = [_]f32{0} ** 16,
     arp_latch_art:   [16]dsp.Articulation = [_]dsp.Articulation{.neutral} ** 16,
     arp_latch_count: u8      = 0,
-    /// On->off edge detector so turning the arp off mid-note releases
-    /// whatever it was sounding instead of leaving it stuck (see
-    /// processBlock's arp block).
+    /// Which mode owns the current key stack and open gates.
     arp_was_on:      bool    = false,
     // zig fmt: on
 
@@ -1474,6 +1472,7 @@ pub const PolySynth = struct {
     /// test - has nothing to say about pan, tuning or release and shouldn't
     /// have to spell out that it doesn't.
     pub fn noteOnArt(self: *PolySynth, note: u7, velocity: f32, art: dsp.Articulation) void {
+        self.syncArpMode();
         const safe_velocity = if (std.math.isFinite(velocity)) std.math.clamp(velocity, 0.0, 1.0) else 0.0;
         const safe_art = art.clamped();
         if (self.arp_on) {
@@ -1505,6 +1504,7 @@ pub const PolySynth = struct {
     }
 
     pub fn noteOff(self: *PolySynth, note: u7) void {
+        self.syncArpMode();
         if (self.arp_on) {
             self.popHeld(note);
             self.arpFollowHeld();
@@ -1663,6 +1663,19 @@ pub const PolySynth = struct {
             self.held_repeats[j] = self.held_repeats[j + 1];
             self.held_art[j] = self.held_art[j + 1];
         }
+    }
+
+    // Both modes reuse the same voice slots. Retire the old gates before
+    // a key in the new mode can arrive, even between two render calls.
+    fn syncArpMode(self: *PolySynth) void {
+        if (self.arp_on == self.arp_was_on) return;
+        self.arp_was_on = self.arp_on;
+        self.arpReleaseActive();
+        self.held_count = 0;
+        self.arp_latch_count = 0;
+        self.arp_index = 0;
+        self.arp_phase = 0;
+        self.arp_gate_open = false;
     }
 
     fn arpUpdateLatch(self: *PolySynth) void {
@@ -1895,6 +1908,7 @@ pub const PolySynth = struct {
         defer self.render_offset +|= @intCast(frames);
         if (!self.wt_lock.tryLock()) return;
         defer self.wt_lock.unlock();
+        self.syncArpMode();
         // Hold can be switched off after the last key-up.
         if (self.arp_on) self.arpFollowHeld();
         self.smoothControllers(frames);
@@ -2321,17 +2335,7 @@ pub const PolySynth = struct {
                 self.arp_phase -= 1.0;
                 self.arpFireStep();
             }
-        } else if (self.arp_was_on) {
-            // Toggled off mid-note: release whatever it was sounding rather
-            // than leaving a voice stuck (its held note may be pitched an
-            // octave+ away from anything a normal noteOff would match).
-            self.arpReleaseActive();
-            self.arp_latch_count = 0;
-            self.arp_index = 0;
-            self.arp_phase = 0.0;
-            self.arp_gate_open = false;
         }
-        self.arp_was_on = self.arp_on;
     }
 
     /// Lorenz attractor state (x, y, z) for one .chaos LFO slot. Defaults
@@ -5429,6 +5433,42 @@ test "arp without hold releases and clears the latch once all keys are up" {
     try std.testing.expectEqual(.release, synth.voices[idx].stage);
 }
 
+test "toggling arp on cannot strand a previous poly voice" {
+    var s = try testSynth();
+    defer s.deinit();
+    s.noteOn(60, 1);
+    s.arp_on = true;
+    s.noteOff(60);
+    try std.testing.expectEqual(.release, s.voices[0].stage);
+    try std.testing.expectEqual(0, s.arp_latch_count);
+}
+
+test "toggling arp off releases only the arp before a fresh key" {
+    var s = try testSynth();
+    defer s.deinit();
+    var buf: [128]Sample = @splat(0);
+    for ([_]bool{ true, false }) |render_first| {
+        s.resetAll();
+        s.arp_on = true;
+        s.noteOn(60, 1);
+        if (render_first) s.processBlock(&buf);
+        s.arp_on = false;
+        s.noteOn(67, 1);
+        s.processBlock(&buf);
+        const fresh = s.voices[s.newest_voice];
+        try std.testing.expect(fresh.active and fresh.note == 67 and fresh.stage != .release);
+        try std.testing.expectEqual(0, s.held_count);
+        try std.testing.expectEqual(0, s.arp_latch_count);
+        try std.testing.expect(!s.arp_gate_open);
+        s.noteOff(60);
+        s.noteOff(67);
+        s.arp_on = true;
+        s.noteOn(72, 1);
+        try std.testing.expectEqualSlices(u7, &.{72}, s.arp_latch_notes[0..s.arp_latch_count]);
+        try std.testing.expectEqual(72, s.voices[s.newest_voice].note);
+    }
+}
+
 test "toggling arp off mid-note releases the stuck voice" {
     var synth = try testSynth();
     defer synth.deinit();
@@ -5439,7 +5479,7 @@ test "toggling arp off mid-note releases the stuck voice" {
 
     var buf: [64]Sample = undefined;
     @memset(&buf, 0.0);
-    synth.processBlock(&buf); // arp_was_on becomes true
+    synth.processBlock(&buf);
 
     synth.arp_on = false;
     @memset(&buf, 0.0);
