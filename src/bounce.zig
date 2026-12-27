@@ -88,61 +88,27 @@ pub fn range(session: *const Session, tail_seconds: f32) Range {
 /// Render from `start_frame`, then restore transport and device state.
 /// Caller must own engine; frontends park realtime audio first.
 pub fn render(session: *Session, buffer: []types.Sample, start_frame: u64) void {
-    const engine = session.engine;
-    const was_playing = engine.transport.playing;
-    const saved_pos = engine.transport.position_frames;
-    const was_looping = engine.transport.loop_enabled;
-    engine.transport.loop_enabled = false;
-
-    resetDevices(session);
-    engine.limiter.reset();
-    engine.transport.seekFrames(start_frame);
-    engine.transport.play();
-
-    const block = types.default_block_frames * engine_mod.channels;
+    const frames = buffer.len / engine_mod.channels;
+    var run = RenderRun.begin(session, .{
+        .start_frame = start_frame,
+        .total_frames = frames,
+        .content_frames = frames,
+        .has_loop_region = false,
+    });
+    defer run.finish();
     var offset: usize = 0;
-    while (offset < buffer.len) {
-        const end = @min(offset + block, buffer.len);
-        engine.process(buffer[offset..end]);
-        offset = end;
-    }
-
-    resetDevices(session);
-    engine.limiter.reset();
-    engine.transport.seekFrames(saved_pos);
-    engine.transport.loop_enabled = was_looping;
-    if (was_playing) engine.transport.play() else engine.transport.stop();
+    while (run.next(buffer[offset..])) |samples| offset += samples.len;
 }
 
 /// Render one track after its rack, before mixer routing. Used by freeze and
 /// flatten so track gain/pan, sends, groups, and master FX remain editable.
 pub fn renderTrack(session: *Session, track: u16, buffer: []types.Sample, bounce_range: Range) void {
-    const engine = session.engine;
-    const was_playing = engine.transport.playing;
-    const saved_pos = engine.transport.position_frames;
-    const was_looping = engine.transport.loop_enabled;
-    engine.transport.loop_enabled = false;
-
-    resetDevices(session);
-    engine.transport.seekFrames(bounce_range.start_frame);
-    engine.transport.play();
-
-    const block = types.default_block_frames * engine_mod.channels;
-    const content_end = std.math.cast(usize, bounce_range.content_frames *| engine_mod.channels) orelse buffer.len;
+    var run = RenderRun.begin(session, bounce_range);
+    defer run.finish();
+    run.isolated_track = track;
+    run.frames_left = buffer.len / engine_mod.channels;
     var offset: usize = 0;
-    while (offset < buffer.len) {
-        if (offset >= content_end) engine.transport.stop();
-        var end = @min(offset + block, buffer.len);
-        // Same boundary split as `RenderRun.next`.
-        if (offset < content_end) end = @min(end, content_end);
-        engine.processTrack(track, buffer[offset..end]);
-        offset = end;
-    }
-
-    resetDevices(session);
-    engine.transport.seekFrames(saved_pos);
-    engine.transport.loop_enabled = was_looping;
-    if (was_playing) engine.transport.play() else engine.transport.stop();
+    while (run.next(buffer[offset..])) |samples| offset += samples.len;
 }
 
 /// Render into `encoder`, which owns the output format. Same transport
@@ -164,6 +130,7 @@ pub fn writeEncoded(
 /// rule and the restore live in one place.
 const RenderRun = struct {
     session: *Session,
+    isolated_track: ?u16 = null,
     was_playing: bool,
     saved_pos: u64,
     was_looping: bool,
@@ -173,6 +140,8 @@ const RenderRun = struct {
 
     fn begin(session: *Session, bounce_range: Range) RenderRun {
         const engine = session.engine;
+        // A pending live stop, seek or loop must not override the first block.
+        engine.drainControls();
         const run: RenderRun = .{
             .session = session,
             .was_playing = engine.transport.playing,
@@ -210,7 +179,7 @@ const RenderRun = struct {
         if (self.frames_rendered < self.content_frames)
             frames = @intCast(@min(frames, self.content_frames - self.frames_rendered));
         const samples = block[0 .. frames * engine_mod.channels];
-        engine.process(samples);
+        if (self.isolated_track) |track| engine.processTrack(track, samples) else engine.process(samples);
         self.frames_left -= frames;
         self.frames_rendered += frames;
         return samples;
@@ -592,6 +561,21 @@ test "export refuses to overwrite a project file" {
     const data = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, path, std.testing.allocator, .limited(project_magic.len + 1));
     defer std.testing.allocator.free(data);
     try std.testing.expectEqualSlices(u8, &project_magic, data);
+}
+
+test "offline render honors its range with a stop and seek queued before export" {
+    var session = try Session.initDefaultWithSampleRate(std.testing.allocator, 48_000);
+    defer session.deinit();
+    try session.setInstrument(0, .poly_synth);
+    session.racks.items[0].pattern_player.?.addNote(.{ .pitch = 60, .start_beat = 1, .duration_beat = 0.5 });
+    const engine = session.engine;
+    _ = engine.send(.stop);
+    _ = engine.send(.{ .seek_frames = 1234 });
+    var buffer: [256 * engine_mod.channels]types.Sample = undefined;
+    render(&session, &buffer, 24_000);
+    try std.testing.expect(!std.mem.allEqual(types.Sample, &buffer, 0));
+    try std.testing.expectEqual(1234, engine.transport.position_frames);
+    try std.testing.expect(!engine.transport.playing);
 }
 
 test "rendering the same session twice gives the same audio" {

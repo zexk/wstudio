@@ -1509,11 +1509,13 @@ pub const Engine = struct {
         return self.master_spectrum.snapshot();
     }
 
-    /// Drains both command queues - `commands` (control/UI thread) and
-    /// `midi_commands` (live MIDI input's own thread, see its doc comment)
-    /// - through the same `applyCommand` body.
-    fn drainCommands(self: *Engine) void {
+    /// Audio thread, or offline owner before it saves the live transport.
+    pub fn drainControls(self: *Engine) void {
         while (self.commands.pop()) |cmd| self.applyCommand(cmd);
+    }
+
+    fn drainCommands(self: *Engine) void {
+        self.drainControls();
         // A lost key-up follows all the key-downs that filled the queue.
         // Leave messages arriving as we drain it for the next block.
         var lost: [2]u64 = undefined;
