@@ -968,6 +968,17 @@ test "input monitor keeps draining without reporting input dropouts on a resampl
     try std.testing.expect(app.audio_input.popDropout() == null);
 }
 
+test "turning input monitor off silences frames still in the queue" {
+    var app = try testApp();
+    defer app.deinit();
+    app.input_monitor = .on;
+    app.session.engine.monitorInput(&.{ 0.1, 0.2 });
+    try std.testing.expect(app.setInputMonitor(.off));
+    var out: [4]f32 = undefined;
+    app.session.engine.process(&out);
+    try std.testing.expectEqualSlices(f32, &.{ 0, 0, 0, 0 }, &out);
+}
+
 test "resample records the first playing block and excludes stopped callbacks" {
     var app = try testApp();
     defer app.deinit();

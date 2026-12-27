@@ -1292,6 +1292,12 @@ pub const Engine = struct {
         }
     }
 
+    pub fn clearMonitoredInput(self: *Engine) void {
+        self.lockGraph();
+        defer self.unlockGraph();
+        self.monitor_frames = .{};
+    }
+
     fn mixMonitoredInput(self: *Engine, out: []Sample) void {
         var frame: usize = 0;
         while (frame < out.len / channels) : (frame += 1) {

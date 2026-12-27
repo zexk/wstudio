@@ -3204,6 +3204,7 @@ pub const App = struct {
         } else if (mode != .on and !self.recordingInput() and self.audio_input.active != .none) {
             self.audio_input.stop();
         }
+        if (mode == .off or (mode == .auto and !self.recordingInput())) self.session.engine.clearMonitoredInput();
         self.input_monitor = mode;
         self.setStatus("input monitor {s}", .{@tagName(mode)});
         return true;
