@@ -3,57 +3,50 @@ const types = @import("../core/types.zig");
 
 const Sample = types.Sample;
 
-/// One RBJ-cookbook biquad section, same math as `dsp/eq.zig`'s peaking/
-/// filter bands but standalone here since `LoudnessMeter`'s K-weighting
-/// cascade needs a high-shelf stage `eq.zig` doesn't have.
+/// The high-pass poles lie very close to DC at 192 and 384 kHz.
+/// Keep the coefficients and feedback in double precision.
 const Biquad = struct {
-    b0: f32,
-    b1: f32,
-    b2: f32,
-    a1: f32,
-    a2: f32,
-    x1: f32 = 0.0,
-    x2: f32 = 0.0,
-    y1: f32 = 0.0,
-    y2: f32 = 0.0,
+    b0: f64,
+    b1: f64,
+    b2: f64,
+    a1: f64,
+    a2: f64,
+    x1: f64 = 0,
+    x2: f64 = 0,
+    y1: f64 = 0,
+    y2: f64 = 0,
 
-    fn highShelf(freq: f32, db_gain: f32, q: f32, sr: f32) Biquad {
-        const w0 = 2.0 * std.math.pi * freq / sr;
-        const cos_w0 = std.math.cos(w0);
-        const sin_w0 = std.math.sin(w0);
-        const a = std.math.pow(f32, 10.0, db_gain / 40.0);
-        const sqrt_a = std.math.sqrt(a);
-        const alpha = sin_w0 / (2.0 * q);
-
-        const b0_raw = a * ((a + 1.0) + (a - 1.0) * cos_w0 + 2.0 * sqrt_a * alpha);
-        const b1_raw = -2.0 * a * ((a - 1.0) + (a + 1.0) * cos_w0);
-        const b2_raw = a * ((a + 1.0) + (a - 1.0) * cos_w0 - 2.0 * sqrt_a * alpha);
-        const a0_raw = (a + 1.0) - (a - 1.0) * cos_w0 + 2.0 * sqrt_a * alpha;
-        const a1_raw = 2.0 * ((a - 1.0) - (a + 1.0) * cos_w0);
-        const a2_raw = (a + 1.0) - (a - 1.0) * cos_w0 - 2.0 * sqrt_a * alpha;
-
-        const inv_a0 = 1.0 / a0_raw;
-        return .{ .b0 = b0_raw * inv_a0, .b1 = b1_raw * inv_a0, .b2 = b2_raw * inv_a0, .a1 = a1_raw * inv_a0, .a2 = a2_raw * inv_a0 };
+    fn highShelf(sr: f64) Biquad {
+        // BS.1770 K-weighting pre-filter, as parameterised by libebur128.
+        const k = @tan(std.math.pi * 1681.9744509555319 / sr);
+        const q = 0.7071752369554196;
+        const vh = std.math.pow(f64, 10, 3.999843853973347 / 20.0);
+        const vb = std.math.pow(f64, vh, 0.4996667741545416);
+        const a0 = 1 + k / q + k * k;
+        return .{
+            .b0 = (vh + vb * k / q + k * k) / a0,
+            .b1 = 2 * (k * k - vh) / a0,
+            .b2 = (vh - vb * k / q + k * k) / a0,
+            .a1 = 2 * (k * k - 1) / a0,
+            .a2 = (1 - k / q + k * k) / a0,
+        };
     }
 
-    fn highPass(freq: f32, q: f32, sr: f32) Biquad {
-        const w0 = 2.0 * std.math.pi * freq / sr;
-        const cos_w0 = std.math.cos(w0);
-        const sin_w0 = std.math.sin(w0);
-        const alpha = sin_w0 / (2.0 * q);
-
-        const b0_raw = (1.0 + cos_w0) / 2.0;
-        const b1_raw = -(1.0 + cos_w0);
-        const b2_raw = b0_raw;
-        const a0_raw = 1.0 + alpha;
-        const a1_raw = -2.0 * cos_w0;
-        const a2_raw = 1.0 - alpha;
-
-        const inv_a0 = 1.0 / a0_raw;
-        return .{ .b0 = b0_raw * inv_a0, .b1 = b1_raw * inv_a0, .b2 = b2_raw * inv_a0, .a1 = a1_raw * inv_a0, .a2 = a2_raw * inv_a0 };
+    fn highPass(sr: f64) Biquad {
+        const k = @tan(std.math.pi * 38.13547087613982 / sr);
+        const q = 0.5003270373238773;
+        const a0 = 1 + k / q + k * k;
+        // The RLB stage specifies a fixed numerator even as the poles move.
+        return .{
+            .b0 = 1,
+            .b1 = -2,
+            .b2 = 1,
+            .a1 = 2 * (k * k - 1) / a0,
+            .a2 = (1 - k / q + k * k) / a0,
+        };
     }
 
-    fn process(self: *Biquad, x: f32) f32 {
+    fn process(self: *Biquad, x: f64) f64 {
         const y = self.b0 * x + self.b1 * self.x1 + self.b2 * self.x2 - self.a1 * self.y1 - self.a2 * self.y2;
         self.x2 = self.x1;
         self.x1 = x;
@@ -104,16 +97,8 @@ pub const StereoCorrelation = struct {
     }
 };
 
-/// ITU-R BS.1770-style K-weighted loudness meter (momentary/short-term/
-/// integrated LUFS). The K-weighting cascade (a +4dB head-diffraction
-/// shelf above ~1.7kHz, then a ~38Hz high-pass) is re-derived from the
-/// standard's analog pole/Q prototype via the same bilinear-transform
-/// cookbook formulas as `dsp/eq.zig`, generalised to whatever sample rate
-/// the project runs at - the same technique used by e.g. ffmpeg's
-/// `ebur128` filter to support non-48kHz rates. Both BS.1770 gates are
-/// applied to the integrated reading. Measured against libebur128 on steady
-/// tones it agrees within 0.26 LU at 1kHz and 0.04 LU at 50Hz/10kHz, and
-/// within 0.2 LU on programme with a long quiet passage.
+/// ITU-R BS.1770 K-weighted stereo loudness. Both gates apply to
+/// integrated LUFS. The histogram quantises the second pass to 0.1 LU.
 pub const LoudnessMeter = struct {
     shelf: [2]Biquad,
     hp: [2]Biquad,
@@ -152,7 +137,7 @@ pub const LoudnessMeter = struct {
         count: usize = 0,
         sum: f64 = 0,
 
-        fn push(self: *PowerBlock, power: f32, size: usize) ?f32 {
+        fn push(self: *PowerBlock, power: f64, size: usize) ?f32 {
             self.sum += power;
             self.count += 1;
             if (self.count < size) return null;
@@ -169,8 +154,8 @@ pub const LoudnessMeter = struct {
 
     pub fn init(sample_rate: u32) LoudnessMeter {
         const sr: f32 = @floatFromInt(@max(sample_rate, 1));
-        const shelf = Biquad.highShelf(1681.9744509555319, 3.999843853973347, 0.7071752369554196, sr);
-        const hp = Biquad.highPass(38.13547087613982, 0.5003270373238773, sr);
+        const shelf = Biquad.highShelf(sr);
+        const hp = Biquad.highPass(sr);
         return .{
             .shelf = .{ shelf, shelf },
             .hp = .{ hp, hp },
@@ -497,6 +482,27 @@ test "integrated gating uses overlapping 400 ms windows on intermittent tones" {
     }
     // Every sliding window contains one burst. libebur128 reads -26.014.
     try std.testing.expectApproxEqAbs(meter.momentary(), meter.integrated(), 0.06);
-    try std.testing.expectApproxEqAbs(@as(f32, -26.014), meter.integrated(), 0.35);
+    try std.testing.expectApproxEqAbs(@as(f32, -26.014), meter.integrated(), 0.06);
     try std.testing.expectEqual(@as(u64, 37), meter.integrated_blocks);
+}
+
+test "K-weighting matches libebur128 on steady stereo tones across rates" {
+    // Measured with libebur128 1.2.6, 0.1 peak per channel.
+    const cases = [_]struct { sr: u32, hz: u32, lufs: f32 }{
+        .{ .sr = 48_000, .hz = 1000, .lufs = -19.9933 },
+        .{ .sr = 8000, .hz = 1000, .lufs = -19.9804 },
+        .{ .sr = 192_000, .hz = 1700, .lufs = -18.2010 },
+        .{ .sr = 384_000, .hz = 30, .lufs = -29.0327 },
+        .{ .sr = 96_000, .hz = 10_000, .lufs = -16.6715 },
+    };
+    for (cases) |case| {
+        var meter = LoudnessMeter.init(case.sr);
+        const step = 2 * std.math.pi * @as(f64, @floatFromInt(case.hz)) / @as(f64, @floatFromInt(case.sr));
+        for (0..case.sr / 2) |i| {
+            const x: f32 = @floatCast(0.1 * @sin(step * @as(f64, @floatFromInt(i))));
+            _ = meter.pushFrame(x, x);
+        }
+        try std.testing.expectApproxEqAbs(case.lufs, meter.momentary(), 0.01);
+        try std.testing.expectApproxEqAbs(case.lufs, meter.integrated(), 0.08);
+    }
 }
