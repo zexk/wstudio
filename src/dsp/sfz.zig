@@ -189,9 +189,9 @@ fn appendRegion(allocator: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, sampl
     // constant folded into that ratio. Band-limiting all of it up front
     // instead cost 31 of the grand piano's 33 second load.
     const decoded = raw.samples[offset * raw.channel_count ..];
-    const rate_cents: f32 = @floatCast(1200.0 * std.math.log2(
+    const rate_cents = 1200.0 * std.math.log2(
         @as(f64, @floatFromInt(raw.sample_rate)) / @as(f64, @floatFromInt(sample_rate)),
-    ));
+    );
     const start = samples.items.len;
     if (decoded.len > std.math.maxInt(u32) - start) return error.OutputTooLarge;
     const count = frames - offset;
@@ -308,7 +308,7 @@ test "off-rate sample keeps its recorded frames and pays for it in tune" {
     // while the engine runs at 48k (soundfont_player.spawnVoice's `rate`).
     const r = bank.presets[0].regions[0];
     const rate = std.math.pow(f64, 2.0, @as(f64, r.tune_semitones) * 100.0 / 1200.0);
-    try std.testing.expectApproxEqAbs(@as(f64, 44_100), rate * 48_000, 0.5);
+    try std.testing.expectApproxEqAbs(@as(f64, 44_100), rate * 48_000, 1e-8);
 }
 
 test "SFZ reads inline headers and several opcodes per line" {

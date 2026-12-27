@@ -98,6 +98,7 @@ pub const SoundfontPlayer = struct {
 
         /// Fractional read position, in frames, into `font.sample_data`.
         read_pos: f64 = 0,
+        read_error: f64 = 0,
         /// Frames of `read_pos` advance per output frame (the resolved
         /// pitch ratio - sample-rate correction already happened at parse
         /// time, see soundfont.zig's `SoundFont.sample_data` doc comment).
@@ -627,10 +628,16 @@ fn renderVoice(
         buf[i * channels] += v.prev_l;
         buf[i * channels + 1] += v.prev_r;
 
-        v.read_pos += v.playback_rate;
+        // Compensate fractional steps so an exact end or loop boundary
+        // stays on its frame even far into the shared sample pool.
+        const step = v.playback_rate - v.read_error;
+        const next = v.read_pos + step;
+        v.read_error = (next - v.read_pos) - step;
+        v.read_pos = next;
         v.elapsed_frames += 1.0;
         if (can_loop and v.read_pos >= loop_end_f) {
             v.read_pos = loop_start_f + @mod(v.read_pos - loop_end_f, loop_end_f - loop_start_f);
+            v.read_error = 0;
         }
     }
     // A block shorter than the fade can leave just the interrupted voice
@@ -795,6 +802,33 @@ test "loaded soundfont is audible at the mapped note and silent for note-off aft
     var any_active = false;
     for (p.voices) |v| any_active = any_active or v.active;
     try std.testing.expect(!any_active);
+}
+
+test "a native 44.1 kHz voice ends or wraps at exactly 480 output frames" {
+    var p = try testPlayer();
+    defer p.deinit();
+    var region = p.font.?.presets[0].regions[0];
+    region.start = 0;
+    region.end = 441;
+    region.loop_start = 0;
+    region.loop_end = 441;
+    region.delay_s = 0;
+    region.attack_s = 0;
+    var pool = [_]f32{1} ** 441;
+    pool[0] = 0.25;
+    for ([_]bool{ false, true }) |loop| {
+        region.loops = loop;
+        var v = SoundfontPlayer.Voice{ .active = true, .region = region, .playback_rate = 44_100.0 / 48_000.0 };
+        var buf = [_]Sample{0} ** (961 * 2);
+        renderVoice(&v, &pool, buf[0..256], 2, 128, 48_000, 1, 0);
+        renderVoice(&v, &pool, buf[256..962], 2, 353, 48_000, 1, 0);
+        try std.testing.expectEqual(loop, v.active);
+        try std.testing.expectApproxEqAbs(if (loop) buf[0] else 0, buf[960], 1e-6);
+        if (loop) {
+            renderVoice(&v, &pool, buf[962..], 2, 480, 48_000, 1, 0);
+            try std.testing.expectApproxEqAbs(buf[0], buf[1920], 1e-6);
+        }
+    }
 }
 
 test "fractional SoundFont reads stay inside the selected region" {
