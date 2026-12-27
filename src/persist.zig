@@ -481,6 +481,26 @@ test "save/load round-trip persists a track's aux sends (master + group)" {
     try testing.expectApproxEqAbs(types.dbToGain(-18.0), last.level, 1e-4);
 }
 
+test "save/load keeps exact send gains at the limits and between them" {
+    const testing = std.testing;
+    var path = TestProjectPath.init();
+    defer path.deinit();
+    var session = try Session.initDefault(testing.allocator);
+    defer session.deinit();
+    const group = try session.addGroup("echo");
+    const levels = [_]f32{ -60, -11.5, -12.25, -6.25, -10.25, 10.25, 11, 12 };
+    for (levels, 0..) |db, i| {
+        session.setTrackSend(0, @intCast(i), if (i % 2 == 0) .master else .{ .group = group }, db, i % 3 == 0);
+    }
+
+    var loaded = try testRoundTrip(&session, try path.get());
+    defer loaded.deinit();
+    for (session.project.tracks.items[0].sends, loaded.project.tracks.items[0].sends, levels) |a, b, db| {
+        errdefer std.debug.print("send level {d} dB\n", .{db});
+        try testing.expectEqual(a, b);
+    }
+}
+
 test "sidechain defaults to a track source without sends" {
     const testing = std.testing;
     const snap: Snapshot = .{
