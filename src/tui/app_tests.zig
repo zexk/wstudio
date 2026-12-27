@@ -8274,6 +8274,17 @@ test "arrangement clipboard undo restores sections on a one-track project" {
     try std.testing.expectEqual(@as(u32, 128), app.session.project.sections.items[0].tick);
 }
 
+test "arrangement clipboard keeps linewise placement when a track is added" {
+    var app = try arrangementApp();
+    defer app.deinit();
+    try stampArrangementTestClip(&app);
+    typeKeys(&app, "Vy");
+    _ = try app.session.addTrack("extra");
+    typeKeys(&app, "j4lp");
+    try std.testing.expect(app.session.arrangement.lane(0).?.clipAt(128) != null);
+    try std.testing.expect(app.session.arrangement.lane(1).?.clipAt(128) == null);
+}
+
 test "arrangement clips: yank/paste, count-move, kind guard, undo" {
     var app = try testApp();
     defer app.deinit();

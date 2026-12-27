@@ -592,8 +592,8 @@ fn yankSelection(app: *App) void {
         .clips = owned,
         .lane_offsets = owned_offsets,
         .width_ticks = hi - r.lo,
-        .lane_lo = @intCast(lanes.lo),
         .lane_span = @intCast(lanes.height()),
+        .linewise = app.arr_visual_lane_anchor == null,
     };
     app.setStatus("yanked {d} clip(s) over {d} bar(s) x {d} lane(s)", .{ owned.len, barsSpanned(&app.session.project, r.lo, hi - r.lo), lanes.height() });
     exitVisual(app);
@@ -704,8 +704,8 @@ fn pasteSelection(app: *App, insert: bool) void {
     // keeps its own absolute lanes, so pasting a whole section back can't
     // slide the song down a track; a narrower one lands on the cursor lane,
     // clamped to keep the block on-screen. Same rule the step grids use.
-    const base_lane: usize = if (clip.lane_span >= lane_count)
-        clip.lane_lo
+    const base_lane: usize = if (clip.linewise or clip.lane_span >= lane_count)
+        0
     else
         @min(app.cursor, lane_count - clip.lane_span);
     const kind_ok = struct {

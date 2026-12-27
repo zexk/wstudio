@@ -329,9 +329,8 @@ pub const ArrRangeClip = struct {
     clips: []ws.Clip,
     lane_offsets: []u16,
     width_ticks: u32,
-    /// Topmost lane the yank came from, and how many lanes it spanned.
-    lane_lo: u16 = 0,
     lane_span: u16 = 1,
+    linewise: bool,
 
     pub fn deinit(self: *const ArrRangeClip, allocator: std.mem.Allocator) void {
         for (self.clips) |*c| c.deinit(allocator);
