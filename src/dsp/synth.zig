@@ -698,8 +698,8 @@ pub const PolySynth = struct {
     arp_index:       usize   = 0,
     arp_gate_open:   bool    = false,
     arp_rand:        u32     = 0x2545F491,
-    /// Notes currently in rotation: mirrors held_notes while any key is
-    /// down, frozen at its last value across a release when arp_hold is on.
+    /// Hold freezes the chord on key-up. A new press rebuilds it from
+    /// the keys physically down, replacing it after the last key-up.
     arp_latch_notes: [16]u7  = [_]u7{0} ** 16,
     arp_latch_vel:   [16]f32 = [_]f32{0} ** 16,
     arp_latch_art:   [16]dsp.Articulation = [_]dsp.Articulation{.neutral} ** 16,
@@ -1507,13 +1507,7 @@ pub const PolySynth = struct {
     pub fn noteOff(self: *PolySynth, note: u7) void {
         if (self.arp_on) {
             self.popHeld(note);
-            if (self.held_count > 0) {
-                self.arpUpdateLatch();
-            } else if (!self.arp_hold) {
-                self.arpReleaseActive();
-                self.arp_latch_count = 0;
-                self.arp_index = 0;
-            }
+            self.arpFollowHeld();
             return;
         }
         var oldest: ?*Voice = null;
@@ -1676,6 +1670,16 @@ pub const PolySynth = struct {
         @memcpy(self.arp_latch_notes[0..self.held_count], self.held_notes[0..self.held_count]);
         @memcpy(self.arp_latch_vel[0..self.held_count], self.held_velocities[0..self.held_count]);
         @memcpy(self.arp_latch_art[0..self.held_count], self.held_art[0..self.held_count]);
+    }
+
+    fn arpFollowHeld(self: *PolySynth) void {
+        if (self.arp_hold or self.arp_latch_count == self.held_count) return;
+        self.arpUpdateLatch();
+        if (self.held_count == 0) {
+            self.arpReleaseActive();
+            self.arp_gate_open = false;
+            self.arp_index = 0;
+        }
     }
 
     /// Release every currently active voice (there's nothing else sounding
@@ -1891,6 +1895,8 @@ pub const PolySynth = struct {
         defer self.render_offset +|= @intCast(frames);
         if (!self.wt_lock.tryLock()) return;
         defer self.wt_lock.unlock();
+        // Hold can be switched off after the last key-up.
+        if (self.arp_on) self.arpFollowHeld();
         self.smoothControllers(frames);
 
         // Block-rate LFOs: sample once before the voice loop so all voices
@@ -5359,6 +5365,55 @@ test "arp hold keeps cycling the last chord after every key releases" {
 
     try std.testing.expectEqual(@as(u8, 1), synth.arp_latch_count);
     try std.testing.expectEqual(@as(u7, 60), arpFiredNote(&synth));
+    var buf: [128]Sample = @splat(0);
+    synth.processBlock(&buf);
+    synth.arp_hold = false;
+    synth.processBlock(&buf);
+    try std.testing.expectEqual(0, synth.arp_latch_count);
+    try std.testing.expect(!synth.arp_gate_open);
+    try std.testing.expectEqual(.release, synth.voices[synth.newest_voice].stage);
+}
+
+test "arp hold keeps a released chord intact until the next chord or Hold off" {
+    var s = try testSynth();
+    defer s.deinit();
+    s.arp_on = true;
+    s.arp_hold = true;
+    s.noteOnArt(60, 0.5, .{ .pan = -0.5 });
+    s.noteOn(64, 0.75);
+    s.noteOn(67, 1);
+    for ([_]u7{ 60, 67, 64 }) |note| s.noteOff(note);
+    try std.testing.expectEqualSlices(u7, &.{ 60, 64, 67 }, s.arp_latch_notes[0..s.arp_latch_count]);
+    try std.testing.expectEqual(0.5, s.arp_latch_vel[0]);
+    try std.testing.expectEqual(-0.5, s.arp_latch_art[0].pan);
+    s.noteOn(69, 1);
+    s.noteOff(69);
+    try std.testing.expectEqualSlices(u7, &.{69}, s.arp_latch_notes[0..s.arp_latch_count]);
+    const id = s.next_voice_id;
+    s.setParamAbsolute(121, 0);
+    var buf: [512]Sample = @splat(0);
+    for (0..32) |_| s.processBlock(&buf);
+    try std.testing.expectEqual(0, s.arp_latch_count);
+    try std.testing.expect(!s.arp_gate_open);
+    try std.testing.expectEqual(id, s.next_voice_id);
+}
+
+test "arp Hold off follows the keys that are still down" {
+    var s = try testSynth();
+    defer s.deinit();
+    s.arp_on = true;
+    s.arp_hold = true;
+    s.noteOn(60, 1);
+    s.noteOn(67, 1);
+    s.noteOff(60);
+    try std.testing.expectEqual(2, s.arp_latch_count);
+    s.adjustParam(121, 1);
+    var buf: [128]Sample = @splat(0);
+    s.processBlock(&buf);
+    try std.testing.expectEqualSlices(u7, &.{67}, s.arp_latch_notes[0..s.arp_latch_count]);
+    s.noteOff(67);
+    try std.testing.expectEqual(0, s.arp_latch_count);
+    try std.testing.expect(!s.arp_gate_open);
 }
 
 test "arp without hold releases and clears the latch once all keys are up" {
