@@ -1415,7 +1415,7 @@ pub const App = struct {
                 const start = first_stopped_ns orelse note.at_ns;
                 first_stopped_ns = start;
                 const seconds = @as(f64, @floatFromInt(note.at_ns - start)) / std.time.ns_per_s;
-                break :blk seconds * self.session.project.tempo_bpm / 60.0;
+                break :blk self.session.project.beatAtSeconds(seconds);
             };
             const start_beat = @mod(beat, pp.length_beats);
             if (pp.noteStartsAt(note.pitch, start_beat)) continue;

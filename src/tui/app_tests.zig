@@ -100,6 +100,19 @@ fn synthEditorApp() !App {
     return app;
 }
 
+test ":capture-midi times stopped notes through tempo changes" {
+    var app = try pianoRollApp();
+    defer app.deinit();
+    try app.session.project.setTempoPoint(.{ .beat = 1, .bpm = 60 });
+    app.tick(100 * std.time.ns_per_s);
+    app.rememberMidiNote(0, 60, 127, 99 * std.time.ns_per_s, 0, false);
+    app.rememberMidiNote(0, 64, 127, 100 * std.time.ns_per_s, 0, false);
+    commands.run(&app, "capture-midi");
+    const pp = &app.session.racks.items[0].pattern_player.?;
+    try std.testing.expect(pp.noteAt(60, 0) != null);
+    try std.testing.expect(pp.noteAt(64, 1.5) != null);
+}
+
 test ":capture-midi recovers stopped and rolling notes as one undoable edit" {
     var app = try pianoRollApp();
     defer app.deinit();
