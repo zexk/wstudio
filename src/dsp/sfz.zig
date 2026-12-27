@@ -66,6 +66,7 @@ pub fn parse(
     name: []const u8,
     target_sample_rate: u32,
 ) !SampleBank {
+    if (target_sample_rate == 0) return error.InvalidValue;
     var samples: std.ArrayListUnmanaged(f32) = .empty;
     errdefer samples.deinit(allocator);
     var regions: std.ArrayListUnmanaged(Region) = .empty;
@@ -170,9 +171,9 @@ fn apply(s: *Settings, key: []const u8, value: []const u8) ParseError!void {
     } else if (std.mem.eql(u8, key, "pitch_keycenter")) {
         s.root_key = try midi(value);
     } else if (std.mem.eql(u8, key, "pitch_keytrack")) {
-        s.scale_tuning_cents = try float(value);
+        s.scale_tuning_cents = try boundedFloat(value, -1200, 1200);
     } else if (std.mem.eql(u8, key, "tune")) {
-        s.tune_cents = try float(value);
+        s.tune_cents = try boundedFloat(value, -12_000, 12_000);
     } else if (std.mem.eql(u8, key, "volume")) {
         s.volume_db = try boundedFloat(value, min_volume_db, max_volume_db);
     } else if (std.mem.eql(u8, key, "global_volume")) {
@@ -330,6 +331,44 @@ fn expectRejected(dir: std.Io.Dir, text: []const u8, rate: u32, expected: ParseE
         return std.testing.expectEqual(@as(anyerror, expected), err);
     defer bank.deinit();
     return error.ExpectedParseFailure;
+}
+
+test "SFZ rejects unplayable pitch ratios in looped regions" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try writeTestSample(tmp.dir);
+    inline for (.{ "pitch_keytrack", "tune" }) |key| {
+        inline for (.{ "1e38", "-1e38" }) |value| {
+            try expectRejected(tmp.dir, "<region> sample=tone.wav loop_mode=loop_continuous loop_end=1 " ++ key ++ "=" ++ value, 48_000, error.InvalidValue);
+        }
+    }
+}
+
+test "SFZ rejects a zero target rate before building playback ratios" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try writeTestSample(tmp.dir);
+    try expectRejected(tmp.dir, "<region> sample=tone.wav", 0, error.InvalidValue);
+}
+
+test "SFZ pitch limits keep looped voices finite on the outermost keys" {
+    const Player = @import("soundfont_player.zig").SoundfontPlayer;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try writeTestSample(tmp.dir);
+    for ([_][]const u8{ "tune=12000 pitch_keytrack=1200", "tune=-12000 pitch_keytrack=-1200" }) |pitch| {
+        var buf: [128]u8 = undefined;
+        const text = try std.fmt.bufPrint(&buf, "<region> sample=tone.wav loop_mode=loop_continuous loop_end=1 {s}", .{pitch});
+        var p = Player.init(std.testing.allocator, 48_000);
+        defer p.deinit();
+        p.font = try parse(p.allocator, std.testing.io, tmp.dir, text, "Test", p.sample_rate);
+        p.trigger(0, 1, 0);
+        p.trigger(127, 1, 0);
+        var out = [_]f32{0} ** 128;
+        p.processBlock(&out);
+        for (out) |sample| try std.testing.expect(std.math.isFinite(sample));
+        for (p.voices[0..2]) |v| try std.testing.expect(v.active and v.playback_rate > 0 and std.math.isFinite(v.playback_rate));
+    }
 }
 
 test "SFZ rejects excessive volume before converting decibels to gain" {
