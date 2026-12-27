@@ -1277,7 +1277,7 @@ pub const Slicer = struct {
         const pad = &self.slices[index];
         var spans = pad_mod.ModSlices{ .pad = pad, .buf = buf, .sr = sr };
         while (spans.next()) |span| for (&self.voices[index]) |*sv| {
-            if (!sv.active) continue;
+            if (!sv.active and sv.v.steal_fade == 0) continue;
             pad_mod.renderVoice(&sv.v, pad, span, 2, @intCast(span.len / 2), sr);
             if (!sv.v.active) sv.active = false;
         };

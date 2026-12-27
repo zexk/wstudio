@@ -543,8 +543,9 @@ pub fn release(voice: *Voice) void {
 /// level the stolen voice was mid-cycle. No-op for a free slot, and for a
 /// voice that never wrote a sample.
 pub fn carryStealTail(fresh: *Voice, stolen: Voice) void {
-    if (!stolen.active) return;
-    carryTailPair(fresh, stolen.prev_l, stolen.prev_r);
+    var tail: ChokeTail = .{};
+    tail.add(&stolen);
+    tail.carry(fresh);
 }
 
 /// A choke can interrupt several voices, even in the middle of a fade.
@@ -552,12 +553,19 @@ pub const ChokeTail = struct {
     left: f32 = 0,
     right: f32 = 0,
 
+    fn add(self: *ChokeTail, v: *const Voice) void {
+        if (v.active) {
+            self.left += v.prev_l;
+            self.right += v.prev_r;
+        }
+        self.left += v.steal_tail_l * v.steal_fade;
+        self.right += v.steal_tail_r * v.steal_fade;
+    }
+
     pub fn cut(self: *ChokeTail, voices: anytype) void {
         for (voices) |*voice| {
-            if (!voice.active) continue;
-            const v = &voice.v;
-            self.left += v.prev_l + v.steal_tail_l * v.steal_fade;
-            self.right += v.prev_r + v.steal_tail_r * v.steal_fade;
+            if (!voice.active and voice.v.steal_fade == 0) continue;
+            self.add(&voice.v);
             voice.* = .{};
         }
     }
@@ -701,6 +709,8 @@ pub fn renderVoice(
         return;
     }
 
+    defer voice.block_start = 0;
+
     // ~1ms declick for the waveform this voice interrupted by stealing its
     // slot (see `carryStealTail`). Ahead of every early return below, since a
     // pad with nothing to play still owes the stolen voice its fade-out.
@@ -714,6 +724,8 @@ pub fn renderVoice(
         }
         if (voice.steal_fade < 0.0) voice.steal_fade = 0.0;
     }
+    // A very short replacement can finish before the stolen voice's fade.
+    if (!voice.active) return;
     const len = pad.samples.len;
     // zig fmt: off
     if (len == 0) { voice.active = false; return; }
@@ -814,7 +826,6 @@ pub fn renderVoice(
         voice.out_played += 1.0;
         if (voice.release_frames >= 0.0) voice.release_frames += 1.0;
     }
-    voice.block_start = 0;
 }
 
 fn grainFrames(sr: f64, method: WarpMethod) f64 {
@@ -943,7 +954,6 @@ fn renderVoiceStretched(
         st.ideal_src += ideal_step;
         voice.played = if (pad.reverse) hi - 1.0 - st.cur_src else st.cur_src - lo;
     }
-    voice.block_start = 0;
 }
 
 /// Search `[-search_r, +search_r]` source frames around `nominal_src` for the

@@ -351,7 +351,7 @@ pub const Sampler = struct {
 
         var spans = pad_dsp.ModSlices{ .pad = &self.pad, .buf = buf, .sr = sr };
         while (spans.next()) |span| for (&self.voices) |*nv| {
-            if (!nv.active) continue;
+            if (!nv.active and nv.v.steal_fade == 0) continue;
             // Effective pad: pad params + this voice's chromatic transpose.
             // The value copy shares the `samples` slice (no allocation).
             var eff = self.pad;
@@ -758,6 +758,44 @@ test "a mid-block trigger renders from its block_start offset, not the block top
     var head: f32 = 0.0;
     for (buf[0..16]) |x| head = @max(head, @abs(x));
     try std.testing.expect(head > 0.0001);
+}
+
+test "a pad steal tail outlives a short replacement across buffers" {
+    var s = try Sampler.init(std.testing.allocator, 48_000);
+    defer s.deinit();
+    const samples = try std.testing.allocator.alloc(f32, 32);
+    @memset(samples, 1);
+    s.setSamples(samples, "DC");
+    s.pad.attack_s = 0;
+    s.pad.release_s = 0;
+    s.mono = true;
+    s.trigger(60, 1, 0);
+    var buf = [_]Sample{0} ** 128;
+    s.processBlock(buf[0..16]);
+
+    // At +4 octaves the replacement is done in two frames. The fade
+    // should still be audible in the second buffer, then end at 1 ms.
+    @memset(&buf, 0);
+    s.trigger(108, 0.5, 0);
+    s.processBlock(buf[0..16]);
+    try std.testing.expect(!s.voices[0].active);
+    s.processBlock(buf[16..]);
+    try std.testing.expectApproxEqAbs(@as(f32, 1 - 8.0 / 48.0), buf[16], 1e-5);
+    try std.testing.expectEqual(0, buf[100]);
+}
+
+test "stealing a pad slot twice before rendering preserves the interrupted sound" {
+    var s = try Sampler.init(std.testing.allocator, 48_000);
+    defer s.deinit();
+    const samples = try std.testing.allocator.alloc(f32, 256);
+    @memset(samples, 1);
+    s.setSamples(samples, "DC");
+    s.pad.attack_s = 0;
+    for (0..Sampler.max_voices) |_| s.trigger(60, 0.125, 0);
+    var buf = [_]Sample{0} ** 16;
+    s.processBlock(&buf);
+    for (0..Sampler.max_voices + 1) |_| s.trigger(60, 0.125, 0);
+    try std.testing.expectEqual(0.125, s.voices[0].v.steal_tail_l);
 }
 
 test "a mono retrigger ramps the cut voices out instead of stepping to the new one" {
