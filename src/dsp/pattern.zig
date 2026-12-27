@@ -51,8 +51,19 @@ pub const PitchBendCurve = struct {
         var result: PitchBendCurve = .{};
         for (self.points[0..@min(self.count, max_pitch_bend_points)]) |point| {
             if (!std.math.isFinite(point.position) or !std.math.isFinite(point.semitones)) continue;
-            _ = result.setPoint(point.position, point.semitones);
+            result.points[result.count] = .{
+                .position = std.math.clamp(point.position, 0, 1),
+                .semitones = point.semitones,
+            };
+            result.count += 1;
         }
+        // A dragged point can meet its neighbour. Stable sorting keeps
+        // both sides of that jump where setPoint would replace one.
+        std.mem.sort(PitchBendPoint, result.points[0..result.count], {}, struct {
+            fn lessThan(_: void, a: PitchBendPoint, b: PitchBendPoint) bool {
+                return a.position < b.position;
+            }
+        }.lessThan);
         return result;
     }
 

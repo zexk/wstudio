@@ -3006,6 +3006,31 @@ test "a loaded project renders sample-identical to the session that saved it" {
     }
 }
 
+test "save/load keeps both sides of a vertical pitch bend" {
+    const testing = std.testing;
+    var path = TestProjectPath.init();
+    defer path.deinit();
+    var session = try Session.initDefault(testing.allocator);
+    defer session.deinit();
+    try session.setInstrument(0, .poly_synth);
+    const pp = &session.racks.items[0].pattern_player.?;
+    pp.addNote(.{ .pitch = 60, .start_beat = 0, .duration_beat = 2 });
+    const curve = &pp.notes[0].pitch_bend;
+    try testing.expect(curve.setPoint(0, 0));
+    try testing.expect(curve.setPoint(0.5, 2));
+    try testing.expect(curve.setPoint(1, 9));
+    try testing.expect(curve.movePoint(1, 1, 2));
+    try testing.expectEqual(1, curve.valueAt(0.5));
+    try session.stampClip(0, 0);
+
+    var loaded = try testRoundTrip(&session, try path.get());
+    defer loaded.deinit();
+    const restored = loaded.racks.items[0].pattern_player.?.notes[0].pitch_bend;
+    try testing.expectEqual(1, restored.valueAt(0.5));
+    try testing.expectEqualDeep(curve.*, restored);
+    try testing.expectEqualDeep(curve.*, loaded.arrangement.lane(0).?.clips.items[0].content.melodic.notes[0].pitch_bend);
+}
+
 test "save/load preserves per-note pitch bend breakpoints" {
     const testing = std.testing;
     var project_path = TestProjectPath.init();
