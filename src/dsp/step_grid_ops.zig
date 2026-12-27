@@ -497,7 +497,8 @@ fn scanSteps(self: anytype, lane_len: []const u16, lane_count: usize, frames: u3
     if (position != self.last_pos_frames or @abs(@as(f64, @floatFromInt(rank)) - step) > tolerance) {
         // Swing can put a sorted tick one rank late, and microtiming
         // can delay it another half step. Check the actual onset below.
-        rank = @as(u64, @intFromFloat(step)) -| 1;
+        const lookback = if (self.song_mode) @as(u64, steps_per_beat / 2) + 1 else 1;
+        rank = @as(u64, @intFromFloat(step)) -| lookback;
         // Hits scheduled off the old position belong to a timeline that no
         // longer runs; dropping them is what a seek does to a roll's tail.
         for (&self.rolls) |*r| r.* = null;
@@ -510,10 +511,10 @@ fn scanSteps(self: anytype, lane_len: []const u16, lane_count: usize, frames: u3
     // the future has to be considered early. The hits themselves are emitted
     // by `drainRolls` once their real positions land in a block.
     const end = pos_f + @as(f64, @floatFromInt(frames));
-    const max_early = step_beats * 0.5;
     while (true) {
         const step_k = swingStep(rank, steps_per_beat, swing_pct);
         const fire_beat = @as(f64, @floatFromInt(step_k)) * step_beats + swingDelay(step_k, step_beats, steps_per_beat, swing_pct);
+        const max_early = if (self.song_mode) songLookahead(self, step_k, step_beats) else step_beats * 0.5;
         const earliest: f64 = @floatFromInt(self.transport.framesAtBeats(fire_beat - max_early));
         if (earliest >= end) break;
         // A roll on another lane may choke a note we haven't scheduled yet.
@@ -665,11 +666,63 @@ test "step grid seek includes swung and delayed slicer attacks" {
     try checkDelayedSeek(Slicer, 75, 0, 9000);
 }
 
+fn checkSongOffset(comptime Grid: type, micro: i8, target: u64) !void {
+    const allocator = std.testing.allocator;
+    var transport: @import("../transport.zig").Transport = .{ .sample_rate = 48_000, .playing = true };
+    var grid = try Grid.init(allocator, 48_000, &transport);
+    defer grid.deinit();
+    const samples = try allocator.alloc(f32, 32);
+    @memset(samples, 0.5);
+    if (Grid == DrumMachine) grid.setPadSamples(0, samples, "rim") else grid.setSamples(samples, "rim");
+    grid.toggleStep(0, 1);
+    grid.setStepMicro(0, 1, micro);
+    grid.setSongClips(&.{.{
+        .start_step = 0,
+        .span_steps = 32,
+        .step_count = grid.step_count,
+        .steps_per_beat = 4,
+        .midi = try Grid.dupeMidi(allocator, &grid.midi),
+    }}, 32, 32);
+    grid.song_mode = true;
+    for ([_]u64{ 0, target - 40 }) |start| {
+        grid.resetAll();
+        transport.seekFrames(start);
+        while (transport.position_frames <= target) : (transport.advance(128)) {
+            var block = [_]f32{0} ** 256;
+            grid.processBlock(&block);
+            const offset = @as(usize, @min(128, target - transport.position_frames)) * 2;
+            try std.testing.expect(std.mem.allEqual(f32, block[0..offset], 0));
+            if (offset < block.len) try std.testing.expect(!std.mem.allEqual(f32, block[offset..], 0));
+        }
+    }
+}
+
+test "step grid song timing uses the drum clip step for early hits" {
+    try checkSongOffset(DrumMachine, -50, 3000);
+}
+
+test "step grid song timing uses the slicer clip step for late hits" {
+    try checkSongOffset(@import("slicer.zig").Slicer, 50, 9000);
+}
+
 test "swing delays off-beat sixteenths at canonical tick resolution" {
     const order = [_]u64{ 7, 9, 10, 8, 11, 12 };
     for (order, 7..) |index, rank| try std.testing.expectEqual(index, swingStep(rank, 32, 65));
     try std.testing.expectApproxEqAbs(@as(f64, 3000), swingDelay(8, 750, 32, 75), 1e-9);
     try std.testing.expectEqual(@as(f64, 0), swingDelay(1, 750, 32, 75));
+}
+
+/// Microtiming is a fraction of the clip step. Only extend the scan
+/// near a coarser clip, so dense patterns keep their short lookahead.
+fn songLookahead(self: anytype, step: u64, step_beats: f64) f64 {
+    var half = step_beats * 0.5;
+    for (self.song_clips[0..self.song_clip_count]) |*clip| {
+        if (clip.steps_per_beat >= self.song_steps_per_beat or step >= clip.start_step +| clip.span_steps) continue;
+        const span = 0.5 / @as(f64, @floatFromInt(@max(1, clip.steps_per_beat)));
+        if (@as(f64, @floatFromInt(clip.start_step -| step)) * step_beats <= span)
+            half = @max(half, span);
+    }
+    return half;
 }
 
 /// Fire lanes for absolute step `step_k` from the song timeline. Past
