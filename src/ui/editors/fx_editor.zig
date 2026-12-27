@@ -1017,10 +1017,16 @@ fn pasteFx(app: *App, target: EqTarget) void {
     const before = history.captureFx(app, target);
     var pasted: usize = 0;
     while (pasted < count) : (pasted += 1) {
-        _ = fx.insertDupe(app.session.allocator, pos + pasted, source, app.session.project.sample_rate) catch |err| {
+        const unit = fx.insertDupe(app.session.allocator, pos + pasted, source, app.session.project.sample_rate) catch |err| {
             app.setStatus("pasted {d} of {d}: {s}", .{ pasted, count, @errorName(err) });
             break;
         };
+        if (unit.payload == .sidechain) {
+            if (unit.payload.sidechain.sidechain_source) |sc| {
+                if (!sourceAvailable(app, currentConsumer(app), sc.track, sc.is_group))
+                    unit.payload.sidechain.sidechain_source = null;
+            }
+        }
     }
     history.pushFxIfOk(app, before, pasted != 0);
     if (pasted == 0) return;
@@ -1128,6 +1134,14 @@ pub fn stepParam(app: *App, p: *FxPayload, idx: usize, value: f32) void {
     setParam(app, p, idx, value);
 }
 
+fn sourceAvailable(app: *App, consumer: ws.Session.SidechainConsumer, index: u16, group: bool) bool {
+    if (group) {
+        if (index >= app.session.groups.len or app.session.groups[index] == null) return false;
+        if (consumer == .track or (consumer == .group and index >= consumer.group)) return false;
+    } else if (index >= app.session.racks.items.len) return false;
+    return !app.session.sidechainWouldCycle(consumer, .{ .track = index, .is_group = group });
+}
+
 // Steppers must skip feedback loops to reach tracks beyond their own.
 // Groups only render after all tracks, in bank order.
 pub fn setSource(app: *App, p: *FxPayload, consumer: ws.Session.SidechainConsumer, value: f32, stepping: bool) void {
@@ -1143,8 +1157,7 @@ pub fn setSource(app: *App, p: *FxPayload, consumer: ws.Session.SidechainConsume
         }
         const index: u16 = @intFromFloat(@abs(candidate) - 1);
         const group = candidate < 0;
-        const unavailable = group and (consumer == .track or (consumer == .group and index >= consumer.group) or app.session.groups[index] == null);
-        if (unavailable or app.session.sidechainWouldCycle(consumer, .{ .track = index, .is_group = group })) {
+        if (!sourceAvailable(app, consumer, index, group)) {
             if (stepping) continue;
             app.setStatus("sidechain source unavailable", .{});
             return;

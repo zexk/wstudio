@@ -755,6 +755,22 @@ test ":import-midi undo restores notes events and tempo" {
     try std.testing.expectEqual(@as(usize, 2), app.session.project.tempo_points.items.len);
 }
 
+test "command validation for FX register paste clears an unusable source only on the new unit" {
+    var app = try testApp();
+    defer app.deinit();
+    const duck = try app.session.master_fx.insert(app.allocator, 0, .sidechain, app.session.project.sample_rate);
+    duck.payload.sidechain.sidechain_source = .{ .track = 0 };
+    spectrum_ed.switchToMaster(&app);
+    typeKeys(&app, "y");
+    spectrum_ed.switchToTrack(&app, 0);
+    typeKeys(&app, "P");
+    try std.testing.expect(app.session.racks.items[0].fx.units.items[0].payload.sidechain.sidechain_source == null);
+    spectrum_ed.switchToTrack(&app, 1);
+    typeKeys(&app, "P");
+    const copied = app.session.racks.items[1].fx.units.items[0].payload.sidechain.sidechain_source.?;
+    try std.testing.expectEqual(@as(u16, 0), copied.track);
+}
+
 test ":export-midi protects project and failed-write destinations" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
