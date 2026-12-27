@@ -9586,6 +9586,23 @@ test "editor command state counts available sidechain sources past the current t
     try std.testing.expect(sidechain.sidechain_source == null);
 }
 
+test "editor command state keeps counted sampler nudges on named choices" {
+    var app = try testApp();
+    defer app.deinit();
+    app.drum_track = 2;
+    app.sampler_target = .{ .drum = 2 };
+    app.view = .sampler_editor;
+    app.sampler_param = ws.dsp.pad.mod_dest_id;
+    const pad = &app.drumMachine().pads[0].?.pad;
+    var block: [64]types.Sample = undefined;
+    typeKeys(&app, "2L");
+    app.session.engine.process(&block);
+    try std.testing.expectEqual(.gain, pad.mod_dest);
+    typeKeys(&app, "H");
+    app.session.engine.process(&block);
+    try std.testing.expectEqual(.pitch, pad.mod_dest);
+}
+
 test "pendingCmdText renders operator, count, and visual width" {
     var app = try testApp();
     defer app.deinit();

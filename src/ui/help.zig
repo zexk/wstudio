@@ -360,7 +360,7 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.key("j / k",        "select parameter");
     t.key("gg / gG",       "jump to first / last parameter");
     t.key("h / l",        "adjust value (fine), count-scaled (64l)");
-    t.key("H / L",        "adjust curve on attack/decay/release/fade params; coarse ×10 elsewhere");
+    t.key("H / L",        "adjust envelope/fade curves, step named choices by one, other values by ×10");
     t.key("[ / ]",        "previous / next pad or slice");
     t.key("gt",           "next pad or slice; with a count, that one (12gt = slot 12)");
     t.key("J / K",        "jump a whole bank of 8 pads/slices (same slot, next/prev bank)");
