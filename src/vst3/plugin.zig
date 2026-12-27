@@ -55,10 +55,17 @@ const MemoryStream = struct {
     }
     fn write(raw: *anyopaque, source: *const anyopaque, count: i32, written: ?*i32) callconv(abi.abi_callconv) abi.Result {
         const self = from(raw);
+        if (written) |out| out.* = 0;
         if (count < 0) return -1;
+        if (count == 0) return 0;
         const len: usize = @intCast(count);
         const end = std.math.add(usize, self.position, len) catch return -1;
-        self.data.resize(self.allocator, end) catch return -1;
+        // Plugins can seek back to patch a length after writing the payload.
+        const old_len = self.data.items.len;
+        if (end > old_len) {
+            self.data.resize(self.allocator, end) catch return -1;
+            if (self.position > old_len) @memset(self.data.items[old_len..self.position], 0);
+        }
         @memcpy(self.data.items[self.position..end], @as([*]const u8, @ptrCast(source))[0..len]);
         self.position = end;
         if (written) |out| out.* = count;
@@ -1532,6 +1539,27 @@ test "VST3 memory stream reads writes and seeks" {
     var output: [5]u8 = undefined;
     try std.testing.expectEqual(@as(abi.Result, 0), stream.interface.vtable.read(&stream.interface, &output, output.len, &count));
     try std.testing.expectEqualStrings(input, &output);
+}
+
+test "VST3 state stream keeps the payload when a plugin patches its header" {
+    var stream = MemoryStream.init(std.testing.allocator);
+    defer stream.deinit();
+    const api = stream.interface.vtable;
+    try std.testing.expectEqual(0, api.write(&stream.interface, "00patch", 7, null));
+    try std.testing.expectEqual(0, api.seek(&stream.interface, 0, 0, null));
+    try std.testing.expectEqual(0, api.write(&stream.interface, "05", 2, null));
+    try std.testing.expectEqualStrings("05patch", stream.data.items);
+}
+
+test "VST3 state stream fills a gap when a plugin seeks forward before writing" {
+    var stream = MemoryStream.init(std.testing.allocator);
+    defer stream.deinit();
+    const api = stream.interface.vtable;
+    try std.testing.expectEqual(0, api.seek(&stream.interface, 3, 0, null));
+    try std.testing.expectEqual(0, api.write(&stream.interface, "", 0, null));
+    try std.testing.expectEqual(0, stream.data.items.len);
+    try std.testing.expectEqual(0, api.write(&stream.interface, "patch", 5, null));
+    try std.testing.expectEqualStrings("\x00\x00\x00patch", stream.data.items);
 }
 
 test "VST3 stream out-parameters are optional" {
