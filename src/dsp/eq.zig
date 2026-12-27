@@ -58,20 +58,22 @@ pub const StereoMode = enum(u8) { stereo, mid, side };
 
 /// One biquad section's delay line. A band keeps a state per cascade
 /// stage per channel; the coefficients are shared (identical cascade).
+/// At 20 Hz and 192 kHz, rounding a shelf's denominator to f32 can move
+/// a pole outside the unit circle. Keep the feedback path in f64 too.
 const BiquadState = struct {
-    x1: f32 = 0.0,
-    x2: f32 = 0.0,
-    y1: f32 = 0.0,
-    y2: f32 = 0.0,
+    x1: f64 = 0.0,
+    x2: f64 = 0.0,
+    y1: f64 = 0.0,
+    y2: f64 = 0.0,
 };
 
 /// One RBJ-cookbook biquad's normalized coefficients.
 const Coeffs = struct {
-    b0: f32 = 1.0,
-    b1: f32 = 0.0,
-    b2: f32 = 0.0,
-    a1: f32 = 0.0,
-    a2: f32 = 0.0,
+    b0: f64 = 1.0,
+    b1: f64 = 0.0,
+    b2: f64 = 0.0,
+    a1: f64 = 0.0,
+    a2: f64 = 0.0,
 };
 
 fn biquadStep(c: Coeffs, st: *BiquadState, x: f32) f32 {
@@ -83,7 +85,7 @@ fn biquadStep(c: Coeffs, st: *BiquadState, x: f32) f32 {
     st.x1 = x;
     st.y2 = st.y1;
     st.y1 = y;
-    return y;
+    return @floatCast(y);
 }
 
 const EqBand = struct {
@@ -133,13 +135,13 @@ const EqBand = struct {
     /// `gain_db_for_calc` in place of the stored `gain_db` - the static path
     /// (`recompute`) passes `gain_db` itself; the dynamic path passes the
     /// envelope-modulated effective gain without touching the stored value.
-    fn recomputeWithGain(band: *EqBand, sr: f32, gain_db_for_calc: f32) void {
+    fn recomputeWithGain(band: *EqBand, sr: f32, gain_db_for_calc: f64) void {
         // A band's own knob clamps to 20 kHz, which is already above Nyquist
         // on any device under 40 kHz - and a project may be loaded at any
         // rate down to 8 kHz. Past Nyquist `w0` wraps, `alpha` can come out
         // negative, and the cookbook biquad turns into an oscillator, so the
         // design frequency is pinned here rather than in each setter.
-        const w0 = 2.0 * std.math.pi * @min(band.freq, sr * 0.45) / sr;
+        const w0 = 2.0 * std.math.pi * @as(f64, @min(band.freq, sr * 0.45)) / sr;
         const cos_w0 = std.math.cos(w0);
         const sin_w0 = std.math.sin(w0);
         const alpha = sin_w0 / (2.0 * band.q);
@@ -230,7 +232,7 @@ const EqBand = struct {
 /// One conjugate (or real) root pair of the analog prototype, mapped to z by
 /// `z = e^(sT)` and written as the `1 + c1·z⁻¹ + c2·z⁻²` it factors into.
 /// `w0` is ω0·T, so every exponent below is already in sample time.
-fn matchedRoots(w0: f32, damping: f32) struct { c1: f32, c2: f32 } {
+fn matchedRoots(w0: f64, damping: f64) struct { c1: f64, c2: f64 } {
     if (damping < 1.0) {
         const decay = @exp(-damping * w0);
         const angle = w0 * @sqrt(1.0 - damping * damping);
@@ -260,9 +262,9 @@ fn matchedRoots(w0: f32, damping: f32) struct { c1: f32, c2: f32 } {
 /// The analog prototype, with A = 10^(gain/40), so |H(jω0)| = A²:
 ///
 ///     H(s) = (s² + (A·ω0/Q)·s + ω0²) / (s² + (ω0/(A·Q))·s + ω0²)
-fn matchedPeakCoeffs(gain_db: f32, q: f32, w0: f32) Coeffs {
-    const target = std.math.pow(f32, 10.0, gain_db / 20.0);
-    var a = std.math.pow(f32, 10.0, gain_db / 40.0);
+fn matchedPeakCoeffs(gain_db: f64, q: f64, w0: f64) Coeffs {
+    const target = std.math.pow(f64, 10.0, gain_db / 20.0);
+    var a = std.math.pow(f64, 10.0, gain_db / 40.0);
     var result = matchedPeakFor(a, q, w0);
     // Mapping the roots keeps the shape but not the centre level: near
     // Nyquist the response picks up enough of the prototype's mirror image
@@ -280,7 +282,7 @@ fn matchedPeakCoeffs(gain_db: f32, q: f32, w0: f32) Coeffs {
     return result;
 }
 
-fn matchedPeakFor(a: f32, q: f32, w0: f32) Coeffs {
+fn matchedPeakFor(a: f64, q: f64, w0: f64) Coeffs {
     const zero = matchedRoots(w0, a / (2.0 * q));
     const pole = matchedRoots(w0, 1.0 / (2.0 * a * q));
     // The mapping preserves shape, not level, so normalize the numerator to
@@ -300,10 +302,10 @@ fn matchedPeakFor(a: f32, q: f32, w0: f32) Coeffs {
 /// RBJ-cookbook peak/notch/lowpass/highpass coefficients for `kind` at the
 /// given angle - shared by `EqBand.recomputeWithGain` and (for shelves)
 /// routed through `shelfCoeffs`.
-fn mainCoeffs(kind: BandKind, gain_db: f32, q: f32, cos_w0: f32, sin_w0: f32, alpha: f32) Coeffs {
+fn mainCoeffs(kind: BandKind, gain_db: f64, q: f64, cos_w0: f64, sin_w0: f64, alpha: f64) Coeffs {
     switch (kind) {
         .peak => {
-            const a = std.math.pow(f32, 10.0, gain_db / 40.0);
+            const a = std.math.pow(f64, 10.0, gain_db / 40.0);
             const a0 = 1.0 + alpha / a;
             return .{
                 .b0 = (1.0 + alpha * a) / a0,
@@ -358,8 +360,8 @@ fn mainCoeffs(kind: BandKind, gain_db: f32, q: f32, cos_w0: f32, sin_w0: f32, al
 /// high-shelf at `+gain/2`, unity at the corner frequency - the classic
 /// Baxandall tilt shape, built from filters this module already has instead
 /// of deriving a dedicated one-biquad tilt prototype.
-fn shelfCoeffs(kind: enum { lowshelf, highshelf }, gain_db: f32, cos_w0: f32, sin_w0: f32, q: f32) Coeffs {
-    const a = std.math.pow(f32, 10.0, gain_db / 40.0);
+fn shelfCoeffs(kind: enum { lowshelf, highshelf }, gain_db: f64, cos_w0: f64, sin_w0: f64, q: f64) Coeffs {
+    const a = std.math.pow(f64, 10.0, gain_db / 40.0);
     const sqrt_a = std.math.sqrt(a);
     const shelf_alpha = sin_w0 / (2.0 * q);
     const alpha_term = 2.0 * sqrt_a * shelf_alpha;
@@ -609,10 +611,10 @@ pub const ParametricEq = struct {
 };
 
 fn coeffsMagnitude(c: Coeffs, freq: f32, sample_rate: f32) f32 {
-    return coeffsMagnitudeAt(c, 2.0 * std.math.pi * freq / sample_rate);
+    return @floatCast(coeffsMagnitudeAt(c, 2.0 * std.math.pi * @as(f64, freq) / sample_rate));
 }
 
-fn coeffsMagnitudeAt(c: Coeffs, omega: f32) f32 {
+fn coeffsMagnitudeAt(c: Coeffs, omega: f64) f64 {
     const z1_re = std.math.cos(omega);
     const z1_im = -std.math.sin(omega);
     const z2_re = std.math.cos(2.0 * omega);
@@ -1028,4 +1030,44 @@ test "a band above the device's Nyquist does not blow the EQ up" {
         eq.processBlock(&buf);
         for (buf) |s| try std.testing.expect(std.math.isFinite(s) and @abs(s) < 16.0);
     }
+}
+
+test "a bass notch at 192 kHz removes its center tone" {
+    var eq = ParametricEq.init(192_000);
+    eq.setType(0, .notch, 1);
+    eq.setFreq(0, 20);
+    var buf: [9600 * 2]Sample = undefined;
+    for (0..6) |_| {
+        for (0..9600) |i| {
+            const x: f32 = @floatCast(@sin(2 * std.math.pi * @as(f64, @floatFromInt(i)) / 9600));
+            buf[2 * i] = x;
+            buf[2 * i + 1] = x;
+        }
+        eq.processBlock(&buf);
+    }
+    for (buf) |s| try std.testing.expect(@abs(s) < 1e-4);
+}
+
+test "a narrow bass bell still reaches its gain at 192 kHz" {
+    var eq = ParametricEq.init(192_000);
+    eq.setFreq(0, 20);
+    eq.setQ(0, 10);
+    eq.setGain(0, 18);
+    for ([_]bool{ false, true }) |analog| {
+        eq.setAnalog(analog);
+        try std.testing.expectApproxEqRel(types.dbToGain(18), bandMagnitude(&eq.bands[0], 20, eq.sr), 0.001);
+    }
+}
+
+test "a dynamic bass shelf keeps its poles inside the unit circle" {
+    var eq = ParametricEq.init(192_000);
+    eq.setType(0, .lowshelf, 1);
+    eq.setFreq(0, 21);
+    eq.setQ(0, 0.1);
+    eq.setGain(0, 18);
+    eq.setDynAmount(0, 6.1);
+    eq.setDynEnabled(0, true);
+    const band = &eq.bands[0];
+    band.recomputeWithGain(eq.sr, band.gain_db + band.dyn_amount_db);
+    try std.testing.expect(1 + band.coeffs.a1 + band.coeffs.a2 > 0);
 }
