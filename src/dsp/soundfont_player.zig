@@ -552,6 +552,10 @@ fn renderVoice(
     master_gain: f32,
     master_pan: f32,
 ) void {
+    if (v.block_start >= frames) {
+        v.block_start -= frames;
+        return;
+    }
     const region = &v.region;
     const start_f: f64 = @floatFromInt(region.start);
     const end_f: f64 = @floatFromInt(region.end);
@@ -716,6 +720,17 @@ test "mapped pattern gates on a SoundFont start and release on their own frames"
     try std.testing.expectEqual(157, p.voices[0].elapsed_frames);
     try std.testing.expect(p.voices[0].releasing);
     try std.testing.expectEqual(@as(f64, @floatFromInt(t.framesAtBeats(1.255) - start)), p.voices[0].release_start_frames);
+}
+
+test "a SoundFont trigger offset survives shorter render spans" {
+    var p = try testPlayer();
+    defer p.deinit();
+    p.trigger(60, 1, 96);
+    var block: [64 * 2]Sample = @splat(0);
+    p.processBlock(&block);
+    try std.testing.expectEqual(0, p.voices[0].elapsed_frames);
+    p.processBlock(&block);
+    try std.testing.expectEqual(32, p.voices[0].elapsed_frames);
 }
 
 test "a pending all-off clears earlier SoundFont notes before the next trigger" {
