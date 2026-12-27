@@ -840,6 +840,28 @@ test "save/load round-trip keeps a slicer lane's stamped clips playable in song 
     try testing.expect(sl.song_clips[0].midi[2][0] != null);
 }
 
+test "save/load keeps short chops at both ends of a sample" {
+    const testing = std.testing;
+    var path = TestProjectPath.init();
+    defer path.deinit();
+    var session = try Session.initDefault(testing.allocator);
+    defer session.deinit();
+    try session.setInstrument(0, .slicer);
+    const sl = &session.racks.items[0].instrument.slicer;
+    const samples = try testing.allocator.alloc(f32, 96_000);
+    @memset(samples, 0);
+    sl.setSamples(samples, "loop");
+    sl.sliceInto(2);
+    sl.setParamAbsolute(Slicer.paramId(0, 1), 0.005);
+    sl.setParamAbsolute(Slicer.paramId(1, 0), 0.995);
+
+    var loaded = try testRoundTrip(&session, try path.get());
+    defer loaded.deinit();
+    const restored = &loaded.racks.items[0].instrument.slicer;
+    try testing.expectEqual(sl.slices[0].end_norm, restored.slices[0].end_norm);
+    try testing.expectEqual(sl.slices[1].start_norm, restored.slices[1].start_norm);
+}
+
 test "save/load round-trip restores a slicer's user-loaded sample audio" {
     const testing = std.testing;
     var project_path = TestProjectPath.init();

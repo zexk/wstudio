@@ -971,8 +971,14 @@ pub fn applyPadSnap(p: *Pad, ps: PadSnap) void {
     p.gain            = finiteClamp(f32, ps.gain, 0.0, 2.0, 1.0);
     p.pan             = finiteClamp(f32, ps.pan, -1.0, 1.0, 0.0);
     p.pitch_semitones = finiteClamp(f32, ps.pitch_semitones, -24.0, 24.0, 0.0);
-    p.start_norm      = finiteClamp(f32, ps.start_norm, 0.0, 0.99, 0.0);
-    p.end_norm        = finiteClamp(f32, ps.end_norm, p.start_norm + 0.01, 1.0, 1.0);
+    // Chops can be much shorter than 1%. The sample length is not known
+    // until the cache loads, so only repair empty or inverted regions.
+    p.start_norm      = finiteClamp(f32, ps.start_norm, 0.0, 1.0, 0.0);
+    p.end_norm        = finiteClamp(f32, ps.end_norm, 0.0, 1.0, 1.0);
+    if (p.end_norm <= p.start_norm) {
+        p.start_norm = @min(p.start_norm, 0.99);
+        p.end_norm = p.start_norm + 0.01;
+    }
     p.reverse         = ps.reverse;
     p.attack_s        = finiteClamp(f32, ps.attack_s, 0.0, 5.0, 0.001);
     p.decay_s         = finiteClamp(f32, ps.decay_s, 0.0, 5.0, 0.0);
