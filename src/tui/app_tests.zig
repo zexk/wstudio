@@ -5509,6 +5509,27 @@ test "picker footers preserve mode, view identity, and live feedback" {
     }
 }
 
+test "tracks view distinguishes the pad or slice editor from the step grid" {
+    var app = try testApp();
+    defer app.deinit();
+    try app.session.setInstrument(0, .slicer);
+    var buf: [32 * 1024]u8 = undefined;
+    for ([_]usize{ 2, 0 }) |index| {
+        app.tracksRowSync();
+        app.setTrackRow(index);
+        var w = std.Io.Writer.fixed(&buf);
+        try tui_mod.draw(&app, &w, .{ .cols = 120, .rows = 24 });
+        try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "[enter edit]") != null);
+        try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "p steps") != null);
+        app.handleKey(.enter, 0);
+        try std.testing.expectEqual(AppView.sampler_editor, app.view);
+        app.handleKey(.escape, 0);
+        typeKeys(&app, "p");
+        try std.testing.expectEqual(if (index == 2) AppView.drum_grid else AppView.slicer_grid, app.view);
+        app.handleKey(.escape, 0);
+    }
+}
+
 test "tracks view progressively discloses row and footer actions" {
     var app = try testApp();
     defer app.deinit();

@@ -103,7 +103,6 @@ fn writeTrackRow(app: anytype, w: *std.Io.Writer, ti: u16, is_sel: bool, in_sel:
         .empty => dim ++ "[enter insert]" ++ rst,
         // No editor to open: an audio track is edited on the arrangement.
         .audio => "",
-        .drum_machine, .slicer => dim ++ "[enter grid]" ++ rst,
         else => dim ++ "[enter edit]" ++ rst,
     };
     // muted-but-not-selected rows get a dim wash over everything
