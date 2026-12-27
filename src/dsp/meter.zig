@@ -119,8 +119,8 @@ pub const LoudnessMeter = struct {
     hp: [2]Biquad,
 
     samples_per_block: usize,
-    block_count: usize = 0,
-    block_power: f64 = 0.0,
+    rolling_block: PowerBlock = .{},
+    integrated_block: PowerBlock = .{},
 
     /// Ring of the last 3s of 100ms block powers (linear K-weighted mean
     /// square). Momentary reads the last 4 slots (400ms), short-term all 30.
@@ -144,6 +144,22 @@ pub const LoudnessMeter = struct {
     /// 100ms block completes, so the histogram walk happens there instead.
     integrated_cache: f32 = floor_lufs,
 
+    // Resetting integrated loudness can move its block boundaries out of
+    // step with the uninterrupted momentary and short-term readings.
+    const PowerBlock = struct {
+        count: usize = 0,
+        sum: f64 = 0,
+
+        fn push(self: *PowerBlock, power: f32, size: usize) ?f32 {
+            self.sum += power;
+            self.count += 1;
+            if (self.count < size) return null;
+            const mean = self.sum / @as(f64, @floatFromInt(self.count));
+            self.* = .{};
+            return @floatCast(mean);
+        }
+    };
+
     const block_seconds: f32 = 0.1;
     const abs_gate_lufs: f32 = -70.0;
     /// Silence floor, matching `types.gainToDb`'s -120dB convention.
@@ -165,21 +181,18 @@ pub const LoudnessMeter = struct {
         while (i + 1 < buf.len) : (i += 2) {
             const l_k = self.hp[0].process(self.shelf[0].process(buf[i]));
             const r_k = self.hp[1].process(self.shelf[1].process(buf[i + 1]));
-            self.block_power += @as(f64, l_k * l_k + r_k * r_k);
-            self.block_count += 1;
-            if (self.block_count >= self.samples_per_block) self.finishBlock();
+            const power = l_k * l_k + r_k * r_k;
+            if (self.rolling_block.push(power, self.samples_per_block)) |mean| {
+                self.history[self.history_pos] = mean;
+                self.history_pos = (self.history_pos + 1) % self.history.len;
+                if (self.history_len < self.history.len) self.history_len += 1;
+            }
+            if (self.integrated_block.push(power, self.samples_per_block)) |mean|
+                self.integrate(mean);
         }
     }
 
-    fn finishBlock(self: *LoudnessMeter) void {
-        const power: f32 = @floatCast(self.block_power / @as(f64, @floatFromInt(self.block_count)));
-        self.block_power = 0.0;
-        self.block_count = 0;
-
-        self.history[self.history_pos] = power;
-        self.history_pos = (self.history_pos + 1) % self.history.len;
-        if (self.history_len < self.history.len) self.history_len += 1;
-
+    fn integrate(self: *LoudnessMeter, power: f32) void {
         const block_lufs = powerToLufs(power);
         if (block_lufs >= abs_gate_lufs) {
             self.integrated_sum += @as(f64, power);
@@ -238,6 +251,7 @@ pub const LoudnessMeter = struct {
     /// fresh measurement" reset. Filter state and the momentary/short-term
     /// history are left alone so those keep reading continuously across it.
     pub fn resetIntegrated(self: *LoudnessMeter) void {
+        self.integrated_block = .{};
         self.integrated_sum = 0.0;
         self.integrated_blocks = 0;
         @memset(&self.histogram, 0);
@@ -384,6 +398,28 @@ test "integrated reset clears the accumulator without touching short-term histor
     meter.resetIntegrated();
     try std.testing.expectEqual(LoudnessMeter.floor_lufs, meter.integrated());
     try std.testing.expectEqual(short_term_before, meter.shortTerm());
+}
+
+test "integrated reset partway through a loudness block starts a fresh window" {
+    var meter = LoudnessMeter.init(48_000);
+    var block = [_]Sample{0.0} ** (4800 * 2);
+    block[0] = 1;
+    meter.push(block[0 .. 4320 * 2]);
+    var continuous = meter;
+    meter.resetIntegrated();
+    meter.push(block[4320 * 2 ..]);
+    continuous.push(block[4320 * 2 ..]);
+    try std.testing.expectEqual(LoudnessMeter.floor_lufs, meter.integrated());
+    try std.testing.expectEqual(continuous.momentary(), meter.momentary());
+    try std.testing.expectEqual(continuous.shortTerm(), meter.shortTerm());
+
+    // A hit in the first 10 ms after a second reset must still count.
+    meter.push(block[2..4]);
+    meter.resetIntegrated();
+    meter.push(block[0 .. block.len - 2]);
+    try std.testing.expectEqual(LoudnessMeter.floor_lufs, meter.integrated());
+    meter.push(block[block.len - 2 ..]);
+    try std.testing.expect(meter.integrated() > LoudnessMeter.floor_lufs);
 }
 
 test "silent input floors momentary/short-term/integrated at -120 LUFS" {
