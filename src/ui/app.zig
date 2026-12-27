@@ -361,7 +361,7 @@ pub const RepeatOp = union(enum) {
     piano_resize: struct { delta: f64 },
     piano_drag: struct { dstep: i32, dpitch: i32 },
     piano_range_delete: struct { width: u16, row_offset: ?i32 },
-    piano_range_paste,
+    piano_range_paste: u32,
     drum_range_delete: struct { width: u16, row_offset: ?i32 },
     drum_range_paste: u32,
     slicer_range_delete: struct { width: u16, row_offset: ?i32 },

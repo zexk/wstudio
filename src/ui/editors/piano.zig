@@ -534,7 +534,7 @@ fn repeatLastEdit(app: *App, pp: *pattern_mod.PatternPlayer, max_step: u16) void
             app.piano_visual_pitch_anchor = step_grid.repeatRow(u7, v.row_offset, app.piano_cursor_pitch, 128);
             deleteSelection(app, pp);
         },
-        .piano_range_paste => pasteSelection(app, pp, 1),
+        .piano_range_paste => |reps| pasteSelection(app, pp, reps),
         else => app.setStatus("nothing to repeat", .{}),
     }
 }
@@ -1246,7 +1246,7 @@ fn handleVisual(app: *App, key: modal_mod.Key, pp: *pattern_mod.PatternPlayer, m
             },
             'y' => { yankSelection(app, pp); return true; },
             'd' => { deleteSelection(app, pp); return true; },
-            'p', 'P' => { pasteSelection(app, pp, 1); return true; },
+            'p', 'P' => { pasteSelection(app, pp, @intCast(app.takeCount())); return true; },
             '1'...'9' => return false,
             else => return true,
         },
@@ -1498,7 +1498,7 @@ fn pasteSelection(app: *App, pp: *pattern_mod.PatternPlayer, reps: u32) void {
         }
     }
     history.push(app, before);
-    app.last_edit = .piano_range_paste;
+    app.last_edit = .{ .piano_range_paste = reps_wanted };
     if (rep < reps_wanted)
         app.setStatus("pasted {d} notes ({d} of {d} copies) - ran out of pattern", .{ pasted, rep, reps_wanted })
     else

@@ -9083,6 +9083,18 @@ test "piano roll visual o bounces between the selection's ends" {
     app.handleKey(.escape, 0);
 }
 
+test "piano roll count paste works from visual mode and dot keeps the original count" {
+    var app = try pianoRollApp();
+    defer app.deinit();
+    const pp = &app.session.racks.items[0].pattern_player.?;
+    pp.addNote(.{ .pitch = 60, .start_beat = 0, .duration_beat = 0.25 });
+    typeKeys(&app, "vylv3P4l2.");
+    for ([_]f64{ 0.25, 0.5, 0.75, 1.25, 1.5, 1.75 }) |beat| try std.testing.expect(pp.noteAt(60, beat) != null);
+    try std.testing.expectEqual(@as(u16, 7), pp.note_count);
+    typeKeys(&app, "u");
+    try std.testing.expectEqual(@as(u16, 4), pp.note_count);
+}
+
 test "piano roll count paste tiles the range yank back-to-back" {
     var app = try pianoRollApp();
     defer app.deinit();
