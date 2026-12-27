@@ -39,17 +39,17 @@ fn compFrameCount(source_frames: u64, source_rate: u32, project_rate: u32, chann
     return @intCast(frames);
 }
 
-fn beatFrameBound(beat: f64, frames_per_beat: f64, limit: usize) usize {
-    const frames = @round(beat * frames_per_beat);
-    if (!std.math.isFinite(frames) or frames >= @as(f64, @floatFromInt(limit))) return limit;
-    return @intFromFloat(@max(frames, 0));
+fn clipFrameOffset(project: *const ws.Project, start_tick: u32, beats: f64) u64 {
+    const start = ws.time_grid.tickToBeat(start_tick);
+    return project.framesAtBeat(start + beats) -| project.framesAtBeat(start);
 }
 
-fn audioFrameCount(frames: f64, channels: u16) ?usize {
-    if (!std.math.isFinite(frames) or channels == 0) return null;
+fn audioFrameCount(project: *const ws.Project, clip: *const ws.Clip, channels: u16) ?usize {
+    if (channels == 0) return null;
+    const frames = clipFrameOffset(project, clip.start_tick, ws.time_grid.tickToBeat(clip.length_ticks));
     const max_frames = ws.dsp.audio_file.max_decoded_samples / @as(usize, channels);
-    if (frames > @as(f64, @floatFromInt(max_frames))) return null;
-    return @intFromFloat(@max(frames, 1));
+    if (frames > max_frames) return null;
+    return @intCast(@max(frames, 1));
 }
 
 /// Explicit :save argument (with `~` expanded), else the file the session
@@ -1236,9 +1236,8 @@ pub fn cmdConsolidate(app: *App, _: []const u8) void {
         app.setStatus("consolidate: missing audio source", .{});
         return;
     };
-    const frames_per_beat = app.session.engine.transport.framesPerBeat();
     const channels = source.channel_count;
-    const frame_count = audioFrameCount(ws.time_grid.tickToBeat(clip.length_ticks) * frames_per_beat, channels) orelse {
+    const frame_count = audioFrameCount(&app.session.project, clip, channels) orelse {
         app.setStatus("consolidate: output is too large; shorten the clip", .{});
         return;
     };
@@ -1321,7 +1320,7 @@ fn audioToInstrument(app: *App, kind: ws.InstrumentKind, name: []const u8) void 
         return;
     };
     const channels = source.channel_count;
-    const frame_count = audioFrameCount(ws.time_grid.tickToBeat(clip.length_ticks) * app.session.engine.transport.framesPerBeat(), channels) orelse {
+    const frame_count = audioFrameCount(&app.session.project, clip, channels) orelse {
         app.setStatus("{s}: output is too large; shorten the clip", .{name});
         return;
     };
@@ -1491,9 +1490,8 @@ pub fn cmdComp(app: *App, args: []const u8) void {
         return;
     };
     defer app.allocator.free(result);
-    const frames_per_beat = app.session.engine.transport.framesPerBeat();
-    const range_start = beatFrameBound(start_beat, frames_per_beat, output_frames);
-    const range_end = beatFrameBound(end_beat, frames_per_beat, output_frames);
+    const range_start = @min(clipFrameOffset(&app.session.project, clip.start_tick, start_beat), output_frames);
+    const range_end = @min(clipFrameOffset(&app.session.project, clip.start_tick, end_beat), output_frames);
     if (range_end <= range_start) {
         app.setStatus("comp: range falls outside clip", .{});
         return;
@@ -1613,8 +1611,12 @@ fn parseMixTarget(app: *App, text: []const u8) ?ws.dsp.automation.MixTarget {
 test "audio edit frame bounds reject oversized clips and beats" {
     try std.testing.expectEqual(@as(?usize, 96_000), compFrameCount(48_000, 24_000, 48_000, 2));
     try std.testing.expectEqual(null, compFrameCount(std.math.maxInt(u64), 1, 192_000, 2));
-    try std.testing.expectEqual(@as(usize, 48_000), beatFrameBound(1.0, 48_000, 96_000));
-    try std.testing.expectEqual(@as(usize, 96_000), beatFrameBound(1e308, 48_000, 96_000));
-    try std.testing.expectEqual(@as(?usize, 48_000), audioFrameCount(48_000, 2));
-    try std.testing.expectEqual(null, audioFrameCount(1e308, 2));
+    var project = ws.Project.init(std.testing.allocator);
+    defer project.deinit();
+    var clip = ws.Clip.initAudio(0, 64, .{ .source_id = 1, .source_start_frame = 0, .source_length_frames = 1 });
+    try std.testing.expectEqual(48_000, clipFrameOffset(&project, 0, 2));
+    try std.testing.expectEqual(std.math.maxInt(u64), clipFrameOffset(&project, 0, 1e308));
+    try std.testing.expectEqual(@as(?usize, 48_000), audioFrameCount(&project, &clip, 2));
+    clip.length_ticks = std.math.maxInt(u32);
+    try std.testing.expectEqual(null, audioFrameCount(&project, &clip, 2));
 }

@@ -4567,6 +4567,41 @@ test "audio region gain and fades edit at arrangement cursor and undo" {
     try std.testing.expectApproxEqAbs(@as(f32, 0), app.session.arrangement.lane(0).?.clips.items[0].content.audio.gain_db, 1e-6);
 }
 
+test "audio edits use the clip tempo map for consolidate and instrument conversion" {
+    var app = try arrangementApp();
+    defer app.deinit();
+    try app.session.setInstrument(0, .audio);
+    try app.session.project.setTempoPoint(.{ .beat = 1, .bpm = 60 });
+    const source = try app.session.project.addAudioSource("verse", 48_000, 1, &.{0.5});
+    const lane = app.session.arrangement.lane(0).?;
+    try lane.place(app.allocator, ws.Clip.initAudio(32, 32, .{
+        .source_id = source,
+        .source_start_frame = 0,
+        .source_length_frames = 1,
+    }));
+    app.arr_cursor_bar = 32 / app.arr_grid.ticks();
+    commands.run(&app, "consolidate");
+    try std.testing.expectEqual(48_000, lane.clips.items[0].content.audio.source_length_frames);
+    commands.run(&app, "audio-to-sampler");
+    try std.testing.expectEqual(48_000, app.session.racks.items[0].instrument.sampler.pad.samples.len);
+}
+
+test "audio edits use the clip tempo map for comp boundaries" {
+    var app = try arrangementApp();
+    defer app.deinit();
+    try app.session.project.setTempoPoint(.{ .beat = 1, .bpm = 60 });
+    const active = try app.session.project.addAudioSource("bass", 48_000, 1, &.{ 1, 1, 1, 1 });
+    const alt = try app.session.project.addAudioSource("dub", 48_000, 1, &.{ 2, 2, 2, 2 });
+    const lane = app.session.arrangement.lane(0).?;
+    var clip = ws.Clip.initAudio(32, 32, .{ .source_id = active, .source_start_frame = 0, .source_length_frames = 4 });
+    clip.content.audio.alternate_takes[0] = .{ .source_id = alt, .source_start_frame = 0, .source_length_frames = 4, .length_ticks = 32 };
+    try lane.place(app.allocator, clip);
+    app.arr_cursor_bar = 32 / app.arr_grid.ticks();
+    commands.run(&app, "comp 2 0.00005 0.0001");
+    const comp = app.session.project.audioSource(lane.clips.items[0].content.audio.source_id).?;
+    try std.testing.expectEqualSlices(f32, &.{ 1, 1, 2, 2 }, comp.samples);
+}
+
 test "consolidate renders audio region edits into a plain source" {
     var app = try arrangementApp();
     defer app.deinit();
