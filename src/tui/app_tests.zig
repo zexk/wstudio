@@ -665,7 +665,7 @@ test ":export-midi then :import-midi round-trips the cursor track's pattern" {
     app.handleKey(.enter, 0);
 
     try std.testing.expectEqual(@as(u16, 2), pp.note_count);
-    try std.testing.expectEqual(@as(u7, 60), pp.notes[0].pitch);
+    try std.testing.expect(pp.noteAt(60, 0.0) != null);
     try std.testing.expectApproxEqAbs(@as(f64, 0.0), pp.notes[0].start_beat, 0.01);
     try std.testing.expectApproxEqAbs(@as(f64, 1.0), pp.notes[0].duration_beat, 0.01);
     try std.testing.expectEqual(@as(u7, 64), pp.notes[1].pitch);
@@ -725,7 +725,7 @@ test ":import-midi undo restores notes events and tempo" {
     try std.testing.expectEqual(1, app.session.engine.transport.meter_point_count);
     try std.testing.expectEqualDeep(meter, app.session.engine.transport.meter_points[0]);
 
-    try std.testing.expectEqual(@as(u7, 60), pp.notes[0].pitch);
+    try std.testing.expect(pp.noteAt(60, 0.0) != null);
     try std.testing.expectEqual(@as(u16, 1), pp.midi_event_count);
     try std.testing.expectEqual(@as(u14, 12_000), pp.midi_events[0].data.pitch_bend);
     try std.testing.expectApproxEqAbs(@as(f64, 140), app.session.project.tempo_bpm, 0.01);
@@ -748,7 +748,7 @@ test ":import-midi undo restores notes events and tempo" {
     app.session.engine.process(&block);
     try std.testing.expectEqual(1, app.session.engine.transport.meter_point_count);
     try std.testing.expectEqualDeep(meter, app.session.engine.transport.meter_points[0]);
-    try std.testing.expectEqual(@as(u7, 60), pp.notes[0].pitch);
+    try std.testing.expect(pp.noteAt(60, 0.0) != null);
     try std.testing.expectEqual(@as(u14, 12_000), pp.midi_events[0].data.pitch_bend);
     try std.testing.expectApproxEqAbs(@as(f64, 140), app.session.project.tempo_bpm, 0.01);
     try std.testing.expectApproxEqAbs(@as(f64, 140), app.session.engine.transport.tempo_bpm, 0.01);
@@ -3932,7 +3932,7 @@ test "undo/redo round-trips a piano-roll edit" {
     try std.testing.expectEqual(@as(u16, 0), pp.note_count);
     _ = piano_ed.handleKey(&app, .{ .char = 'U' });
     try std.testing.expectEqual(@as(u16, 1), pp.note_count);
-    try std.testing.expectEqual(@as(u7, 60), pp.notes[0].pitch);
+    try std.testing.expect(pp.noteAt(60, 0.0) != null);
 
     // ctrl-r is vim's canonical redo key - works the same as 'U'.
     _ = piano_ed.handleKey(&app, .{ .char = 'u' });
@@ -4759,6 +4759,9 @@ test "commands reject non-finite numbers, malformed signatures, and overflowing 
     const signature = app.session.project.beats_per_bar;
     commands.run(&app, "signature 3/4/4");
     try std.testing.expectEqual(signature, app.session.project.beats_per_bar);
+
+    commands.run(&app, "signature 4/0");
+    try std.testing.expectEqual(@as(u8, 4), app.session.project.meter_denominator);
 
     commands.run(&app, "seek 18446744073709551615");
     try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], "too large") != null);
@@ -7243,7 +7246,7 @@ test "p key opens piano roll for synth track" {
     app.handleKey(.{ .char = 'n' }, 0);
     const pp = &app.session.racks.items[0].pattern_player.?;
     try std.testing.expectEqual(@as(u16, 1), pp.note_count);
-    try std.testing.expectEqual(@as(u7, 60), pp.notes[0].pitch);
+    try std.testing.expect(pp.noteAt(60, 0.0) != null);
 
     app.handleKey(.{ .char = 'd' }, 0); // d is an operator now; dd deletes the note under the cursor
     app.handleKey(.{ .char = 'd' }, 0);
@@ -7313,7 +7316,7 @@ test "piano roll insert mode records a take at the playhead while playing" {
 
     const pp = &app.session.racks.items[0].pattern_player.?;
     try std.testing.expectEqual(@as(u16, 1), pp.note_count);
-    try std.testing.expectEqual(@as(u7, 60), pp.notes[0].pitch);
+    try std.testing.expect(pp.noteAt(60, 0.0) != null);
     try std.testing.expectApproxEqAbs(@as(f64, 0.75), pp.notes[0].start_beat, 1e-9);
     // Cursor follows the take so the roll shows where it landed.
     try std.testing.expectEqual(@as(u16, 3), app.piano_cursor_step);
@@ -8409,7 +8412,7 @@ test "piano roll M grabs a note; h/l/j/k drag it as one undo step" {
 
     // The whole drag undoes as one step, back to the grab point.
     app.handleKey(.{ .char = 'u' }, 0);
-    try std.testing.expectEqual(@as(u7, 60), pp.notes[0].pitch);
+    try std.testing.expect(pp.noteAt(60, 0.0) != null);
     try std.testing.expectApproxEqAbs(@as(f64, 0.0), pp.notes[0].start_beat, 1e-9);
 
     // M on empty space refuses to grab.
@@ -9340,13 +9343,13 @@ test ":snap-scale pulls off-scale notes onto the nearest tone, and sets the scal
     // Args set the scale first, exactly as :scale parses them.
     commands.run(&app, "snap-scale d minor");
     try std.testing.expectEqual(@as(?u4, 2), if (app.session.project.scale) |s| s.root else null);
-    try std.testing.expectEqual(@as(u7, 60), pp.notes[0].pitch); // C# -> C
+    try std.testing.expect(pp.noteAt(60, 0.0) != null); // C# -> C
     try std.testing.expectEqual(@as(u7, 62), pp.notes[1].pitch); // untouched
     try std.testing.expectEqual(@as(u7, 67), pp.notes[2].pitch); // G# -> G
 
     // Idempotent, and undoable as one step.
     commands.run(&app, "snap-scale");
-    try std.testing.expectEqual(@as(u7, 60), pp.notes[0].pitch);
+    try std.testing.expect(pp.noteAt(60, 0.0) != null);
     history.doUndo(&app);
     try std.testing.expectEqual(@as(u7, 61), pp.notes[0].pitch);
 }
@@ -9937,7 +9940,7 @@ test ":load in arrangement imports audio unless a sampler track targets a whole 
 
     const pp = &app.session.racks.items[0].pattern_player.?;
     try std.testing.expectEqual(@as(u16, 1), pp.note_count);
-    try std.testing.expectEqual(@as(u7, 60), pp.notes[0].pitch); // default root_note
+    try std.testing.expect(pp.noteAt(60, 0.0) != null); // default root_note
     try std.testing.expectEqual(@as(f32, 1.0), pp.notes[0].velocity);
     try std.testing.expectApproxEqAbs(@as(f64, 5.0), pp.length_beats, 1e-9);
 
@@ -10170,7 +10173,7 @@ test "mouse click on an empty piano-roll cell inserts a note" {
     // cell starts right after the 6-char gutter.
     app.handleMouse(.{ .x = 7, .y = app_mod.content_top + 3, .button = .left, .kind = .press }, 80, 24, 0);
     try std.testing.expectEqual(@as(u16, 1), pp.note_count);
-    try std.testing.expectEqual(@as(u7, 72), pp.notes[0].pitch);
+    try std.testing.expect(pp.noteAt(72, 0.0) != null);
 }
 
 test "piano-roll mouse grabs sustained note bodies without jumping the onset" {
@@ -12575,6 +12578,11 @@ test "every command survives hostile arguments" {
         "..",
         "1 -1 nan",
         "0 0 0 0 0",
+        "4/0",
+        "1 0",
+        "2147483647",
+        "-2147483648",
+        "1 4294967295",
         "a" ** 400,
     };
     for (hostile) |arg| {

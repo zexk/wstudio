@@ -4,6 +4,11 @@ pub const max_tempo_points = 64;
 pub const max_meter_points = 64;
 pub const max_beats_per_bar = 32;
 
+/// Zero is checked first: `isPowerOfTwo` asserts on it instead of saying no.
+pub fn isMeterDenominator(d: u8) bool {
+    return d != 0 and d <= 32 and std.math.isPowerOfTwo(d);
+}
+
 pub const TempoPoint = struct {
     beat: f64,
     bpm: f64,
