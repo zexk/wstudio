@@ -30,6 +30,7 @@ pub const Utility = struct {
     autogain_target_lufs: f32 = -18,
     delay_line_l: []types.Sample,
     delay_line_r: []types.Sample,
+    delay_fade: @import("delay_line.zig").TapFade = .{},
     write_pos: usize = 0,
     noise_state: u32 = 0x6d2b79f5,
     noise_low: f32 = 0,
@@ -75,6 +76,7 @@ pub const Utility = struct {
         @memset(self.delay_line_l, 0);
         @memset(self.delay_line_r, 0);
         self.write_pos = 0;
+        self.delay_fade = .{};
         self.noise_state = 0x6d2b79f5;
         self.noise_low = 0;
         self.noise_prev = 0;
@@ -140,7 +142,7 @@ pub const Utility = struct {
         const mono = dsp.sanitizeParam(self.mono, 0, 1, 0) >= 0.5;
         const channel: u2 = @intFromFloat(@round(dsp.sanitizeParam(self.channel, 0, 2, 0)));
         const swap = dsp.sanitizeParam(self.swap, 0, 1, 0) >= 0.5;
-        const delay: usize = @intFromFloat(@round(dsp.sanitizeParam(self.delay_frames, 0, max_delay_frames, 0)));
+        const delay = @round(dsp.sanitizeParam(self.delay_frames, 0, max_delay_frames, 0));
         const noise_on = dsp.sanitizeParam(self.noise_on, 0, 1, 0) >= 0.5;
         const noise_color: u3 = @intFromFloat(@round(dsp.sanitizeParam(self.noise_color, 0, 4, 0)));
         const noise_gain = types.dbToGain(dsp.sanitizeParam(self.noise_db, -60, 0, -18));
@@ -205,9 +207,16 @@ pub const Utility = struct {
             if (swap) std.mem.swap(f32, &left, &right);
             self.delay_line_l[self.write_pos] = left * gain * polarity;
             self.delay_line_r[self.write_pos] = right * gain * polarity;
-            const read_pos = (self.write_pos + self.delay_line_l.len - delay) % self.delay_line_l.len;
+            const old_weight = self.delay_fade.advance(delay, self.sample_rate);
+            const len = self.delay_line_l.len;
+            const read_pos = (self.write_pos + len - @as(usize, @intFromFloat(self.delay_fade.to))) % len;
             buf[i] = self.delay_line_l[read_pos];
             buf[i + 1] = self.delay_line_r[read_pos];
+            if (old_weight > 0) {
+                const old_pos = (self.write_pos + len - @as(usize, @intFromFloat(self.delay_fade.from))) % len;
+                buf[i] += old_weight * (self.delay_line_l[old_pos] - buf[i]);
+                buf[i + 1] += old_weight * (self.delay_line_r[old_pos] - buf[i + 1]);
+            }
             self.write_pos = (self.write_pos + 1) % self.delay_line_l.len;
         }
         self.autogain_db = types.gainToDb(@floatCast(self.autogain_linear));
@@ -468,4 +477,25 @@ test "the bass filter cannot replay stereo history in mono or after reactivation
         u.processBlock(&mono);
         for (mono) |s| try std.testing.expectEqual(@as(f32, 0.25), s);
     }
+}
+
+test "utility fades between delay taps and resets to an exact frame offset" {
+    var unit = try Utility.init(std.testing.allocator, 48_000);
+    defer unit.deinit(std.testing.allocator);
+    var past = [_]types.Sample{ -1, 1 } ** 256;
+    var now = [_]types.Sample{ 1, -1 } ** 256;
+    unit.processBlock(&past);
+    unit.processBlock(&now);
+    unit.delay_frames = 512;
+    var prev: f32 = 1;
+    unit.processBlock(&now);
+    for (0..256) |i| {
+        try std.testing.expectApproxEqAbs(prev, now[2 * i], 0.01);
+        try std.testing.expectEqual(-now[2 * i], now[2 * i + 1]);
+        prev = now[2 * i];
+    }
+    try std.testing.expectEqual(@as(f32, -1), prev);
+    unit.reset();
+    unit.processBlock(&now);
+    try std.testing.expect(std.mem.allEqual(types.Sample, &now, 0));
 }
