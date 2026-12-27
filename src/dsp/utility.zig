@@ -76,12 +76,16 @@ pub const Utility = struct {
         self.noise_low = 0;
         self.noise_prev = 0;
         self.noise_diff_prev = 0;
+        self.clearSideHistory();
+        self.loudness = LoudnessMeter.init(self.sample_rate);
+        self.autogain_db = 0;
+    }
+
+    fn clearSideHistory(self: *Utility) void {
         self.side_hp1_x = 0;
         self.side_hp1_y = 0;
         self.side_hp2_x = 0;
         self.side_hp2_y = 0;
-        self.loudness = LoudnessMeter.init(self.sample_rate);
-        self.autogain_db = 0;
     }
 
     fn noiseSample(self: *Utility, color: u3) f32 {
@@ -143,7 +147,8 @@ pub const Utility = struct {
         // Sanitised to 0 or a usable crossover: below ~20 Hz there is nothing
         // to centre, and above ~500 Hz this stops being a bass tool.
         const bass_mono_hz = dsp.sanitizeParam(self.mono_below_hz, 0, 500, 0);
-        const bass_mono = bass_mono_hz >= 20.0;
+        const bass_mono = bass_mono_hz >= 20.0 and !mono and channel == 0;
+        if (!bass_mono) self.clearSideHistory();
         const bass_a: f32 = if (bass_mono)
             @exp(-2.0 * std.math.pi * bass_mono_hz / @as(f32, @floatFromInt(@max(self.sample_rate, 1))))
         else
@@ -386,4 +391,28 @@ test "autogain rides across a block instead of stepping at its edge" {
     const first = buf[0] / input[0];
     const last = buf[buf.len - 2] / input[buf.len - 2];
     try std.testing.expect(last > first * 1.001);
+}
+
+test "the bass filter cannot replay stereo history in mono or after reactivation" {
+    var u = try Utility.init(std.testing.allocator, 48_000);
+    defer u.deinit(std.testing.allocator);
+    for (0..4) |mode| {
+        u.reset();
+        u.mono = 0;
+        u.channel = 0;
+        u.mono_below_hz = 120;
+        var side = [_]f32{ 1, -1 } ** 2048;
+        u.processBlock(&side);
+        switch (mode) {
+            0 => u.mono = 1,
+            1, 2 => u.channel = @floatFromInt(mode),
+            else => u.mono_below_hz = 0,
+        }
+        var mono = [_]f32{0.25} ** 4096;
+        u.processBlock(&mono);
+        for (mono) |s| try std.testing.expectEqual(@as(f32, 0.25), s);
+        u.mono_below_hz = 120;
+        u.processBlock(&mono);
+        for (mono) |s| try std.testing.expectEqual(@as(f32, 0.25), s);
+    }
 }
