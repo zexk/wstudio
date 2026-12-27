@@ -122,45 +122,63 @@ pub fn writeEncoded(
     while (run.next(&block)) |samples| try encoder.writeSamples(samples);
 }
 
-/// The offline owner can inspect the published curves before processing.
-/// A modulation row can move a parameter through its full range.
-fn automatedMaximum(session: *const Session, track: usize, instance: u32, param: u32) ?f32 {
+const ParameterRange = struct {
+    initial: ?f32 = null,
+    maximum: ?f32 = null,
+};
+
+/// Offline ownership lets us inspect the published curves before processing.
+fn parameterRange(session: *const Session, ti: usize, instance: u32, param: u32, beat: f64) ParameterRange {
     const engine = session.engine;
-    const rack = session.racks.items[track];
-    if (rack.instrument == .poly_synth) {
-        for (&rack.instrument.poly_synth.mod_matrix) |row| {
-            if (row.fx_instance_id == instance and row.dest == param and row.source != .none) return std.math.floatMax(f32);
-        }
+    var result: ParameterRange = .{};
+    for (&engine.automation[ti].synth_slots) |*slot| {
+        if (!slot.active.load(.acquire) or slot.instance_id.load(.acquire) != instance or slot.param_id.load(.acquire) != param) continue;
+        result.initial = slot.curve.valueAt(beat);
+        for (slot.curve.points) |point| result.maximum = @max(result.maximum orelse point.value, point.value);
     }
-    var maximum: ?f32 = null;
     for (&engine.controllers) |maybe| {
         const ctrl = maybe orelse continue;
         for (ctrl.targets) |target| {
             const t = target orelse continue;
-            if (t.track == track and t.instance_id == instance and t.param_id == param)
-                maximum = @max(maximum orelse t.hi, t.hi);
+            if (t.track != ti or t.instance_id != instance or t.param_id != param) continue;
+            result.initial = t.valueFor(ctrl.valueAt(beat));
+            result.maximum = @max(result.maximum orelse t.hi, t.hi);
         }
     }
-    for (&engine.automation[track].synth_slots) |*slot| {
-        if (!slot.active.load(.acquire) or slot.instance_id.load(.acquire) != instance or slot.param_id.load(.acquire) != param) continue;
-        for (slot.curve.points) |point| maximum = @max(maximum orelse point.value, point.value);
+    // A synth modulation row can move a parameter through its full range.
+    const rack = session.racks.items[ti];
+    if (rack.instrument == .poly_synth) {
+        for (&rack.instrument.poly_synth.mod_matrix) |row| {
+            if (row.fx_instance_id == instance and row.dest == param and row.source != .none) result.maximum = std.math.floatMax(f32);
+        }
     }
-    return maximum;
+    return result;
 }
 
-fn prepareLatency(session: *Session) void {
+fn prepareLatency(session: *Session, start_frame: u64) void {
+    const beat = session.engine.transport.beatsAtFrames(start_frame);
     for (session.racks.items, 0..) |rack, ti| {
         for (rack.fx.units.items) |unit| switch (unit.payload) {
             .limiter => |*lim| {
-                const lookahead = automatedMaximum(session, ti, unit.instance_id, 2);
-                const true_peak = automatedMaximum(session, ti, unit.instance_id, 3);
+                const lookahead = parameterRange(session, ti, unit.instance_id, 2, beat).maximum;
+                const true_peak = parameterRange(session, ti, unit.instance_id, 3, beat).maximum;
                 if (lookahead != null or true_peak != null)
                     lim.prepareRender(lookahead orelse lim.lookahead_ms, true_peak orelse lim.true_peak);
             },
             inline .sat, .tape => |*effect, kind| {
                 const mix_id = if (kind == .sat) 2 else 4;
-                if (automatedMaximum(session, ti, unit.instance_id, mix_id) != null)
+                if (parameterRange(session, ti, unit.instance_id, mix_id, beat).maximum != null)
                     effect.render_mix = .{ .saved = effect.mix };
+            },
+            .pitch_shift => |*pitch| {
+                var initial: [4]?f32 = undefined;
+                var automated = false;
+                for (&initial, 0..) |*value, param| {
+                    const control = parameterRange(session, ti, unit.instance_id, @intCast(param), beat);
+                    value.* = control.initial;
+                    automated = automated or control.maximum != null;
+                }
+                if (automated) pitch.prepareRender(initial);
             },
             else => {},
         };
@@ -187,7 +205,7 @@ const RenderRun = struct {
         engine.drainControls();
         resetDevices(session);
         engine.limiter.reset();
-        prepareLatency(session);
+        prepareLatency(session, bounce_range.start_frame);
         const run: RenderRun = .{
             .session = session,
             .isolated_track = isolated_track,
@@ -554,6 +572,7 @@ fn checkAutomatedMix(comptime kind: @import("rack.zig").FxKind, mix_id: u32) !vo
     const fx = try rack.fx.insert(allocator, 0, kind, 48_000);
     const effect = &@field(fx.payload, @tagName(kind));
     effect.mix = 0;
+    if (kind == .pitch_shift) effect.semitones = 7;
     session.syncTrackChain(0, rack);
     engine.setTrackSynthParam(0, 0, fx.instance_id, mix_id, &.{
         .{ .beat = 0, .value = 0, .curve = .hold },
@@ -587,6 +606,44 @@ test "automated mix keeps dry tape frames aligned" {
 
 test "automated mix keeps dry saturator frames aligned" {
     try checkAutomatedMix(.sat, 2);
+}
+
+test "automated mix keeps dry pitch shifter frames aligned" {
+    try checkAutomatedMix(.pitch_shift, 3);
+}
+
+test "automated pitch shifter returns to unity without dropping the wet section" {
+    const allocator = std.testing.allocator;
+    var session = try Session.initDefaultWithSampleRate(allocator, 48_000);
+    defer session.deinit();
+    const engine = session.engine;
+    const rack = session.racks.items[0];
+    const fx = try rack.fx.insert(allocator, 0, .pitch_shift, 48_000);
+    session.syncTrackChain(0, rack);
+    engine.setTrackSynthParam(0, 0, fx.instance_id, 0, &.{
+        .{ .beat = 0, .value = 0, .curve = .hold },
+        .{ .beat = 0.128, .value = 7, .curve = .hold },
+        .{ .beat = 0.384, .value = 0 },
+    });
+    var source = [_]types.Sample{0} ** 12289;
+    for (&source, 0..) |*s, i| s.* = 0.25 * @sin(@as(f32, @floatFromInt(i)) * 0.1);
+    engine.trackAt(0).pan = -1;
+    engine.setTrackAudioRegions(0, &.{.{
+        .start_frame = 0,
+        .end_frame = source.len,
+        .source_start_frame = 0,
+        .source_length_frames = source.len,
+        .source_sample_rate = 48_000,
+        .channel_count = 1,
+        .samples = &source,
+    }});
+    var out: [source.len * engine_mod.channels]types.Sample = undefined;
+    render(&session, &out, 0);
+    for (source, 0..) |sample, i| {
+        if (i < 3072 or i >= 9216) try std.testing.expectEqual(sample, out[2 * i]);
+    }
+    try std.testing.expect(std.mem.max(f32, out[2 * 3072 .. 2 * 3840]) > 0.01);
+    try std.testing.expectEqual(0, engine.trackLatencyFrames(0));
 }
 
 test "range uses longest pattern and preserves loop selection" {

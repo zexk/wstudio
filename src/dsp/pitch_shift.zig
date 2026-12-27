@@ -61,7 +61,14 @@ pub const PitchShift = struct {
     pending_len: usize = 0,
     /// Keep the original in time with the shifted voice, even when
     /// the mix knob moves partway through a phrase.
-    pending: [2][]f32,
+    pending: [3][]f32, // dry stereo and its offline mix automation
+    render: ?struct {
+        delay: usize,
+        semitones: f32,
+        cents: f32,
+        formant: f32,
+        mix: f32,
+    } = null,
     dry_pos: usize = 0,
     ready: [2][]f32,
     ready_len: usize = 0,
@@ -128,10 +135,10 @@ pub const PitchShift = struct {
         };
         var allocated: usize = 0;
         errdefer for (0..allocated) |i| allocator.free(self.bufferAt(i));
-        for (0..8) |i| {
+        for (0..9) |i| {
             const len = switch (i) {
                 0...3 => block_size,
-                4, 5 => dry_frames,
+                4...6 => dry_frames,
                 else => ring_frames,
             };
             const buf = try allocator.alloc(f32, len);
@@ -142,14 +149,14 @@ pub const PitchShift = struct {
         return self;
     }
 
-    /// The eight owned buffers, addressed by index so `init`'s partial-
-    /// failure cleanup can walk them without eight separate errdefers.
+    /// The owned buffers, addressed by index so `init`'s partial-
+    /// failure cleanup can walk them without separate errdefers.
     fn bufferAt(self: *const PitchShift, i: usize) []f32 {
         return switch (i) {
             0, 1 => self.in_channels[i],
             2, 3 => self.out_channels[i - 2],
-            4, 5 => self.pending[i - 4],
-            else => self.ready[i - 6],
+            4...6 => self.pending[i - 4],
+            else => self.ready[i - 7],
         };
     }
 
@@ -157,24 +164,31 @@ pub const PitchShift = struct {
         switch (i) {
             0, 1 => self.in_channels[i] = buf,
             2, 3 => self.out_channels[i - 2] = buf,
-            4, 5 => self.pending[i - 4] = buf,
-            else => self.ready[i - 6] = buf,
+            4...6 => self.pending[i - 4] = buf,
+            else => self.ready[i - 7] = buf,
         }
     }
 
     pub fn deinit(self: *PitchShift, allocator: std.mem.Allocator) void {
-        for (0..8) |i| allocator.free(self.bufferAt(i));
+        for (0..9) |i| allocator.free(self.bufferAt(i));
         c.rubberband_live_delete(self.state);
     }
 
     pub fn reset(self: *PitchShift) void {
+        if (self.render) |saved| {
+            self.semitones = saved.semitones;
+            self.cents = saved.cents;
+            self.formant = saved.formant;
+            self.mix = saved.mix;
+            self.render = null;
+        }
         c.rubberband_live_reset(self.state);
         self.dry_pos = 0;
         self.pending_len = 0;
         self.ready_len = 0;
         self.ready_read = 0;
         self.first_shift = true;
-        for (0..8) |i| @memset(self.bufferAt(i), 0.0);
+        for (0..9) |i| @memset(self.bufferAt(i), 0.0);
     }
 
     pub const device = dsp.deviceOf(@This());
@@ -198,7 +212,26 @@ pub const PitchShift = struct {
         return self.block_size - 1 + c.rubberband_live_get_start_delay(self.state);
     }
 
+    /// The start delay describes the first shift. Keep the stream running
+    /// through dry and untransposed sections so it only starts once.
+    pub fn prepareRender(self: *PitchShift, initial: [4]?f32) void {
+        self.render = .{
+            .delay = 0,
+            .semitones = self.semitones,
+            .cents = self.cents,
+            .formant = self.formant,
+            .mix = self.mix,
+        };
+        self.semitones = initial[0] orelse self.semitones;
+        self.cents = initial[1] orelse self.cents;
+        self.formant = initial[2] orelse self.formant;
+        self.wanted_scale = self.pitchScale();
+        self.applyPitchScale();
+        self.render.?.delay = self.shiftDelay();
+    }
+
     pub fn latencyFrames(self: *PitchShift) u32 {
+        if (self.render) |saved| return @intCast(saved.delay);
         if (self.isUnity() or dsp.sanitizeParam(self.mix, 0.0, 1.0, 1.0) == 0) return 0;
         // The engine asks before processing, and Rubber Band bases its
         // start delay on the pitch scale currently set on the shifter.
@@ -211,10 +244,11 @@ pub const PitchShift = struct {
 
     /// Pitch-shift an interleaved stereo buffer in place.
     pub fn processBlock(self: *PitchShift, buf: []Sample) void {
-        const mix = dsp.sanitizeParam(self.mix, 0.0, 1.0, 1.0);
+        const unity = self.isUnity();
+        const requested = if (unity) 0 else dsp.sanitizeParam(self.mix, 0.0, 1.0, 1.0);
         const formant = dsp.sanitizeParam(self.formant, min_formant, max_formant, 0.0);
 
-        if (self.isUnity()) {
+        if (unity and self.render == null) {
             if (!self.first_shift or self.pending_len != 0) self.reset();
             // Nothing to do, and running the shifter at unity would still
             // cost its latency and a little smearing.
@@ -230,7 +264,7 @@ pub const PitchShift = struct {
         }
 
         const capacity = self.pending[0].len;
-        var delay = self.shiftDelay();
+        var delay = if (self.render) |saved| saved.delay else self.shiftDelay();
         const frames = buf.len / 2;
         for (0..frames) |i| {
             const dry_l = dsp.sanitizeParam(buf[i * 2], -16.0, 16.0, 0.0);
@@ -240,12 +274,14 @@ pub const PitchShift = struct {
             self.pending_len += 1;
             if (self.pending_len == self.block_size) {
                 self.shiftPending();
-                delay = self.shiftDelay();
+                if (self.render == null) delay = self.shiftDelay();
             }
 
             self.pending[0][self.dry_pos] = dry_l;
             self.pending[1][self.dry_pos] = dry_r;
-            const read = if (mix == 0) self.dry_pos else (self.dry_pos + capacity - @min(delay, capacity - 1)) % capacity;
+            const read = if (requested == 0 and self.render == null) self.dry_pos else (self.dry_pos + capacity - @min(delay, capacity - 1)) % capacity;
+            if (self.render != null) self.pending[2][self.dry_pos] = requested;
+            const mix = if (self.render != null) self.pending[2][read] else requested;
             self.dry_pos = (self.dry_pos + 1) % capacity;
             buf[i * 2] = self.pending[0][read] * (1.0 - mix) + self.takeReady(0) * mix;
             buf[i * 2 + 1] = self.pending[1][read] * (1.0 - mix) + self.takeReady(1) * mix;
