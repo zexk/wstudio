@@ -237,8 +237,8 @@ pub const ParseResult = struct {
 /// onto one timeline (see the file's top doc comment for why).
 pub fn parse(allocator: std.mem.Allocator, data: []const u8) ParseError!ParseResult {
     if (data.len < 14 or !std.mem.eql(u8, data[0..4], "MThd")) return error.InvalidHeader;
-    const header_len = readU32Be(data[4..8]);
-    if (header_len < 6 or data.len < 8 + header_len) return error.InvalidHeader;
+    const header_len: usize = readU32Be(data[4..8]);
+    if (header_len < 6 or header_len > data.len - 8) return error.InvalidHeader;
     const format = readU16Be(data[8..10]);
     const ntrks = readU16Be(data[10..12]);
     if (format > 1 or ntrks == 0 or (format == 0 and ntrks != 1)) return error.InvalidHeader;
@@ -256,11 +256,11 @@ pub fn parse(allocator: std.mem.Allocator, data: []const u8) ParseError!ParseRes
 
     var pos: usize = 8 + header_len;
     var track_i: usize = 0;
-    while (track_i < ntrks and pos + 8 <= data.len) : (track_i += 1) {
+    while (track_i < ntrks and data.len - pos >= 8) : (track_i += 1) {
         if (!std.mem.eql(u8, data[pos .. pos + 4], "MTrk")) return error.InvalidHeader;
         const track_len = readU32Be(data[pos + 4 .. pos + 8]);
         const track_start = pos + 8;
-        if (track_start + track_len > data.len) return error.Truncated;
+        if (track_len > data.len - track_start) return error.Truncated;
         const track_end = track_start + track_len;
         try parseTrack(allocator, data[track_start..track_end], ticks_per_beat, @intCast(track_i), &notes, &events, &tempo_points, &truncated);
         pos = track_end;
@@ -565,6 +565,10 @@ test "write sanitizes non-finite tempo and note fields" {
 
 test "parse rejects a file without an MThd header" {
     try std.testing.expectError(error.InvalidHeader, parse(std.testing.allocator, "not a midi file"));
+}
+
+test "parse rejects a header length too large to include its prefix" {
+    try std.testing.expectError(error.InvalidHeader, parse(std.testing.allocator, "MThd\xff\xff\xff\xff\x00\x00\x00\x01\x01\xe0"));
 }
 
 test "parse rejects unsupported format and invalid track counts" {
