@@ -167,29 +167,23 @@ pub const SoundfontPlayer = struct {
         var parsed = try SoundFont.parse(self.allocator, bytes, self.sample_rate);
         errdefer parsed.deinit();
         const owned_bytes = try self.allocator.dupe(u8, bytes);
-        errdefer self.allocator.free(owned_bytes);
-
-        while (!self.font_lock.tryLock()) std.atomic.spinLoopHint();
-        if (self.font) |*old| old.deinit();
-        self.allocator.free(self.source_bytes);
-        self.font = parsed;
-        self.source_bytes = owned_bytes;
-        self.builtin = null;
-        self.preset_index = 0;
-        for (&self.voices) |*v| v.active = false;
-        self.font_lock.unlock();
+        self.installFont(parsed, owned_bytes, null);
     }
 
     pub fn loadBuiltin(self: *SoundfontPlayer, io: std.Io, id: builtin_library.Id) !void {
-        var parsed = try builtin_library.load(self.allocator, io, id, self.sample_rate);
-        errdefer parsed.deinit();
+        const parsed = try builtin_library.load(self.allocator, io, id, self.sample_rate);
+        self.installFont(parsed, &.{}, id);
+    }
+
+    fn installFont(self: *SoundfontPlayer, parsed: SoundFont, bytes: []u8, id: ?builtin_library.Id) void {
         while (!self.font_lock.tryLock()) std.atomic.spinLoopHint();
         if (self.font) |*old| old.deinit();
         self.allocator.free(self.source_bytes);
         self.font = parsed;
-        self.source_bytes = &.{};
+        self.source_bytes = bytes;
         self.builtin = id;
         self.preset_index = 0;
+        self.seq_counter = @splat(0);
         for (&self.voices) |*v| v.active = false;
         self.font_lock.unlock();
     }
@@ -862,6 +856,18 @@ test "higher note plays back faster (chromatic transpose from the region's root 
     try std.testing.expectApproxEqAbs(@as(f64, 2.0), oct_rate, 1e-6);
 }
 
+test "a new bank starts at the first take while a failed load keeps the rotation" {
+    var p = try testPlayer();
+    defer p.deinit();
+    p.trigger(63, 1, 0);
+    try std.testing.expectError(error.NotSf2, p.loadSf2("not a soundfont"));
+    try std.testing.expectEqual(1, p.seq_counter[63]);
+    try p.loadBuiltin(std.testing.io, .kalimba);
+    p.trigger(63, 1, 0);
+    try std.testing.expect(p.voices[0].active);
+    try std.testing.expectEqual(1, p.voices[0].region.seq_position);
+}
+
 test "loadSf2 kills in-flight voices rather than leaving them on stale data" {
     var p = try testPlayer();
     defer p.deinit();
@@ -873,6 +879,7 @@ test "loadSf2 kills in-flight voices rather than leaving them on stale data" {
     try p.loadSf2(bytes);
     try std.testing.expect(!p.voices[0].active);
     try std.testing.expectEqual(@as(u16, 0), p.preset_index);
+    try std.testing.expectEqual(0, p.seq_counter[60]);
 }
 
 test "adjustParam nudges gain/pan/transpose and cycles the preset index" {
