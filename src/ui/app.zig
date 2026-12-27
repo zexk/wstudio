@@ -548,6 +548,9 @@ pub const App = struct {
     /// never held open otherwise.
     audio_input: ws.AudioInput = .{},
     resample_source: ws.engine.ResampleSource = .off,
+    /// The engine latches its source at record start. Drain that same
+    /// queue even when the user selects a different input for next time.
+    recording_resample: bool = false,
     input_monitor: InputMonitor = .auto,
     /// Backend-native capture device name. Empty selects the system default.
     audio_input_device: config_mod.PathBuf = .{},
@@ -3164,6 +3167,7 @@ pub const App = struct {
     /// set of targets is locked in before the count-in (arming/disarming
     /// mid-pass doesn't retarget an in-flight recording).
     fn resolveArmedAudioTargets(self: *App) void {
+        self.recording_resample = self.resample_source != .off;
         self.recording_pending_len = 0;
         for (0..self.session.racks.items.len) |i| {
             if (self.recording_pending_len >= self.recording_pending_buf.len) break;
@@ -3176,7 +3180,7 @@ pub const App = struct {
 
     pub fn stopPendingRecording(self: *App) void {
         // A short resample can start and stop between consecutive UI ticks.
-        if (self.recording_pending_len > 0 and self.resample_source != .off and self.session.engine.resample_blocks.len() > 0) {
+        if (self.recording_pending_len > 0 and self.recording_resample and self.session.engine.resample_blocks.len() > 0) {
             self.startPendingRecording();
             self.finishRecording();
         }
@@ -3193,7 +3197,7 @@ pub const App = struct {
 
     fn cancelActiveRecording(self: *App) void {
         if (self.audio_input.active != .none and self.input_monitor != .on) self.audio_input.stop();
-        if (self.resample_source != .off) self.session.engine.setResampleSource(.off);
+        if (self.recording_resample) self.session.engine.setResampleSource(.off);
         if (self.recording_take) |*take| {
             take.finish();
             take.discard();
@@ -3209,7 +3213,7 @@ pub const App = struct {
     }
 
     fn recordingInput(self: *const App) bool {
-        return self.recording_active_len > 0 and self.resample_source == .off;
+        return self.recording_active_len > 0 and !self.recording_resample;
     }
 
     pub fn setInputMonitor(self: *App, mode: InputMonitor) bool {
@@ -3263,7 +3267,7 @@ pub const App = struct {
     /// leaves the pass MIDI-only rather than failing the whole record.
     fn startPendingRecording(self: *App) void {
         if (self.recording_pending_len == 0) return;
-        if (self.resample_source == .off) {
+        if (!self.recording_resample) {
             if (self.audio_input.active != .none) {
                 self.drainInputMonitor();
             } else self.audio_input.start(self.session.project.sample_rate, self.audio_input_device.slice()) catch {
@@ -3281,7 +3285,7 @@ pub const App = struct {
             2,
         ) catch {
             if (self.input_monitor != .on) self.audio_input.stop();
-            if (self.resample_source != .off) self.session.engine.setResampleSource(.off);
+            if (self.recording_resample) self.session.engine.setResampleSource(.off);
             self.setStatus("record: cannot create recovery take", .{});
             self.recording_pending_len = 0;
             return;
@@ -3312,7 +3316,7 @@ pub const App = struct {
     fn appendTake(self: *App, take: *RecordingTake, start: u64, samples: []const f32) !void {
         if (self.recording_capture_base_frame == null) self.recording_capture_base_frame = start;
         const relative = start -| self.recording_capture_base_frame.?;
-        if (self.resample_source != .off and relative > take.frames) {
+        if (self.recording_resample and relative > take.frames) {
             if (self.recording_first_dropout_frame == null) self.recording_first_dropout_frame = take.frames;
             self.recording_dropout_frames += relative - take.frames;
         }
@@ -3323,16 +3327,16 @@ pub const App = struct {
     /// called every tick while a pass is active, and once more at the very
     /// end of `finishRecording` to pick up the tail.
     fn drainRecording(self: *App) void {
-        while (self.resample_source == .off) {
+        while (!self.recording_resample) {
             const dropout = self.audio_input.popDropout() orelse break;
             if (self.recording_first_dropout_frame == null) self.recording_first_dropout_frame = dropout.start_frame;
             self.recording_dropout_frames += dropout.frames;
         }
         const punch = self.punchBounds();
-        while (if (self.resample_source == .off) self.audio_input.pop() else self.session.engine.popResample()) |block| {
+        while (if (!self.recording_resample) self.audio_input.pop() else self.session.engine.popResample()) |block| {
             const sample_count = block.frames * block.channels;
             self.recording_channel_count = block.channels;
-            if (self.resample_source == .off and self.input_monitor != .off) self.session.engine.monitorInputInterleaved(block.samples[0..sample_count], block.channels);
+            if (!self.recording_resample and self.input_monitor != .off) self.session.engine.monitorInputInterleaved(block.samples[0..sample_count], block.channels);
             var first: usize = 0;
             var last: usize = block.frames;
             if (punch) |bounds| {
@@ -3364,8 +3368,8 @@ pub const App = struct {
     /// same reason).
     pub fn finishRecording(self: *App) void {
         if (self.recording_active_len == 0) return;
-        if (self.resample_source == .off and self.input_monitor != .on) self.audio_input.stop();
-        const resample_end = if (self.resample_source != .off) self.session.engine.finishResample() else null;
+        if (!self.recording_resample and self.input_monitor != .on) self.audio_input.stop();
+        const resample_end = if (self.recording_resample) self.session.engine.finishResample() else null;
         self.drainRecording();
         if (self.recording_active_len == 0) return;
 
@@ -4013,7 +4017,7 @@ pub const App = struct {
                     } else if (self.recording_loop_start_bar) |start_bar| {
                         _ = self.session.engine.send(.{ .seek_frames = self.session.project.frameAtBar(start_bar) });
                     }
-                    if (self.recording_pending_len > 0 and self.resample_source != .off) {
+                    if (self.recording_pending_len > 0 and self.recording_resample) {
                         while (self.session.engine.popResample()) |_| {}
                         _ = self.session.engine.send(.{ .record_resample = .{ .bars = self.count_in_bars, .source = self.resample_source } });
                     } else {
@@ -5068,6 +5072,7 @@ pub const App = struct {
         self.recording_accum.clearRetainingCapacity();
         self.input_monitor = .auto;
         self.resample_source = .off;
+        self.recording_resample = false;
         self.session.engine.setResampleSource(.off);
         self.punch_enabled = false;
         self.arr_loop_start_pending = false;

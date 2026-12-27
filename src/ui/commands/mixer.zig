@@ -1414,7 +1414,10 @@ pub fn cmdResample(app: *App, args: []const u8) void {
         return;
     };
     app.resample_source = source;
-    app.setStatus("resample input: {s}", .{arg});
+    if (app.recording_pending_len > 0 or app.recording_active_len > 0)
+        app.setStatus("resample input for next take: {s}", .{arg})
+    else
+        app.setStatus("resample input: {s}", .{arg});
 }
 
 pub fn cmdTake(app: *App, args: []const u8) void {

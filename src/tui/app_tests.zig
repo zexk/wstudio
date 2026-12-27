@@ -915,7 +915,7 @@ test "punch recording trims resampled blocks at both boundaries before the next 
     app.recording_active_len = 1;
     app.recording_punch_start_bar = 1;
     app.recording_punch_end_bar = 2;
-    app.resample_source = .master;
+    app.recording_resample = true;
     const engine = app.session.engine;
     engine.setResampleSource(.master);
     engine.transport.play();
@@ -952,7 +952,7 @@ test "input monitor keeps draining without reporting input dropouts on a resampl
     var app = try testApp();
     defer app.deinit();
     app.input_monitor = .on;
-    app.resample_source = .master;
+    app.recording_resample = true;
     app.recording_active_buf[0] = 1;
     app.recording_active_len = 1;
     app.audio_input.stopped = .alsa;
@@ -1107,6 +1107,35 @@ test "resample saves short passes stopped before the first UI tick" {
     try std.testing.expectEqualSlices(f32, &.{ 0.1, 0.1, 0.2, 0.2 }, source.samples);
 }
 
+test "resample input changes apply to the next take without losing queued audio" {
+    var app = try testApp();
+    defer app.deinit();
+    app.io = std.testing.io;
+    try app.session.setInstrument(1, .audio);
+    app.cursor = 1;
+    app.session.toggleArm(1);
+    app.count_in_bars = 0;
+    commands.run(&app, "resample master");
+    const engine = app.session.engine;
+    var out: [2]f32 = undefined;
+    app.applyAction(.toggle_play, 0);
+    engine.monitorInput(&.{0.1});
+    engine.process(&out);
+    app.tick(0);
+    const take = app.recording_take orelse return error.MissingTake;
+    defer take.discard();
+    commands.run(&app, "resample off");
+    engine.monitorInput(&.{0.2});
+    engine.process(&out);
+    app.applyAction(.toggle_play, 1);
+    engine.process(&out);
+    app.tick(1);
+    try std.testing.expect(app.resample_source == .off);
+    const clip = app.session.arrangement.lane(1).?.clips.items[0];
+    const source = app.session.project.audioSource(clip.content.audio.source_id).?;
+    try std.testing.expectEqualSlices(f32, &.{ 0.1, 0.1, 0.2, 0.2 }, source.samples);
+}
+
 test "resample records the first playing block and excludes stopped callbacks" {
     var app = try testApp();
     defer app.deinit();
@@ -1145,6 +1174,7 @@ test ":resample records another track into an armed Audio track" {
     app.recording_active_len = 1;
     app.recording_active_buf[0] = 2;
     app.recording_channel_count = 2;
+    app.recording_resample = true;
     app.session.engine.setResampleSource(app.resample_source);
     _ = app.session.engine.send(.{ .note_on = .{ .track = 0, .note = 60, .velocity = 1.0 } });
     var out: [128]f32 = undefined;
