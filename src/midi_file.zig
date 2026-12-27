@@ -174,7 +174,7 @@ fn appendTrackChunk(allocator: std.mem.Allocator, out: *std.ArrayListUnmanaged(u
 
 fn beatToTick(beat: f64) u64 {
     if (!std.math.isFinite(beat) or beat <= 0) return if (std.math.isPositiveInf(beat)) std.math.maxInt(u64) else 0;
-    const scaled = beat * @as(f64, @floatFromInt(ticks_per_quarter));
+    const scaled = @round(beat * @as(f64, @floatFromInt(ticks_per_quarter)));
     if (!std.math.isFinite(scaled) or scaled >= @as(f64, @floatFromInt(std.math.maxInt(u64)))) return std.math.maxInt(u64);
     return @intFromFloat(scaled);
 }
@@ -631,6 +631,22 @@ test "parse handles a format-1 file with tracks split across channels, merging b
     try std.testing.expectEqual(@as(u7, 64), result.notes[1].pitch);
     try std.testing.expectApproxEqAbs(@as(f64, 0.0), result.notes[1].start_beat, 0.01);
     try std.testing.expectApproxEqAbs(@as(f64, 1.0), result.notes[1].duration_beat, 0.01);
+}
+
+test "MIDI export preserves exact tick positions and durations" {
+    const allocator = std.testing.allocator;
+    const beat = 123.0 / @as(f64, @floatFromInt(ticks_per_quarter));
+    const notes = [_]Note{.{ .pitch = 60, .start_beat = beat, .duration_beat = beat }};
+    const bytes = try writeProject(allocator, &notes, &.{
+        .{ .beat = beat, .midi_track = 0, .channel = 0, .data = .{ .pitch_bend = 9000 } },
+    }, &.{.{ .beat = beat, .bpm = 90 }}, 120);
+    defer allocator.free(bytes);
+    const result = try parse(allocator, bytes);
+    defer result.deinit(allocator);
+    try std.testing.expectEqual(beat, result.notes[0].start_beat);
+    try std.testing.expectEqual(beat, result.notes[0].duration_beat);
+    try std.testing.expectEqual(beat, result.events[0].beat);
+    try std.testing.expectEqual(beat, result.tempo_points[1].beat);
 }
 
 test "format-1 export round-trips channels tracks events and tempo map" {
