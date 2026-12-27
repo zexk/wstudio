@@ -78,11 +78,14 @@ pub const Saturator = struct {
     /// 5kHz tone at +24dB drive folded enough energy back to sit only 12dB
     /// under the harmonics it was adding.
     stage: oversample.Stage2x = .{},
+    dry_delay: [2 * oversample.latency_frames]Sample = @splat(0),
+    dry_pos: usize = 0,
 
     pub const device = dsp.deviceOf(@This());
 
     /// The oversampler's filters delay the signal; the engine compensates.
-    pub fn latencyFrames(_: *const Saturator) u32 {
+    pub fn latencyFrames(self: *const Saturator) u32 {
+        if (dsp.sanitizeParam(self.mix, 0.0, 1.0, 1.0) == 0) return 0;
         return oversample.latency_frames;
     }
 
@@ -90,6 +93,8 @@ pub const Saturator = struct {
         self.dc_x1 = .{ 0.0, 0.0 };
         self.dc_y1 = .{ 0.0, 0.0 };
         self.stage.reset();
+        self.dry_delay = @splat(0);
+        self.dry_pos = 0;
     }
 
     /// Everything the shaping needs, so the oversampler can call back into
@@ -134,15 +139,19 @@ pub const Saturator = struct {
         const curve = self.curveFor(types.dbToGain(out_db));
         for (buf, 0..) |*s, i| {
             const ch = i % 2;
-            const dry = s.*;
-            var wet = self.stage.process(ch, dry, curve, Curve.apply);
+            // Keep both paths primed during mix automation. Only a fully
+            // dry insert passes the current frame straight through.
+            const dry = self.dry_delay[self.dry_pos];
+            self.dry_delay[self.dry_pos] = s.*;
+            self.dry_pos = (self.dry_pos + 1) % self.dry_delay.len;
+            var wet = self.stage.process(ch, s.*, curve, Curve.apply);
             if (curve.kind == 1) {
                 const y0 = wet - self.dc_x1[ch] + dc_pole * self.dc_y1[ch];
                 self.dc_x1[ch] = wet;
                 self.dc_y1[ch] = y0;
                 wet = y0;
             }
-            s.* = dry * (1.0 - mix) + wet * mix;
+            if (mix > 0) s.* = dry * (1.0 - mix) + wet * mix;
         }
     }
 };
@@ -264,4 +273,39 @@ test "the plotted transfer curve is the curve the audio path runs" {
             }
         }
     }
+}
+
+test "half mix lines the dry signal up with the oversampled attack" {
+    var sat = Saturator{ .drive_db = 6, .out_db = -6, .mix = 0.5 };
+    var wet = Saturator{ .drive_db = 6, .out_db = -6 };
+    var input = [_]Sample{0} ** 128;
+    input[0] = 0.4;
+    input[7] = -0.75;
+    var blended = input;
+    var shaped = input;
+    wet.processBlock(&shaped);
+    sat.processBlock(blended[0..12]);
+    sat.processBlock(blended[12..]);
+    const delay = 2 * sat.latencyFrames();
+    for (blended, shaped, 0..) |got, w, i| {
+        const dry = if (i < delay) 0 else input[i - delay];
+        try std.testing.expectApproxEqAbs(0.5 * (dry + w), got, 1e-6);
+    }
+}
+
+test "fully dry reports no latency and keeps the mix ready until reset" {
+    var sat = Saturator{ .mix = 0 };
+    try std.testing.expectEqual(@as(u32, 0), sat.device().latencyFrames());
+    var hit = [_]Sample{ 0.5, 0 };
+    sat.processBlock(&hit);
+    sat.mix = 0.5;
+    var tail = [_]Sample{0} ** 64;
+    sat.processBlock(&tail);
+    try std.testing.expect(tail[(sat.latencyFrames() - 1) * 2] > 0.5);
+
+    sat.processBlock(&hit);
+    sat.reset();
+    @memset(&tail, 0);
+    sat.processBlock(&tail);
+    for (tail) |sample| try std.testing.expectEqual(@as(Sample, 0), sample);
 }
