@@ -1566,6 +1566,27 @@ test "pad duration edits undo and redo the clamped envelopes and fades" {
     }
 }
 
+test "pad duration edits keep releases below a millisecond on undo" {
+    var app = try testApp();
+    defer app.deinit();
+    const smp = &app.session.racks.items[1].instrument.sampler;
+    const samples = try app.allocator.alloc(f32, smp.sample_rate / 2000);
+    @memset(samples, 0.1);
+    smp.setSamples(samples, "short");
+    smp.pad.user_sample = true;
+    // Slowing a tiny sample leaves its short release intact.
+    smp.setParamAbsolute(ws.dsp.pad.pitch_id, -24);
+    try std.testing.expect(smp.pad.release_s < 0.001);
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
+    app.sampler_target = .{ .sampler = 1 };
+    app.sampler_param = 6;
+    sampler_ed.adjustParam(&app, 12);
+    processEdits(&app);
+    try std.testing.expect(smp.pad.release_s >= 0.001);
+    try expectParamUndoRedo(&app, before);
+}
+
 fn processEdits(app: *App) void {
     var block: [64]types.Sample = undefined;
     app.session.engine.process(&block);

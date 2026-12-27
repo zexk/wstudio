@@ -411,7 +411,8 @@ pub fn setParamAbsolute(pad: *Pad, id: u16, value: f32) void {
         3 => pad.attack_s   = std.math.clamp(value, 0.0, 5.0),
         4 => pad.decay_s    = std.math.clamp(value, 0.0, 5.0),
         5 => pad.sustain    = std.math.clamp(value, 0.0, 1.0),
-        6 => pad.release_s  = std.math.clamp(value, 0.001, 5.0),
+        // A short region can leave a release below the nudge floor.
+        6 => pad.release_s  = std.math.clamp(value, 0.0, 5.0),
         7 => pad.gain       = std.math.clamp(value, 0.0, 2.0),
         8 => pad.pan        = std.math.clamp(value, -1.0, 1.0),
         9 => pad.reverse    = value >= 0.5,
