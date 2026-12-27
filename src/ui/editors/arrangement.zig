@@ -1040,10 +1040,10 @@ fn editClip(app: *App) void {
             }
             history.push(app, pre);
             app.session.racks.items[track].pattern_player.?.setNotes(m.notes, m.length_beats);
-            app.piano_clip_link = .{ .track = track, .start_tick = clip.start_tick };
+            app.piano_clip_link = .{ .track = track, .start_tick = clip.start_tick, .layer = clip.layer };
             app.setStatus("editing clip @ bar {d} - edits land in the clip", .{app.session.project.barAtTick(clip.start_tick).bar + 1});
         },
-        .drum => |d| editStepStamp(app, clip.start_tick, d),
+        .drum => |d| editStepStamp(app, clip.start_tick, clip.layer, d),
         .audio => |audio| app.setStatus("audio region: {d} take(s); :take, :clip-gain, :clip-fade", .{audio.takeCount()}),
     }
 }
@@ -1052,7 +1052,7 @@ fn editClip(app: *App) void {
 /// the pattern it was stamped from, and link the two so grid edits land in
 /// this stamp. Other stamps own their own copies and never change; the pattern
 /// slot follows the grid, which the status line says, and undo restores it.
-fn editStepStamp(app: *App, start_tick: u32, stamp: ws.arrangement.Clip.Drum) void {
+fn editStepStamp(app: *App, start_tick: u32, layer: u8, stamp: ws.arrangement.Clip.Drum) void {
     const track: u16 = @intCast(app.cursor);
     const letter = DrumMachine.variantLetter(stamp.variant);
     switch (app.session.racks.items[track].instrument) {
@@ -1078,7 +1078,7 @@ fn editStepStamp(app: *App, start_tick: u32, stamp: ws.arrangement.Clip.Drum) vo
         },
         else => return,
     }
-    app.stamp_link = .{ .track = track, .start_tick = start_tick };
+    app.stamp_link = .{ .track = track, .start_tick = start_tick, .layer = layer };
     app.setStatus("stamp @ bar {d}: edits land here and in pattern {c}, not in other stamps", .{ app.session.project.barAtTick(start_tick).bar + 1, letter });
 }
 

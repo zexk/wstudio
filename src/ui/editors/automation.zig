@@ -71,7 +71,7 @@ pub fn switchTo(app: *App, track: u16, cursor_tick: u32) void {
         return;
     };
     const same_track = app.automation_track == track;
-    app.automation_clip = .{ .track = track, .start_tick = clip.start_tick };
+    app.automation_clip = .{ .track = track, .start_tick = clip.start_tick, .layer = clip.layer };
     app.automation_track = track;
     // The last param stays focused from clip to clip on one track, lane or
     // no lane, so a phrase-by-phrase curve needs no trip through the picker.
@@ -89,13 +89,13 @@ pub fn switchTo(app: *App, track: u16, cursor_tick: u32) void {
 }
 
 /// Resolve `app.automation_clip` to a live pointer, relocating by (track,
-/// start_tick) since clip storage can move as the lane is edited. Null if the
+/// start_tick, layer) since clip storage can move as the lane is edited. Null if the
 /// clip vanished from under the editor (deleted, moved) - `App.exitStaleEditors`
 /// bounces the view back to arrangement in that case.
 pub fn currentClip(app: anytype) ?*ws.Clip {
     const link = app.automation_clip orelse return null;
     const lane = app.session.arrangement.lane(link.track) orelse return null;
-    return lane.clipAt(link.start_tick);
+    return lane.clipStartingAt(link.start_tick, link.layer);
 }
 
 /// Last valid cursor step: the clip's own end, inclusive - lets a fade

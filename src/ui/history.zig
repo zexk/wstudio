@@ -31,16 +31,16 @@ pub fn captureMelodic(app: *App, track: u16) ?undo_mod.Entry {
     var buf: [pattern_mod.max_notes]pattern_mod.Note = undefined;
     const count = pp.copyNotes(&buf);
     const notes = app.allocator.dupe(pattern_mod.Note, buf[0..count]) catch return null;
-    const link_bar: ?u32 = if (app.piano_clip_link) |l|
-        (if (l.track == track) l.start_tick else null)
+    const link: ?undo_mod.ClipLocation = if (app.piano_clip_link) |l|
+        (if (l.track == track) .{ .tick = l.start_tick, .layer = l.layer } else null)
     else
         null;
     return .{ .melodic = .{
         .track = track,
         .length_beats = pp.length_beats,
         .notes = notes,
-        .clip_start_tick = link_bar,
-        .clip = if (link_bar) |tick| .{ .tick = tick } else null,
+        .link = link,
+        .clip = if (link) |location| .{ .location = location } else null,
     } };
 }
 
@@ -72,10 +72,10 @@ pub fn captureMidiImport(app: *App, track: u16) ?undo_mod.Entry {
     } };
 }
 
-fn melodicClipAt(app: *App, track: u16, tick: u32) ?*ws.Clip.Melodic {
+fn melodicClipAt(app: *App, track: u16, location: undo_mod.ClipLocation) ?*ws.Clip.Melodic {
     const lane = app.session.arrangement.lane(track) orelse return null;
-    const clip = lane.clipAt(tick) orelse return null;
-    if (clip.start_tick != tick or clip.content != .melodic) return null;
+    const clip = lane.clipStartingAt(location.tick, location.layer) orelse return null;
+    if (clip.content != .melodic) return null;
     return &clip.content.melodic;
 }
 
@@ -90,15 +90,18 @@ fn restoreMelodic(app: *App, m: undo_mod.MelodicState, displaced: *undo_mod.Melo
     if (m.clip) |clip| {
         const content = clip.displaced orelse ws.Clip.Melodic{ .notes = m.notes, .length_beats = m.length_beats };
         if (clip.displaced != null) app.allocator.free(m.notes);
-        if (melodicClipAt(app, m.track, clip.tick)) |live| {
-            displaced.clip = .{ .tick = clip.tick, .displaced = live.* };
+        if (melodicClipAt(app, m.track, clip.location)) |live| {
+            displaced.clip = .{ .location = clip.location, .displaced = live.* };
             live.* = content;
             if (app.session.song_mode) app.session.rebuildSongData();
         } else app.allocator.free(content.notes);
     } else app.allocator.free(m.notes);
-    if (m.clip_start_tick) |bar| {
+    if (m.link) |loc| {
         app.piano_track = m.track;
-        app.piano_clip_link = if (melodicClipAt(app, m.track, bar) != null) .{ .track = m.track, .start_tick = bar } else null;
+        app.piano_clip_link = if (melodicClipAt(app, m.track, loc) != null)
+            .{ .track = m.track, .start_tick = loc.tick, .layer = loc.layer }
+        else
+            null;
     } else if (app.piano_clip_link) |link| {
         if (link.track == m.track) app.piano_clip_link = null;
     }

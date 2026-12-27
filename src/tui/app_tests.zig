@@ -4685,6 +4685,54 @@ test "clip link drops when the clip vanishes; plain open is unlinked" {
     try std.testing.expect(app.piano_clip_link == null);
 }
 
+test "layered links edit and undo the exposed part of a longer clip" {
+    var app = try arrangementApp();
+    defer app.deinit();
+    try stampArrangementTestClip(&app);
+    const lane = app.session.arrangement.lane(0).?;
+    const cell = app.arr_grid.ticks();
+    var upper = try lane.clips.items[0].dupe(app.allocator);
+    upper.layer = 1;
+    upper.length_ticks = cell;
+    upper.content.melodic.notes[0].pitch = 72;
+    try lane.place(app.allocator, upper);
+    app.arr_cursor_bar = 2;
+    typeKeys(&app, "e");
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
+    commands.run(&app, "transpose 1");
+    try std.testing.expectEqual(@as(u7, 61), lane.clips.items[0].content.melodic.notes[0].pitch);
+    try std.testing.expectEqual(@as(u7, 72), lane.clips.items[1].content.melodic.notes[0].pitch);
+    try expectUndoRedo(&app, before);
+
+    automation_ed.switchTo(&app, 0, 2 * cell);
+    const transposed = try savedProject(&app);
+    defer std.testing.allocator.free(transposed);
+    typeKeys(&app, "j");
+    try std.testing.expectEqual(@as(usize, 1), lane.clips.items[0].automation.gain.len);
+    try std.testing.expectEqual(@as(usize, 0), lane.clips.items[1].automation.gain.len);
+    try expectUndoRedo(&app, transposed);
+}
+
+test "layered links write step edits to the stamp opened under the cursor" {
+    var app = try arrangementApp();
+    defer app.deinit();
+    try app.session.stampClip(2, 0);
+    const lane = app.session.arrangement.lane(2).?;
+    var upper = try lane.clips.items[0].dupe(app.allocator);
+    upper.layer = 1;
+    upper.length_ticks = app.arr_grid.ticks();
+    try lane.place(app.allocator, upper);
+    app.cursor = 2;
+    app.arr_cursor_bar = 2;
+    typeKeys(&app, "e");
+    const old = app.drumMachine().stepActive(0, 0);
+    _ = drum_ed.handleKey(&app, .enter);
+    app.tick(0);
+    try std.testing.expectEqual(!old, lane.clips.items[0].content.drum.midi[0][0] != null);
+    try std.testing.expectEqual(old, lane.clips.items[1].content.drum.midi[0][0] != null);
+}
+
 test "arrangement e on an empty bar starts a new linked phrase" {
     var app = try testApp();
     defer app.deinit();

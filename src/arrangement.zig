@@ -561,6 +561,16 @@ pub const Lane = struct {
         return &self.clips.items[self.clipIndexAt(tick) orelse return null];
     }
 
+    /// A link identifies the original clip even when another layer covers
+    /// its start. Looking up the topmost clip at that tick can pick a peer.
+    pub fn clipStartingAt(self: *Lane, tick: u32, layer: u8) ?*Clip {
+        for (self.clips.items) |*clip| {
+            if (clip.start_tick > tick) break;
+            if (clip.start_tick == tick and clip.layer == layer) return clip;
+        }
+        return null;
+    }
+
     /// Remove every clip (e.g. when a track's instrument kind changes).
     pub fn clear(self: *Lane, allocator: std.mem.Allocator) void {
         for (self.clips.items) |*c| c.deinit(allocator);

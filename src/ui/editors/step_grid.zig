@@ -418,12 +418,12 @@ pub fn syncLinkedStamp(app: anytype) void {
         app.stamp_link = null;
         return;
     };
-    const clip = lane.clipAt(link.start_tick) orelse {
+    const clip = lane.clipStartingAt(link.start_tick, link.layer) orelse {
         app.stamp_link = null;
         app.setStatus("stamp gone - editing the pattern now", .{});
         return;
     };
-    if (clip.start_tick != link.start_tick or std.meta.activeTag(clip.content) != .drum) {
+    if (std.meta.activeTag(clip.content) != .drum) {
         app.stamp_link = null;
         return;
     }
