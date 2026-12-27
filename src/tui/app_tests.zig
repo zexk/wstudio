@@ -1020,6 +1020,14 @@ test ":freeze unloads MIDI devices, persists source state, and :unfreeze restore
     var clip = ws.Clip.initAudio(128, 1, .{ .source_id = first, .source_start_frame = 0, .source_length_frames = 2 });
     try std.testing.expect(clip.addAudioTake(.{ .source_id = second, .source_start_frame = 0, .source_length_frames = 2, .length_ticks = 1 }));
     try app.session.arrangement.lane(0).?.place(app.allocator, clip);
+    // The active take is still referenced outside the frozen track.
+    _ = try app.session.addTrack("shared");
+    try app.session.setInstrument(1, .audio);
+    try app.session.arrangement.lane(1).?.place(app.allocator, ws.Clip.initAudio(0, 1, .{
+        .source_id = second,
+        .source_start_frame = 0,
+        .source_length_frames = 2,
+    }));
     const before = try savedProject(&app);
     defer std.testing.allocator.free(before);
     const retired_before = app.session.retired_racks.items.len;

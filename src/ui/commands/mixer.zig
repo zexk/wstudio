@@ -578,6 +578,12 @@ pub fn cmdUnfreeze(app: *App, _: []const u8) void {
             app.setStatus("unfreeze: failed to restore audio source", .{});
             return;
         };
+        // Sources are saved in creation order. A later take may already
+        // be live through another track, ahead of the one just recovered.
+        const sources = project.audio_sources.items;
+        var i = sources.len - 1;
+        while (i > 0 and sources[i - 1].id > src.id) : (i -= 1)
+            std.mem.swap(@TypeOf(src), &sources[i - 1], &sources[i]);
     }
     if (!parkAudio(app)) {
         app.setStatus("unfreeze: audio thread did not park", .{});
