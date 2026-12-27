@@ -479,6 +479,7 @@ pub const Engine = struct {
     // with an insert, and stays at the same address for the engine's life.
     held_midi: [256]HeldMidiNote = undefined,
     held_midi_count: usize = 0,
+    dropped_midi_off: [2]std.atomic.Value(u64) = .{ .init(0), .init(0) },
     /// Mono input samples crossing from capture/control thread to audio
     /// thread for direct monitoring. Capacity covers about 340 ms at 48 kHz.
     monitor_samples: Spsc(Sample, 16384) = .{},
@@ -1230,6 +1231,10 @@ pub const Engine = struct {
     /// comment for why it needs its own queue instead of sharing `send`'s.
     pub fn sendMidi(self: *Engine, cmd: Command) bool {
         if (self.midi_commands.push(cmd)) return true;
+        if (cmd == .note_off) {
+            const note = cmd.note_off.note;
+            _ = self.dropped_midi_off[note / 64].fetchOr(@as(u64, 1) << @intCast(note % 64), .release);
+        }
         _ = self.dropped_commands.fetchAdd(1, .monotonic);
         return false;
     }
@@ -1504,22 +1509,37 @@ pub const Engine = struct {
     /// - through the same `applyCommand` body.
     fn drainCommands(self: *Engine) void {
         while (self.commands.pop()) |cmd| self.applyCommand(cmd);
-        while (self.midi_commands.pop()) |cmd| switch (cmd) {
-            .note_on => |on| {
-                const track = self.trackAtIfValid(on.track) orelse continue;
-                if (self.held_midi_count == self.held_midi.len) self.releaseMidiNote(0);
-                self.held_midi[self.held_midi_count] = .{ .track = track, .note = on.note };
-                self.held_midi_count += 1;
-                self.applyCommand(cmd);
-            },
-            .note_off => |off| for (self.held_midi[0..self.held_midi_count], 0..) |held, i| {
-                if (held.note == off.note) {
-                    self.releaseMidiNote(i);
-                    break;
-                }
-            } else self.applyCommand(cmd),
-            else => self.applyCommand(cmd),
-        };
+        // A lost key-up follows all the key-downs that filled the queue.
+        // Leave messages arriving as we drain it for the next block.
+        var lost: [2]u64 = undefined;
+        for (&self.dropped_midi_off, &lost) |*word, *mask| mask.* = word.swap(0, .acq_rel);
+        for (0..self.midi_commands.len()) |_| {
+            const cmd = self.midi_commands.pop().?;
+            switch (cmd) {
+                .note_on => |on| {
+                    const track = self.trackAtIfValid(on.track) orelse continue;
+                    if (self.held_midi_count == self.held_midi.len) self.releaseMidiNote(0);
+                    self.held_midi[self.held_midi_count] = .{ .track = track, .note = on.note };
+                    self.held_midi_count += 1;
+                    self.applyCommand(cmd);
+                },
+                .note_off => |off| for (self.held_midi[0..self.held_midi_count], 0..) |held, i| {
+                    if (held.note == off.note) {
+                        self.releaseMidiNote(i);
+                        break;
+                    }
+                } else self.applyCommand(cmd),
+                else => self.applyCommand(cmd),
+            }
+        }
+        if (lost[0] | lost[1] != 0) {
+            var i = self.held_midi_count;
+            while (i > 0) {
+                i -= 1;
+                const note = self.held_midi[i].note;
+                if (lost[note / 64] & (@as(u64, 1) << @intCast(note % 64)) != 0) self.releaseMidiNote(i);
+            }
+        }
     }
 
     fn releaseMidiNote(self: *Engine, index: usize) void {
@@ -3254,6 +3274,25 @@ test "MIDI note-off follows the held key across a track focus change" {
     engine.process(&block);
     try std.testing.expect(first.voices[first.newest_voice].stage == .release);
     try std.testing.expect(second.voices[second.newest_voice].stage != .release);
+}
+
+test "a full MIDI queue cannot strand a held key" {
+    var synth = try PolySynth.init(std.testing.allocator, 48_000);
+    defer synth.deinit();
+    const engine = try testSynthEngine(&synth);
+    defer destroyTestEngine(engine);
+
+    _ = engine.sendMidi(.{ .note_on = .{ .track = 0, .note = 48, .velocity = 1 } });
+    _ = engine.sendMidi(.{ .note_on = .{ .track = 0, .note = 72, .velocity = 1 } });
+    var block: [512]Sample = undefined;
+    engine.process(&block);
+    for (0..engine.midi_commands.buffer.len) |_|
+        try std.testing.expect(engine.sendMidi(.{ .pitch_bend = .{ .track = 0, .bend = 400 } }));
+    try std.testing.expect(!engine.sendMidi(.{ .note_off = .{ .track = 0, .note = 72 } }));
+    engine.process(&block);
+    try std.testing.expectEqual(@as(u32, 1), engine.takeDroppedCommands());
+    try std.testing.expect(synth.voices[synth.newest_voice].stage == .release);
+    try std.testing.expect(synth.voices[0].stage != .release);
 }
 
 test "send and sendMidi commands queued in the same block both land" {
