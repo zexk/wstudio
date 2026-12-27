@@ -1165,7 +1165,19 @@ fn nudge(app: *App, target: EqTarget, key: u8) void {
     history.noteFxNudge(app, target, app.fx_focus, app.fx_param);
     const dir: f32 = if (key == 'h' or key == 'H') -1.0 else 1.0;
     const coarse = (key == 'H' or key == 'L');
-    const cnt: f32 = @floatFromInt(app.takeCount());
+    const count: usize = @intCast(app.takeCount());
+    if (u.payload == .sidechain and app.fx_param == sc_idx) {
+        const step = dir * paramStep(&u.payload, sc_idx, coarse);
+        for (0..count) |_| {
+            const old = getParam(&u.payload, sc_idx);
+            stepParam(app, &u.payload, sc_idx, old + step);
+            if (getParam(&u.payload, sc_idx) == old) break;
+        }
+        app.dirty = true;
+        syncChain(app, target);
+        return;
+    }
+    const cnt: f32 = @floatFromInt(count);
     const cur = getParam(&u.payload, app.fx_param);
     const next = if (perceptualNudge(&u.payload, app.fx_param) and cur > 0)
         cur * std.math.pow(f32, 2.0, dir * cnt * (if (coarse) @as(f32, 12) else 1) / 12.0)

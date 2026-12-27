@@ -9573,6 +9573,19 @@ test "editor command state never carries a source index into a new song" {
     try std.testing.expect(app.fx_clip.?.payload.sidechain.sidechain_source == null);
 }
 
+test "editor command state counts available sidechain sources past the current track" {
+    var app = try testApp();
+    defer app.deinit();
+    spectrum_ed.switchToTrack(&app, 0);
+    typeKeys(&app, "a");
+    spectrum_ed.insertFromPicker(&app, .sidechain);
+    typeKeys(&app, "2l");
+    const sidechain = &app.session.racks.items[0].fx.units.items[0].payload.sidechain;
+    try std.testing.expectEqual(@as(u16, 2), sidechain.sidechain_source.?.track);
+    typeKeys(&app, "2h");
+    try std.testing.expect(sidechain.sidechain_source == null);
+}
+
 test "pendingCmdText renders operator, count, and visual width" {
     var app = try testApp();
     defer app.deinit();
