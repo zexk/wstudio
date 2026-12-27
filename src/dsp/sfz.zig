@@ -209,6 +209,7 @@ fn apply(s: *Settings, key: []const u8, value: []const u8) ParseError!void {
 
 fn appendRegion(allocator: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, sample_rate: u32, s: Settings, samples: *std.ArrayListUnmanaged(f32), regions: *std.ArrayListUnmanaged(Region)) !void {
     if (s.trigger_release or s.cc64_lo > 0) return;
+    if (s.key_lo > s.key_hi or s.vel_lo > s.vel_hi) return;
     const volume_db = s.volume_db + s.global_volume_db;
     if (volume_db < min_volume_db or volume_db > max_volume_db) return error.InvalidValue;
     // A member numbered past its own sequence length can never come up in the
@@ -225,7 +226,8 @@ fn appendRegion(allocator: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, sampl
     defer allocator.free(raw.samples);
     if (raw.sample_rate == 0) return error.InvalidValue;
     const frames = raw.samples.len / raw.channel_count;
-    const offset: usize = @min(s.offset, frames);
+    if (s.offset >= frames) return;
+    const offset: usize = s.offset;
     // Kept at its recorded rate: the voice already reads the pool at an
     // arbitrary pitch ratio, so a 44.1k sample in a 48k project is one more
     // constant folded into that ratio. Band-limiting all of it up front
@@ -246,16 +248,14 @@ fn appendRegion(allocator: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, sampl
     // the last looped frame `loop_end`; the pool wants pool indices and an
     // exclusive end. A loop that `offset` already cut past, or one the file
     // is too short for, degrades to no loop rather than reading a neighbour.
-    const loop_lo = (start + @as(usize, s.loop_start)) -| offset;
-    const loop_hi = (start + @as(usize, s.loop_end) + 1) -| offset;
     const loops = s.loops and s.loop_end > s.loop_start and
-        s.loop_start >= offset and loop_hi <= end;
+        s.loop_start >= offset and s.loop_end < frames;
     try regions.append(allocator, .{
         .start = @intCast(start),
         .end = @intCast(end),
         .stereo = raw.channel_count == 2,
-        .loop_start = @intCast(if (loops) loop_lo else end),
-        .loop_end = @intCast(if (loops) loop_hi else end),
+        .loop_start = @intCast(if (loops) start + (s.loop_start - offset) else end),
+        .loop_end = @intCast(if (loops) start + (s.loop_end - offset) + 1 else end),
         .loops = loops,
         .key_lo = s.key_lo,
         .key_hi = s.key_hi,
@@ -481,6 +481,26 @@ test "SFZ reads inline headers and several opcodes per line" {
     try std.testing.expectEqual(@as(u8, 62), r.key_hi);
     try std.testing.expectEqual(@as(u8, 61), r.root_key);
     try std.testing.expectApproxEqAbs(@as(f32, 0.4), r.release_s, 1e-6);
+}
+
+test "SFZ drops regions with no playable frames, keys or velocities" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try writeTestSample(tmp.dir);
+    const text =
+        \\<region> sample=tone.wav offset=2
+        \\<region> sample=tone.wav offset=4294967295
+        \\<region> sample=tone.wav lokey=64 hikey=63
+        \\<region> sample=tone.wav lovel=100 hivel=80
+        \\<region> sample=tone.wav offset=1 loop_mode=loop_continuous loop_start=1 loop_end=4294967295
+    ;
+    var bank = try parse(std.testing.allocator, std.testing.io, tmp.dir, text, "Trim", 48_000);
+    defer bank.deinit();
+    try std.testing.expectEqual(1, bank.presets[0].regions.len);
+    try std.testing.expectEqual(1, bank.sample_data.len);
+    try std.testing.expect(!bank.presets[0].regions[0].loops);
+    try expectRejected(tmp.dir, "<region> sample=tone.wav offset=4294967295", 48_000, error.Empty);
+    try expectRejected(tmp.dir, "<region> sample=tone.wav offset=4294967296", 48_000, error.InvalidValue);
 }
 
 test "SFZ loop points land in the pool, offset and all" {
