@@ -760,10 +760,7 @@ pub fn renderVoice(
     const mod_filter: f32 = if (pad.mod_dest == .filter) std.math.clamp(pad.filter + mod_val, -1.0, 1.0) else pad.filter;
     const fc = filterCoef(mod_filter, sample_rate);
 
-    // WSOLA time-stretch: only when requested and the region holds at least
-    // two grains' worth of material - otherwise fall through to the plain
-    // path below unchanged (byte-for-byte identical at stretch_ratio == 1.0).
-    if (pad.stretch_ratio != 1.0 and region_len >= 2.0 * grainFrames(sample_rate, pad.warp_method)) {
+    if (pad.stretch_ratio != 1.0) {
         renderVoiceStretched(voice, pad, buf, channels, frames, sample_rate, lo, hi, rate, gl, gr, fc);
         return;
     }
@@ -863,9 +860,12 @@ fn renderVoiceStretched(
     fc: FilterCoef,
 ) void {
     const region_len = hi - lo;
-    const ha = hopFrames(sr, pad.warp_method);
+    // Fit two overlapping grains even on a short, pitched-up cut. Shrink
+    // the search with the hop to keep work per output frame bounded.
+    const full_hop = hopFrames(sr, pad.warp_method);
+    const ha = @max(1.0, @min(full_hop, @floor(region_len / (4 * @max(1, rate)))));
     const ha_i: u32 = @intFromFloat(@max(1.0, @round(ha)));
-    const search_r = searchRadiusFrames(sr, pad.warp_method);
+    const search_r = searchRadiusFrames(sr, pad.warp_method) * @min(1.0, ha / full_hop);
     const stretch_ratio: f64 = @max(0.01, @as(f64, pad.stretch_ratio));
     const ideal_step = rate / stretch_ratio;
 
@@ -1489,6 +1489,66 @@ test "retuning a stretched pad changes the next increment without jumping in the
     @memset(&buf, 0);
     renderVoice(&voice, &p, &buf, 2, 10, 1000);
     try std.testing.expectEqual(30, buf[0]);
+}
+
+test "stretch honors cuts shorter than two grains without pulling in neighbors" {
+    var samples = [_]f32{-1} ** 128;
+    for ([_]usize{ 1, 2, 3, 7, 20, 31, 119 }) |length| {
+        @memset(&samples, -1);
+        @memset(samples[3 .. length + 3], 0.5);
+        for ([_]WarpMethod{ .beats, .tones }) |method| {
+            for ([_]bool{ false, true }) |reverse| {
+                for ([_]f32{ 0.25, 0.5, 1.5, 2, 3, 4 }) |ratio| {
+                    const p = Pad{
+                        .samples = &samples,
+                        .start_norm = 3.0 / 128.0,
+                        .end_norm = @as(f32, @floatFromInt(length + 3)) / 128,
+                        .attack_s = 0,
+                        .release_s = 0,
+                        .warp_method = method,
+                        .stretch_ratio = ratio,
+                        .reverse = reverse,
+                    };
+                    var voice = Voice{ .active = true };
+                    var buf = [_]Sample{0} ** (512 * 2);
+                    renderVoice(&voice, &p, buf[0..10], 2, 5, 48_000);
+                    renderVoice(&voice, &p, buf[10..], 2, 507, 48_000);
+                    const expected: usize = @intFromFloat(@ceil(@as(f64, @floatFromInt(length)) * ratio));
+                    try std.testing.expectEqual(@as(f64, @floatFromInt(expected)), voice.out_played);
+                    try std.testing.expect(!voice.active);
+                    for (buf[0 .. 2 * expected]) |s| try std.testing.expectApproxEqAbs(@as(f32, 0.5), s, 1e-6);
+                    try std.testing.expect(std.mem.allEqual(f32, buf[2 * expected ..], 0));
+                }
+            }
+        }
+    }
+}
+
+test "short stretched cuts keep pitch-scaled duration and edit fades" {
+    var samples = [_]f32{1} ** 20;
+    const pad = Pad{ .samples = &samples, .attack_s = 0, .release_s = 0, .pitch_semitones = 12, .stretch_ratio = 2, .fade_in_s = 0.004, .fade_out_s = 0.005 };
+    var voice = Voice{ .active = true };
+    var buf = [_]Sample{0} ** 48;
+    renderVoice(&voice, &pad, &buf, 2, 24, 1000);
+    try std.testing.expectEqual(20, voice.out_played);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.25), buf[2], 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.2), buf[38], 1e-6);
+    try std.testing.expectEqual(0, buf[40]);
+}
+
+test "short stretched ping-pong turns at the trimmed endpoints and stops on its gate" {
+    var samples = [_]f32{ -1, 0.1, 0.3, 0.5, 0.7, -1 };
+    const pad = Pad{ .samples = &samples, .start_norm = 0.2, .end_norm = 0.8, .attack_s = 0, .release_s = 0, .gate = true, .loop = .ping_pong, .stretch_ratio = 2 };
+    var voice = Voice{ .active = true, .hold_frames = 18 };
+    var buf = [_]Sample{0} ** 40;
+    renderVoice(&voice, &pad, &buf, 2, 20, 1000);
+    try std.testing.expectEqual(samples[1], buf[0]);
+    try std.testing.expectEqual(samples[4], buf[16]);
+    try std.testing.expectEqual(samples[1], buf[32]);
+    // The one-millisecond minimum release starts at the hold boundary.
+    try std.testing.expect(buf[36] > 0);
+    try std.testing.expectEqual(0, buf[38]);
+    try std.testing.expect(!voice.active);
 }
 
 test "stretched regions end on the requested frame in both directions" {
