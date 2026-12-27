@@ -210,8 +210,8 @@ const EqBand = struct {
         var peak: f32 = 0.0;
         var i: usize = 0;
         while (i + 1 < buf.len) : (i += 2) {
-            const mono = (buf[i] + buf[i + 1]) * 0.5;
-            const y = biquadStep(band.bp, &band.detector_state, mono);
+            const input = if (band.stereo_mode == .side) buf[i] - buf[i + 1] else buf[i] + buf[i + 1];
+            const y = biquadStep(band.bp, &band.detector_state, input * 0.5);
             peak = @max(peak, @abs(y));
         }
         band.dyn_env = @max(peak, band.dyn_env * det_decay);
@@ -1103,4 +1103,25 @@ test "other bands do not replay old tails after a long solo" {
     eq.setSolo(1, false);
     eq.processBlock(&silence);
     for (silence) |s| try std.testing.expectEqual(@as(Sample, 0), s);
+}
+
+test "a dynamic side band hears the difference and ignores mono" {
+    var eq = ParametricEq.init(48_000);
+    eq.setStereoMode(3, .side);
+    eq.setDynEnabled(3, true);
+    eq.setDynThreshold(3, -20);
+    eq.setDynAmount(3, -12);
+    for ([_]bool{ true, false }) |side| {
+        eq.reset();
+        var buf: [4800 * 2]Sample = undefined;
+        for (0..4800) |i| {
+            const x = 0.5 * @sin(2 * std.math.pi * @as(f32, @floatFromInt(i)) / 48);
+            buf[2 * i] = x;
+            buf[2 * i + 1] = if (side) -x else x;
+        }
+        eq.processBlock(&buf);
+        try std.testing.expectApproxEqAbs(if (side) @as(f32, 1) else 0, eq.bands[3].dyn_factor, 0.01);
+        const peak = std.mem.max(Sample, buf[8000..]);
+        try std.testing.expectApproxEqAbs(if (side) @as(f32, 0.126) else 0.5, peak, 0.005);
+    }
 }
