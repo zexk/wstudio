@@ -9532,6 +9532,47 @@ test "editor command state counts FX pastes as one undoable edit" {
     try std.testing.expectEqual(@as(usize, 1), fx.units.items.len);
 }
 
+test "editor command state remaps an FX register when a track index changes" {
+    var app = try testApp();
+    defer app.deinit();
+    const duck = try app.session.master_fx.insert(app.allocator, 0, .sidechain, app.session.project.sample_rate);
+    duck.payload.sidechain.sidechain_source = .{ .track = 2, .pad = 3 };
+    spectrum_ed.switchToMaster(&app);
+    typeKeys(&app, "y");
+    app.doTrackDel(0);
+    typeKeys(&app, "P");
+    const copied = app.session.master_fx.units.items[1].payload.sidechain.sidechain_source.?;
+    try std.testing.expectEqual(@as(u16, 1), copied.track);
+    try std.testing.expectEqual(@as(?u8, 3), copied.pad);
+    app.doTrackDel(1);
+    try std.testing.expect(app.fx_clip.?.payload.sidechain.sidechain_source == null);
+}
+
+test "editor command state clears a deleted group source from the FX register" {
+    var app = try testApp();
+    defer app.deinit();
+    const group = try app.session.addGroup("old bus");
+    const duck = try app.session.master_fx.insert(app.allocator, 0, .sidechain, app.session.project.sample_rate);
+    duck.payload.sidechain.sidechain_source = .{ .track = group, .is_group = true };
+    spectrum_ed.switchToMaster(&app);
+    typeKeys(&app, "y");
+    commands.run(&app, "group-del 1");
+    try std.testing.expectEqual(group, try app.session.addGroup("new bus"));
+    typeKeys(&app, "P");
+    try std.testing.expect(app.session.master_fx.units.items[1].payload.sidechain.sidechain_source == null);
+}
+
+test "editor command state never carries a source index into a new song" {
+    var app = try testApp();
+    defer app.deinit();
+    const duck = try app.session.master_fx.insert(app.allocator, 0, .sidechain, app.session.project.sample_rate);
+    duck.payload.sidechain.sidechain_source = .{ .track = 1 };
+    spectrum_ed.switchToMaster(&app);
+    typeKeys(&app, "y");
+    app.resetForNewSession();
+    try std.testing.expect(app.fx_clip.?.payload.sidechain.sidechain_source == null);
+}
+
 test "pendingCmdText renders operator, count, and visual width" {
     var app = try testApp();
     defer app.deinit();

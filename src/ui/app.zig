@@ -2837,7 +2837,15 @@ pub const App = struct {
         self.setStatus("group {d} deleted (members back on the master mix)", .{g + 1});
     }
 
+    fn copiedSidechain(self: *App) ?*ws.dsp.Compressor {
+        const unit = self.fx_clip orelse return null;
+        return if (unit.payload == .sidechain) &unit.payload.sidechain else null;
+    }
+
     pub fn prepareGroupDelete(self: *App, g: u8) void {
+        if (self.copiedSidechain()) |c| if (c.sidechain_source) |sc| {
+            if (sc.is_group and sc.track == g) c.sidechain_source = null;
+        };
         self.eq_spectrum_frozen_snap = null;
         if (self.view == .group_spectrum and self.eq_group == g) self.view = .tracks;
         _ = history.dropGroupPending(self, g);
@@ -4597,6 +4605,12 @@ pub const App = struct {
     /// exitStaleEditors always treat it as gone. A field already sitting at
     /// that sentinel names no track at all, so no later op disturbs it.
     pub fn remapTrackFields(self: *App, op: undo_mod.TrackRemap) void {
+        if (self.copiedSidechain()) |c| if (c.sidechain_source) |sc| {
+            if (!sc.is_group) c.sidechain_source = if (op.apply(sc.track)) |t|
+                .{ .track = t, .pad = sc.pad }
+            else
+                null;
+        };
         self.retrospective_midi_len = 0;
         self.eq_spectrum_frozen_snap = null;
         const remapField = struct {
@@ -5077,6 +5091,7 @@ pub const App = struct {
         self.stamp_link = null;
         if (self.arr_range_clip) |clip| clip.deinit(self.allocator);
         self.arr_range_clip = null;
+        if (self.copiedSidechain()) |c| c.sidechain_source = null;
         self.last_edit = .none;
         self.piano_grab = false;
         self.piano_stamp = false;
