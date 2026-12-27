@@ -344,6 +344,7 @@ pub const ArrRangeClip = struct {
 /// so the selection's first step becomes beat 0. Paste places them on the
 /// curve active at paste time, which may differ if `tab` was pressed since.
 pub const AutomationRangeClip = struct {
+    width_steps: u32,
     points: []ws.dsp.automation.AutomationPoint,
 };
 
@@ -371,7 +372,7 @@ pub const RepeatOp = union(enum) {
     arr_range_delete: struct { width: u32, row_offset: ?i32, remove_time: bool },
     arr_range_paste: struct { insert: bool, reps: u32 },
     automation_range_delete: struct { width: u32 },
-    automation_range_paste,
+    automation_range_paste: u32,
     automation_nudge: struct { delta: i32 },
 };
 

@@ -3172,6 +3172,21 @@ test "automation clipboard preserves the point at the clip end when later points
     try std.testing.expectEqual(clip.automation.gain[0].value, clip.automation.gain[2].value);
 }
 
+test "automation clipboard keeps gaps between counted copies in visual mode and dot" {
+    var app = try testApp();
+    defer app.deinit();
+    try app.session.stampClip(0, 0);
+    automation_ed.switchTo(&app, 0, 0);
+    const clip = automation_ed.currentClip(&app).?;
+    typeKeys(&app, "kvlylv3p6l.");
+    try std.testing.expectEqual(@as(usize, 7), clip.automation.gain.len);
+    for (clip.automation.gain, 0..) |point, i| try std.testing.expectEqual(@as(f64, @floatFromInt(i)) * 0.5, point.beat);
+    typeKeys(&app, "u");
+    try std.testing.expectEqual(@as(usize, 4), automation_ed.currentClip(&app).?.automation.gain.len);
+    typeKeys(&app, "2P");
+    try std.testing.expectEqual(@as(usize, 6), automation_ed.currentClip(&app).?.automation.gain.len);
+}
+
 test "automation editor: nudge, `.` repeat, and visual range yank/delete/paste" {
     var app = try testApp();
     defer app.deinit();

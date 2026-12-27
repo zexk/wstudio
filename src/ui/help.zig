@@ -525,7 +525,7 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.key(".",            "repeat the last nudge or visual range delete/paste");
     t.key("tab",          "cycle gain -> pan -> instrument params already on this clip -> gain");
     t.key("p",            "choose a parameter for the instrument, pad or slice");
-    t.key("P",            "paste the latest range yank at the cursor (p is taken by the param picker above)");
+    t.key("P",            "paste the yanked range at the cursor. A count repeats it. Visual p also pastes");
     t.key("",             "  the curve runs across clips: in / out in the status row are this clip's edge levels");
     t.key("",             "  on one track, 'a' on another clip reopens the last parameter");
     t.key("esc",          "back to the arrangement");

@@ -408,7 +408,7 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
             // piano/drum/arrangement all bind to plain p/P - lives on 'P'
             // here instead. Calls the same pasteSelection visual mode's p/P
             // use; it doesn't require actually being in visual mode.
-            'P' => { pasteSelection(app, clip); return true; },
+            'P' => { pasteSelection(app, clip, @intCast(app.takeCount())); return true; },
             // One curve at a time: there is no second axis to bound, so
             // `v` and `V` are the same selection here. `V` is accepted
             // anyway so the grammar reads the same in every editor.
@@ -459,7 +459,7 @@ fn handleVisual(app: *App, key: modal_mod.Key, clip: *ws.Clip) bool {
             },
             'y' => { yankSelection(app, clip); return true; },
             'd' => { deleteSelection(app, clip); return true; },
-            'p', 'P' => { pasteSelection(app, clip); return true; },
+            'p', 'P' => { pasteSelection(app, clip, @intCast(app.takeCount())); return true; },
             // zig fmt: on
             '1'...'9' => return false,
             else => return true,
@@ -500,7 +500,7 @@ fn yankSelection(app: *App, clip: *ws.Clip) void {
         return;
     };
     if (app.automation_range_clip) |old| app.allocator.free(old.points);
-    app.automation_range_clip = .{ .points = owned };
+    app.automation_range_clip = .{ .points = owned, .width_steps = r.hi - r.lo + 1 };
     app.setStatus("yanked {d} point(s) ({d} steps)", .{ owned.len, r.hi - r.lo + 1 });
     exitVisual(app);
 }
@@ -536,7 +536,7 @@ fn deleteSelection(app: *App, clip: *ws.Clip) void {
 /// Paste the range clipboard's breakpoints onto the curve active *now*
 /// (`automation_focus`, which may differ from the one yanked if `tab` was
 /// pressed since), starting at the cursor step.
-fn pasteSelection(app: *App, clip: *ws.Clip) void {
+fn pasteSelection(app: *App, clip: *ws.Clip, reps: u32) void {
     const rc = app.automation_range_clip orelse {
         app.setStatus("nothing yanked - select a range and y first", .{});
         exitVisual(app);
@@ -549,25 +549,52 @@ fn pasteSelection(app: *App, clip: *ws.Clip) void {
     };
     const base_beat = @as(f64, @floatFromInt(app.automation_cursor_step)) * 0.25;
     const max_beat = ws.time_grid.tickToBeat(clip.length_ticks);
-    var placed: usize = 0;
     const range = curveRange(app, app.automation_focus);
-    for (rc.points) |p| {
-        const beat = base_beat + p.beat;
-        if (beat > max_beat) break;
-        automation_mod.setPoint(app.allocator, points, beat, std.math.clamp(p.value, range[0], range[1])) catch {
-            app.setStatus("paste failed (out of memory)", .{});
-            return;
-        };
-        _ = automation_mod.setCurve(points.*, beat, p.curve);
-        placed += 1;
-    }
-    app.last_edit = .automation_range_paste;
+    const stride = @as(f64, @floatFromInt(rc.width_steps)) * 0.25;
+    const placed = pastePoints(app.allocator, points, rc.points, range, base_beat, max_beat, stride, reps) catch {
+        app.setStatus("paste failed (out of memory)", .{});
+        exitVisual(app);
+        return;
+    };
+    app.last_edit = .{ .automation_range_paste = reps };
     if (app.session.song_mode) app.session.rebuildSongData();
-    if (placed < rc.points.len)
-        app.setStatus("pasted {d} of {d} point(s) - ran out of pattern", .{ placed, rc.points.len })
+    const wanted = rc.points.len *| reps;
+    if (placed < wanted)
+        app.setStatus("pasted {d} of {d} point(s) - ran out of pattern", .{ placed, wanted })
     else
         app.setStatus("pasted {d} point(s)", .{placed});
     exitVisual(app);
+}
+
+// Both inputs are sorted. Merge once so a large count doesn't reallocate
+// and sort the destination curve for each point.
+fn pastePoints(allocator: std.mem.Allocator, dest: *[]AutomationPoint, src: []const AutomationPoint, range: [2]f32, base: f64, end: f64, stride: f64, reps: u32) !usize {
+    var merged: std.ArrayListUnmanaged(AutomationPoint) = .empty;
+    defer merged.deinit(allocator);
+    var old: usize = 0;
+    var placed: usize = 0;
+    copies: for (0..reps) |i| {
+        const start = base + @as(f64, @floatFromInt(i)) * stride;
+        for (src) |point| {
+            const beat = start + point.beat;
+            if (beat > end) break :copies;
+            while (old < dest.len and dest.*[old].beat < beat - 1e-9) : (old += 1)
+                try merged.append(allocator, dest.*[old]);
+            if (old < dest.len and @abs(dest.*[old].beat - beat) < 1e-9) old += 1;
+            try merged.append(allocator, .{
+                .beat = beat,
+                .value = std.math.clamp(point.value, range[0], range[1]),
+                .curve = point.curve,
+            });
+            placed += 1;
+        }
+    }
+    if (placed == 0) return 0;
+    try merged.appendSlice(allocator, dest.*[old..]);
+    const owned = try merged.toOwnedSlice(allocator);
+    allocator.free(dest.*);
+    dest.* = owned;
+    return placed;
 }
 
 /// `.`: replay the last nudge or visual range delete/paste at the current
@@ -580,7 +607,7 @@ fn repeatLastEdit(app: *App, clip: *ws.Clip) void {
             app.automation_visual_anchor = app.automation_cursor_step + (v.width - 1);
             deleteSelection(app, clip);
         },
-        .automation_range_paste => pasteSelection(app, clip),
+        .automation_range_paste => |reps| pasteSelection(app, clip, reps),
         else => app.setStatus("nothing to repeat", .{}),
     }
 }
