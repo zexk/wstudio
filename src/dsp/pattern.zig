@@ -816,6 +816,27 @@ pub const PatternPlayer = struct {
         }
     }
 
+    // The inverse tempo map can land a few ulps past a note on this
+    // exact frame. Use the same side of the boundary on a seek and on
+    // the previous block's exclusive end. Bound the work on ramps.
+    fn beatEdge(t: *const Transport, frame: u64) f64 {
+        var beat = t.beatsAtFrames(frame);
+        if (frame == 0) return beat;
+        if (t.framesAtBeats(beat) < frame) {
+            for (0..4) |_| {
+                beat = std.math.nextAfter(f64, beat, std.math.inf(f64));
+                if (t.framesAtBeats(beat) >= frame) break;
+            }
+        } else {
+            for (0..4) |_| {
+                const prev = std.math.nextAfter(f64, beat, 0);
+                if (t.framesAtBeats(prev) < frame) break;
+                beat = prev;
+            }
+        }
+        return beat;
+    }
+
     pub fn processBlock(self: *PatternPlayer, buf: []types.Sample) void {
         if (!self.transport.playing) {
             self.releaseSounding();
@@ -863,8 +884,8 @@ pub const PatternPlayer = struct {
             return;
         }
 
-        const start_beat = self.transport.beatsAtFrames(pos);
-        const end_beat = self.transport.beatsAtFrames(end_pos);
+        const start_beat = beatEdge(self.transport, pos);
+        const end_beat = beatEdge(self.transport, end_pos);
 
         if (self.song_mode and start_beat >= loop) {
             // Past the end of the arrangement: silence anything left
@@ -875,7 +896,7 @@ pub const PatternPlayer = struct {
         }
 
         const s = @mod(start_beat, loop);
-        const e = s + (end_beat - start_beat);
+        const e = end_beat - (start_beat - s);
 
         const swing_pct = self.swing.load(.monotonic);
         self.scanRange(notes, loop, s, if (self.song_mode) @min(e, loop) else e, swing_pct);
@@ -1697,6 +1718,35 @@ test "PatternPlayer sequences note against transport" {
     for (scratch) |s| if (@abs(s) > 1e-4) { has_signal = true; break; };
     // zig fmt: on
     try std.testing.expect(has_signal);
+}
+
+test "PatternPlayer hits the mapped frame after a seek or loop wrap" {
+    var transport: Transport = .{ .sample_rate = 48_000, .playing = true };
+    transport.setTempoPoint(.{ .beat = 1, .bpm = 150 });
+    const start = transport.framesAtBeats(5.25);
+    var synth = try testSynth();
+    defer synth.deinit();
+    var pp = PatternPlayer.init(synth.device(), &transport);
+    pp.addNote(.{ .pitch = 60, .start_beat = 1.25, .duration_beat = 0.25 });
+    pp.setSongNotes(&.{.{ .pitch = 60, .start_beat = 5.25, .duration_beat = 0.25 }}, 8);
+    var frame: [2]types.Sample = @splat(0);
+    for ([_]bool{ false, true }) |song_mode| {
+        pp.song_mode = song_mode;
+        transport.seekFrames(start - 1);
+        pp.processBlock(&frame);
+        try std.testing.expectEqual(0, pp.sounding[60]);
+        transport.advance(1);
+        pp.processBlock(&frame);
+        try std.testing.expectEqual(1, pp.sounding[60]);
+        transport.loop_enabled = true;
+        transport.loop_start_frames = start;
+        transport.loop_end_frames = start + 2;
+        transport.advance(2);
+        pp.processBlock(&frame);
+        try std.testing.expectEqual(1, pp.sounding[60]);
+        transport.loop_enabled = false;
+        pp.reset();
+    }
 }
 
 test "PatternPlayer handles final transport frame" {
