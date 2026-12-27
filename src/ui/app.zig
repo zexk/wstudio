@@ -3247,6 +3247,7 @@ pub const App = struct {
             2,
         ) catch {
             if (self.input_monitor != .on) self.audio_input.stop();
+            if (self.resample_source != .off) self.session.engine.setResampleSource(.off);
             self.setStatus("record: cannot create recovery take", .{});
             self.recording_pending_len = 0;
             return;
@@ -3260,9 +3261,6 @@ pub const App = struct {
         self.recording_dropout_frames = 0;
         self.recording_first_dropout_frame = null;
         self.recording_capture_base_frame = null;
-        self.session.engine.setResampleSource(.off);
-        while (self.session.engine.popResample()) |_| {}
-        self.session.engine.setResampleSource(self.resample_source);
         self.recording_pending_len = 0;
     }
 
@@ -3967,7 +3965,12 @@ pub const App = struct {
                     } else if (self.recording_loop_start_bar) |start_bar| {
                         _ = self.session.engine.send(.{ .seek_frames = self.session.project.frameAtBar(start_bar) });
                     }
-                    _ = self.session.engine.send(.{ .record = self.count_in_bars });
+                    if (self.recording_pending_len > 0 and self.resample_source != .off) {
+                        while (self.session.engine.popResample()) |_| {}
+                        _ = self.session.engine.send(.{ .record_resample = .{ .bars = self.count_in_bars, .source = self.resample_source } });
+                    } else {
+                        _ = self.session.engine.send(.{ .record = self.count_in_bars });
+                    }
                     if (self.count_in_bars > 0) self.setStatus("count-in...", .{});
                 } else {
                     const cmd: engine_mod.Command = if (snap.playing) .stop else .play;

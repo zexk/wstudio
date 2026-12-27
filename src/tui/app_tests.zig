@@ -908,6 +908,32 @@ test "finishRecording with no captured audio skips the stamp and reports it" {
     try std.testing.expectEqualStrings("no audio captured", app.status_buf[0..app.status_len]);
 }
 
+test "resample records the first playing block and excludes stopped callbacks" {
+    var app = try testApp();
+    defer app.deinit();
+    app.io = std.testing.io;
+    try app.session.setInstrument(1, .audio);
+    app.session.toggleArm(1);
+    app.resample_source = .master;
+    app.count_in_bars = 0;
+    const engine = app.session.engine;
+    app.applyAction(.toggle_play, 0);
+    engine.monitorInput(&.{ 0.1, 0.2 });
+    var out: [4]f32 = undefined;
+    engine.process(&out);
+    app.tick(0);
+    const take = app.recording_take orelse return error.MissingTake;
+    defer take.discard();
+    engine.monitorInput(&.{ 0.3, 0.4 });
+    engine.process(&out);
+    app.applyAction(.toggle_play, 1);
+    engine.process(&out);
+    app.tick(1);
+    const audio = app.session.arrangement.lane(1).?.clips.items[0].content.audio;
+    const source = app.session.project.audioSource(audio.source_id).?;
+    try std.testing.expectEqualSlices(f32, &.{ 0.1, 0.1, 0.2, 0.2, 0.3, 0.3, 0.4, 0.4 }, source.samples);
+}
+
 test ":resample records another track into an armed Audio track" {
     var app = try testApp();
     defer app.deinit();

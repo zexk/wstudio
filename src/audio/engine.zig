@@ -123,6 +123,8 @@ pub const Command = union(enum) {
     /// playback immediately. See Engine.firePreRoll and
     /// `wstudio.o.count_in_bars`.
     record: u8,
+    /// Arm the tap and start the transport in the same callback.
+    record_resample: struct { bars: u8, source: ResampleSource },
     /// Clears the master bus's integrated-LUFS accumulator so a fresh
     /// loudness measurement starts from this point (momentary/short-term
     /// keep reading through it). See `LoudnessMeter.resetIntegrated`.
@@ -1591,6 +1593,7 @@ pub const Engine = struct {
             .play => self.transport.play(),
             .stop => {
                 self.transport.stop();
+                self.resample_source = .off;
                 self.pre_roll_frames_remaining = 0; // cancel an in-flight count-in too
             },
             .seek_frames => |f| {
@@ -1700,7 +1703,9 @@ pub const Engine = struct {
                 self.limiter.ceiling = v.ceiling;
                 self.limiter.release_ms = v.release_ms;
             },
-            .record => |bars| {
+            .record, .record_resample => {
+                const bars = if (cmd == .record) cmd.record else cmd.record_resample.bars;
+                self.resample_source = if (cmd == .record) .off else cmd.record_resample.source;
                 if (bars == 0) {
                     self.transport.play();
                 } else {
