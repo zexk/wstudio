@@ -15,6 +15,8 @@ pub const Range = struct {
     start_frame: u64,
     total_frames: u64,
     has_loop_region: bool,
+    /// Repeat the pattern's tempo map while warming up its effects.
+    repeat_frames: u64 = 0,
     /// Frames of actual musical content, before the trailing `tail_seconds`
     /// padding `range()` adds for FX decay - see `writeWav`'s use of this to
     /// stop the transport once content ends. Equal to `total_frames` when
@@ -215,6 +217,8 @@ const RenderRun = struct {
     was_playing: bool,
     saved_pos: u64,
     was_looping: bool,
+    saved_loop_start: u64,
+    saved_loop_end: u64,
     frames_left: u64,
     frames_rendered: u64 = 0,
     content_left: u64,
@@ -233,11 +237,17 @@ const RenderRun = struct {
             .was_playing = engine.transport.playing,
             .saved_pos = engine.transport.position_frames,
             .was_looping = engine.transport.loop_enabled,
+            .saved_loop_start = engine.transport.loop_start_frames,
+            .saved_loop_end = engine.transport.loop_end_frames,
             .frames_left = bounce_range.total_frames,
             .content_left = bounce_range.content_frames,
             .discard_frames = if (isolated_track) |track| engine.trackLatencyFrames(track) else engine.mixLatencyFrames(),
         };
-        engine.transport.loop_enabled = false;
+        engine.transport.loop_enabled = bounce_range.repeat_frames != 0;
+        if (engine.transport.loop_enabled) {
+            engine.transport.loop_start_frames = bounce_range.start_frame;
+            engine.transport.loop_end_frames = bounce_range.start_frame +| bounce_range.repeat_frames;
+        }
         engine.transport.seekFrames(bounce_range.start_frame);
         engine.transport.play();
         return run;
@@ -290,6 +300,8 @@ const RenderRun = struct {
         engine.limiter.reset();
         engine.transport.seekFrames(self.saved_pos);
         engine.transport.loop_enabled = self.was_looping;
+        engine.transport.loop_start_frames = self.saved_loop_start;
+        engine.transport.loop_end_frames = self.saved_loop_end;
         if (self.was_playing) engine.transport.play() else engine.transport.stop();
     }
 };

@@ -363,7 +363,7 @@ fn renderCursorTrack(app: *App, command: []const u8) ?RenderedTrack {
     };
     const output_range = if (app.session.song_mode) computeBounceRange(app) else blk: {
         const beats = @max(1.0, ws.bounce.trackContentBeats(&app.session, track));
-        const frames = app.session.engine.transport.framesAtBeats(beats);
+        const frames = app.session.project.framesAtBeat(beats);
         break :blk ws.bounce.Range{
             .start_frame = 0,
             .total_frames = frames,
@@ -380,6 +380,7 @@ fn renderCursorTrack(app: *App, command: []const u8) ?RenderedTrack {
             .total_frames = frames,
             .content_frames = frames,
             .has_loop_region = false,
+            .repeat_frames = if (app.session.project.tempo_points.items.len != 0) output_range.total_frames else 0,
         };
     };
     const sample_count = std.math.mul(usize, std.math.cast(usize, render_range.total_frames) orelse {

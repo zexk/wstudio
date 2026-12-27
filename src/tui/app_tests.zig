@@ -1280,14 +1280,16 @@ test ":flatten replaces a MIDI rack with its rendered audio and remains undoable
         .render = Render.call,
         .ctx = app.session.engine,
     };
+    commands.run(&app, "tempo-point 1 60");
+    app.session.engine.drainControls();
     try backend.start(threaded.io());
     defer backend.stop();
     try app.session.setInstrument(0, .poly_synth);
     app.bounce_tail_seconds = 2;
     app.session.racks.items[0].pattern_player.?.addNote(.{
         .pitch = 60,
-        .start_beat = 0,
-        .duration_beat = 1,
+        .start_beat = 3.5,
+        .duration_beat = 0.25,
         .velocity = 1,
     });
 
@@ -1298,7 +1300,9 @@ test ":flatten replaces a MIDI rack with its rendered audio and remains undoable
     const clips = app.session.arrangement.lane(0).?.clips.items;
     try std.testing.expectEqual(@as(usize, 1), clips.len);
     const source = app.session.project.audioSource(clips[0].content.audio.source_id).?;
-    try std.testing.expect(std.mem.indexOfNone(f32, source.samples, &.{0}) != null);
+    try std.testing.expectEqual(168_000 * engine_mod.channels, source.samples.len);
+    try std.testing.expect(std.mem.max(f32, source.samples[144_000 * engine_mod.channels ..][0..4096]) > 0.001);
+    try std.testing.expectEqual(168_000, ws.bounce.range(&app.session, 0).content_frames);
 
     history.doUndo(&app);
     try std.testing.expect(app.session.racks.items[0].instrument == .poly_synth);
