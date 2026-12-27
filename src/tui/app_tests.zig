@@ -5113,6 +5113,26 @@ test "empty sampler panel ignores controls but loaded full sample is editable" {
     try std.testing.expectEqual(@as(u8, 1), app.slicerInst().choke_group[0]);
 }
 
+fn renderedRow(frame: []const u8, label: []const u8) !u16 {
+    const at = std.mem.indexOf(u8, frame, label) orelse return error.MissingLabel;
+    return @intCast(std.mem.count(u8, frame[0..at], "\r\n"));
+}
+
+test "sampler panel: the pad waveform and mouse agree on the start row" {
+    var app = try testApp();
+    defer app.deinit();
+    app.drum_track = 2;
+    app.sampler_target = .{ .drum = 2 };
+    app.view = .sampler_editor;
+    app.sampler_param = 7;
+    var buf: [64 * 1024]u8 = undefined;
+    var w = std.Io.Writer.fixed(&buf);
+    try tui_mod.draw(&app, &w, .{ .cols = 80, .rows = 48 });
+    const start = try renderedRow(w.buffered(), "start");
+    app.handleMouse(.{ .x = 10, .y = start, .button = .left, .kind = .press }, 80, 48, 0);
+    try std.testing.expectEqual(0, app.sampler_param);
+}
+
 test "draw renders standalone sampler editor with root row" {
     var app = try testApp();
     defer app.deinit();

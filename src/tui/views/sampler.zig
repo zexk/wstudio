@@ -32,7 +32,6 @@ const toggleRow = style.toggleRow;
 const sampler_ed = @import("../../ui/editors/sampler.zig");
 const drum_ed = @import("../../ui/editors/drum.zig");
 const wave_max_w = sampler_ed.wave_max_w;
-const wave_max_rows = sampler_ed.wave_max_rows;
 const waveform = @import("../../ui/waveform.zig");
 
 pub fn drawSamplerEditor(
@@ -136,8 +135,7 @@ pub fn drawSamplerEditor(
     // The section headers + param rows need ~22 (pad/slice) / ~26 (sampler)
     // lines; give the waveform whatever vertical space remains, capped for
     // readability.
-    const param_lines = sampler_ed.paramLineCount(pad_target);
-    const wave_rows: usize = @min(wave_max_rows, body -| (written + param_lines));
+    const wave_rows = sampler_ed.waveRows(app, rows);
     if (wave_rows >= 2) {
         try drawWaveformPad(w, pad, app.session.project.sample_rate, cols, wave_rows);
         written += wave_rows;

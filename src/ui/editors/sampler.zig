@@ -447,14 +447,15 @@ pub fn adjustParam(app: *App, steps: i32) void {
 fn prefixRows(app: *App) usize {
     return switch (app.sampler_target) {
         .drum => 4,
-        .slice => if (targetHasAudio(app)) 4 else 1,
+        .slice => if (app.slicerInst().slice_count > 0 and targetHasAudio(app)) 4 else 1,
         .sampler => 1,
     };
 }
 
-/// Rows the waveform panel actually occupies (0 if there isn't room for
-/// one). `body` is the view's content-row budget (`rows -| 5`).
-fn waveRows(app: *App, body: usize) usize {
+/// Leave a gap above the transport, with the same waveform height for
+/// drawing and mouse hit testing.
+pub fn waveRows(app: *App, view_rows: usize) usize {
+    const body = view_rows -| 5;
     const wr = @min(wave_max_rows, body -| (prefixRows(app) + paramLineCount(app.sampler_target != .sampler)));
     return if (wr >= 2) wr else 0;
 }
@@ -484,7 +485,7 @@ fn paramRelRow(idx: u8) usize {
 /// title/waveform rows or a section-header line.
 fn paramAtRow(app: *App, row: usize, view_rows: usize) ?u8 {
     const prefix = prefixRows(app);
-    const w_rows = waveRows(app, view_rows -| 5);
+    const w_rows = waveRows(app, view_rows);
     if (row < prefix + w_rows) return null;
     const rel = row - (prefix + w_rows);
     const count: u8 = paramCount(app);
@@ -585,7 +586,7 @@ pub fn handleMouse(app: *App, ev: modal_mod.MouseEvent, row: usize, cols: u16, v
         return;
     }
     const prefix = prefixRows(app);
-    const w_rows = waveRows(app, view_rows -| 5);
+    const w_rows = waveRows(app, view_rows);
     const in_waveform = w_rows > 0 and row >= prefix and row < prefix + w_rows;
 
     switch (ev.kind) {
