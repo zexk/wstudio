@@ -31,26 +31,29 @@ pub fn init(rate: f64) Sinc {
 
 /// Both channels use the same taps. `stride` is two for interleaved stereo
 /// and one for mono or planar recordings.
-pub fn read(self: Sinc, left: []const f32, right: []const f32, stride: usize, position: f64) [2]f32 {
-    const frames = left.len / stride;
-    const pos = std.math.clamp(position, 0, @as(f64, @floatFromInt(frames - 1)));
-    const center: usize = @intFromFloat(pos);
-    const first = center -| self.radius;
-    const last = @min(center + self.radius + 1, frames);
+pub fn read(self: Sinc, left: []const f32, right: []const f32, stride: usize, position: f64, looping: bool) [2]f32 {
+    const frames: isize = @intCast(left.len / stride);
+    const pos = if (looping) position else std.math.clamp(position, 0, @as(f64, @floatFromInt(frames - 1)));
+    const center: isize = @intFromFloat(pos);
+    const radius: isize = @intCast(self.radius);
+    const first = center - radius;
+    const last = center + radius;
     var total: f32 = 0;
     var l: f32 = 0;
     var r: f32 = 0;
-    for (first..last) |i| {
+    var i = first;
+    while (i <= last) : (i += 1) {
         const distance = @abs(@as(f64, @floatFromInt(i)) - pos) * self.table_step;
         const index: usize = @intFromFloat(distance);
         if (index >= kernel.len - 1) continue;
         const fraction: f32 = @floatCast(distance - @as(f64, @floatFromInt(index)));
         const weight = std.math.lerp(kernel[index], kernel[index + 1], fraction);
         total += weight;
-        l += left[i * stride] * weight;
-        r += right[i * stride] * weight;
+        // A loop's taps wrap inside the loop. At a cut, extend the endpoint
+        // to keep a symmetric kernel without reading a neighboring sample.
+        const frame: usize = @intCast(if (i >= 0 and i < frames) i else if (looping) @mod(i, frames) else std.math.clamp(i, 0, frames - 1));
+        l += left[frame * stride] * weight;
+        r += right[frame * stride] * weight;
     }
-    // At a cut, renormalize the available taps instead of reading through
-    // the boundary or fading a constant signal toward zero.
     return .{ l / total, r / total };
 }

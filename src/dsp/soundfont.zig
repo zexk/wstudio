@@ -173,8 +173,10 @@ pub const Region = struct {
     /// Cents per MIDI key of pitch change (100 = normal chromatic tracking,
     /// 0 = the whole region plays at one fixed pitch regardless of key).
     scale_tuning_cents: f32,
-    /// Fixed tuning including pitch correction and any native-rate offset.
+    /// Fixed tuning including pitch correction.
     tune_semitones: f64,
+    /// Source frames per engine frame before pitch transposition.
+    rate_ratio: f64 = 1,
 
     /// -1..1, linear pan law (matches dsp/pad.zig's renderVoice).
     pan: f32,
@@ -246,7 +248,7 @@ pub const Preset = struct {
 pub const SampleBank = struct {
     allocator: std.mem.Allocator,
     /// Concatenated PCM. Single-rate SF2 banks are resampled on load.
-    /// Mixed-rate banks and SFZ use each region's tuning for playback.
+    /// Mixed-rate banks and SFZ use each region's native rate for playback.
     sample_data: []f32,
     presets: []Preset,
 
@@ -683,7 +685,7 @@ fn parseImpl(allocator: std.mem.Allocator, bytes: []const u8, target_sample_rate
                 const header = h.shdr[iz.sample_id];
                 var region = try resolveRegion(iz.gens, pset, header, key_lo, key_hi, vel_lo, vel_hi, sample_data.len, rate_ratio, scaleIdx);
                 if (mixed and header.sample_rate > 0)
-                    region.tune_semitones += 12.0 * std.math.log2(@as(f64, @floatFromInt(header.sample_rate)) / target);
+                    region.rate_ratio = @as(f64, @floatFromInt(header.sample_rate)) / target;
                 try regions.append(allocator, region);
             }
         }

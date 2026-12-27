@@ -189,9 +189,6 @@ fn appendRegion(allocator: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, sampl
     // constant folded into that ratio. Band-limiting all of it up front
     // instead cost 31 of the grand piano's 33 second load.
     const decoded = raw.samples[offset * raw.channel_count ..];
-    const rate_cents = 1200.0 * std.math.log2(
-        @as(f64, @floatFromInt(raw.sample_rate)) / @as(f64, @floatFromInt(sample_rate)),
-    );
     const start = samples.items.len;
     if (decoded.len > std.math.maxInt(u32) - start) return error.OutputTooLarge;
     const count = frames - offset;
@@ -225,7 +222,8 @@ fn appendRegion(allocator: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, sampl
         .velocity = s.velocity,
         .root_key = s.root_key,
         .scale_tuning_cents = s.scale_tuning_cents,
-        .tune_semitones = (s.tune_cents + rate_cents) / 100,
+        .tune_semitones = @as(f64, s.tune_cents) / 100,
+        .rate_ratio = @as(f64, @floatFromInt(raw.sample_rate)) / @as(f64, @floatFromInt(sample_rate)),
         .pan = 0,
         .attenuation_gain = std.math.pow(f32, 10, (s.volume_db + s.global_volume_db) / 20),
         .delay_s = 0,
@@ -292,7 +290,7 @@ test "SFZ global and group inheritance resolve into shared sample bank" {
     try std.testing.expectApproxEqAbs(@as(f32, 0.501187), r.attenuation_gain, 1e-5);
 }
 
-test "off-rate sample keeps its recorded frames and pays for it in tune" {
+test "off-rate sample keeps its recorded frames and native rate ratio" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     var wav_buf: [512]u8 = undefined;
@@ -304,10 +302,8 @@ test "off-rate sample keeps its recorded frames and pays for it in tune" {
     defer bank.deinit();
     // No resampling at load: the pool holds the file's own frames.
     try std.testing.expectEqual(frames.len, bank.sample_data.len);
-    // The region's tune is what makes the voice read those frames at 44.1k
-    // while the engine runs at 48k (soundfont_player.spawnVoice's `rate`).
     const r = bank.presets[0].regions[0];
-    const rate = std.math.pow(f64, 2.0, @as(f64, r.tune_semitones) * 100.0 / 1200.0);
+    const rate = r.rate_ratio * std.math.pow(f64, 2.0, r.tune_semitones / 12.0);
     try std.testing.expectApproxEqAbs(@as(f64, 44_100), rate * 48_000, 1e-8);
 }
 
