@@ -1108,7 +1108,7 @@ pub const Slicer = struct {
     /// Time-mirror (retrograde) the whole live pattern - see
     /// `step_grid_ops.reverseGrid`.
     pub fn reversePattern(self: *Slicer) void {
-        step_grid_ops.reverseGrid(self.allocator, &self.midi, self.step_count);
+        step_grid_ops.reverseGrid(&self.midi, self.step_count);
     }
 
     /// Rotate one slice's row `delta` steps later in time - see

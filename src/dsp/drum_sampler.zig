@@ -879,7 +879,7 @@ pub const DrumMachine = struct {
     /// Time-mirror (retrograde) the whole live pattern - see
     /// `step_grid_ops.reverseGrid`.
     pub fn reversePattern(self: *DrumMachine) void {
-        step_grid_ops.reverseGrid(self.allocator, &self.midi, self.step_count);
+        step_grid_ops.reverseGrid(&self.midi, self.step_count);
     }
 
     /// Rotate one pad's row `delta` steps later in time - see
