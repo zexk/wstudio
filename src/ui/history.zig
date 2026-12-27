@@ -495,15 +495,13 @@ pub fn liveParamValue(app: *App, track: u16, id: u16) ?f32 {
 /// batch if it's the same (track, id); otherwise flushes whatever was open
 /// and starts a new one by capturing the param's current absolute value.
 pub fn noteParamNudge(app: *App, track: u16, id: u16, steps: i32) void {
-    if (app.pending_param_nudge) |*p| {
-        if (p.track == track and p.id == id) {
-            p.steps += steps;
-            return;
-        }
+    if (steps == 0) return;
+    if (app.pending_param_nudge) |p| {
+        if (p.track == track and p.id == id) return;
         flushParamNudge(app);
     }
     const before = liveParamValue(app, track, id) orelse return;
-    app.pending_param_nudge = .{ .track = track, .id = id, .before = before, .steps = steps };
+    app.pending_param_nudge = .{ .track = track, .id = id, .before = before };
 }
 
 /// Record a one-shot absolute param write - a command that sets a value
@@ -518,16 +516,11 @@ pub fn recordParamSet(app: *App, track: u16, id: u16) void {
 }
 
 /// Commit the in-flight param-nudge batch (if any) to the undo stack,
-/// storing the absolute before-value - see `ParamNudgeState`'s doc
-/// comment. A batch that netted zero steps is dropped rather than pushed
-/// as a no-op step; that check uses the synchronous steps accumulator,
-/// NOT a re-read of the live value, because the nudges themselves are
-/// queued commands the audio thread may not have applied yet. Call on any
-/// cursor/track/view change so a batch never silently drops.
+/// storing the absolute before-value. Opposite steps need not cancel at a
+/// clamp, and the audio thread may still have queued steps to apply.
 pub fn flushParamNudge(app: *App) void {
     const p = app.pending_param_nudge orelse return;
     app.pending_param_nudge = null;
-    if (p.steps == 0) return;
     app.dirty = true;
     app.history.push(app.allocator, .{ .param_nudge = .{ .track = p.track, .id = p.id, .value = p.before } });
 }

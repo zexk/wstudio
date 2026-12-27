@@ -7257,6 +7257,26 @@ test "param undo restores the exact value even when a nudge hit the clamp" {
     try std.testing.expectApproxEqAbs(@as(f32, 1.0), synth.sustain, 1e-6);
 }
 
+test "param undo keeps opposite nudges when the first hit the clamp" {
+    var app = try synthEditorApp();
+    defer app.deinit();
+    var block: [64]types.Sample = undefined;
+    app.synth_cursor = 18;
+    const synth = &app.session.racks.items[0].instrument.poly_synth;
+    synth.sustain = 1;
+    app.session.engine.process(&block);
+    typeKeys(&app, "lh");
+    app.session.engine.process(&block);
+    const changed = synth.sustain;
+    try std.testing.expect(changed < 1);
+    history.doUndo(&app);
+    app.session.engine.process(&block);
+    try std.testing.expectEqual(1, synth.sustain);
+    history.doRedo(&app);
+    app.session.engine.process(&block);
+    try std.testing.expectEqual(changed, synth.sustain);
+}
+
 test "param undo round-trips a coalesced toggle batch (any nonzero delta = one flip)" {
     var app = try testApp();
     defer app.deinit();

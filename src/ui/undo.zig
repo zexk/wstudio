@@ -198,15 +198,11 @@ pub const MixerState = struct {
 
 /// A synth/sampler param-nudge batch still open (cursor hasn't moved off
 /// the param yet). `before` is the absolute value captured when the batch
-/// opened; `steps` is the net signed delta dialed in so far, kept ONLY for
-/// the flush-time no-op check (a batch that netted zero is dropped) -
-/// that check must stay synchronous, since the nudges themselves are
-/// queued commands the audio thread may not have applied yet.
+/// opened.
 pub const PendingParamNudge = struct {
     track: u16,
     id: u16,
     before: f32,
-    steps: i32 = 0,
 };
 
 /// An FX param-nudge batch still open (cursor hasn't moved off this unit's
