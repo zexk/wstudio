@@ -1008,18 +1008,26 @@ fn pasteFx(app: *App, target: EqTarget) void {
     };
     const fx = fxPtr(app, target) orelse return;
     const pos = if (fx.units.items.len == 0) 0 else @min(app.fx_focus + 1, fx.units.items.len);
+    const count: usize = @intCast(app.takeCount());
+    if (count > Fx.max_units - fx.units.items.len) {
+        app.setStatus("paste needs {d} slots, {d} available", .{ count, Fx.max_units - fx.units.items.len });
+        return;
+    }
     history.flushFxNudge(app);
     const before = history.captureFx(app, target);
-    _ = fx.insertDupe(app.session.allocator, pos, source, app.session.project.sample_rate) catch |err| {
-        history.pushFxIfOk(app, before, false);
-        app.setStatus("paste failed: {s}", .{@errorName(err)});
-        return;
-    };
-    history.pushFxIfOk(app, before, true);
-    setFocus(app, target, pos);
+    var pasted: usize = 0;
+    while (pasted < count) : (pasted += 1) {
+        _ = fx.insertDupe(app.session.allocator, pos + pasted, source, app.session.project.sample_rate) catch |err| {
+            app.setStatus("pasted {d} of {d}: {s}", .{ pasted, count, @errorName(err) });
+            break;
+        };
+    }
+    history.pushFxIfOk(app, before, pasted != 0);
+    if (pasted == 0) return;
+    setFocus(app, target, pos + pasted - 1);
     app.dirty = true;
     syncChain(app, target);
-    app.setStatus("{s} pasted", .{unitLabel(source.kind())});
+    if (pasted == count) app.setStatus("{s} pasted x{d}", .{ unitLabel(source.kind()), pasted });
 }
 
 /// Move the focused unit one slot along the chain; focus follows it.

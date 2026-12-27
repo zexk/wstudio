@@ -9518,6 +9518,20 @@ test "editor command state keeps an allocation error after visual duplication" {
     try std.testing.expectEqualStrings("out of memory", app.status_buf[0..app.status_len]);
 }
 
+test "editor command state counts FX pastes as one undoable edit" {
+    var app = try testApp();
+    defer app.deinit();
+    const fx = &app.session.master_fx;
+    _ = try fx.insert(app.allocator, 0, .sidechain, app.session.project.sample_rate);
+    spectrum_ed.switchToMaster(&app);
+    typeKeys(&app, "y3P");
+    try std.testing.expectEqual(@as(usize, 4), fx.units.items.len);
+    try std.testing.expectEqual(@as(usize, 3), app.fx_focus);
+    try std.testing.expect(fx.units.items[1].instance_id != fx.units.items[2].instance_id);
+    typeKeys(&app, "u");
+    try std.testing.expectEqual(@as(usize, 1), fx.units.items.len);
+}
+
 test "pendingCmdText renders operator, count, and visual width" {
     var app = try testApp();
     defer app.deinit();
