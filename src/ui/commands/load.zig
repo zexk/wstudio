@@ -740,7 +740,7 @@ pub fn cmdChop(app: *App, args: []const u8) void {
     }
     var words = std.mem.tokenizeScalar(u8, args, ' ');
     const sensitivity: u8 = if (words.next()) |text| std.fmt.parseInt(u8, text, 10) catch 0 else 5;
-    const gap_ms: f32 = if (words.next()) |text| parseFiniteFloat(f32, std.mem.trimEnd(u8, text, "ms")) catch -1 else 0;
+    const gap_ms: f32 = if (words.next()) |text| parseFiniteFloat(f32, if (std.mem.endsWith(u8, text, "ms")) text[0 .. text.len - 2] else text) catch -1 else 0;
     if (sensitivity < 1 or sensitivity > 9 or gap_ms < 0 or words.next() != null) {
         app.setStatus("chop: usage :chop [1-9] [min ms between cuts] (sensitivity, default 5)", .{});
         return;

@@ -869,6 +869,21 @@ test "command validation rejects a slice count above the advertised maximum" {
     try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], "usage") != null);
 }
 
+test "command validation only accepts an optional ms suffix on a chop gap" {
+    var app = try slicerGridApp();
+    defer app.deinit();
+    try installSlicerTestClip(&app);
+    const sl = app.slicerInst();
+    sl.sliceInto(3);
+    for ([_][]const u8{ "chop 5 3s", "chop 5 3m", "chop 5 3msms" }) |bad| {
+        commands.run(&app, bad);
+        try std.testing.expectEqual(@as(u8, 3), sl.slice_count);
+        try std.testing.expect(!app.dirty);
+    }
+    commands.run(&app, "chop 5 3ms");
+    try std.testing.expect(app.dirty);
+}
+
 test ":export-midi protects project and failed-write destinations" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
