@@ -1119,6 +1119,64 @@ test "save/load round-trip keeps every effect and pad parameter" {
     }
 }
 
+const param_positions = [_]f32{ 0, 0.371, 1 };
+
+fn paramAt(range: [2]f32, pos: f32) f32 {
+    return if (pos == 1) range[1] else range[0] + (range[1] - range[0]) * pos;
+}
+
+fn testCurve(points: *[]AutomationPoint, range: [2]f32) !void {
+    const aa = std.testing.allocator;
+    points.* = try aa.dupe(AutomationPoint, &.{
+        .{ .beat = 0, .value = range[0], .curve = .hold },
+        .{ .beat = 0.731, .value = paramAt(range, param_positions[1]), .curve = .ease },
+        .{ .beat = 4, .value = range[1], .curve = .linear },
+    });
+}
+
+test "parameter sweep: built-in effects and their automation survive reload and JSON" {
+    const testing = std.testing;
+    const fx_params = @import("dsp/fx_params.zig");
+    var path = TestProjectPath.init();
+    defer path.deinit();
+    for (param_positions) |pos| {
+        var session = try Session.initDefault(testing.allocator);
+        defer session.deinit();
+        try session.setInstrument(0, .poly_synth);
+        try session.stampClip(0, 0);
+        const clip = &session.arrangement.lane(0).?.clips.items[0];
+        const fx = &session.racks.items[0].fx;
+        for (std.enums.values(rack_mod.FxKind)) |kind| {
+            if (kind == .clap or kind == .vst3) continue;
+            const unit = try fx.insert(testing.allocator, fx.units.items.len, kind, session.project.sample_rate);
+            unit.setBypassed(pos == 1);
+            for (0..fx_params.paramCount(kind)) |idx| {
+                if (!fx_params.isAutomatable(kind, idx)) continue;
+                const range = fx_params.paramRange(&unit.payload, idx);
+                fx_params.setParamAbsolute(&unit.payload, idx, paramAt(range, pos));
+                try testCurve(try clip.automation.synthParamPoints(testing.allocator, unit.instance_id, @intCast(idx)), range);
+            }
+        }
+        const file = try path.get();
+        var loaded = try testRoundTrip(&session, file);
+        defer loaded.deinit();
+        for (fx.units.items, loaded.racks.items[0].fx.units.items) |a, b| {
+            const kind = a.kind();
+            try testing.expectEqual(kind, b.kind());
+            try testing.expectEqual(a.bypassed, b.bypassed);
+            try testing.expectEqual(a.instance_id, b.instance_id);
+            for (0..fx_params.paramCount(kind)) |idx| {
+                errdefer std.debug.print("{t} {s} at {d}\n", .{ kind, fx_params.paramName(&a.payload, idx), pos });
+                try testing.expectEqual(fx_params.getParam(&a.payload, idx), fx_params.getParam(&b.payload, idx));
+            }
+        }
+        const after = &loaded.arrangement.lane(0).?.clips.items[0];
+        try testing.expectEqualDeep(clip.automation.synth_params.items, after.automation.synth_params.items);
+        try expectDemoConversion(file);
+        try expectDemoResave(file);
+    }
+}
+
 test "save/load round-trip persists master FX" {
     const testing = std.testing;
     var project_path = TestProjectPath.init();
