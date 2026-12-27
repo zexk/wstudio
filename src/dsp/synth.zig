@@ -2989,11 +2989,7 @@ pub const PolySynth = struct {
             .cont, .log, .skew_zero => @field(self.*, spec.field) = std.math.clamp(value, spec.min, spec.max),
             .toggle => @field(self.*, spec.field) = value >= 0.5,
             .cycle => @field(self.*, spec.field) = enumFromValue(spec.enum_type, value),
-            .int_cont => {
-                const lo: i32 = @intFromFloat(spec.min);
-                const hi: i32 = @intFromFloat(spec.max);
-                @field(self.*, spec.field) = @intCast(std.math.clamp(@as(i32, @intFromFloat(@round(value))), lo, hi));
-            },
+            .int_cont => @field(self.*, spec.field) = @intFromFloat(@round(std.math.clamp(value, spec.min, spec.max))),
         }
     }
 
@@ -3273,7 +3269,7 @@ pub const PolySynth = struct {
             // only matters for keyboard-only editing).
             lfo_custom_id_base...lfo_custom_id_base + 3 * lfo_custom_ids_per_slot - 1 => {
                 switch (decodeLfoCustomId(id)) {
-                    .count => |c| self.setLfoCustomCount(c.slot, @intCast(std.math.clamp(@as(i32, @intFromFloat(@round(value))), 0, @as(i32, max_lfo_shape_points)))),
+                    .count => |c| self.setLfoCustomCount(c.slot, @intFromFloat(@round(std.math.clamp(value, 0, max_lfo_shape_points)))),
                     .point => |p| {
                         const pt = &self.lfo_custom[p.slot][p.index];
                         if (p.is_value) {
@@ -5272,6 +5268,39 @@ test "setParamAbsolute: sets filter cutoff directly and clamps out-of-range" {
     synth.filter_cutoff = 1_000.0;
     synth.setParamAbsolute(0, 5_000.0);
     try std.testing.expectApproxEqAbs(@as(f32, 1_000.0), synth.filter_cutoff, 1e-3);
+}
+
+test "setParamAbsolute bounds extreme finite values across all synth sections" {
+    @setEvalBranchQuota(100_000);
+    for ([_]f32{ std.math.floatMax(f32), -std.math.floatMax(f32) }) |value| {
+        var synth = try testSynth();
+        defer synth.deinit();
+        inline for (PolySynth.param_specs) |spec| {
+            if (!@hasField(PolySynth, spec.field)) continue;
+            synth.setParamAbsolute(spec.id, value);
+            const expected: f32 = switch (spec.kind) {
+                .cycle => if (value > 0) @floatFromInt(@typeInfo(spec.enum_type).@"enum".fields.len - 1) else 0,
+                .toggle => if (value > 0) 1 else 0,
+                else => if (value > 0) spec.max else spec.min,
+            };
+            try std.testing.expectEqual(expected, synth.paramValue(spec.id).?);
+        }
+        synth.noteOn(0, 1);
+        synth.noteOn(127, 1);
+        try expectStaysFinite(&synth, 4);
+    }
+}
+
+test "setParamAbsolute bounds extreme finite values for every LFO point count" {
+    var synth = try testSynth();
+    defer synth.deinit();
+    for (0..3) |slot| {
+        const id: u16 = @intCast(lfo_custom_id_base + slot * lfo_custom_ids_per_slot + 2 * max_lfo_shape_points);
+        synth.setParamAbsolute(id, std.math.floatMax(f32));
+        try std.testing.expectEqual(@as(f32, max_lfo_shape_points), synth.paramValue(id).?);
+        synth.setParamAbsolute(id, -std.math.floatMax(f32));
+        try std.testing.expectEqual(@as(f32, 0), synth.paramValue(id).?);
+    }
 }
 
 test "setParamAbsolute ignores non-finite values for every table-driven parameter" {
