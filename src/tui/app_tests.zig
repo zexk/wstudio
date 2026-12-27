@@ -1008,6 +1008,47 @@ test "resample pads and reports a dropped final block in the recovery take" {
     try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], "dropout 3 frames at frame 32") != null);
 }
 
+fn failTakeHeader(_: ?*anyopaque, _: std.Io.File, _: []const u8, _: []const []const u8, _: usize, _: u64) std.Io.File.WritePositionalError!usize {
+    return error.NoSpaceLeft;
+}
+
+test "recording keeps a partial recovery WAV and reports late write and sync failures" {
+    for ([_]bool{ true, false }) |fail_sync| {
+        var app = try testApp();
+        defer app.deinit();
+        app.io = std.testing.io;
+        try app.session.setInstrument(1, .audio);
+        app.session.toggleArm(1);
+        app.resample_source = .master;
+        app.count_in_bars = 0;
+        const engine = app.session.engine;
+        app.applyAction(.toggle_play, 0);
+        var out: [4]f32 = undefined;
+        engine.monitorInput(&.{ 0.1, 0.2 });
+        engine.process(&out);
+        app.tick(0);
+        const take = app.recording_take orelse return error.MissingTake;
+        defer take.discard();
+        var vtable = std.testing.io.vtable.*;
+        if (fail_sync) vtable.fileSync = noSpaceOnSync else vtable.fileWritePositional = failTakeHeader;
+        app.recording_take.?.io.vtable = &vtable;
+        engine.process(&out);
+        app.applyAction(.toggle_play, 1);
+        engine.process(&out);
+        app.tick(1);
+        try std.testing.expectEqual(0, app.recording_active_len);
+        try std.testing.expectEqual(0, app.session.arrangement.lane(1).?.clips.items.len);
+        const status = app.status_buf[0..app.status_len];
+        try std.testing.expect(std.mem.indexOf(u8, status, "NoSpaceLeft") != null);
+        try std.testing.expect(std.mem.indexOf(u8, status, take.pathSlice()) != null);
+        const bytes = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, take.pathSlice(), app.allocator, .limited(128));
+        defer app.allocator.free(bytes);
+        const parsed = try ws.wav.parseInterleavedAlloc(app.allocator, bytes);
+        defer app.allocator.free(parsed.samples);
+        try std.testing.expectEqualSlices(f32, &.{ 0.1, 0.1, 0.2, 0.2 }, parsed.samples[0..4]);
+    }
+}
+
 test "resample records the first playing block and excludes stopped callbacks" {
     var app = try testApp();
     defer app.deinit();
