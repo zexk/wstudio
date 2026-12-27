@@ -161,7 +161,7 @@ pub const Reverb = struct {
         // energy grows every time a sample cycles back through its delay
         // line instead of decaying.
         const room = dsp.sanitizeParam(self.room, 0.0, 0.98, 0.84);
-        const damp = dsp.sanitizeParam(self.damp, 0.0, 1.0, 0.25);
+        const damp = dsp.sanitizeParam(self.damp, 0.0, delay_line.maxDamping(self.sample_rate), 0.25);
         const mix = dsp.sanitizeParam(self.mix, 0.0, 1.0, 0.3);
         const predelay_ms = dsp.sanitizeParam(self.predelay_ms, 0.0, max_predelay_ms, 0.0);
         const width = dsp.sanitizeParam(self.width, 0.0, 1.0, 1.0);
@@ -383,4 +383,23 @@ test "early reflections still spread out at the top of the predelay knob" {
     // Those two taps carry ~7% of the pattern's power; all six collapsed
     // onto the onset leaves the window empty.
     try std.testing.expect(late > total * 0.03);
+}
+
+test "turning damp fully up cannot freeze the comb feedback" {
+    var reverb = try Reverb.init(std.testing.allocator, 48_000);
+    defer reverb.deinit(std.testing.allocator);
+    reverb.mix = 1;
+    reverb.room = 0.5;
+    var buf: [512]Sample = undefined;
+    for (0..10) |_| {
+        @memset(&buf, 0.5);
+        reverb.processBlock(&buf);
+    }
+
+    reverb.damp = 1;
+    for (0..256) |_| {
+        @memset(&buf, 0);
+        reverb.processBlock(&buf);
+    }
+    for (buf) |s| try std.testing.expect(@abs(s) < 1e-5);
 }

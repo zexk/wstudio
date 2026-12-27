@@ -77,7 +77,7 @@ pub const StereoDelay = struct {
         const feedback = dsp.sanitizeParam(self.feedback, 0.0, 0.95, 0.35);
         const mix = dsp.sanitizeParam(self.mix, 0.0, 1.0, 0.25);
         const time_s = dsp.sanitizeParam(self.time_s, 0.0, self.max_time_s, 0.375);
-        const damp = dsp.sanitizeParam(self.damp, 0.0, 1.0, 0.0);
+        const damp = dsp.sanitizeParam(self.damp, 0.0, delay_line.maxDamping(self.sample_rate), 0.0);
         // Floor of 1 frame: the read happens before this frame's write, so a
         // tap of exactly 0 would land on `line[pos]` before it's overwritten
         // - the sample from a full ring-length ago, not "just written". That
@@ -250,4 +250,23 @@ test "a fractional tap just short of maximum delay never echoes early" {
     for (buf[0 .. 479 * 2]) |s| try std.testing.expectEqual(@as(Sample, 0), s);
     try std.testing.expectApproxEqAbs(@as(Sample, 0.5), buf[479 * 2], 1e-4);
     try std.testing.expectApproxEqAbs(@as(Sample, 0.5), buf[480 * 2], 1e-4);
+}
+
+test "turning damp fully up lets the last echo decay to silence" {
+    var delay = try StereoDelay.init(std.testing.allocator, 48_000, 1.0);
+    defer delay.deinit(std.testing.allocator);
+    delay.time_s = 0;
+    delay.feedback = 0;
+    delay.mix = 1;
+    var hit = [_]Sample{ 1, 0, 0, 0 };
+    delay.processBlock(&hit);
+    try std.testing.expectEqual(@as(Sample, 1), hit[2]);
+
+    delay.damp = 1;
+    var buf: [512]Sample = undefined;
+    for (0..32) |_| {
+        @memset(&buf, 0);
+        delay.processBlock(&buf);
+    }
+    for (buf) |s| try std.testing.expect(@abs(s) < 1e-5);
 }

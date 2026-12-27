@@ -15,6 +15,12 @@
 const types = @import("../core/types.zig");
 const Sample = types.Sample;
 
+/// A pole at 1 holds the last sample as DC forever. Stop at 20 Hz,
+/// the bottom of the audible range, even at maximum damping.
+pub fn maxDamping(sample_rate: u32) f32 {
+    return @exp(-2.0 * std.math.pi * 20.0 / @as(f32, @floatFromInt(sample_rate)));
+}
+
 /// Feedback lines read before writing, so the latest available sample
 /// is one frame back and the write slot is the oldest.
 pub fn readFeedback(line: []const Sample, write_pos: usize, delay_frames: f32) Sample {
