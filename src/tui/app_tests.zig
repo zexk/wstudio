@@ -8335,6 +8335,28 @@ test "arrangement clipboard refuses a count that cannot play on a step lane" {
     try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], "limit") != null);
 }
 
+test "arrangement clipboard repeats a cut over the original lane band after an edge" {
+    var app = try arrangementApp();
+    defer app.deinit();
+    for (0..3) |track| try app.session.stampClip(track, 0);
+    typeKeys(&app, "vjdk.2jl.");
+    try std.testing.expect(app.session.arrangement.lane(1).?.clipAt(32) == null);
+    try std.testing.expect(app.session.arrangement.lane(2).?.clipAt(32) == null);
+    try std.testing.expect(app.session.arrangement.lane(0).?.clipAt(32) != null);
+}
+
+test "arrangement clipboard repeats time removal with its lane and section shifts" {
+    var app = try arrangementApp();
+    defer app.deinit();
+    try stampArrangementTestClip(&app);
+    try app.session.project.setSection(128, "verse");
+    typeKeys(&app, "VD.");
+    try std.testing.expectEqual(@as(u32, 64), app.session.project.sections.items[0].tick);
+    try std.testing.expectEqual(@as(u32, 64), app.session.arrangement.lane(0).?.clips.items[0].length_ticks);
+    typeKeys(&app, "u");
+    try std.testing.expectEqual(@as(u32, 96), app.session.project.sections.items[0].tick);
+}
+
 test "arrangement clips: yank/paste, count-move, kind guard, undo" {
     var app = try testApp();
     defer app.deinit();

@@ -623,6 +623,7 @@ fn deleteSelection(app: *App) void {
         cut += 1;
     }
     app.last_edit = .{ .arr_range_delete = .{
+        .remove_time = false,
         .width = width,
         .row_offset = step_grid.rowOffset(app.arr_visual_lane_anchor, app.cursor),
     } };
@@ -645,6 +646,11 @@ fn removeTimeSelection(app: *App) void {
         };
     }
     if (lanes.height() == app.session.project.tracks.items.len) app.session.project.removeTime(r.lo, hi);
+    app.last_edit = .{ .arr_range_delete = .{
+        .remove_time = true,
+        .width = (r.hi - r.lo) / app.arr_grid.ticks() + 1,
+        .row_offset = step_grid.rowOffset(app.arr_visual_lane_anchor, app.cursor),
+    } };
     app.arr_cursor_bar = r.lo / app.arr_grid.ticks();
     if (app.session.song_mode) app.session.rebuildSongData();
     app.setStatus("removed {d} bar(s) across {d} lane(s)", .{ barsSpanned(&app.session.project, r.lo, hi - r.lo), lanes.height() });
@@ -819,7 +825,8 @@ fn repeatLastEdit(app: *App) void {
             app.arr_visual_anchor = app.arr_cursor_bar +| (v.width - 1);
             app.arr_visual_anchor.? = @min(app.arr_visual_anchor.?, maxCursorBar(app));
             app.arr_visual_lane_anchor = step_grid.repeatRow(usize, v.row_offset, app.cursor, app.session.project.tracks.items.len);
-            deleteSelection(app);
+            if (v.remove_time) removeTimeSelection(app) else deleteSelection(app);
+            app.last_edit = .{ .arr_range_delete = v };
         },
         .arr_range_paste => |v| pasteSelection(app, v.insert, v.reps),
         else => app.setStatus("nothing to repeat", .{}),
