@@ -102,6 +102,7 @@ const EqBand = struct {
     /// `ParametricEq.processSolo`) - exclusive, enforced by `setSolo`.
     solo: bool = false,
     stereo_mode: StereoMode = .stereo,
+    state_mode: StereoMode = .stereo,
     /// Mirrored from `ParametricEq.analog` on every edit, so `recompute` can
     /// stay a band-local call. Not saved per band - the EQ-level flag is.
     analog: bool = false,
@@ -222,6 +223,7 @@ const EqBand = struct {
     }
 
     fn reset(band: *EqBand) void {
+        band.state_mode = band.stereo_mode;
         band.state = std.mem.zeroes([max_slope][2]BiquadState);
         band.detector_state = .{};
         band.dyn_env = 0.0;
@@ -554,6 +556,9 @@ pub const ParametricEq = struct {
         }
         for (&self.bands) |*band| {
             if (!band.enabled) continue;
+            // A stored mid sample must never become a side sample. Check at
+            // render time since modulation restores the knob after each block.
+            if (band.state_mode != band.stereo_mode) band.reset();
             if (band.dyn_enabled and usesGain(band.kind)) {
                 band.updateDynamicEnvelope(self.sr, buf);
                 band.recomputeWithGain(self.sr, band.gain_db + band.dyn_amount_db * band.dyn_factor);
@@ -1124,4 +1129,16 @@ test "a dynamic side band hears the difference and ignores mono" {
         const peak = std.mem.max(Sample, buf[8000..]);
         try std.testing.expectApproxEqAbs(if (side) @as(f32, 0.126) else 0.5, peak, 0.005);
     }
+}
+
+test "switching from mid to side cannot turn mono history into stereo" {
+    var eq = ParametricEq.init(48_000);
+    eq.setStereoMode(3, .mid);
+    eq.setGain(3, 12);
+    var hit = [_]Sample{ 1, 1 };
+    eq.processBlock(&hit);
+    eq.setStereoMode(3, .side);
+    var mono = [_]Sample{ 0.25, 0.25 } ** 256;
+    eq.processBlock(&mono);
+    for (0..256) |i| try std.testing.expectEqual(mono[2 * i], mono[2 * i + 1]);
 }
