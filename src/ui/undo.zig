@@ -505,28 +505,12 @@ fn retargetStack(stack: *std.ArrayListUnmanaged(Entry), allocator: std.mem.Alloc
                 .track => |t| if (remap.apply(t)) |nt| { f.target = .{ .track = nt }; } else { keep = false; },
                 else => {},
             },
-            // `track_delete` names a currently-LIVE track, same as every
-            // entry above - standard remap applies (drop on exact delete
-            // match). `track_insert.track` is an INSERTION POINT for a
-            // track that doesn't exist yet, so it needs different math:
-            // never dropped, and a `.delete` at or after it leaves it
-            // alone (nothing before it moved) rather than the "drop on
-            // exact match" rule live-entity fields use.
             .track_delete => |*idx| if (remap.apply(idx.*)) |nt| { idx.* = nt; } else { keep = false; },
-            .track_insert => |*t| switch (remap) {
-                .delete => |d| if (d < t.track) { t.track -= 1; },
-                .swap => {},
-                // Strictly less-than, not <=: an insert landing at exactly
-                // this insertion point (e.g. a more-recently-deleted
-                // track's own restore, undone first) must NOT bump this
-                // one - this entry's own eventual restore inserts BEFORE
-                // whatever now occupies that slot, same as
-                // `ArrayList.insert`'s own before-not-after semantics, so
-                // undoing older deletes after newer ones lands each track
-                // back in its correct original order.
-                .insert => |at| if (at < t.track) { t.track += 1; },
-                // zig fmt: on
-            },
+            // This is a gap at the time of deletion. Newer inserts and
+            // deletes unwind first. Shifting the gap loses which side of
+            // it an adjacent track used to occupy.
+            .track_insert => {},
+            // zig fmt: on
         }
         if (!keep) {
             var removed = stack.orderedRemove(i);

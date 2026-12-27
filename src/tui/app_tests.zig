@@ -5680,6 +5680,22 @@ test "track delete undo entries stay correctly ordered across two deletes and tw
     try std.testing.expectEqual(InstrumentKind.drum_machine, std.meta.activeTag(app.session.racks.items[2].instrument));
 }
 
+test "track delete undo and redo preserve order when deleting adjacent tracks backwards" {
+    var app = try testApp();
+    defer app.deinit();
+    app.doTrackDel(2);
+    app.doTrackDel(1);
+    for (0..2) |_| {
+        history.doUndo(&app);
+        history.doUndo(&app);
+        try std.testing.expectEqualStrings("samp", app.session.project.tracks.items[1].name);
+        try std.testing.expectEqualStrings("drums", app.session.project.tracks.items[2].name);
+        history.doRedo(&app);
+        history.doRedo(&app);
+        try std.testing.expectEqual(1, app.session.racks.items.len);
+    }
+}
+
 test "track delete undo and redo emit committed Lua track events" {
     var app = try testApp();
     defer app.deinit();
