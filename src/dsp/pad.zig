@@ -487,6 +487,8 @@ pub const Voice = struct {
     /// advances by the pitch rate each output frame. Read position within the
     /// clip is derived from this plus the pad's region start (or end, reversed).
     played: f64 = 0,
+    /// Gate and envelope time must survive pitch and stretch changes.
+    out_played: f64 = 0,
     /// Frame offset within the current block where this voice starts.
     /// 0 for voices continuing from a previous block.
     block_start: u32 = 0,
@@ -579,9 +581,8 @@ pub fn carryTailPair(fresh: *Voice, l: f32, r: f32) void {
 }
 
 /// Release a gated voice that has held for its own `hold_frames`.
-/// `out_played` is output frames rendered since the trigger.
-fn releaseAtHold(voice: *Voice, out_played: f64) void {
-    if (voice.hold_frames >= 0.0 and out_played >= voice.hold_frames) release(voice);
+fn releaseAtHold(voice: *Voice) void {
+    if (voice.hold_frames >= 0.0 and voice.out_played >= voice.hold_frames) release(voice);
 }
 
 const FilterState = struct {
@@ -657,8 +658,6 @@ const StretchState = struct {
     has_prev: bool = false,
     /// Output frames produced since the last grain hop.
     out_in_grain: u32 = 0,
-    /// Literal output-frame counter since trigger, for envelope timing.
-    out_played: f64 = 0,
 };
 
 /// Advance a pad's shared per-block LFO phase, gated on `mod_dest != .off`
@@ -738,7 +737,6 @@ pub fn renderVoice(
                 .active = true,
                 .cur_src = if (pad.reverse) hi - 1.0 - voice.played else lo + voice.played,
                 .ideal_src = if (pad.reverse) hi - 1.0 - voice.played else lo + voice.played,
-                .out_played = voice.played / rate,
             };
         }
         renderVoiceStretched(voice, pad, buf, channels, frames, sample_rate, lo, hi, rate, gl, gr);
@@ -764,7 +762,7 @@ pub fn renderVoice(
         // zig fmt: off
         if (loop == .off and voice.played >= region_len) { voice.active = false; break; }
         // zig fmt: on
-        if (gated) releaseAtHold(voice, voice.played / rate);
+        if (gated) releaseAtHold(voice);
         const gate_g = if (gated) gateLevel(voice.release_frames, sample_rate, pad.release_s * voice.art.release_scale, pad.env_curve) else 1.0;
         // zig fmt: off
         if (gate_g <= 0.0) { voice.active = false; break; }
@@ -785,7 +783,7 @@ pub fn renderVoice(
         // voice skips them: it has no region end to fade at (and `left_out`
         // goes negative past the first pass). Its fade-out is `gate_g`, from
         // the note-off that actually ends it.
-        const t_out = voice.played / rate / sample_rate;
+        const t_out = voice.out_played / sample_rate;
         const left_out = (region_len - voice.played) / rate / sample_rate;
         const env = adsrLevel(t_out, pad.attack_s, pad.decay_s, pad.sustain, pad.env_curve) *
             curvedRamp(t_out, pad.fade_in_s, pad.fade_curve) *
@@ -798,6 +796,7 @@ pub fn renderVoice(
         buf[i * channels + 1] += voice.prev_r;
 
         voice.played += rate;
+        voice.out_played += 1.0;
         if (voice.release_frames >= 0.0) voice.release_frames += 1.0;
     }
     voice.block_start = 0;
@@ -849,10 +848,6 @@ fn renderVoiceStretched(
     const stretch_ratio: f64 = @max(0.01, @as(f64, pad.stretch_ratio));
 
     const st = &voice.stretch;
-    if (st.out_played == 0.0) {
-        st.cur_src = if (pad.reverse) hi - 1.0 else lo;
-        st.ideal_src = st.cur_src;
-    }
 
     const fc = filterCoef(pad.filter, sr);
     // Same "a loop needs an ending" rule the plain path applies - see
@@ -900,7 +895,7 @@ fn renderVoiceStretched(
             cur_read = st.cur_src;
             remaining_src = if (pad.reverse) (cur_read - lo) else (hi - cur_read);
         }
-        if (gated) releaseAtHold(voice, st.out_played);
+        if (gated) releaseAtHold(voice);
         const gate_g = if (gated) gateLevel(voice.release_frames, sr, pad.release_s * voice.art.release_scale, pad.env_curve) else 1.0;
         if (gate_g <= 0.0) {
             voice.active = false;
@@ -915,14 +910,11 @@ fn renderVoiceStretched(
             s = old * (1.0 - frac) + s * frac;
         }
 
-        // Envelope (output time): `out_played` counts real output frames
-        // directly (stretch already folded in, unlike the plain path's
-        // `played/rate`), and `left_out` converts the remaining *source*
-        // frames back to output seconds via the same stretch factor.
+        // Convert remaining source frames to output seconds for the fades.
         // A looping voice skips the two remaining-time ramps for the reason
         // the plain path's envelope spells out - they fade a region end this
         // voice keeps passing straight through.
-        const t_out = st.out_played / sr;
+        const t_out = voice.out_played / sr;
         const left_out = remaining_src * stretch_ratio / rate / sr;
         const env = adsrLevel(t_out, pad.attack_s, pad.decay_s, pad.sustain, pad.env_curve) *
             curvedRamp(t_out, pad.fade_in_s, pad.fade_curve) *
@@ -935,7 +927,7 @@ fn renderVoiceStretched(
         buf[i * channels + 1] += voice.prev_r;
 
         st.out_in_grain += 1;
-        st.out_played += 1.0;
+        voice.out_played += 1.0;
         if (voice.release_frames >= 0.0) voice.release_frames += 1.0;
         const next_read = st.cur_src + dir * @as(f64, @floatFromInt(st.out_in_grain)) * rate;
         voice.played = if (pad.reverse) hi - 1.0 - next_read else next_read - lo;
@@ -1375,6 +1367,28 @@ test "renderVoice keeps zero-rate plain and stretched output finite" {
         var buf = [_]Sample{0.0} ** 32;
         renderVoice(&voice, &p, &buf, 2, 16, 0.0);
         for (buf) |sample| try std.testing.expect(std.math.isFinite(sample));
+    }
+}
+
+test "pad pitch and stretch changes leave attack and gated hold on output time" {
+    var samples = [_]f32{1} ** 1000;
+    for ([_]f32{ 1, 2 }) |stretch| {
+        var p = Pad{ .samples = &samples, .attack_s = 0.1, .gate = true, .release_s = 0.005 };
+        var voice = Voice{ .active = true, .hold_frames = 100 };
+        var buf = [_]Sample{0} ** 128;
+        renderVoice(&voice, &p, &buf, 2, 50, 1000);
+        p.pitch_semitones = 12;
+        p.stretch_ratio = stretch;
+        @memset(&buf, 0);
+        renderVoice(&voice, &p, &buf, 2, 50, 1000);
+        try std.testing.expectApproxEqAbs(@as(f32, 0.5), buf[0], 1e-6);
+        try std.testing.expect(voice.release_frames < 0);
+
+        p.stretch_ratio = 1;
+        @memset(&buf, 0);
+        renderVoice(&voice, &p, &buf, 2, 10, 1000);
+        try std.testing.expectApproxEqAbs(@as(f32, 1), buf[0], 1e-6);
+        try std.testing.expect(!voice.active);
     }
 }
 
