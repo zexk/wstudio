@@ -277,6 +277,7 @@ pub const FxPayload = union(enum) {
             inline else => |value, tag| {
                 var copy = value;
                 copy.reset();
+                if (tag == .auto_pan) copy.transport = null;
                 // Reset clears history but keeps the original filter design.
                 // Presets and pasted units can cross project sample rates.
                 switch (tag) {
@@ -1255,6 +1256,23 @@ test "Fx.dupe settles a pending bypass fade in the undo snapshot" {
     copy.units.items[0].device().process(&buf);
     try std.testing.expectEqualSlices(f32, &.{ 0.5, -0.5 }, &buf);
     try std.testing.expectEqual(@as(f32, 1), unit.wet);
+}
+
+test "Fx.dupe leaves a tempo synced Auto Pan independent of the old transport" {
+    const allocator = std.testing.allocator;
+    var transport: Transport = .{ .sample_rate = 48_000, .tempo_bpm = 120 };
+    var source = try Fx.initPayload(allocator, .auto_pan, 48_000);
+    defer source.deinit(allocator);
+    source.auto_pan.attachTransport(&transport);
+    var copy = try source.dupe(allocator, 48_000);
+    defer copy.deinit(allocator);
+    // Until the new project attaches, use the copied free-running rate.
+    var expected = AutoPan.init(48_000);
+    var a = [_]f32{1} ** 480;
+    var b = a;
+    copy.device().process(&a);
+    expected.processBlock(&b);
+    try std.testing.expectEqual(b[b.len - 1], a[a.len - 1]);
 }
 
 test "Fx.dupe retunes built-in effects to the destination sample rate" {
