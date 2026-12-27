@@ -1696,7 +1696,10 @@ pub const App = struct {
             };
             if (width) |wd| w.print("v{d}", .{wd}) catch {};
         } else if (self.modal.mode == .normal) {
-            if (self.pending_prefix) |p| w.print("{c}", .{p}) catch {};
+            if (self.pending_prefix) |p| {
+                if (self.pending_prefix_count > 0) w.print("{d}", .{self.pending_prefix_count}) catch {};
+                w.print("{c}", .{p}) catch {};
+            }
             const op: ?u8 = switch (self.view) {
                 .piano_roll => self.piano_op_pending,
                 .drum_grid => self.drum_op_pending,
@@ -1707,6 +1710,7 @@ pub const App = struct {
             };
             if (op) |o| w.print("{c}", .{o}) catch {};
         } else return "";
+        if (self.view == .tracks and self.tracks_del_pending) w.writeByte('d') catch {};
         if (self.modal.count > 0) w.print("{d}", .{self.modal.count}) catch {};
         return w.buffered();
     }

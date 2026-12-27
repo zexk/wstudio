@@ -9482,6 +9482,22 @@ test "editor command state clears track visual selection when a click opens anot
     try std.testing.expect(app.tracks_visual_anchor == null);
 }
 
+test "editor command state shows the pending track delete and armed count" {
+    var app = try testApp();
+    defer app.deinit();
+    var buf: [24]u8 = undefined;
+    typeKeys(&app, "d");
+    try std.testing.expectEqualStrings("d", app.pendingCmdText(&buf));
+    app.handleKey(.escape, 0);
+    typeKeys(&app, "vjd");
+    try std.testing.expectEqualStrings("v2d", app.pendingCmdText(&buf));
+    app.handleKey(.escape, 0);
+    app.handleKey(.escape, 0);
+    app.view = .piano_roll;
+    typeKeys(&app, "2c");
+    try std.testing.expectEqualStrings("2c", app.pendingCmdText(&buf));
+}
+
 test "pendingCmdText renders operator, count, and visual width" {
     var app = try testApp();
     defer app.deinit();
