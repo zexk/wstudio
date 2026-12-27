@@ -1849,7 +1849,19 @@ pub const Engine = struct {
                 .instance_id = b.target.instance_id,
             } });
         }
-        if (!bound) self.sendTrackEvent(track, .{ .midi2_cc = .{ .cc = cc, .value = value } });
+        if (bound) return;
+        const CC = @import("../midi.zig").CC;
+        if (cc == @intFromEnum(CC.all_sound_off) or cc >= @intFromEnum(CC.all_notes_off)) {
+            const state = self.trackAtIfValid(track) orelse return;
+            // Release keys on devices without CC support too. Stale keys
+            // would consume the next same-pitch release on another track.
+            var i = self.held_midi_count;
+            while (i > 0) {
+                i -= 1;
+                if (self.held_midi[i].track == state) self.releaseMidiNote(i);
+            }
+        }
+        self.sendTrackEvent(track, .{ .midi2_cc = .{ .cc = cc, .value = value } });
     }
 
     fn sendTrackEvent(self: *Engine, track: u16, ev: dsp.Event) void {
@@ -3538,6 +3550,32 @@ test "MIDI note-off follows the held key across a track focus change" {
     engine.process(&block);
     try std.testing.expect(first.voices[first.newest_voice].stage == .release);
     try std.testing.expect(second.voices[second.newest_voice].stage != .release);
+}
+
+test "MIDI channel mode releases let a later key-up reach its own track" {
+    var first = try PolySynth.init(std.testing.allocator, 48_000);
+    defer first.deinit();
+    var second = try PolySynth.init(std.testing.allocator, 48_000);
+    defer second.deinit();
+    const engine = try testSynthEngine(&first);
+    defer destroyTestEngine(engine);
+    engine.trackAt(1).* = .{ .active = true };
+    engine.setTrackChain(1, &.{second.device()});
+    var block: [512]Sample = undefined;
+    for ([_]u7{ 120, 123, 124, 125, 126, 127 }) |cc| {
+        _ = engine.sendMidi(.{ .note_on = .{ .track = 0, .note = 60, .velocity = 1 } });
+        _ = engine.sendMidi(.{ .note_on = .{ .track = 1, .note = 64, .velocity = 1 } });
+        _ = engine.sendMidi(if (cc % 2 == 0) .{ .cc = .{ .track = 0, .cc = cc, .value = 0 } } else .{ .midi2_cc = .{ .track = 0, .cc = cc, .data = 0 } });
+        _ = engine.sendMidi(.{ .note_on = .{ .track = 1, .note = 60, .velocity = 1 } });
+        engine.process(&block);
+        _ = engine.sendMidi(.{ .note_off = .{ .track = 1, .note = 60 } });
+        engine.process(&block);
+        try std.testing.expect(second.voices[second.newest_voice].stage == .release);
+        try std.testing.expectEqual(1, engine.held_midi_count);
+        try std.testing.expectEqual(64, engine.held_midi[0].note);
+        _ = engine.sendMidi(.{ .note_off = .{ .track = 0, .note = 64 } });
+        engine.process(&block);
+    }
 }
 
 test "a full MIDI queue cannot strand a held key" {
