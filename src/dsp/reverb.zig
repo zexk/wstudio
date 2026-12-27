@@ -169,8 +169,6 @@ pub const Reverb = struct {
         const impulse = dsp.sanitizeParam(self.impulse, 0.0, 1.0, 0.0) >= 0.5;
         const sr_f = @as(f32, @floatFromInt(self.sample_rate));
         const predelay_frames = predelay_ms * 0.001 * sr_f;
-        // One-pole highpass: alpha = 1 at low_cut_hz = 0 makes the recurrence
-        // telescope to an exact identity (off), rising cutoff pulls it down.
         const hp_alpha = 1.0 / (1.0 + 2.0 * std.math.pi * low_cut_hz / sr_f);
         // Freeverb's own M/S width blend: wet1 keeps a channel's own tail,
         // wet2 bleeds in the other channel's, collapsing to mono at width=0.
@@ -213,7 +211,9 @@ pub const Reverb = struct {
                     }
                 }
 
-                const hp_out = hp_alpha * (ch.hp_y1 + w - ch.hp_x1);
+                // At zero cutoff the recurrence would hold the previous
+                // input/output difference as a permanent DC offset.
+                const hp_out = if (low_cut_hz == 0) w else hp_alpha * (ch.hp_y1 + w - ch.hp_x1);
                 ch.hp_x1 = w;
                 ch.hp_y1 = hp_out;
                 wet[ch_i] = hp_out;
@@ -402,4 +402,20 @@ test "turning damp fully up cannot freeze the comb feedback" {
         reverb.processBlock(&buf);
     }
     for (buf) |s| try std.testing.expect(@abs(s) < 1e-5);
+}
+
+test "disabling low cut between reflections leaves no DC offset" {
+    var reverb = try Reverb.init(std.testing.allocator, 48_000);
+    defer reverb.deinit(std.testing.allocator);
+    reverb.mix = 1;
+    reverb.impulse = 1;
+    reverb.low_cut_hz = 500;
+    var buf = [_]Sample{0} ** (480 * 2);
+    buf[0] = 1;
+    const split = 340 * 2; // just past the 7 ms reflection
+    reverb.processBlock(buf[0..split]);
+    try std.testing.expect(@abs(buf[336 * 2]) > 0.1);
+    reverb.low_cut_hz = 0;
+    reverb.processBlock(buf[split..]);
+    for (buf[split..]) |s| try std.testing.expectApproxEqAbs(@as(Sample, 0), s, 1e-6);
 }
