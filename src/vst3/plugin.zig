@@ -48,7 +48,7 @@ const MemoryStream = struct {
         const self = from(raw);
         if (count < 0) return -1;
         const len = @min(@as(usize, @intCast(count)), self.data.items.len -| self.position);
-        @memcpy(@as([*]u8, @ptrCast(destination))[0..len], self.data.items[self.position..][0..len]);
+        if (len != 0) @memcpy(@as([*]u8, @ptrCast(destination))[0..len], self.data.items[self.position..][0..len]);
         self.position += len;
         if (read_count) |out| out.* = @intCast(len);
         return 0;
@@ -1560,6 +1560,18 @@ test "VST3 state stream fills a gap when a plugin seeks forward before writing" 
     try std.testing.expectEqual(0, stream.data.items.len);
     try std.testing.expectEqual(0, api.write(&stream.interface, "patch", 5, null));
     try std.testing.expectEqualStrings("\x00\x00\x00patch", stream.data.items);
+}
+
+test "VST3 state stream reads zero bytes after a seek past the end" {
+    var stream = try MemoryStream.initRead(std.testing.allocator, "state");
+    defer stream.deinit();
+    const api = stream.interface.vtable;
+    try std.testing.expectEqual(0, api.seek(&stream.interface, 1, 2, null));
+    var buffer: [4]u8 = undefined;
+    var count: i32 = -1;
+    try std.testing.expectEqual(0, api.read(&stream.interface, &buffer, buffer.len, &count));
+    try std.testing.expectEqual(0, count);
+    try std.testing.expectEqual(6, stream.position);
 }
 
 test "VST3 stream out-parameters are optional" {
