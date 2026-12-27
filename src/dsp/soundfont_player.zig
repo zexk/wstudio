@@ -565,10 +565,11 @@ fn renderVoice(
     const body = samples[region.start..if (can_loop) region.loop_end else region.end];
     const loop = if (can_loop) samples[region.loop_start..region.loop_end] else &.{};
 
-    const pan = std.math.clamp(region.pan + master_pan, -1.0, 1.0);
+    // Master balance acts on the stereo mix. Adding it to a region's pan
+    // would move a hard-panned layer into its partner's channel.
     const level: f32 = master_gain * region.attenuation_gain * v.vel;
-    const gl: f32 = level * @min(1.0, 1.0 - pan);
-    const gr: f32 = level * @min(1.0, 1.0 + pan);
+    const gl: f32 = level * @min(1.0, 1.0 - region.pan) * @min(1.0, 1.0 - master_pan);
+    const gr: f32 = level * @min(1.0, 1.0 + region.pan) * @min(1.0, 1.0 + master_pan);
 
     // ~1ms declick ramp for a waveform this voice interrupted by stealing its
     // slot - see `Voice.steal_tail_l`. Rendered up front, in its own pass, so
@@ -1066,6 +1067,30 @@ fn installRoundRobinPair(player: *SoundfontPlayer) !void {
     pair[1].pan = 1.0;
     std.testing.allocator.free(font.presets[0].regions);
     font.presets[0].regions = pair;
+}
+
+test "master pan balances a stereo SoundFont pair without crossing its layers" {
+    var p = try testPlayer();
+    defer p.deinit();
+    try installRoundRobinPair(&p);
+    for (p.font.?.presets[0].regions) |*region| {
+        region.seq_position = 1;
+        region.seq_length = 1;
+    }
+    var reference: f32 = 0;
+    for ([_]f32{ 0, -1, 1, -0.5, 0.5 }) |pan| {
+        p.resetAll();
+        p.pan = pan;
+        p.trigger(60, 1, 0);
+        var out = [_]Sample{0} ** (200 * 2);
+        p.processBlock(&out);
+        if (pan == 0) {
+            reference = out[300];
+            try std.testing.expect(@abs(reference) > 0.01);
+        }
+        try std.testing.expectApproxEqAbs(reference * @min(1, 1 - pan), out[300], 1e-6);
+        try std.testing.expectApproxEqAbs(reference * @min(1, 1 + pan), out[301], 1e-6);
+    }
 }
 
 test "round-robin regions alternate takes across repeated note-ons" {
