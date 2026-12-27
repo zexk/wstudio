@@ -1398,12 +1398,6 @@ pub const PolySynth = struct {
     /// project-load path. A raw `lfo_custom_count` is the sharpest edge: the
     /// audio thread slices `lfo_custom[slot][0..count]` every block.
     pub fn applyPatch(self: *PolySynth, patch: Patch) void {
-        self.env_decay_curve = patch.env_decay_curve orelse patch.env_curve;
-        self.env_release_curve = patch.env_release_curve orelse patch.env_curve;
-        self.fenv_decay_curve = patch.fenv_decay_curve orelse patch.fenv_curve;
-        self.fenv_release_curve = patch.fenv_release_curve orelse patch.fenv_curve;
-        self.env3_decay_curve = patch.env3_decay_curve orelse patch.env3_curve;
-        self.env3_release_curve = patch.env3_release_curve orelse patch.env3_curve;
         inline for (@typeInfo(Patch).@"struct".fields) |f| {
             if (@hasField(PolySynth, f.name)) {
                 const raw = @field(patch, f.name);
@@ -1414,6 +1408,13 @@ pub const PolySynth = struct {
             }
         }
         self.applyParamSpecs(&patch);
+        // Legacy single-curve envelopes inherit the validated attack curve.
+        if (patch.env_decay_curve == null) self.env_decay_curve = self.env_curve;
+        if (patch.env_release_curve == null) self.env_release_curve = self.env_curve;
+        if (patch.fenv_decay_curve == null) self.fenv_decay_curve = self.fenv_curve;
+        if (patch.fenv_release_curve == null) self.fenv_release_curve = self.fenv_curve;
+        if (patch.env3_decay_curve == null) self.env3_decay_curve = self.env3_curve;
+        if (patch.env3_release_curve == null) self.env3_release_curve = self.env3_curve;
         // Only depth: an unknown `dest` still has to survive this, because
         // migration resolves a legacy patch's FX destinations afterwards
         // (see persist_load's buildPresetFx). Every reader of `dest` goes
@@ -4033,6 +4034,29 @@ test "applyPatch sanitizes a hand-edited preset" {
     try std.testing.expect(@abs(s.detune_cents) <= 100);
     try std.testing.expectApproxEqAbs(@as(f32, 1.0), s.mod_matrix[0].depth, 1e-6);
     try std.testing.expect(s.lfo_custom_count[0] <= max_lfo_shape_points);
+}
+
+test "applyPatch keeps invalid envelope curves out of all saved stages" {
+    var s = try testSynth();
+    defer s.deinit();
+    const nan = std.math.nan(f32);
+    const inf = std.math.inf(f32);
+    s.applyPatch(.{
+        .env_curve = nan,
+        .env_decay_curve = nan,
+        .fenv_curve = inf,
+        .fenv_release_curve = -inf,
+        .env3_curve = -inf,
+        .env3_decay_curve = inf,
+    });
+    for ([_]u16{ 246, 247, 248, 400, 401, 402, 403, 404, 405 }) |id| {
+        try std.testing.expectEqual(0, s.paramValue(id).?);
+    }
+    // Older presets only specify one curve per envelope.
+    s.applyPatch(.{ .env_curve = 0.3, .fenv_curve = -0.5, .env3_curve = 0.75 });
+    try std.testing.expectEqual(s.env_curve, s.env_decay_curve);
+    try std.testing.expectEqual(s.fenv_curve, s.fenv_release_curve);
+    try std.testing.expectEqual(s.env3_curve, s.env3_decay_curve);
 }
 
 test "matrix param ids round-trip through paramValue/setParamAbsolute" {
