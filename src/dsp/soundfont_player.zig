@@ -407,8 +407,8 @@ pub const SoundfontPlayer = struct {
             .vel = std.math.clamp(vel, 0.0, 1.0),
             .age = self.next_age,
             .block_start = block_start,
-            .steal_tail_l = if (stolen.active) stolen.prev_l else 0.0,
-            .steal_tail_r = if (stolen.active) stolen.prev_r else 0.0,
+            .steal_tail_l = if (stolen.active) stolen.prev_l + stolen.steal_tail_l * stolen.steal_fade else 0.0,
+            .steal_tail_r = if (stolen.active) stolen.prev_r + stolen.steal_tail_r * stolen.steal_fade else 0.0,
             .steal_fade = if (stolen.active) 1.0 else 0.0,
             .region = region,
             .read_pos = @floatFromInt(region.start),
@@ -597,6 +597,15 @@ fn renderVoice(
         if (can_loop and v.read_pos >= loop_end_f) {
             v.read_pos = loop_start_f + (v.read_pos - loop_end_f);
         }
+    }
+    // A block shorter than the fade can leave just the interrupted voice
+    // audible. Keep mixing that tail without consuming another key-up.
+    if (!v.active and v.steal_fade > 0) {
+        v.active = true;
+        v.releasing = true;
+        v.read_pos = end_f;
+        v.prev_l = 0;
+        v.prev_r = 0;
     }
     v.block_start = 0;
 }
@@ -949,6 +958,36 @@ test "round-robin regions alternate takes across repeated note-ons" {
         // Member 1 (pan 0) on even note-ons, member 2 (pan 1) on odd ones.
         try std.testing.expectEqual(@as(f32, if (i % 2 == 0) -1.0 else 1.0), pan);
     }
+}
+
+test "a SoundFont steal fade continues across short blocks after the replacement ends" {
+    var p = try testPlayer();
+    defer p.deinit();
+    const region = p.font.?.presets[0].regions[0];
+    p.voices[0] = .{
+        .active = true,
+        .region = region,
+        .read_pos = @floatFromInt(region.end),
+        .steal_tail_l = 0.5,
+        .steal_fade = 1,
+    };
+    var buf = [_]Sample{0} ** 128;
+    p.processBlock(buf[0..16]);
+    p.processBlock(buf[16..]);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5 * (1 - 8.0 / 44.1)), buf[16], 1e-5);
+    try std.testing.expect(!p.voices[0].active);
+    try std.testing.expectEqual(0, p.voices[0].steal_fade);
+}
+
+test "stealing a SoundFont slot again carries the unfinished fade" {
+    var p = try testPlayer();
+    defer p.deinit();
+    for (0..SoundfontPlayer.max_voices) |_| p.trigger(60, 1, 0);
+    p.voices[0].prev_l = 0.25;
+    p.voices[0].steal_tail_l = 0.5;
+    p.voices[0].steal_fade = 0.5;
+    p.trigger(61, 1, 0);
+    try std.testing.expectEqual(0.5, p.voices[0].steal_tail_l);
 }
 
 test "a steal tail still fades out when the voice that took the slot dies immediately" {
