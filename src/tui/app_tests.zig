@@ -3068,6 +3068,25 @@ test "automation editor: pasting gain onto pan stays in range through undo and r
     try expectUndoRedo(&app, before);
 }
 
+test "automation editor: adding a parameter lane is one undo and redo step" {
+    var app = try testApp();
+    defer app.deinit();
+    const fx = try app.session.racks.items[0].fx.insert(app.allocator, 0, .comp, app.session.project.sample_rate);
+    try app.session.stampClip(0, 0);
+    automation_ed.switchTo(&app, 0, 0);
+    for ([_]bool{ false, true }) |effect| {
+        const before = try savedProject(&app);
+        defer std.testing.allocator.free(before);
+        app.dirty = false;
+        // Refocusing an existing lane must not push an extra edit.
+        for (0..2) |_| {
+            if (effect) automation_ed.addFxParamLane(&app, 0, fx.instance_id, 0) else automation_ed.selectParam(&app, 21);
+        }
+        try std.testing.expect(app.dirty);
+        try expectUndoRedo(&app, before);
+    }
+}
+
 test "automation editor: nudge, `.` repeat, and visual range yank/delete/paste" {
     var app = try testApp();
     defer app.deinit();

@@ -826,11 +826,20 @@ fn openParamPicker(app: *App) void {
 /// returns to the automation view.
 pub fn selectParam(app: *App, param_id: u32) void {
     const clip = currentClip(app) orelse return;
-    _ = clip.automation.synthParamPoints(app.allocator, 0, param_id) catch {
-        app.setStatus("couldn't add param lane (out of memory)", .{});
-        return;
-    };
-    app.automation_focus = .{ .synth_param = .{ .param_id = param_id } };
+    focusParam(app, clip, .{ .param_id = param_id });
+}
+
+fn focusParam(app: *App, clip: *ws.Clip, target: SynthParamTarget) void {
+    if (clip.automation.findSynthParam(target.instance_id, target.param_id) == null) {
+        var before = history.captureLane(app, app.automation_track);
+        _ = clip.automation.synthParamPoints(app.allocator, target.instance_id, target.param_id) catch {
+            if (before) |*entry| entry.deinit(app.allocator);
+            app.setStatus("couldn't add param lane (out of memory)", .{});
+            return;
+        };
+        history.push(app, before);
+    }
+    app.automation_focus = .{ .synth_param = target };
     app.view = .automation;
 }
 
@@ -853,12 +862,7 @@ pub fn addFxParamLane(app: *App, track: u16, instance_id: u32, param_id: u32) vo
         app.setStatus("that clip is gone", .{});
         return;
     };
-    _ = clip.automation.synthParamPoints(app.allocator, instance_id, param_id) catch {
-        app.setStatus("couldn't add param lane (out of memory)", .{});
-        return;
-    };
-    app.automation_focus = .{ .synth_param = .{ .instance_id = instance_id, .param_id = param_id } };
-    app.view = .automation;
+    focusParam(app, clip, .{ .instance_id = instance_id, .param_id = param_id });
 }
 
 /// One printed row of the param picker: either a section header (dim label
