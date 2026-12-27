@@ -63,6 +63,8 @@ pub const StereoMode = enum(u8) { stereo, mid, side };
 const BiquadState = struct {
     band: f64 = 0,
     low: f64 = 0,
+    last_input: f64 = 0,
+    damping: f64 = 0,
 };
 
 /// One RBJ-cookbook biquad's normalized coefficients.
@@ -104,6 +106,16 @@ const Section = struct {
 };
 
 fn biquadStep(c: *const Section, st: *BiquadState, x: f32) f32 {
+    // At resonance the stored swing scales as 1/damping. Widening the
+    // band multiplies it by the new damping, so shrink the swing around
+    // the DC equilibrium first. Narrowing must never add energy.
+    if (st.damping > 0 and c.damping > st.damping) {
+        const ratio = st.damping / c.damping;
+        st.band *= ratio;
+        st.low = st.last_input + (st.low - st.last_input) * ratio;
+    }
+    st.damping = c.damping;
+    st.last_input = x;
     const high = (x - (c.damping + c.g) * st.band - st.low) * c.h;
     const band = st.band + c.g * high;
     const low = st.low + c.g * band;
@@ -1288,4 +1300,24 @@ test "dynamic EQ does not anticipate a hit or depend on host block size" {
     try std.testing.expectApproxEqAbs(original[2000], a[2000], 1e-6);
     try std.testing.expect(whole.bands[3].dyn_factor > 0.95);
     try std.testing.expectEqualSlices(Sample, &a, &b);
+}
+
+test "broadening a narrow bell cannot boost a stored tone past its gain" {
+    var eq = ParametricEq.init(48_000);
+    eq.setFreq(0, 200);
+    eq.setQ(0, 10);
+    eq.setGain(0, 6);
+    var buf: [240 * 2]Sample = undefined;
+    for (0..32) |_| {
+        for (0..240) |i| {
+            const x = @cos(2 * std.math.pi * @as(f32, @floatFromInt(i)) / 240);
+            buf[2 * i] = x;
+            buf[2 * i + 1] = -x;
+        }
+        eq.processBlock(&buf);
+    }
+    eq.setQ(0, 0.1);
+    @memset(&buf, 0);
+    eq.processBlock(&buf);
+    try std.testing.expectApproxEqAbs(@as(f32, 0), std.mem.max(Sample, &buf), 2);
 }
