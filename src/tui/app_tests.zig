@@ -9177,6 +9177,17 @@ test "piano roll bounds a mouse clone to the selected off-grid onset" {
     try std.testing.expect(pp.noteAt(72, 9.0 / 32.0) != null);
 }
 
+test "piano roll bounds a micro-nudge repeat to the saved number of ticks" {
+    var app = try pianoRollApp();
+    defer app.deinit();
+    const pp = &app.session.racks.items[0].pattern_player.?;
+    for ([_]f64{ 0.0, 1.0 }) |beat| pp.addNote(.{ .pitch = 60, .start_beat = beat, .duration_beat = 0.125 });
+    typeKeys(&app, "2'4l.");
+    try std.testing.expect(pp.noteAt(60, 1.0 + 2.0 / 32.0) != null);
+    typeKeys(&app, "u");
+    try std.testing.expect(pp.noteAt(60, 1.0) != null);
+}
+
 test "piano roll count paste tiles the range yank back-to-back" {
     var app = try pianoRollApp();
     defer app.deinit();

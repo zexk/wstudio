@@ -357,6 +357,7 @@ pub const AutomationRangeClip = struct {
 /// arrangement}.zig's repeatLastEdit.
 pub const RepeatOp = union(enum) {
     none,
+    piano_nudge_onset: i32,
     piano_nudge_note_field: struct { field: ws.dsp.pattern.NoteField, delta: f32 },
     piano_resize: struct { delta: f64 },
     piano_drag: struct { dstep: i32, dpitch: i32 },

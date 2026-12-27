@@ -447,6 +447,7 @@ pub fn nudgeOnset(app: *App, pp: *pattern_mod.PatternPlayer, note: pattern_mod.N
     var replacement = note;
     replacement.start_beat = wanted;
     if (!pp.tryAddNote(replacement)) return;
+    app.last_edit = .{ .piano_nudge_onset = ticks };
     app.piano_cursor_pitch = note.pitch;
     app.piano_cursor_step = pattern_mod.clampStep(@floor(wanted * stepsPerBeatF(app)));
     app.setStatus("note offset: {d:.3} beats", .{wanted - stepToBeat(app, app.piano_cursor_step)});
@@ -530,6 +531,7 @@ fn repeatDrag(app: *App, pp: *pattern_mod.PatternPlayer, max_step: u16, dstep: i
 /// if the last edit came from a different editor or there wasn't one.
 fn repeatLastEdit(app: *App, pp: *pattern_mod.PatternPlayer, max_step: u16) void {
     switch (app.last_edit) {
+        .piano_nudge_onset => |ticks| nudgeNoteMicro(app, ticks),
         .piano_nudge_note_field => |v| nudgeNoteField(app, v.field, v.delta),
         .piano_resize => |v| resizeOrLen(app, v.delta),
         .piano_drag => |v| repeatDrag(app, pp, max_step, v.dstep, v.dpitch),
