@@ -1449,6 +1449,26 @@ test "deleted group slot does not inherit saved reference solo" {
     try std.testing.expect(!app.session.groups[replacement].?.soloed);
 }
 
+test "preview retries a release blocked by a full audio queue" {
+    var app = try testApp();
+    defer app.deinit();
+    const engine = app.session.engine;
+    var block: [512]f32 = undefined;
+    app.playNote(0, 60, 0);
+    engine.process(&block);
+    for (0..engine.commands.buffer.len) |_| try std.testing.expect(engine.send(.{ .set_master_gain = 1 }));
+    app.tick(app.note_preview_ns);
+    try std.testing.expectEqual(1, app.note_off_len);
+    app.playNote(0, 63, 0);
+    try std.testing.expectEqual(1, app.note_off_len);
+    engine.process(&block);
+    app.tick(app.note_preview_ns + 1);
+    engine.process(&block);
+    try std.testing.expectEqual(0, app.note_off_len);
+    const synth = &app.session.racks.items[0].instrument.poly_synth;
+    try std.testing.expect(synth.voices[synth.newest_voice].stage == .release);
+}
+
 test "notes route to a synth track and queue their own release" {
     var app = try testApp();
     defer app.deinit();

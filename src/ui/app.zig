@@ -4391,13 +4391,13 @@ pub const App = struct {
     /// Fire a preview note and schedule its release `note_preview_ns` later
     /// (see `tick`). Pub for the editor modules' audition keys.
     pub fn playNote(self: *App, track: u16, pitch: u7, now_ns: i96) void {
-        _ = self.session.engine.send(.{ .note_on = .{ .track = track, .note = pitch, .velocity = self.default_velocity } });
         if (self.note_off_len == self.note_offs.len) {
             const oldest = self.note_offs[0];
-            _ = self.session.engine.send(.{ .note_off = .{ .track = oldest.track, .note = oldest.note } });
+            if (!self.session.engine.send(.{ .note_off = .{ .track = oldest.track, .note = oldest.note } })) return;
             std.mem.copyForwards(NoteOff, self.note_offs[0 .. self.note_off_len - 1], self.note_offs[1..self.note_off_len]);
             self.note_off_len -= 1;
         }
+        if (!self.session.engine.send(.{ .note_on = .{ .track = track, .note = pitch, .velocity = self.default_velocity } })) return;
         self.note_offs[self.note_off_len] = .{
             .at_ns = now_ns + self.note_preview_ns,
             .track = track,
@@ -4434,7 +4434,7 @@ pub const App = struct {
         while (i < self.note_off_len) {
             const off = self.note_offs[i];
             if (off.at_ns <= now_ns) {
-                _ = self.session.engine.send(.{ .note_off = .{ .track = off.track, .note = off.note } });
+                if (!self.session.engine.send(.{ .note_off = .{ .track = off.track, .note = off.note } })) break;
                 std.mem.copyForwards(NoteOff, self.note_offs[i .. self.note_off_len - 1], self.note_offs[i + 1 .. self.note_off_len]);
                 self.note_off_len -= 1;
             } else {
