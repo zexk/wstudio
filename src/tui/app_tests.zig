@@ -6233,6 +6233,38 @@ test "failed undo of a track instrument change frees the snapshot just once" {
     try std.testing.expectEqual(0, app.history.redo_stack.items.len);
 }
 
+test "track delete undo and redo restore incoming routes and send automation" {
+    var app = try testApp();
+    defer app.deinit();
+    const session = &app.session;
+    const g = try session.addGroup("Bus");
+    for ([_]*ws.Fx{ &session.racks.items[0].fx, &session.groups[g].?.fx, &session.master_fx }) |fx| {
+        const duck = try fx.insert(app.allocator, 0, .sidechain, session.project.sample_rate);
+        duck.payload.sidechain.sidechain_source = .{ .track = 2, .pad = 3 };
+    }
+    const target = ws.dsp.controller.Target{ .track = 2, .param_id = 7, .center = 1, .lo = 0, .hi = 2 };
+    session.project.controllers[1] = .{};
+    const targets = &session.project.controllers[1].?.targets;
+    targets[0] = target;
+    targets[1] = .{ .track = 1, .param_id = 8, .center = 0, .lo = -1, .hi = 1 };
+    targets[2] = target;
+    targets[2].?.param_id = 5;
+    session.project.cc_bindings[3] = .{ .cc = 74, .target = target };
+    session.setTrackSend(2, 1, .{ .group = g }, -12, true);
+    const send = automation_mod.MixTarget{ .send_level = .{ .track = 2, .slot = 1 } };
+    try session.setMixAutomationPoint(send, .{ .beat = 0, .value = -4, .curve = .ease });
+    try session.setMixAutomationPoint(send, .{ .beat = 2, .value = -8 });
+    try session.setMixAutomationPoint(.master_gain, .{ .beat = 1, .value = -3 });
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
+    app.doTrackDel(2);
+    try std.testing.expect(session.master_fx.units.items[0].payload.sidechain.sidechain_source == null);
+    try std.testing.expect(targets[1] == null);
+    try std.testing.expect(session.project.cc_bindings[3] == null);
+    try std.testing.expectEqual(@as(usize, 1), session.mix_automation.items.len);
+    try expectUndoRedo(&app, before);
+}
+
 test "track delete undo restores a sidechain keyed by a later drum pad" {
     var app = try testApp();
     defer app.deinit();

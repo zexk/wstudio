@@ -375,6 +375,79 @@ fn restoreLane(app: *App, l: undo_mod.LaneState) void {
     }
 }
 
+fn captureSidechains(app: *App, refs: *undo_mod.TrackReferences, track: u16, target: undo_mod.FxTarget) !void {
+    const fx = fxPtrFor(app, target) orelse return;
+    for (fx.units.items) |unit| {
+        if (unit.payload != .sidechain) continue;
+        const src = unit.payload.sidechain.sidechain_source orelse continue;
+        if (src.is_group or src.track != track) continue;
+        try refs.sidechains.append(app.allocator, .{ .target = target, .unit = unit.instance_id, .pad = src.pad });
+    }
+}
+
+/// Keep only what Session.remapTrackReferences will remove. Unrelated
+/// destinations, bindings and automation must survive the restore.
+fn captureTrackReferences(app: *App, track: u16) !undo_mod.TrackReferences {
+    var refs: undo_mod.TrackReferences = .{};
+    errdefer refs.deinit(app.allocator);
+    for (0..app.session.racks.items.len) |i| {
+        if (i != track) try captureSidechains(app, &refs, track, .{ .track = @intCast(i) });
+    }
+    for (0..app.session.groups.len) |i| try captureSidechains(app, &refs, track, .{ .group = @intCast(i) });
+    try captureSidechains(app, &refs, track, .master);
+    for (app.session.project.controllers, 0..) |slot, i| {
+        const c = slot orelse continue;
+        var index: usize = 0;
+        for (c.targets) |maybe| {
+            const t = maybe orelse continue;
+            if (t.track == track) try refs.targets.append(app.allocator, .{ .controller = i, .index = index, .target = t });
+            index += 1;
+        }
+    }
+    for (app.session.project.cc_bindings, 0..) |slot, i| {
+        const binding = slot orelse continue;
+        if (binding.target.track == track) try refs.bindings.append(app.allocator, .{ .index = i, .binding = binding });
+    }
+    for (app.session.mix_automation.items, 0..) |lane, i| {
+        if (lane.target != .send_level or lane.target.send_level.track != track) continue;
+        try refs.sends.ensureUnusedCapacity(app.allocator, 1);
+        var copy = lane;
+        copy.points = try app.allocator.dupe(ws.dsp.automation.AutomationPoint, lane.points);
+        refs.sends.appendAssumeCapacity(.{ .index = i, .lane = copy });
+    }
+    return refs;
+}
+
+/// Called after the surviving tracks have moved back to their old indices.
+fn restoreTrackReferences(app: *App, track: u16, refs: *undo_mod.TrackReferences) void {
+    for (refs.sidechains.items) |ref| {
+        const fx = fxPtrFor(app, ref.target) orelse continue;
+        const unit = fx.findInstance(ref.unit) orelse continue;
+        if (unit.payload != .sidechain or unit.payload.sidechain.sidechain_source != null) continue;
+        unit.payload.sidechain.sidechain_source = .{ .track = track, .pad = ref.pad };
+        syncFxTarget(app, ref.target);
+    }
+    for (refs.targets.items) |ref| {
+        const c = if (app.session.project.controllers[ref.controller]) |*c| c else continue;
+        const end = c.freeSlot() orelse continue;
+        const i = @min(end, ref.index);
+        std.mem.copyBackwards(?ws.dsp.controller.Target, c.targets[i + 1 .. end + 1], c.targets[i..end]);
+        c.targets[i] = ref.target;
+    }
+    for (refs.bindings.items) |ref| {
+        const slot = &app.session.project.cc_bindings[ref.index];
+        if (slot.* == null) slot.* = ref.binding;
+    }
+    if (refs.targets.items.len > 0 or refs.bindings.items.len > 0) app.session.syncModulation();
+    const lanes = &app.session.mix_automation;
+    for (refs.sends.items) |send| {
+        lanes.insertAssumeCapacity(@min(send.index, lanes.items.len), send.lane);
+        app.session.syncMixAutomationLane(send.lane);
+    }
+    refs.sends.clearRetainingCapacity(); // points now owned by the session
+    refs.deinit(app.allocator);
+}
+
 /// Snapshot `track_idx`'s full state (mixer metadata, deep-copied rack,
 /// deep-copied arrangement clips) for whole-track undo. Same deep-copy
 /// machinery `Session.duplicateTrack` uses (`Rack.dupe`), just captured
@@ -384,13 +457,19 @@ pub fn captureTrackFull(app: *App, track_idx: usize) ?undo_mod.TrackFullState {
     const src = app.session.project.tracks.items[track_idx];
 
     const name = app.allocator.dupe(u8, src.name) catch return null;
+    var refs = captureTrackReferences(app, @intCast(track_idx)) catch {
+        app.allocator.free(name);
+        return null;
+    };
     const content = dupeRackAndClips(app, track_idx) orelse {
+        refs.deinit(app.allocator);
         app.allocator.free(name);
         return null;
     };
 
     return .{
         .track = @intCast(track_idx),
+        .refs = refs,
         .name = name,
         .gain_db = src.gain_db,
         .pan = src.pan,
@@ -887,6 +966,8 @@ fn applyEntry(app: *App, entry: undo_mod.Entry) ?undo_mod.Entry {
             return .{ .mixer = .{ .target = m.target, .field = m.field, .value = displaced } };
         },
         .track_insert => |s| {
+            var refs = s.refs;
+            app.session.mix_automation.ensureUnusedCapacity(app.allocator, refs.sends.items.len) catch return null;
             app.session.restoreTrack(s.track, s.name, .{
                 // zig fmt: off
                 .gain_db = s.gain_db, .pan = s.pan, .muted = s.muted,
@@ -895,6 +976,7 @@ fn applyEntry(app: *App, entry: undo_mod.Entry) ?undo_mod.Entry {
                 // zig fmt: on
             }, s.rack, s.clips) catch return null;
             app.allocator.free(s.name);
+            restoreTrackReferences(app, s.track, &refs);
             const remap: undo_mod.TrackRemap = .{ .insert = s.track };
             app.remapTrackFields(remap);
             retargetPending(app, remap);

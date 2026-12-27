@@ -1648,7 +1648,7 @@ pub const Session = struct {
         for (self.mix_automation.items) |lane| self.syncMixAutomationLane(lane);
     }
 
-    fn syncMixAutomationLane(self: *Session, lane: automation_mod.MixLane) void {
+    pub fn syncMixAutomationLane(self: *Session, lane: automation_mod.MixLane) void {
         var linear: std.ArrayList(AutomationPoint) = .empty;
         defer linear.deinit(self.allocator);
         linear.ensureTotalCapacity(self.allocator, lane.points.len) catch @panic("out of memory syncing mix automation");

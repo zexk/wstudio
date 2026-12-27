@@ -229,6 +229,23 @@ pub const PendingFxNudge = struct {
     }
 };
 
+/// References removed from other parts of the project when a track goes.
+pub const TrackReferences = struct {
+    const controller = ws.dsp.controller;
+    sidechains: std.ArrayList(struct { target: FxTarget, unit: u32, pad: ?u8 }) = .empty,
+    targets: std.ArrayList(struct { controller: usize, index: usize, target: controller.Target }) = .empty,
+    bindings: std.ArrayList(struct { index: usize, binding: controller.CcBinding }) = .empty,
+    sends: std.ArrayList(struct { index: usize, lane: ws.dsp.automation.MixLane }) = .empty,
+
+    pub fn deinit(self: *TrackReferences, allocator: std.mem.Allocator) void {
+        self.sidechains.deinit(allocator);
+        self.targets.deinit(allocator);
+        self.bindings.deinit(allocator);
+        for (self.sends.items) |send| allocator.free(send.lane.points);
+        self.sends.deinit(allocator);
+    }
+};
+
 /// A whole deleted track's full state (instrument, FX chain, sample audio,
 /// arrangement clips, mixer metadata) - the undo-side counterpart to
 /// `Session.deleteTrack`, reinserted at `track` via `Session.restoreTrack`.
@@ -250,7 +267,10 @@ pub const TrackFullState = struct {
     rack: *Rack, // owned deep copy
     clips: []Clip, // owned, including each melodic clip's notes
 
+    refs: TrackReferences = .{},
+
     pub fn deinit(self: *TrackFullState, allocator: std.mem.Allocator) void {
+        self.refs.deinit(allocator);
         allocator.free(self.name);
         self.rack.deinit(allocator);
         allocator.destroy(self.rack);
@@ -472,6 +492,12 @@ fn dropGroupStack(stack: *std.ArrayListUnmanaged(Entry), allocator: std.mem.Allo
                     if (send.target == .group and send.target.group == idx) slot.* = null;
                 }
                 s.rack.fx.clearGroupSidechains(idx);
+                var j = s.refs.sidechains.items.len;
+                while (j > 0) {
+                    j -= 1;
+                    const dest = s.refs.sidechains.items[j].target;
+                    if (dest == .group and dest.group == idx) _ = s.refs.sidechains.swapRemove(j);
+                }
                 break :blk false;
             },
             .track_kind_swap => |s| blk: {
