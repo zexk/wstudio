@@ -5338,6 +5338,51 @@ test "FX chain: leaving after an instrument change skips the old editor" {
     try std.testing.expectEqual(AppView.tracks, app.view);
 }
 
+test "nested views: help leaves the file browser's return view intact" {
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var app = try appRootedAt(&tmp);
+    defer app.deinit();
+
+    app.handleKey(.tab, 0);
+    typeKeys(&app, "i??");
+    try std.testing.expectEqual(AppView.file_browser, app.view);
+    app.handleKey(.escape, 0);
+    try std.testing.expectEqual(AppView.arrangement, app.view);
+}
+
+test "nested views: help and file browsing leave the FX return view intact" {
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var app = try appRootedAt(&tmp);
+    defer app.deinit();
+    try app.session.setInstrument(0, .poly_synth);
+
+    typeKeys(&app, "ps?");
+    app.handleKey(.escape, 0);
+    try std.testing.expectEqual(AppView.track_spectrum, app.view);
+    typeKeys(&app, ":edit");
+    app.handleKey(.enter, 0);
+    try std.testing.expectEqual(AppView.file_browser, app.view);
+    app.handleKey(.escape, 0);
+    try std.testing.expectEqual(AppView.track_spectrum, app.view);
+    app.handleKey(.escape, 0);
+    try std.testing.expectEqual(AppView.piano_roll, app.view);
+}
+
+test "nested views: changing FX chains still lets escape leave the editor" {
+    var app = try testApp();
+    defer app.deinit();
+    _ = try app.session.addGroup("bus");
+    typeKeys(&app, "ps:group-fx 1");
+    app.handleKey(.enter, 0);
+    try std.testing.expectEqual(AppView.group_spectrum, app.view);
+    typeKeys(&app, ":group-fx 1");
+    app.handleKey(.enter, 0);
+    app.handleKey(.escape, 0);
+    try std.testing.expectEqual(AppView.piano_roll, app.view);
+}
+
 test "spectrum view esc returns to tracks" {
     var app = try App.init(std.testing.allocator, std.Io.failing);
     defer app.deinit();

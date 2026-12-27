@@ -632,7 +632,7 @@ pub fn cmdHelp(app: *App, _: []const u8) void {
         // zig fmt: on
         .help, .instrument_picker => null,
     };
-    app.prev_view = app.view;
+    if (app.view != .help) app.help_return = app.view;
     app.help_scroll = help_view.scrollForSection(section, app.allCmds(), app.userKeymapsSlice());
     app.help_search_hit = null;
     app.view = .help;

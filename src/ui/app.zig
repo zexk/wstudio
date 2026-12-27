@@ -442,7 +442,10 @@ pub const App = struct {
     /// pinned master row landed on screen.
     track_rows_shown: usize = 0,
     view: AppView = .tracks,
+    /// Browsing from FX and opening help over either must unwind independently.
     prev_view: AppView = .tracks,
+    fx_return: AppView = .tracks,
+    help_return: AppView = .tracks,
     drum_cursor: [2]u16 = .{ 0, 0 },
     /// First visible step column - cursor-follow horizontal scroll, same
     /// "clamped at draw" convention as `arr_scroll_bar`/`automation_scroll`
@@ -2246,7 +2249,7 @@ pub const App = struct {
         // zig fmt: on
 
         // `?` opens the context-jumping help from ANY view's normal mode -
-        // cmdHelp already maps every view to its help section and prev_view
+        // cmdHelp already maps every view to its help section and help_return
         // brings escape back here. Gated to normal mode so command/search
         // typing and piano-roll insert notes never trigger it.
         if (self.modal.mode == .normal and self.view != .help and key == .char and key.char == '?') {
@@ -2273,7 +2276,7 @@ pub const App = struct {
                     return;
                 }
                 switch (key) {
-                    .escape => self.view = self.prev_view,
+                    .escape => self.view = self.help_return,
                     // j/k scroll one line, d/u half-page, g/G jump to ends.
                     // draw clamps help_scroll, so over-scrolling just pins to the edge.
                     .char => |c| switch (c) {
@@ -2296,7 +2299,7 @@ pub const App = struct {
                         'n' => self.searchHelp(1),
                         'N' => self.searchHelp(-1),
                         // `?` toggles help closed again, mirroring how it opens.
-                        '?', 'q' => self.view = self.prev_view,
+                        '?', 'q' => self.view = self.help_return,
                         else => {},
                     },
                     else => {},
@@ -5060,6 +5063,8 @@ pub const App = struct {
         _ = self.modal.setMode(.normal);
         self.view = .tracks;
         self.prev_view = .tracks;
+        self.fx_return = .tracks;
+        self.help_return = .tracks;
         self.cursor = 0;
         self.invalidateTrackRow();
         self.synth_track = 0;

@@ -842,16 +842,22 @@ pub fn setFocus(app: *App, target: EqTarget, idx: usize) void {
     syncAnalyzer(app, target);
 }
 
+fn enterChain(app: *App, view: @import("../app.zig").AppView) void {
+    switch (app.view) {
+        .track_spectrum, .master_spectrum, .group_spectrum => {},
+        else => app.fx_return = app.view,
+    }
+    app.view = view;
+}
+
 pub fn switchToTrack(app: *App, track: u16) void {
-    app.prev_view = app.view;
-    app.view = .track_spectrum;
+    enterChain(app, .track_spectrum);
     app.eq_track = track;
     setFocus(app, .track, 0);
 }
 
 pub fn switchToMaster(app: *App) void {
-    app.prev_view = app.view;
-    app.view = .master_spectrum;
+    enterChain(app, .master_spectrum);
     setFocus(app, .master, 0);
 }
 
@@ -861,8 +867,7 @@ pub fn switchToMaster(app: *App) void {
 /// a safety net against a stale index).
 pub fn switchToGroup(app: *App, idx: u8) void {
     if (idx >= ws.engine.max_groups or app.session.groups[idx] == null) return;
-    app.prev_view = app.view;
-    app.view = .group_spectrum;
+    enterChain(app, .group_spectrum);
     app.eq_group = idx;
     setFocus(app, .group, 0);
 }
@@ -1230,7 +1235,7 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
             }
             history.flushFxNudge(app);
             _ = app.session.engine.send(.{ .set_spectrum_active = .{ .source = .none, .track = 0 } });
-            app.view = app.prev_view;
+            app.view = app.fx_return;
             app.exitStaleEditors();
             return true;
         },
