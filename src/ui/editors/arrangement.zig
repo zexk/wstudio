@@ -1092,7 +1092,7 @@ fn newPhrase(app: *App) void {
         app.setStatus("no clip here - enter stamps one", .{});
         return;
     }
-    const pre = history.captureMelodic(app, track);
+    const pre = history.captureNewPhrase(app, track);
     piano.switchTo(app, track);
     if (app.view != .piano_roll) {
         // zig fmt: off
@@ -1104,7 +1104,6 @@ fn newPhrase(app: *App) void {
     const pp = &app.session.racks.items[track].pattern_player.?;
     pp.setNotes(&.{}, pp.length_beats);
     const tick = cursorTick(app);
-    history.recordLane(app, track);
     app.session.stampClipAtTick(track, tick) catch {
         app.setStatus("new phrase failed (out of memory)", .{});
         return;

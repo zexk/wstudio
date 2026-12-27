@@ -44,6 +44,17 @@ pub fn captureMelodic(app: *App, track: u16) ?undo_mod.Entry {
     } };
 }
 
+pub fn captureNewPhrase(app: *App, track: u16) ?undo_mod.Entry {
+    var entry = captureMelodic(app, track) orelse return null;
+    const lane = captureLane(app, track) orelse {
+        entry.deinit(app.allocator);
+        return null;
+    };
+    entry.melodic.clip = null; // the lane already owns this copy
+    entry.melodic.lane_clips = lane.lane.clips;
+    return entry;
+}
+
 /// Pre-edit wrapper for command-layer callers (`:clear`).
 pub fn recordMelodic(app: *App, track: u16) void {
     push(app, captureMelodic(app, track));
@@ -747,7 +758,11 @@ pub fn dropGroupPending(app: *App, idx: u8) usize {
 fn applyEntry(app: *App, entry: undo_mod.Entry) ?undo_mod.Entry {
     switch (entry) {
         .melodic => |m| {
-            var displaced = captureMelodic(app, m.track) orelse return null;
+            var displaced = (if (m.lane_clips != null) captureNewPhrase(app, m.track) else captureMelodic(app, m.track)) orelse return null;
+            if (m.lane_clips) |clips| {
+                restoreLane(app, .{ .track = m.track, .clips = clips });
+                if (app.session.song_mode) app.session.rebuildSongData();
+            }
             restoreMelodic(app, m, &displaced.melodic);
             return displaced;
         },

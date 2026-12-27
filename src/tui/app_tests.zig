@@ -4739,6 +4739,8 @@ test "arrangement e on an empty bar starts a new linked phrase" {
     try stampArrangementTestClip(&app);
     const pp = &app.session.racks.items[0].pattern_player.?;
     const length = pp.length_beats;
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
 
     app.view = .arrangement;
     app.cursor = 0;
@@ -4749,6 +4751,8 @@ test "arrangement e on an empty bar starts a new linked phrase" {
     try std.testing.expectEqual(tick, app.piano_clip_link.?.start_tick);
     try std.testing.expectEqual(@as(u16, 0), pp.note_count);
     try std.testing.expectApproxEqAbs(length, pp.length_beats, 1e-9);
+    try expectUndoRedo(&app, before);
+    try std.testing.expectEqual(tick, app.piano_clip_link.?.start_tick);
 
     app.piano_cursor_pitch = 64;
     app.piano_cursor_step = 0;

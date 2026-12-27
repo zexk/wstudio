@@ -32,10 +32,16 @@ pub const MelodicState = struct {
     /// Only an inline :snap-scale changes the key together with the notes.
     scale: ?struct { value: ?ws.theory.Scale } = null,
     clip: ?struct { location: ClipLocation, displaced: ?Clip.Melodic = null } = null,
+    /// Starting a new phrase also stamps a clip and can evict neighbours.
+    lane_clips: ?[]Clip = null,
 
     pub fn deinit(self: *MelodicState, allocator: std.mem.Allocator) void {
         allocator.free(self.notes);
         if (self.clip) |clip| if (clip.displaced) |m| allocator.free(m.notes);
+        if (self.lane_clips) |clips| {
+            var lane = LaneState{ .track = self.track, .clips = clips };
+            lane.deinit(allocator);
+        }
     }
 };
 
