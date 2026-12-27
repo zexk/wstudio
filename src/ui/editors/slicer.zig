@@ -167,8 +167,7 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
                     } });
                     app.setStatus("preview: slice {d}", .{slice.* + 1});
                 },
-                // Resize by a whole beat, not a single step -
-                // the drum grid's same rule (see editors/drum.zig).
+                // Resizing by bars keeps the duration independent of grid zoom.
                 '-' => {
                     history.recordSlicer(app, app.slicer_track);
                     sl.setStepCount(step_grid.resizeByUnits(sl.step_count, step_grid.barSteps(app.session.project.quarterBeatsPerBar(), sl.steps_per_beat), app.takeCount(), false));

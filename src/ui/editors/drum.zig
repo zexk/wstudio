@@ -232,8 +232,7 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
                     } });
                     app.setStatus("preview: pad {d}", .{pad.* + 1});
                 },
-                // Resize by a whole beat, not a single step -
-                // one cell would make resize duration change with grid zoom.
+                // Resizing by bars keeps the duration independent of grid zoom.
                 // Trailing notes past a shrink are dropped (see setStepCount's doc).
                 '-' => {
                     const dm = app.drumMachine();

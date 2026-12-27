@@ -279,7 +279,7 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.key("R",            "rename current pad (opens :rename <n>, 24 bytes max)");
     t.key("e",            "open sampler editor for current pad");
     t.key("s",            "FX chain for drum track");
-    t.key("+ / -",        "lengthen / shorten loop by one beat");
+    t.key("+ / -",        "lengthen / shorten loop by one bar (2+ adds two bars)");
     t.key("m / M",        "shorten / lengthen THIS pad's own loop - a 7-step hat drifts against a 16-step kick");
     t.key(":pad-len",     "<n|off>  set the cursor pad's own loop length exactly (off = follow the pattern)");
     t.key("E",            "double loop length and copy its content");
@@ -341,7 +341,7 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.key(".",            "repeat last range delete/paste at the cursor");
     t.key("a",            "preview current slice");
     t.key("i",            "insert mode: trigger slices on the qwerty piano (pitch wraps to slice count)");
-    t.key("+ / -",        "lengthen / shorten loop by one beat");
+    t.key("+ / -",        "lengthen / shorten loop by one bar (2+ adds two bars)");
     t.key("E",            "double loop length and copy its content");
     t.key("O",            "replace the grid with slices sequenced once in source order");
     t.key("( / )",        "nudge current slice's start earlier / later by 10 ms");
@@ -626,6 +626,28 @@ pub fn sectionScroll(cmds: []const cmd_mod.Def, keymaps: []const config_mod.Keym
     // it, so a `{` in between must not overflow here.
     if (scroll +| 1 > cur) return cur -| 1;
     return (t.sectionLineAt(cur -| 1) orelse cur) -| 1;
+}
+
+fn expectBinding(t: *const HelpText, section: Section, keys: []const u8, hint: []const u8) !void {
+    const header = t.section_start.get(section) + 1;
+    const end = t.nextSectionLine(header) orelse t.count;
+    for (header + 1..end) |i| {
+        const line = t.line(i);
+        if (!std.mem.startsWith(u8, line, acc ++ "  ")) continue;
+        const split = std.mem.indexOf(u8, line, rst ++ dim) orelse continue;
+        if (!std.mem.eql(u8, keys, std.mem.trimEnd(u8, line[acc.len + 2 .. split], " "))) continue;
+        try std.testing.expect(std.mem.indexOf(u8, line[split..], hint) != null);
+        return;
+    }
+    return error.MissingBinding;
+}
+
+test "help describes drum and slicer loop resize in musical bars" {
+    var t = HelpText{};
+    buildHelp(&t, &.{}, &.{});
+    for ([_]Section{ .drum_grid, .slicer_grid }) |section| {
+        try expectBinding(&t, section, "+ / -", "one bar");
+    }
 }
 
 test "help section jumps land on each section's spacer line" {
