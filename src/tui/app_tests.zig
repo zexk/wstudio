@@ -815,6 +815,20 @@ test "command validation protects an existing MIDI export temporary file" {
     try std.testing.expect(std.mem.startsWith(u8, app.status_buf[0..app.status_len], "export-midi: cannot write"));
 }
 
+test "command validation rejects arguments on commands that take none" {
+    var app = try pianoRollApp();
+    defer app.deinit();
+    const pp = &app.session.racks.items[0].pattern_player.?;
+    pp.addNote(.{ .pitch = 60, .start_beat = 1, .duration_beat = 0.25 });
+    for ([_][]const u8{ "q! typo", "quit now", "new! path", "clear 1", "%d 1", "reverse 3", "undo 2", "redo who", "unmute 2", "consolidate 3" }) |command| {
+        commands.run(&app, command);
+        try std.testing.expect(!app.should_quit);
+        try std.testing.expect(std.mem.startsWith(u8, app.status_buf[0..app.status_len], "usage:"));
+        try std.testing.expectEqual(@as(u16, 1), pp.note_count);
+        try std.testing.expectEqual(@as(f64, 1), pp.notes[0].start_beat);
+    }
+}
+
 test ":export-midi protects project and failed-write destinations" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
