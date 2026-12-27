@@ -2485,21 +2485,19 @@ pub const PolySynth = struct {
         if (locked) return advanceChaos(&self.lfo_chaos[slot], phase_inc);
         if (retrig == .one_shot and self.lfo_oneshot_done[slot]) {
             phase.* = 1.0;
-        } else {
-            phase.* += phase_inc;
-            if (phase.* >= 1.0) {
-                self.lfo_sh[slot] = nextNoise(&self.lfo_sh_rand);
-                // One-shot parks at the end of its single cycle instead of
-                // wrapping; the next note-on retrigger clears the flag.
-                if (retrig == .one_shot) {
-                    self.lfo_oneshot_done[slot] = true;
-                    phase.* = 1.0;
-                    advanceChaos(&self.lfo_chaos[slot], phase_inc);
-                    return;
-                }
-            }
-            phase.* -= @floor(phase.*);
+            return;
         }
+        const remaining = 1.0 - phase.*;
+        phase.* += phase_inc;
+        if (phase.* >= 1.0) {
+            self.lfo_sh[slot] = nextNoise(&self.lfo_sh_rand);
+            if (retrig == .one_shot) {
+                self.lfo_oneshot_done[slot] = true;
+                phase.* = 1.0;
+                return advanceChaos(&self.lfo_chaos[slot], remaining);
+            }
+        }
+        phase.* -= @floor(phase.*);
         advanceChaos(&self.lfo_chaos[slot], phase_inc);
     }
 
@@ -4219,6 +4217,24 @@ test "LFO one-shot: runs a single cycle, parks, re-arms on the next note" {
     s.noteOn(62, 1.0);
     try std.testing.expect(!s.lfo_oneshot_done[0]);
     try std.testing.expectApproxEqAbs(@as(f32, 0.0), s.lfo_phase, 1e-6);
+}
+
+test "a one-shot chaos LFO parks its modulation until the next trigger" {
+    var s = try testSynth();
+    defer s.deinit();
+    s.lfo_shape = .chaos;
+    s.lfo_retrig = .one_shot;
+    s.lfo_rate_hz = 20;
+    s.noteOn(60, 1);
+    var buf: [256]Sample = @splat(0);
+    for (0..20) |_| s.processBlock(&buf);
+    try std.testing.expect(s.lfo_oneshot_done[0]);
+    const parked = s.lfo_chaos[0];
+    s.processBlock(&buf);
+    try std.testing.expectEqual(parked, s.lfo_chaos[0]);
+    s.noteOn(64, 1);
+    s.processBlock(&buf);
+    try std.testing.expect(parked.x != s.lfo_chaos[0].x);
 }
 
 test "LFO slew: smoothing lags a square's jump instead of following it" {
