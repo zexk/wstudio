@@ -291,7 +291,7 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.key("D",            "delete current pattern variant");
     t.key("d / y",        "operator: add a motion (h/l/H/L/0/w/b/g/G, counts work: d3l) to clear / yank that range");
     t.key("dd / yy",      "clear the cursor pad's row / yank the whole pattern");
-    t.key("p",            "paste the latest yank (whole pattern or range, works across tracks)");
+    t.key("[count]p / P", "paste the latest yank across tracks. A count repeats a range back-to-back");
     t.key("(visual) y/d/p", "range yank / clear / paste (v or V to enter, hjkl to extend)");
     t.key(".",            "repeat last visual-mode range delete/paste at the cursor");
 
@@ -337,7 +337,7 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.key("",             "  ($ again on the same step puts the slice back on the pattern's length)");
     t.key("d / y",        "+motion: delete / yank a step range; dd clears the row, yy yanks the pattern");
     t.key("v / V",        "select slice-step block / all slices; enter edits selected hits, y/d/p yank/clear/paste");
-    t.key("p",            "paste the yanked range at the cursor step");
+    t.key("[count]p / P", "paste the yanked range at the cursor step. A count repeats the range");
     t.key(".",            "repeat last range delete/paste at the cursor");
     t.key("a",            "preview current slice");
     t.key("i",            "insert mode: trigger slices on the qwerty piano (pitch wraps to slice count)");

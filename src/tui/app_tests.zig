@@ -4031,6 +4031,30 @@ test "drum grid operator+motion: d3l / y3l act on a range without entering visua
     try std.testing.expect(!dm.stepActive(3, 40));
 }
 
+test "step grids: counted pastes tile the range, undo together and keep the count on dot" {
+    inline for (.{ drumGridApp, slicerGridApp }) |makeApp| {
+        var app = try makeApp();
+        defer app.deinit();
+        const grid = if (makeApp == drumGridApp) app.drumMachine() else app.slicerInst();
+        if (makeApp == slicerGridApp) grid.sliceInto(2);
+        grid.toggleStep(0, 0);
+        grid.toggleStep(0, 17);
+        typeKeys(&app, "vyl3p4l.");
+        for ([_]u16{ 8, 16, 24, 40, 48, 56 }) |tick| {
+            try std.testing.expect(grid.stepActive(0, tick));
+            try std.testing.expectEqual(tick, grid.midi[0][tick].?.step);
+        }
+        try std.testing.expect(!grid.stepActive(0, 17));
+        typeKeys(&app, "u");
+        for ([_]u16{ 40, 48, 56 }) |tick| try std.testing.expect(!grid.stepActive(0, tick));
+        try std.testing.expect(grid.stepActive(0, 24));
+        typeKeys(&app, "v3P");
+        try std.testing.expect(grid.stepActive(0, 56));
+        typeKeys(&app, "gG999999p");
+        try std.testing.expect(grid.stepActive(0, grid.step_count - 8));
+    }
+}
+
 test "step grids: visual width and yank messages count visible cells at each snap" {
     inline for (.{ drumGridApp, slicerGridApp }) |makeApp| {
         var app = try makeApp();

@@ -643,13 +643,13 @@ pub fn yankRangeDyn(comptime Clip: type, allocator: std.mem.Allocator, inst: any
 
 /// `pasteRange`'s counterpart for a dynamically-sized `clip` (see
 /// `yankRangeDyn`/`StepRangeClip`).
-pub fn pasteRangeDyn(inst: anytype, max_rows: usize, clip: anytype, base: anytype, base_row: usize) @TypeOf(base) {
+pub fn pasteRangeDyn(inst: anytype, max_rows: usize, clip: anytype, base: anytype, base_row: usize, reps: u32) @TypeOf(base) {
     const T = @TypeOf(base);
     var i: T = 0;
-    while (i < clip.width) : (i += 1) {
-        const target = base +| i;
-        if (target >= inst.step_count) break;
-        const idx: usize = i;
+    const width = @min(inst.step_count -| base, @as(u32, clip.width) * reps);
+    while (i < width) : (i += 1) {
+        const target = base + i;
+        const idx: usize = i % clip.width;
         for (clip.row_lo..@as(usize, clip.row_hi) + 1) |row| {
             const dest = base_row + (row - clip.row_lo);
             if (dest >= max_rows) break;

@@ -315,7 +315,7 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
                 // cursor step.
                 'p', 'P' => {
                     if (app.drum_last_yank == .range) {
-                        pasteSelection(app);
+                        pasteSelection(app, @intCast(app.takeCount()));
                     } else if (app.drum_clip) |clip| {
                         const dm = app.drumMachine();
                         history.recordDrum(app, app.drum_track);
@@ -647,7 +647,7 @@ fn handleVisual(app: *App, key: modal_mod.Key) bool {
             },
             'y' => { yankSelection(app); return true; },
             'd' => { deleteSelection(app); return true; },
-            'p', 'P' => { pasteSelection(app); return true; },
+            'p', 'P' => { pasteSelection(app, @intCast(app.takeCount())); return true; },
             // zig fmt: on
             '1'...'9' => return false,
             else => return true,
@@ -790,7 +790,7 @@ fn deleteRange(app: *App, r: step_grid.StepRange(u16)) void {
 /// whatever already sits at each destination cell. A linewise (`V`) yank
 /// keeps its own pad rows; a blockwise (`v`) one lands with its top row on
 /// the cursor pad - see `step_grid.pasteBaseRow`.
-fn pasteSelection(app: *App) void {
+fn pasteSelection(app: *App, reps: u32) void {
     const clip = app.drum_range_clip orelse {
         app.setStatus("nothing yanked - select a range and y first", .{});
         exitVisual(app);
@@ -799,10 +799,11 @@ fn pasteSelection(app: *App) void {
     const dm = app.drumMachine();
     history.recordDrum(app, app.drum_track);
     const base_row = step_grid.pasteBaseRow(clip, app.drum_cursor[0], DrumMachine.max_pads);
-    const n = step_grid.pasteRangeDyn(dm, DrumMachine.max_pads, clip, app.drum_cursor[1], base_row);
-    app.last_edit = .drum_range_paste;
-    if (n < clip.width)
-        app.setStatus("pasted {d} of {d} ticks - ran out of pattern", .{ n, clip.width })
+    const n = step_grid.pasteRangeDyn(dm, DrumMachine.max_pads, clip, app.drum_cursor[1], base_row, reps);
+    app.last_edit = .{ .drum_range_paste = reps };
+    const wanted = @as(u32, clip.width) * reps;
+    if (n < wanted)
+        app.setStatus("pasted {d} of {d} ticks - ran out of pattern", .{ n, wanted })
     else
         app.setStatus("pasted {d} cells", .{step_grid.cellCount(n, app.drum_grid.ticks())});
     exitVisual(app);
@@ -819,7 +820,7 @@ fn repeatLastEdit(app: *App) void {
             app.drum_visual_pad_anchor = step_grid.repeatRow(u8, v.row_offset, app.drum_cursor[0], DrumMachine.max_pads);
             deleteRange(app, .{ .lo = app.drum_cursor[1], .hi = hi });
         },
-        .drum_range_paste => pasteSelection(app),
+        .drum_range_paste => |reps| pasteSelection(app, reps),
         else => app.setStatus("nothing to repeat", .{}),
     }
 }
