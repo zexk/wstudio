@@ -1533,6 +1533,8 @@ pub const Session = struct {
         self.allocator.free(g.name);
         self.groups[idx] = null;
         self.syncGroupChain(idx);
+        for (self.groups, 0..) |slot, i| if (slot != null) self.syncGroupChain(@intCast(i));
+        self.syncMasterChain();
         self.retireFxChain(g.fx);
     }
 
@@ -3154,6 +3156,26 @@ test "duplicateTrack carries every Track field, including ones added later" {
             try std.testing.expectEqual(@field(src, f.name), @field(copy, f.name));
         }
     }
+}
+
+test "deleting a group disconnects the master and group sidechain detectors" {
+    var s = try testSession();
+    defer s.deinit();
+    const source = try s.addGroup("drums");
+    const bus = try s.addGroup("bass");
+    const master_duck = try s.master_fx.insert(s.allocator, 0, .sidechain, s.project.sample_rate);
+    const bus_duck = try s.groups[bus].?.fx.insert(s.allocator, 0, .sidechain, s.project.sample_rate);
+    master_duck.payload.sidechain.sidechain_source = .{ .track = source, .is_group = true };
+    bus_duck.payload.sidechain.sidechain_source = .{ .track = source, .is_group = true };
+    s.syncMasterChain();
+    s.syncGroupChain(bus);
+    try std.testing.expect(s.engine.master_sidechain_sources[0] != null);
+    try std.testing.expect(s.engine.groups[bus].sidechain_sources[0] != null);
+
+    s.deleteGroup(source);
+    try std.testing.expectEqual(source, try s.addGroup("vocals"));
+    try std.testing.expectEqual(null, s.engine.master_sidechain_sources[0]);
+    try std.testing.expectEqual(null, s.engine.groups[bus].sidechain_sources[0]);
 }
 
 test "deleting a group clears sidechain routes keyed by it" {
