@@ -3128,9 +3128,13 @@ pub const App = struct {
         var sel = self.takeVisualTrackSelection() orelse return;
         defer sel.deinit(self.allocator);
 
-        const count = sel.items.len;
+        const before = self.session.racks.items.len;
         for (sel.items) |t| self.doTrackDup(t);
-        self.setStatus("duplicated {d} tracks", .{count});
+        const count = self.session.racks.items.len -| before;
+        if (count == sel.items.len)
+            self.setStatus("duplicated {d} tracks", .{count})
+        else if (count != 0)
+            self.setStatus("duplicated {d} of {d} tracks", .{ count, sel.items.len });
     }
 
     /// `dd` in tracks-view visual mode: delete every selected track. Reuses
@@ -3142,9 +3146,13 @@ pub const App = struct {
         defer sel.deinit(self.allocator);
 
         std.mem.sort(u16, sel.items, {}, std.sort.desc(u16));
-        const count = sel.items.len;
+        const before = self.session.racks.items.len;
         for (sel.items) |t| self.doTrackDel(t);
-        self.setStatus("deleted {d} tracks", .{count});
+        const count = before -| self.session.racks.items.len;
+        if (count == sel.items.len)
+            self.setStatus("deleted {d} tracks", .{count})
+        else if (count != 0)
+            self.setStatus("deleted {d} of {d} tracks", .{ count, sel.items.len });
     }
 
     /// Same prefill pattern as `startRenamePrompt`, targeting a group row.

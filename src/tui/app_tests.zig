@@ -9498,6 +9498,26 @@ test "editor command state shows the pending track delete and armed count" {
     try std.testing.expectEqualStrings("2c", app.pendingCmdText(&buf));
 }
 
+test "editor command state reports how many selected tracks were actually deleted" {
+    var app = try testApp();
+    defer app.deinit();
+    typeKeys(&app, "vGdd");
+    try std.testing.expectEqual(@as(usize, 1), app.session.racks.items.len);
+    try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], "deleted 2 of 3") != null);
+    typeKeys(&app, "vdd");
+    try std.testing.expectEqualStrings("cannot delete the last track", app.status_buf[0..app.status_len]);
+}
+
+test "editor command state keeps an allocation error after visual duplication" {
+    var app = try App.init(std.testing.allocator, std.Io.failing);
+    defer app.deinit();
+    var fail = std.testing.FailingAllocator.init(app.allocator, .{ .fail_index = 0 });
+    app.session.allocator = fail.allocator();
+    defer app.session.allocator = app.allocator;
+    typeKeys(&app, "vY");
+    try std.testing.expectEqualStrings("out of memory", app.status_buf[0..app.status_len]);
+}
+
 test "pendingCmdText renders operator, count, and visual width" {
     var app = try testApp();
     defer app.deinit();
