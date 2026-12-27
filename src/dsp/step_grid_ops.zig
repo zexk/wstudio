@@ -497,8 +497,7 @@ fn scanSteps(self: anytype, lane_len: []const u16, lane_count: usize, frames: u3
     if (position != self.last_pos_frames or @abs(@as(f64, @floatFromInt(rank)) - step) > tolerance) {
         // Swing can put a sorted tick one rank late, and microtiming
         // can delay it another half step. Check the actual onset below.
-        const lookback = if (self.song_mode) @as(u64, steps_per_beat / 2) + 1 else 1;
-        rank = @as(u64, @intFromFloat(step)) -| lookback;
+        rank = @as(u64, @intFromFloat(step)) -| 1;
         // Hits scheduled off the old position belong to a timeline that no
         // longer runs; dropping them is what a seek does to a roll's tail.
         for (&self.rolls) |*r| r.* = null;
@@ -514,14 +513,14 @@ fn scanSteps(self: anytype, lane_len: []const u16, lane_count: usize, frames: u3
     while (true) {
         const step_k = swingStep(rank, steps_per_beat, swing_pct);
         const fire_beat = @as(f64, @floatFromInt(step_k)) * step_beats + swingDelay(step_k, step_beats, steps_per_beat, swing_pct);
-        const max_early = if (self.song_mode) songLookahead(self, step_k, step_beats) else step_beats * 0.5;
+        const max_early = step_beats * 0.5;
         const earliest: f64 = @floatFromInt(self.transport.framesAtBeats(fire_beat - max_early));
         if (earliest >= end) break;
         // A roll on another lane may choke a note we haven't scheduled yet.
         if (earliest > pos_f) drainInto(self, pos_f, frames, earliest, mix);
 
         if (self.song_mode) {
-            fireSongStep(self, lane_len, lane_count, step_k, fire_beat);
+            fireSongStep(self, lane_len, lane_count, step_k, fire_beat, rank, swing_pct);
         } else {
             // Each lane wraps at its own length, so rows can run out of phase
             // with each other; the UI playhead still follows the pattern's
@@ -705,6 +704,63 @@ test "step grid song timing uses the slicer clip step for late hits" {
     try checkSongOffset(@import("slicer.zig").Slicer, 50, 9000);
 }
 
+test "step grid song timing keeps dense hits before a coarse clip" {
+    const allocator = std.testing.allocator;
+    var transport: @import("../transport.zig").Transport = .{ .sample_rate = 48_000, .playing = true };
+    var grid = try DrumMachine.init(allocator, 48_000, &transport);
+    defer grid.deinit();
+    const samples = try allocator.alloc(f32, 32);
+    @memset(samples, 0.5);
+    grid.setPadSamples(0, samples, "rim");
+    for (4..8) |step| grid.toggleStep(0, @intCast(step));
+    const dense = try DrumMachine.dupeMidi(allocator, &grid.midi);
+    grid.clearPad(0);
+    grid.toggleStep(0, 0);
+    grid.setStepMicro(0, 0, -30);
+    grid.setSongClips(&.{
+        .{ .start_step = 0, .span_steps = 8, .step_count = grid.step_count, .steps_per_beat = 32, .midi = dense },
+        .{ .start_step = 8, .span_steps = 8, .step_count = grid.step_count, .steps_per_beat = 4, .midi = try DrumMachine.dupeMidi(allocator, &grid.midi) },
+    }, 16, 32);
+    grid.song_mode = true;
+    var out = [_]f32{0} ** (6144 * 2);
+    for (0..48) |block| {
+        grid.processBlock(out[block * 256 ..][0..256]);
+        transport.advance(128);
+    }
+    for ([_]usize{ 3000, 3750, 4200, 4500, 5250 }) |frame|
+        try std.testing.expect(!std.mem.allEqual(f32, out[frame * 2 ..][0..64], 0));
+}
+
+fn checkSongSeek(resolution: u8, frame: u64, step: u16) !void {
+    const allocator = std.testing.allocator;
+    var transport: @import("../transport.zig").Transport = .{ .sample_rate = 48_000, .playing = true, .position_frames = frame };
+    var grid = try DrumMachine.init(allocator, 48_000, &transport);
+    defer grid.deinit();
+    const samples = try allocator.alloc(f32, 32);
+    @memset(samples, 0.5);
+    grid.setPadSamples(0, samples, "rim");
+    grid.toggleStep(0, step);
+    grid.setSongClips(&.{.{
+        .start_step = 0,
+        .span_steps = std.math.maxInt(u32),
+        .step_count = grid.step_count,
+        .steps_per_beat = resolution,
+        .midi = try DrumMachine.dupeMidi(allocator, &grid.midi),
+    }}, std.math.maxInt(u32), 32);
+    grid.song_mode = true;
+    var out = [_]f32{0} ** 256;
+    grid.processBlock(&out);
+    try std.testing.expect(!std.mem.allEqual(f32, out[0..64], 0));
+}
+
+test "step grid song timing keeps triplets between song ticks" {
+    try checkSongSeek(3, 8000, 1);
+}
+
+test "step grid song timing handles long clips without overflowing scaled ticks" {
+    try checkSongSeek(32, 134_217_728 * 750, 0);
+}
+
 test "swing delays off-beat sixteenths at canonical tick resolution" {
     const order = [_]u64{ 7, 9, 10, 8, 11, 12 };
     for (order, 7..) |index, rank| try std.testing.expectEqual(index, swingStep(rank, 32, 65));
@@ -712,49 +768,59 @@ test "swing delays off-beat sixteenths at canonical tick resolution" {
     try std.testing.expectEqual(@as(f64, 0), swingDelay(1, 750, 32, 75));
 }
 
-/// Microtiming is a fraction of the clip step. Only extend the scan
-/// near a coarser clip, so dense patterns keep their short lookahead.
-fn songLookahead(self: anytype, step: u64, step_beats: f64) f64 {
-    var half = step_beats * 0.5;
+/// A clip may use a different subdivision from the song. Schedule its
+/// attacks in the window between successive scan boundaries, so even a
+/// half-step shift uses no extra queue space on neighboring dense clips.
+fn fireSongStep(self: anytype, lane_len: []const u16, lane_count: usize, step_k: u64, fire_beat: f64, rank: u64, swing: f32) void {
+    const spb = self.song_steps_per_beat;
+    const tick = 1.0 / @as(f64, @floatFromInt(spb));
+    const next = swingStep(rank + 1, spb, swing);
+    const lo = fire_beat - tick * 0.5;
+    const hi = (@as(f64, @floatFromInt(next)) - 0.5) * tick + swingDelay(next, tick, spb, swing);
+    const max_swing = swingDelay(@max(1, spb / 4), tick, spb, swing);
+    const fill_on = self.fill_on.load(.monotonic);
+    var indicator: u16 = @intCast(step_k % self.step_count);
     for (self.song_clips[0..self.song_clip_count]) |*clip| {
-        if (clip.steps_per_beat >= self.song_steps_per_beat or step >= clip.start_step +| clip.span_steps) continue;
-        const span = 0.5 / @as(f64, @floatFromInt(@max(1, clip.steps_per_beat)));
-        if (@as(f64, @floatFromInt(clip.start_step -| step)) * step_beats <= span)
-            half = @max(half, span);
+        if (clip.step_count == 0) continue;
+        const end = @min(clip.start_step +| clip.span_steps, self.song_length_steps);
+        const resolution = @max(1, clip.steps_per_beat);
+        const step_beats = 1.0 / @as(f64, @floatFromInt(resolution));
+        const start = @as(f64, @floatFromInt(clip.start_step)) * tick;
+        const aligned = resolution == spb;
+        var local: u64 = if (aligned) blk: {
+            if (step_k < clip.start_step or step_k >= end) continue;
+            break :blk step_k - clip.start_step;
+        } else blk: {
+            if (hi + step_beats * 0.5 < start or lo - max_swing - step_beats * 0.5 >= @as(f64, @floatFromInt(end)) * tick) continue;
+            break :blk @intFromFloat(@max(0, (lo - max_swing - start) / step_beats - 0.5));
+        };
+        while (true) : (local += 1) {
+            const scaled = local * spb;
+            const key = clip.start_step + scaled / resolution;
+            if (key >= end) break;
+            const nominal = start + @as(f64, @floatFromInt(local)) * step_beats;
+            if (!aligned and nominal > hi + step_beats * 0.5) break;
+            const delay = if (scaled % resolution == 0) swingDelay(key, tick, spb, swing) else 0;
+            const onset = if (aligned) fire_beat else nominal + delay;
+            if (key == step_k) indicator = @intCast(local % clip.step_count);
+            for (0..lane_count) |l| {
+                const len = laneSteps(lane_len, @intCast(l), clip.step_count);
+                const note = clip.midi[l][local % len] orelse continue;
+                if (!aligned) {
+                    const beat = hitBeat(note, onset, step_beats);
+                    if (beat < lo or beat >= hi) continue;
+                }
+                if (!trigFires(note, @intCast(l), key, local / len, fill_on)) continue;
+                self.scheduleNote(@intCast(l), note, onset, step_beats);
+            }
+            if (aligned) break;
+        }
     }
-    return half;
+    if (step_k < self.song_length_steps) self.current_step.store(indicator, .monotonic);
 }
 
-/// Fire lanes for absolute step `step_k` from the song timeline. Past
-/// `song_length_steps` this goes silent instead of wrapping - the arrangement
-/// plays once through, not on a loop.
-fn fireSongStep(self: anytype, lane_len: []const u16, lane_count: usize, step_k: u64, fire_beat: f64) void {
-    if (self.song_length_steps == 0 or step_k >= self.song_length_steps) return;
-    const lk: u32 = @intCast(step_k);
-    for (self.song_clips[0..self.song_clip_count]) |*clip| {
-        if (lk < clip.start_step or lk >= clip.start_step + clip.span_steps) continue;
-        if (clip.step_count == 0) return;
-        const elapsed = lk - clip.start_step;
-        const scaled = elapsed * clip.steps_per_beat;
-        if (scaled % self.song_steps_per_beat != 0) continue;
-        const local: u32 = scaled / self.song_steps_per_beat;
-        const fill_on = self.fill_on.load(.monotonic);
-        // The song timeline ticks finer than the clip's own grid, so a roll
-        // has to be spaced across a *clip* step, not a song tick.
-        const step_beats = 1.0 / @as(f64, @floatFromInt(@max(clip.steps_per_beat, 1)));
-        for (0..lane_count) |l| {
-            const len = laneSteps(lane_len, @intCast(l), clip.step_count);
-            const idx: u16 = @intCast(local % len);
-            const note = clip.midi[l][idx] orelse continue;
-            if (!trigFires(note, @intCast(l), step_k, local / len, fill_on)) continue;
-            self.scheduleNote(@intCast(l), note, fire_beat, step_beats);
-        }
-        self.current_step.store(@intCast(local % clip.step_count), .monotonic);
-        return; // clips never overlap
-    }
-    // No clip under the playhead: keep the UI step indicator moving through
-    // the gap instead of freezing on the last clip's step.
-    self.current_step.store(@intCast(lk % self.step_count), .monotonic);
+fn hitBeat(note: MidiNote, step_beat: f64, step_beats: f64) f64 {
+    return @max(0, step_beat + step_beats * @as(f64, @floatFromInt(note.micro)) / 100.0);
 }
 
 /// Schedule `note` on lane `l`. Swing and microtiming shift the
@@ -768,12 +834,11 @@ fn fireSongStep(self: anytype, lane_len: []const u16, lane_count: usize, step_k:
 /// one starts) instead of ringing over the steps after it; a latched one-shot
 /// ignores this and plays its region out. See `pad.Voice.hold_frames`.
 pub fn scheduleNote(self: anytype, l: u8, note: MidiNote, step_beat: f64, step_beats: f64) void {
-    const offset = step_beats * @as(f64, @floatFromInt(note.micro)) / 100.0;
     const hits: u8 = @max(note.retrig, 1);
     const duration = step_beats * @as(f64, @floatFromInt(@max(note.duration_steps, 1)));
     var hit: DrumMachine.Roll.Hit = .{
         .remaining = hits,
-        .beat = @max(0, step_beat + offset),
+        .beat = hitBeat(note, step_beat, step_beats),
         .interval_beats = duration / @as(f64, @floatFromInt(hits)),
         .vel = DrumMachine.velGain(note.velocity),
         .tune = note.tune,
