@@ -185,13 +185,13 @@ fn apply(s: *Settings, key: []const u8, value: []const u8) ParseError!void {
     } else if (std.mem.eql(u8, key, "loop_end")) {
         s.loop_end = try uint(u32, value);
     } else if (std.mem.eql(u8, key, "ampeg_attack")) {
-        s.attack_s = try nonnegative(value);
+        s.attack_s = try boundedFloat(value, 0, 100);
     } else if (std.mem.eql(u8, key, "ampeg_decay")) {
-        s.decay_s = try nonnegative(value);
+        s.decay_s = try boundedFloat(value, 0, 100);
     } else if (std.mem.eql(u8, key, "ampeg_sustain")) {
         s.sustain = std.math.clamp((try float(value)) / 100, 0, 1);
     } else if (std.mem.eql(u8, key, "ampeg_release")) {
-        s.release_s = try nonnegative(value);
+        s.release_s = try boundedFloat(value, 0, 100);
     } else if (std.mem.eql(u8, key, "seq_position")) {
         s.seq_position = try uint(u16, value);
     } else if (std.mem.eql(u8, key, "seq_length")) {
@@ -310,10 +310,6 @@ fn boundedFloat(value: []const u8, min: f32, max: f32) ParseError!f32 {
     const v = try float(value);
     return if (v >= min and v <= max) v else error.InvalidValue;
 }
-fn nonnegative(value: []const u8) ParseError!f32 {
-    const v = try float(value);
-    return if (v >= 0) v else error.InvalidValue;
-}
 fn midi(value: []const u8) ParseError!u8 {
     const v = try uint(u8, value);
     return if (v <= 127) v else error.InvalidValue;
@@ -369,6 +365,20 @@ test "SFZ pitch limits keep looped voices finite on the outermost keys" {
         for (out) |sample| try std.testing.expect(std.math.isFinite(sample));
         for (p.voices[0..2]) |v| try std.testing.expect(v.active and v.playback_rate > 0 and std.math.isFinite(v.playback_rate));
     }
+}
+
+test "SFZ rejects envelope times that would park a voice indefinitely" {
+    var settings: Settings = .{};
+    inline for (.{ "ampeg_attack", "ampeg_decay", "ampeg_release" }) |key| {
+        try std.testing.expectError(error.InvalidValue, apply(&settings, key, "1e38"));
+        try std.testing.expectError(error.InvalidValue, apply(&settings, key, "-1"));
+        try apply(&settings, key, "0");
+        try apply(&settings, key, "100");
+    }
+    try apply(&settings, "ampeg_sustain", "1e38");
+    try apply(&settings, "amp_veltrack", "-1e38");
+    try std.testing.expectEqual(1, settings.sustain);
+    try std.testing.expectEqual(0, settings.velocity.tracking);
 }
 
 test "SFZ rejects excessive volume before converting decibels to gain" {
