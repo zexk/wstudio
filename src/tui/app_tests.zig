@@ -8245,6 +8245,18 @@ test "arrangement clipboard starts at the selected beat, including notes and aut
     try std.testing.expectEqual(@as(u7, 60), lane.clipAt(0).?.content.melodic.notes[0].pitch);
 }
 
+test "arrangement clipboard accepts a slicer clip back on its own lane" {
+    var app = try slicerGridApp();
+    defer app.deinit();
+    app.slicerInst().sliceInto(2);
+    app.slicerInst().toggleStep(0, 0);
+    try app.session.stampClip(0, 0);
+    app.view = .arrangement;
+    typeKeys(&app, "yy4lp");
+    const pasted = app.session.arrangement.lane(0).?.clipAt(128) orelse return error.MissingClip;
+    try std.testing.expect(pasted.content.drum.midi[0][0] != null);
+}
+
 test "arrangement clips: yank/paste, count-move, kind guard, undo" {
     var app = try testApp();
     defer app.deinit();

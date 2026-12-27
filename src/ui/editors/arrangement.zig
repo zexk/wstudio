@@ -712,7 +712,7 @@ fn pasteSelection(app: *App, insert: bool) void {
         fn check(r: ws.Rack, c: ws.Clip) bool {
             return switch (c.content) {
                 .melodic => r.pattern_player != null,
-                .drum => std.meta.activeTag(r.instrument) == .drum_machine,
+                .drum => r.instrument == .drum_machine or r.instrument == .slicer,
                 .audio => true,
             };
         }
