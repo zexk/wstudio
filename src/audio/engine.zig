@@ -1607,6 +1607,14 @@ pub const Engine = struct {
         self.held_midi_count -= 1;
     }
 
+    fn resetSpectrum(self: *Engine, source: SpectrumSource) void {
+        switch (source) {
+            .track, .group => self.track_spectrum.reset(),
+            .master => self.master_spectrum.reset(),
+            .none => {},
+        }
+    }
+
     fn applyCommand(self: *Engine, cmd: Command) void {
         switch (cmd) {
             .play => self.transport.play(),
@@ -1744,14 +1752,11 @@ pub const Engine = struct {
                 // `.none` transition in between. Compare against the OLD
                 // source before it's overwritten.
                 if (c.source != self.active_spectrum_source or
+                    c.target != self.active_spectrum_target or
                     (c.source == .track and c.track != self.active_spectrum_track) or
                     (c.source == .group and c.group != self.active_spectrum_group))
                 {
-                    switch (c.source) {
-                        .track, .group => self.track_spectrum.reset(),
-                        .master => self.master_spectrum.reset(),
-                        .none => {},
-                    }
+                    self.resetSpectrum(c.source);
                 }
                 self.active_spectrum_source = c.source;
                 self.active_spectrum_track = c.track;
@@ -1760,7 +1765,14 @@ pub const Engine = struct {
                 self.track_spectrum.active.store(c.source == .track or c.source == .group, .release);
                 self.master_spectrum.active.store(c.source == .master, .release);
             },
-            .set_spectrum_pre => |pre| self.spectrum_pre = pre,
+            .set_spectrum_pre => |pre| {
+                // Changing sides of the same unit changes the signal too.
+                // Repeated preference syncs must leave the FFT intact.
+                if (pre != self.spectrum_pre and self.active_spectrum_target != null) {
+                    self.resetSpectrum(self.active_spectrum_source);
+                }
+                self.spectrum_pre = pre;
+            },
             .reset_loudness => self.master_loudness.resetIntegrated(),
         }
     }
@@ -4918,4 +4930,30 @@ test "a controller overrides only its own FX automation lane" {
     engine.setControllers(@splat(null));
     engine.process(&buf);
     try std.testing.expectEqual(@as(f32, 200), first.payload.filter.cutoff_hz);
+}
+
+test "spectrum discards the previous tap when switching units or pre and post" {
+    const engine = try testEngine();
+    defer destroyTestEngine(engine);
+    var first: u8 = 0;
+    var second: u8 = 0;
+    for ([_]SpectrumSource{ .track, .group, .master }) |source| {
+        engine.applyCommand(.{ .set_spectrum_pre = false });
+        const analyzer = if (source == .master) &engine.master_spectrum else &engine.track_spectrum;
+        const select = Command{ .set_spectrum_active = .{ .source = source, .track = 0, .target = &first } };
+        engine.applyCommand(select);
+        analyzer.push(&.{ 1, 1 });
+        engine.applyCommand(select);
+        try std.testing.expectEqual(@as(usize, 1), analyzer.accumulated);
+        engine.applyCommand(.{ .set_spectrum_active = .{ .source = source, .track = 0, .target = &second } });
+        try std.testing.expectEqual(@as(usize, 0), analyzer.accumulated);
+
+        analyzer.push(&.{ 1, 1 });
+        analyzer.bin_atomics[1].store(@bitCast(@as(f32, -6)), .monotonic);
+        engine.applyCommand(.{ .set_spectrum_pre = false });
+        try std.testing.expectEqual(@as(usize, 1), analyzer.accumulated);
+        engine.applyCommand(.{ .set_spectrum_pre = true });
+        try std.testing.expectEqual(@as(usize, 0), analyzer.accumulated);
+        try std.testing.expectEqual(@as(f32, -120), analyzer.snapshot().?.bins[1]);
+    }
 }
