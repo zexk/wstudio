@@ -1197,7 +1197,7 @@ fn handleVisual(app: *App, key: modal_mod.Key, pp: *pattern_mod.PatternPlayer, m
     if (app.piano_visual_edit) return handleVisualEdit(app, key, pp, max_step);
     switch (key) {
         .escape => { exitVisual(app); app.setStatus("selection cancelled", .{}); return true; },
-        .enter => { app.piano_visual_edit = true; app.setStatus("editing selection: hjkl moves the notes (HJKL by beat/octave), [] resize, <> velocity, r reverse, i invert, enter/esc stops", .{}); return true; },
+        .enter => { app.piano_visual_edit = true; app.setStatus("editing notes: hjkl/HJKL move, [] resize, <> {s}, f/F field, r reverse, i invert, enter/esc stops", .{app.piano_note_field.label()}); return true; },
         .char => |c| switch (c) {
             'h' => { moveStep(app, max_step, -app.takeCount()); return true; },
             'l' => { moveStep(app, max_step, app.takeCount()); return true; },

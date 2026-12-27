@@ -3077,6 +3077,14 @@ test "arrangement: held enter resizes the fresh clip, release places it" {
     try std.testing.expectEqual(lane.clips.items[0].endTick() / app.arr_grid.ticks(), app.arr_cursor_bar);
 }
 
+test "visual hints name the active piano field" {
+    var app = try pianoRollApp();
+    defer app.deinit();
+    typeKeys(&app, "fv");
+    app.handleKey(.enter, 0);
+    try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], app.piano_note_field.label()) != null);
+}
+
 test "automation editor: nudge, `.` repeat, and visual range yank/delete/paste" {
     var app = try testApp();
     defer app.deinit();
