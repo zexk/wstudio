@@ -11,7 +11,8 @@ const MultibandComp = @import("dsp/multiband_comp.zig").MultibandComp;
 const Ott = @import("dsp/ott.zig").Ott;
 const StereoDelay = @import("dsp/delay.zig").StereoDelay;
 const Reverb = @import("dsp/reverb.zig").Reverb;
-const ParametricEq = @import("dsp/eq.zig").ParametricEq;
+const eq_mod = @import("dsp/eq.zig");
+const ParametricEq = eq_mod.ParametricEq;
 const Gate = @import("dsp/gate.zig").Gate;
 const Saturator = @import("dsp/saturator.zig").Saturator;
 const Amp = @import("dsp/amp.zig").Amp;
@@ -379,12 +380,20 @@ pub const FxUnit = struct {
         var modded_idx: [max_params]u16 = undefined;
         var modded_base: [max_params]f32 = undefined;
         var modded_count: usize = 0;
+        // An EQ kind changes which knob shares the gain/slope row and can
+        // turn dynamics off. Solo also changes the other bands' switches.
+        var eq_base: [eq_mod.num_eq_bands]struct { gain: f32, slope: u8, dyn: bool, solo: bool } = undefined;
         const count = fx_params.paramCount(self.kind());
         std.debug.assert(count <= max_params);
         for (0..count) |idx| {
             if (!fx_params.isAutomatable(self.kind(), idx)) continue;
             const amount = self.mod(@intCast(idx));
             if (amount == 0.0) continue;
+            if (modded_count == 0 and self.payload == .eq) {
+                for (&eq_base, &self.payload.eq.bands) |*base, *b| {
+                    base.* = .{ .gain = b.gain_db, .slope = b.slope, .dyn = b.dyn_enabled, .solo = b.solo };
+                }
+            }
             const range = fx_params.paramRange(&self.payload, idx);
             modded_idx[modded_count] = @intCast(idx);
             modded_base[modded_count] = fx_params.getParam(&self.payload, idx);
@@ -412,6 +421,15 @@ pub const FxUnit = struct {
         for (0..2) |_| {
             for (modded_idx[0..modded_count], modded_base[0..modded_count]) |idx, base|
                 fx_params.setParamAbsolute(&self.payload, idx, base);
+        }
+        if (modded_count != 0 and self.payload == .eq) {
+            const eq = &self.payload.eq;
+            for (eq_base, &eq.bands, 0..) |base, *b, i| {
+                if (b.slope != base.slope) eq.setType(i, b.kind, base.slope);
+                if (b.gain_db != base.gain) eq.setGain(i, base.gain);
+                if (b.dyn_enabled != base.dyn) eq.setDynEnabled(i, base.dyn);
+                b.solo = base.solo;
+            }
         }
     }
 
@@ -1410,4 +1428,26 @@ test "copying tape copies its settings without past audio" {
     for (silence) |x| try std.testing.expectEqual(@as(f32, 0), x);
     unit.device().process(&silence);
     try std.testing.expectEqual(@as(f32, 1), silence[Tape.len - 2]);
+}
+
+test "temporary EQ modulation preserves the saved kind, slope, dynamics and solo" {
+    var fx: Fx = .{};
+    defer fx.deinit(std.testing.allocator);
+    const unit = try fx.insert(std.testing.allocator, 0, .eq, 48_000);
+    var bus: FxModBus = .{};
+    unit.mod_bus = &bus;
+    const eq = &unit.payload.eq;
+    eq.setGain(0, -6);
+    eq.setDynEnabled(0, true);
+    eq.setSolo(1, true);
+    bus.add(unit.instance_id, fx_params.eq_field_kind, 1.0 / 6.0);
+    bus.add(unit.instance_id, fx_params.eq_field_gain, 1);
+    bus.add(unit.instance_id, fx_params.eq_field_solo, 1);
+    var buf = [_]f32{0} ** 1024;
+    unit.device().process(&buf);
+    try std.testing.expectEqual(.peak, eq.bands[0].kind);
+    try std.testing.expectEqual(@as(f32, -6), eq.bands[0].gain_db);
+    try std.testing.expectEqual(@as(u8, 1), eq.bands[0].slope);
+    try std.testing.expect(eq.bands[0].dyn_enabled);
+    try std.testing.expect(eq.bands[1].solo);
 }
