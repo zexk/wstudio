@@ -877,34 +877,31 @@ fn renderVoiceStretched(
     const start = voice.block_start;
     var i: usize = start;
     while (i < frames) : (i += 1) {
-        // Start a new grain once the current one has played out its hop.
-        if (st.out_in_grain >= ha_i) {
-            st.prev_src = st.cur_src;
-            st.cur_src = searchBestAlign(pad.samples, st.prev_src, st.ideal_src, search_r, ha, dir, lo, hi, pad.warp_method, sr);
-            st.has_prev = true;
-            st.out_in_grain = 0;
-        }
-
-        var cur_read = st.cur_src;
-
-        // Region exhaustion, derived from the actual read position rather
-        // than an accumulated counter - naturally absorbs a grain hop that
-        // overshoots the region end.
-        var remaining_src: f64 = if (pad.reverse) (cur_read - lo) else (hi - cur_read);
-        if (remaining_src <= 0.0) {
+        // A correlation match may lead or lag the requested timeline.
+        // Only the latter determines the release fade and loop boundary.
+        var remaining_src = if (pad.reverse) st.ideal_src - lo + 1 else hi - st.ideal_src;
+        // A non-binary increment (e.g. 1/3) can leave a fraction of a
+        // millionth of an output frame at an otherwise exact boundary.
+        if (remaining_src <= @abs(ideal_step) * 1e-6) {
             if (loop == .off) {
                 voice.active = false;
                 break;
             }
-            // Restart the region as a fresh grain rather than crossfading
-            // across the seam - `prev_src` points past the region end, so
-            // the outgoing grain has nothing left to fade from.
-            st.cur_src = if (pad.reverse) hi - 1.0 else lo;
-            st.ideal_src = st.cur_src;
+            // Keep fractional overshoot so successive loops stay in time.
+            remaining_src = hi - lo - @mod(@max(0, -remaining_src), hi - lo);
+            st.ideal_src = if (pad.reverse) lo - 1 + remaining_src else hi - remaining_src;
+            st.cur_src = st.ideal_src;
             st.has_prev = false;
             st.out_in_grain = 0;
-            cur_read = st.cur_src;
-            remaining_src = if (pad.reverse) (cur_read - lo) else (hi - cur_read);
+        } else if (st.out_in_grain >= ha_i) {
+            st.prev_src = st.cur_src;
+            const match = searchBestAlign(pad.samples, st.prev_src, st.ideal_src, search_r, ha, dir, lo, hi, pad.warp_method, sr);
+            // Leave material for the next overlap, or just enough to play
+            // out the final partial grain without freezing on the last tap.
+            const span = @min(hi - lo, 2 * ha * rate, remaining_src * stretch_ratio);
+            st.cur_src = if (pad.reverse) @max(match, lo + span - 1) else @min(match, hi - span);
+            st.has_prev = true;
+            st.out_in_grain = 0;
         }
         if (gated) releaseAtHold(voice);
         const gate_g = if (gated) gateLevel(voice.release_frames, sr, pad.release_s * voice.art.release_scale, pad.env_curve) else 1.0;
@@ -913,7 +910,7 @@ fn renderVoiceStretched(
             break;
         }
 
-        var s = sampleAt(pad.samples, std.math.clamp(cur_read, lo, hi - 1.0));
+        var s = sampleAt(pad.samples, std.math.clamp(st.cur_src, lo, hi - 1.0));
         if (st.has_prev and st.out_in_grain < ha_i) {
             const old = sampleAt(pad.samples, std.math.clamp(st.prev_src, lo, hi - 1.0));
             const frac: f32 = @floatCast(@as(f64, @floatFromInt(st.out_in_grain)) / ha);
@@ -1442,6 +1439,44 @@ test "retuning a stretched pad changes the next increment without jumping in the
     @memset(&buf, 0);
     renderVoice(&voice, &p, &buf, 2, 10, 1000);
     try std.testing.expectEqual(30, buf[0]);
+}
+
+test "stretched regions end on the requested frame in both directions" {
+    var samples = [_]f32{1} ** 120;
+    for ([_]bool{ false, true }) |reverse| {
+        for ([_]f32{ 2, 0.5, 3, 4 }) |ratio| {
+            const p = Pad{ .samples = &samples, .attack_s = 0, .release_s = 0.01, .stretch_ratio = ratio, .reverse = reverse };
+            var voice = Voice{ .active = true };
+            var buf = [_]Sample{0} ** 1024;
+            renderVoice(&voice, &p, &buf, 2, 512, 1000);
+            const end: usize = @intFromFloat(120 * ratio);
+            try std.testing.expectEqual(@as(f64, @floatFromInt(end)), voice.out_played);
+            try std.testing.expectApproxEqAbs(@as(f32, 0.1), buf[(end - 1) * 2], 1e-5);
+            try std.testing.expectEqual(0, buf[end * 2]);
+            try std.testing.expect(!voice.active);
+        }
+    }
+}
+
+test "stretched loops restart on the requested beat" {
+    var samples = [_]f32{0} ** 120;
+    samples[0] = 1;
+    const p = Pad{ .samples = &samples, .attack_s = 0, .gate = true, .loop = .forward, .stretch_ratio = 2 };
+    var voice = Voice{ .active = true };
+    var buf = [_]Sample{0} ** 1024;
+    renderVoice(&voice, &p, &buf, 2, 512, 1000);
+    for (0..512) |i| try std.testing.expectEqual(@as(f32, if (i % 240 == 0) 1 else 0), buf[2 * i]);
+}
+
+test "the final stretch grain plays the tail instead of holding the end sample" {
+    var samples = [_]f32{0} ** 120;
+    samples[119] = 1;
+    const p = Pad{ .samples = &samples, .attack_s = 0, .release_s = 0, .stretch_ratio = 2 };
+    var voice = Voice{ .active = true };
+    var buf = [_]Sample{0} ** 480;
+    renderVoice(&voice, &p, &buf, 2, 240, 1000);
+    try std.testing.expectEqual(0, buf[238 * 2]);
+    try std.testing.expectEqual(1, buf[239 * 2]);
 }
 
 test "WSOLA alignment stays inside the trimmed sample region" {
