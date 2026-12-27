@@ -178,18 +178,21 @@ pub const LoudnessMeter = struct {
 
     pub fn push(self: *LoudnessMeter, buf: []const Sample) void {
         var i: usize = 0;
-        while (i + 1 < buf.len) : (i += 2) {
-            const l_k = self.hp[0].process(self.shelf[0].process(buf[i]));
-            const r_k = self.hp[1].process(self.shelf[1].process(buf[i + 1]));
-            const power = l_k * l_k + r_k * r_k;
-            if (self.rolling_block.push(power, self.samples_per_block)) |mean| {
-                self.history[self.history_pos] = mean;
-                self.history_pos = (self.history_pos + 1) % self.history.len;
-                if (self.history_len < self.history.len) self.history_len += 1;
-            }
-            if (self.integrated_block.push(power, self.samples_per_block)) |mean|
-                self.integrate(mean);
-        }
+        while (i + 1 < buf.len) : (i += 2) _ = self.pushFrame(buf[i], buf[i + 1]);
+    }
+
+    /// True when a new short-term reading is available for autogain.
+    pub fn pushFrame(self: *LoudnessMeter, left: Sample, right: Sample) bool {
+        const l_k = self.hp[0].process(self.shelf[0].process(left));
+        const r_k = self.hp[1].process(self.shelf[1].process(right));
+        const power = l_k * l_k + r_k * r_k;
+        if (self.integrated_block.push(power, self.samples_per_block)) |mean|
+            self.integrate(mean);
+        const mean = self.rolling_block.push(power, self.samples_per_block) orelse return false;
+        self.history[self.history_pos] = mean;
+        self.history_pos = (self.history_pos + 1) % self.history.len;
+        if (self.history_len < self.history.len) self.history_len += 1;
+        return true;
     }
 
     fn integrate(self: *LoudnessMeter, power: f32) void {

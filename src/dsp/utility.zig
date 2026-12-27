@@ -44,6 +44,8 @@ pub const Utility = struct {
     loudness: LoudnessMeter,
     autogain_db: f32 = 0,
     autogain_active: bool = false,
+    autogain_linear: f64 = 1,
+    fade_step: f64 = 0,
     sample_rate: u32,
 
     pub const device = dsp.deviceOf(@This());
@@ -81,6 +83,8 @@ pub const Utility = struct {
         self.loudness = LoudnessMeter.init(self.sample_rate);
         self.autogain_db = 0;
         self.autogain_active = false;
+        self.autogain_linear = 1;
+        self.fade_step = 0;
     }
 
     fn clearSideHistory(self: *Utility) void {
@@ -111,35 +115,27 @@ pub const Utility = struct {
         };
     }
 
+    fn targetGain(self: *const Utility, target: f32) f64 {
+        const measured = self.loudness.shortTerm();
+        if (measured <= LoudnessMeter.floor_lufs) return self.autogain_linear;
+        return types.dbToGain(std.math.clamp(target - measured, -24, 24));
+    }
+
     pub fn processBlock(self: *Utility, buf: []types.Sample) void {
         const autogain_on = dsp.sanitizeParam(self.autogain_on, 0, 1, 0) >= 0.5;
-        const autogain_from = self.autogain_db;
-        if (autogain_on) {
-            self.loudness.push(buf);
-            const measured = self.loudness.shortTerm();
-            if (measured > LoudnessMeter.floor_lufs) {
-                const wanted = std.math.clamp(dsp.sanitizeParam(self.autogain_target_lufs, -36, -6, -18) - measured, -24.0, 24.0);
-                const seconds = @as(f32, @floatFromInt(buf.len / 2)) / @as(f32, @floatFromInt(@max(self.sample_rate, 1)));
-                const rate: f32 = if (wanted < self.autogain_db) 24.0 else 3.0;
-                const step = rate * seconds;
-                self.autogain_db += std.math.clamp(wanted - self.autogain_db, -step, step);
-            }
-        } else {
-            if (self.autogain_active) self.loudness = LoudnessMeter.init(self.sample_rate);
-            self.autogain_db = 0;
+        const sr: f64 = @floatFromInt(@max(self.sample_rate, 1));
+        if (self.autogain_active and !autogain_on) {
+            self.loudness = LoudnessMeter.init(self.sample_rate);
+            // Fade to unity over 5 ms, independent of host block size.
+            self.fade_step = @abs(1 - self.autogain_linear) / @max(1, sr * 0.005);
         }
         self.autogain_active = autogain_on;
-        // The autogain move is one figure for the whole block, but applying
-        // it as one gain for the whole block is a step, not a ride: falling
-        // at 24 dB/s that is a 2 dB jump at every block edge on a 4096-frame
-        // host. Ramp across the block instead, in the linear domain so the
-        // per-frame cost is an add rather than a `pow`. With autogain off
-        // both ends are the same number and this is the old constant gain.
-        const trim_db = dsp.sanitizeParam(self.gain_db, -24, 24, 0);
-        const gain_from = types.dbToGain(trim_db + autogain_from);
-        const gain_to = types.dbToGain(trim_db + self.autogain_db);
-        const gain_step = (gain_to - gain_from) / @as(f32, @floatFromInt(@max(buf.len / 2, 1)));
-        var gain = gain_from;
+        const target = dsp.sanitizeParam(self.autogain_target_lufs, -36, -6, -18);
+        var wanted: f64 = if (autogain_on) self.targetGain(target) else 1;
+        // A constant dB/s rate becomes a multiplication per frame.
+        const fall = if (autogain_on) @exp(-24 * std.math.ln10 / (20 * sr)) else 1;
+        const rise = if (autogain_on) @exp(3 * std.math.ln10 / (20 * sr)) else 1;
+        const trim = types.dbToGain(dsp.sanitizeParam(self.gain_db, -24, 24, 0));
         const polarity: f32 = if (dsp.sanitizeParam(self.invert, 0, 1, 0) >= 0.5) -1 else 1;
         const mono = dsp.sanitizeParam(self.mono, 0, 1, 0) >= 0.5;
         const channel: u2 = @intFromFloat(@round(dsp.sanitizeParam(self.channel, 0, 2, 0)));
@@ -162,6 +158,16 @@ pub const Utility = struct {
         while (i + 1 < buf.len) : (i += 2) {
             var left = dsp.sanitizeParam(buf[i], -16, 16, 0);
             var right = dsp.sanitizeParam(buf[i + 1], -16, 16, 0);
+            const gain = trim * @as(f32, @floatCast(self.autogain_linear));
+            if (autogain_on) {
+                self.autogain_linear = if (wanted < self.autogain_linear)
+                    @max(wanted, self.autogain_linear * fall)
+                else
+                    @min(wanted, self.autogain_linear * rise);
+                if (self.loudness.pushFrame(left, right)) wanted = self.targetGain(target);
+            } else if (self.autogain_linear != 1) {
+                self.autogain_linear += std.math.clamp(1 - self.autogain_linear, -self.fade_step, self.fade_step);
+            }
             if (noise_on) {
                 const noise = self.noiseSample(noise_color) * noise_gain;
                 left += noise;
@@ -203,8 +209,8 @@ pub const Utility = struct {
             buf[i] = self.delay_line_l[read_pos];
             buf[i + 1] = self.delay_line_r[read_pos];
             self.write_pos = (self.write_pos + 1) % self.delay_line_l.len;
-            gain += gain_step;
         }
+        self.autogain_db = types.gainToDb(@floatCast(self.autogain_linear));
     }
 };
 
@@ -382,6 +388,29 @@ test "mono below drops sub side energy without narrowing the body" {
     var off_r: f64 = 0;
     measure(&bypass, &off_side, &off_l, &off_r);
     try std.testing.expectApproxEqAbs(dry_side, off_side, dry_side * 0.01);
+}
+
+test "utility autogain follows completed loudness blocks across host buffer sizes" {
+    var whole = try Utility.init(std.testing.allocator, 48_000);
+    defer whole.deinit(std.testing.allocator);
+    var split = try Utility.init(std.testing.allocator, 48_000);
+    defer split.deinit(std.testing.allocator);
+    for (0..5) |block| {
+        whole.autogain_on = if (block == 4) 0 else 1;
+        split.autogain_on = whole.autogain_on;
+        var a: [4096 * 2]types.Sample = undefined;
+        for (&a, 0..) |*x, i| {
+            const frame = block * 4096 + i / 2;
+            const level: f32 = if (frame < 4600) 0.01 else 1;
+            x.* = if (frame % 48 < 24) level else -level;
+        }
+        var b = a;
+        whole.processBlock(&a);
+        var off: usize = 0;
+        while (off < b.len) : (off += 74) split.processBlock(b[off..@min(b.len, off + 74)]);
+        for (a, b) |x, y| try std.testing.expectApproxEqAbs(x, y, 1e-6);
+        if (block == 1) try std.testing.expectEqual(@as(f32, 0.01), @abs(a[800]));
+    }
 }
 
 test "autogain rides across a block instead of stepping at its edge" {
