@@ -14105,3 +14105,23 @@ test "upward compression shows measured gain boost in the terminal" {
     try std.testing.expect(std.mem.indexOf(u8, writer.buffered(), "gain boost") != null);
     try std.testing.expect(std.mem.indexOf(u8, writer.buffered(), "12.0dB") != null);
 }
+
+test "spectrum dB range changes the visible noise floor" {
+    var app = try testApp();
+    defer app.deinit();
+    _ = try app.session.racks.items[0].fx.insert(app.session.allocator, 0, .eq, app.session.project.sample_rate);
+    spectrum_ed.switchToTrack(&app, 0);
+    app.eq_spectrum_frozen = true;
+    app.eq_spectrum_frozen_snap = .{ .bins = @splat(-120) };
+    for ([_]f32{ 20, 96 }) |span| {
+        app.tui_spectrum_db_range = span;
+        app.eq_spectrum_frozen_snap.?.bins[40] = if (span == 20) -35 else -70;
+        var buf: [64 * 1024]u8 = undefined;
+        var writer = std.Io.Writer.fixed(&buf);
+        try tui_mod.draw(&app, &writer, .{ .cols = 120, .rows = 48 });
+        const frame = writer.buffered();
+        const hz = std.mem.indexOf(u8, frame, "Hz    20") orelse return error.MissingAxis;
+        try std.testing.expectEqual(span == 96, std.mem.indexOf(u8, frame[0..hz], "⣿") != null);
+        try std.testing.expectEqual(span == 96, std.mem.indexOf(u8, frame[0..hz], "-40dB") != null);
+    }
+}

@@ -260,7 +260,8 @@ pub fn drawFxView(
         const draw_bands: usize = @min(spectrum_band_count, cols -| 8);
 
         const db_range: f32 = app.tui_spectrum_db_range;
-        const db_offset: f32 = -60.0;
+        // Keep the default +10 dB of headroom as the span changes.
+        const db_offset: f32 = 10.0 - db_range;
 
         // Axis labels sit in the 6-char gutter at their true heights on
         // the dB scale, so bars draw on every row.
@@ -279,6 +280,7 @@ pub fn drawFxView(
             try w.writeAll(dim);
             const tick: []const u8 = blk: {
                 for (axis_labels) |a| {
+                    if (a.db < db_offset) continue;
                     const norm_a = std.math.clamp((a.db - db_offset) / db_range, 0.0, 1.0);
                     const px: usize = @intFromFloat(norm_a * @as(f32, @floatFromInt(total_pixels)));
                     if (@min(px / 4, visual_rows - 1) == visual_row) break :blk a.label;
