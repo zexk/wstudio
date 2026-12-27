@@ -495,7 +495,9 @@ fn scanSteps(self: anytype, lane_len: []const u16, lane_count: usize, frames: u3
     const step = self.transport.beatsAtFrames(position) / step_beats;
     const tolerance: f64 = @floatFromInt(@max(2, steps_per_beat / 2));
     if (position != self.last_pos_frames or @abs(@as(f64, @floatFromInt(rank)) - step) > tolerance) {
-        rank = @intFromFloat(@ceil(step));
+        // Swing can put a sorted tick one rank late, and microtiming
+        // can delay it another half step. Check the actual onset below.
+        rank = @as(u64, @intFromFloat(step)) -| 1;
         // Hits scheduled off the old position belong to a timeline that no
         // longer runs; dropping them is what a seek does to a roll's tail.
         for (&self.rolls) |*r| r.* = null;
@@ -627,6 +629,42 @@ test "drum step zero repeats on a 128-frame loop at constant tempo" {
     try checkStepLoop(DrumMachine, false);
 }
 
+fn checkDelayedSeek(comptime Grid: type, swing: f32, micro: i32, onset: u64) !void {
+    const allocator = std.testing.allocator;
+    var transport: @import("../transport.zig").Transport = .{ .sample_rate = 48_000, .playing = true };
+    var grid = try Grid.init(allocator, 48_000, &transport);
+    defer grid.deinit();
+    const samples = try allocator.alloc(f32, 32);
+    @memset(samples, 0.5);
+    if (Grid == DrumMachine) grid.setPadSamples(0, samples, "rim") else grid.setSamples(samples, "rim");
+    grid.toggleStep(0, 8);
+    grid.setSwing(swing);
+    grid.setStepMicro(0, 8, micro);
+    for ([_]u64{ onset + 1, onset, onset - 17 }) |position| {
+        transport.seekFrames(position);
+        var block = [_]f32{0} ** 256;
+        grid.processBlock(&block);
+        if (position > onset) {
+            try std.testing.expect(std.mem.allEqual(f32, &block, 0));
+        } else {
+            const offset = (onset - position) * 2;
+            try std.testing.expect(std.mem.allEqual(f32, block[0..offset], 0));
+            try std.testing.expect(!std.mem.allEqual(f32, block[offset..][0..64], 0));
+        }
+    }
+}
+
+test "step grid seek includes swung and delayed drum attacks" {
+    try checkDelayedSeek(DrumMachine, 75, 0, 9000);
+    try checkDelayedSeek(DrumMachine, 50, 40, 6300);
+}
+
+test "step grid seek includes swung and delayed slicer attacks" {
+    const Slicer = @import("slicer.zig").Slicer;
+    try checkDelayedSeek(Slicer, 50, 40, 6300);
+    try checkDelayedSeek(Slicer, 75, 0, 9000);
+}
+
 test "swing delays off-beat sixteenths at canonical tick resolution" {
     const order = [_]u64{ 7, 9, 10, 8, 11, 12 };
     for (order, 7..) |index, rank| try std.testing.expectEqual(index, swingStep(rank, 32, 65));
@@ -688,6 +726,7 @@ pub fn scheduleNote(self: anytype, l: u8, note: MidiNote, step_beat: f64, step_b
         .tune = note.tune,
     };
     hit.updateTime(self.transport);
+    if (hit.next_pos < @as(f64, @floatFromInt(self.transport.position_frames))) return;
     const lane = if (self.rolls[l]) |*r| r else {
         self.rolls[l] = .{ .current = hit };
         return;
