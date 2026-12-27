@@ -1960,8 +1960,18 @@ pub const Engine = struct {
         // tracks with no synth-param automation pay nothing extra.
         var lanes: [max_sample_accurate_lanes]*SynthAutomationSlot = undefined;
         var lane_count: usize = 0;
-        for (&auto.synth_slots) |*slot| {
+        slots: for (&auto.synth_slots) |*slot| {
             if (!slot.active.load(.acquire)) continue;
+            // Queued lane events run inside each device, after the block
+            // controller below. Leave its bound parameters to it alone.
+            for (&self.controllers) |*maybe| {
+                const ctrl = &(maybe.* orelse continue);
+                for (ctrl.targets) |entry| {
+                    const target = entry orelse continue;
+                    if (target.track == ti and target.instance_id == slot.instance_id.load(.acquire) and
+                        target.param_id == slot.param_id.load(.acquire)) continue :slots;
+                }
+            }
             if (lane_count < lanes.len) {
                 lanes[lane_count] = slot;
                 lane_count += 1;
@@ -4885,4 +4895,27 @@ test "plugin delay compensation covers a new audio lane with no devices" {
     engine.process(&out);
     try std.testing.expectEqual(@as(Sample, 0), out[0]);
     try std.testing.expect(out[4] > 0.3);
+}
+
+test "a controller overrides only its own FX automation lane" {
+    const rack = @import("../rack.zig");
+    const engine = try testEngine();
+    defer destroyTestEngine(engine);
+    var first = rack.FxUnit{ .instance_id = 7, .payload = try rack.Fx.initPayload(std.testing.allocator, .filter, 48_000) };
+    var second = rack.FxUnit{ .instance_id = 8, .payload = first.payload };
+    engine.trackAt(0).* = .{ .active = true };
+    engine.setTrackChain(0, &.{ first.device(), second.device() });
+    engine.setTrackSynthParam(0, 0, 7, 1, &.{.{ .beat = 0, .value = 200 }});
+    engine.setTrackSynthParam(0, 1, 8, 1, &.{.{ .beat = 0, .value = 300 }});
+    var bank: [max_controllers]?controller_mod.Controller = @splat(null);
+    bank[0] = .{};
+    bank[0].?.targets[0] = .{ .track = 0, .instance_id = 7, .param_id = 1, .center = 5000, .lo = 20, .hi = 20_000 };
+    engine.setControllers(bank);
+    var buf: [128]Sample = undefined;
+    engine.process(&buf);
+    try std.testing.expectEqual(@as(f32, 5000), first.payload.filter.cutoff_hz);
+    try std.testing.expectEqual(@as(f32, 300), second.payload.filter.cutoff_hz);
+    engine.setControllers(@splat(null));
+    engine.process(&buf);
+    try std.testing.expectEqual(@as(f32, 200), first.payload.filter.cutoff_hz);
 }
