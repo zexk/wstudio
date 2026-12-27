@@ -1510,59 +1510,29 @@ pub const PolySynth = struct {
             }
             return;
         }
-        switch (self.voice_mode) {
-            .poly => {
-                var oldest: ?*Voice = null;
-                for (&self.voices) |*v| {
-                    if (!v.active or v.note != note or v.stage == .release) continue;
-                    if (oldest == null or v.id < oldest.?.id) oldest = v;
-                }
-                if (oldest) |v| {
-                    v.stage = .release;
-                    v.stage2 = .release;
-                    v.stage3 = .release;
-                }
-            },
-            .mono => {
-                self.popHeld(note);
-                if (self.held_count > 0) {
-                    const i = self.held_count - 1;
-                    self.noteOnMono(self.held_notes[i], self.held_velocities[i], self.held_art[i], true);
-                } else {
-                    // Not just voices[0]: mono/legato only ever *trigger*
-                    // into slot 0, but switching voice_mode away from .poly
-                    // mid-chord (a live param nudge, or auditioning a preset
-                    // that sets voice_mode - see PolySynth.applyPatch) can
-                    // leave poly-triggered voices sitting in other slots
-                    // with no held_notes entry to route their note-off
-                    // through. Checking only slot 0 stranded those voices
-                    // forever in .attack/.decay/.sustain - a stuck note.
-                    for (&self.voices) |*v| {
-                        // zig fmt: off
-                        if (v.active and v.note == note) { v.stage = .release; v.stage2 = .release; v.stage3 = .release; }
-                    }
-                }
-            },
-            .legato => {
-                self.popHeld(note);
-                if (self.held_count > 0) {
-                    const i = self.held_count - 1;
-                    self.noteOnMono(self.held_notes[i], self.held_velocities[i], self.held_art[i], false);
-                } else {
-                    // Same stray-voice hazard as .mono above. Slot 0 keeps
-                    // its original unconditional release (legato's own
-                    // voice may be mid-glide away from the exact pitch
-                    // being released, so it was never note-matched); any
-                    // other active voice is a poly-triggered stray from
-                    // before a mid-chord mode switch, released only if it
-                    // actually matches this note so an unrelated still-held
-                    // poly note doesn't get cut short too.
-                    for (&self.voices, 0..) |*v, i| {
-                        // zig fmt: off
-                        if (v.active and (i == 0 or v.note == note)) { v.stage = .release; v.stage2 = .release; v.stage3 = .release; }
-                    }
-                }
-            },
+        var oldest: ?*Voice = null;
+        for (&self.voices) |*v| {
+            if (!v.active or v.note != note or v.stage == .release) continue;
+            if (oldest == null or v.id < oldest.?.id) oldest = v;
+        }
+        // A mode change can leave earlier poly voices outside slot zero.
+        // Their key-ups must bypass the mono stack, even on the same key.
+        if (self.voice_mode != .poly and self.held_count > 0 and
+            (oldest == null or oldest == &self.voices[0]))
+        {
+            self.popHeld(note);
+            // Releasing a background key must not restart the current
+            // envelope or recalculate a glide already in progress.
+            if (oldest != null and self.held_count > 0) {
+                const i = self.held_count - 1;
+                self.noteOnMono(self.held_notes[i], self.held_velocities[i], self.held_art[i], self.voice_mode == .mono);
+                return;
+            }
+        }
+        if (oldest) |v| {
+            v.stage = .release;
+            v.stage2 = .release;
+            v.stage3 = .release;
         }
     }
 
@@ -1584,6 +1554,7 @@ pub const PolySynth = struct {
         const start_log = if (was_active and self.glide_s > 0.0) prev_log else target_log;
         const random = nextNoise(&self.mod_rand_state);
         const noise_seed = self.mod_rand_state | 1;
+        // zig fmt: off
         var voice: Voice = .{
             .active           = true,
             .note             = note,
@@ -4598,6 +4569,53 @@ test "switching voice_mode to legato mid-chord releases only the matching stray 
     // unconditional slot-0 release picking up neighbors too.
     try std.testing.expect(synth.voices[1].active);
     try std.testing.expect(synth.voices[1].stage != .release);
+}
+
+test "a background key release leaves the mono attack and legato glide alone" {
+    for ([_]VoiceMode{ .mono, .legato }) |mode| {
+        var s = try testSynth();
+        defer s.deinit();
+        s.voice_mode = mode;
+        s.glide_s = 0.1;
+        s.noteOn(60, 1);
+        s.noteOn(67, 1);
+        var buf = [_]Sample{0} ** 512;
+        s.processBlock(&buf);
+        const before = s.voices[0];
+        s.noteOff(60);
+        try std.testing.expectEqual(before.id, s.voices[0].id);
+        try std.testing.expectEqual(before.env, s.voices[0].env);
+        try std.testing.expectEqual(before.glide_rate, s.voices[0].glide_rate);
+        s.noteOff(67);
+        try std.testing.expectEqual(.release, s.voices[0].stage);
+    }
+}
+
+test "poly key releases still reach their voices while playing a new mono or legato key" {
+    for ([_]VoiceMode{ .mono, .legato }) |mode| {
+        var s = try testSynth();
+        defer s.deinit();
+        s.noteOn(60, 1);
+        s.noteOn(64, 1);
+        s.voice_mode = mode;
+        s.noteOn(67, 1);
+        const id = s.voices[0].id;
+        s.noteOff(64);
+        try std.testing.expectEqual(.release, s.voices[1].stage);
+        try std.testing.expectEqual(id, s.voices[0].id);
+        try std.testing.expect(s.voices[0].stage != .release);
+    }
+}
+
+test "releasing a poly key after switching to legato leaves the first key held" {
+    var s = try testSynth();
+    defer s.deinit();
+    s.noteOn(60, 1);
+    s.noteOn(64, 1);
+    s.voice_mode = .legato;
+    s.noteOff(64);
+    try std.testing.expectEqual(.release, s.voices[1].stage);
+    try std.testing.expect(s.voices[0].stage != .release);
 }
 
 test "poly mode note-off releases only oldest same-pitch voice" {
