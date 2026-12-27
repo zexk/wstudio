@@ -428,7 +428,10 @@ fn crossoverDisplayValue(xover: anytype, t: f32) f32 {
 /// audio path uses. The generic tanh this used to draw looked the same for
 /// all five shapes, so the one param that picks between them was invisible.
 fn satDisplayValue(sat: anytype, t: f32) f32 {
-    return std.math.clamp(0.5 + 0.5 * sat.transfer(t * 2.0 - 1.0), 0, 1);
+    const x = t * 2.0 - 1.0;
+    const wet = sat.transfer(x) * ws.types.dbToGain(std.math.clamp(sat.out_db, -24, 24));
+    const y = std.math.lerp(x, wet, std.math.clamp(sat.mix, 0, 1));
+    return std.math.clamp(0.5 + 0.5 * y, 0, 1);
 }
 
 /// The clipper's real curve: DRIVE into the selected knee against the
@@ -1217,5 +1220,14 @@ test "effect plot shows the bitcrusher blend at each mix" {
         var pair = [_]ws.types.Sample{ 0.3, 0.3 };
         crusher.processBlock(&pair);
         try std.testing.expectApproxEqAbs(pair[0], crushDisplayValue(&crusher, 0.3), 1e-6);
+    }
+}
+
+test "effect plot shows saturation at the selected mix and trim" {
+    for ([_]f32{ 0, 0.5, 1 }) |mix| {
+        var sat = ws.dsp.Saturator{ .drive_db = 12, .out_db = -3, .mix = mix };
+        var buf = [_]ws.types.Sample{0.25} ** 512;
+        sat.processBlock(&buf);
+        try std.testing.expectApproxEqAbs(buf[511], 2 * satDisplayValue(&sat, 0.625) - 1, 0.001);
     }
 }
