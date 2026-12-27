@@ -926,9 +926,8 @@ pub const PolySynth = struct {
 
     const FilterCoeffs = struct {
         // zig fmt: off
-        // biquad (lp/hp/bp/notch)
-        b0: f32 = 1.0, b1: f32 = 0.0, b2: f32 = 0.0,
-        a1: f32 = 0.0, a2: f32 = 0.0,
+        // Trapezoidal state-variable filter (lp/hp/bp/notch)
+        a1: f32 = 0.0, a2: f32 = 0.0, a3: f32 = 0.0, damp: f32 = 0.0,
         // ladder: one-pole coefficient + feedback amount (res*4, self-osc at 4)
         g: f32 = 0.0, k: f32 = 0.0,
         // comb: delay in samples (fractional) + feedback amount
@@ -939,7 +938,7 @@ pub const PolySynth = struct {
     };
 
     /// Per-channel state for one filter slot, covering every filter model:
-    /// biquad history, the ladder's 4 one-pole stages, and the comb's delay
+    /// biquad integrators (s1/s2), ladder stages, and the comb's delay
     /// ring. `diode` reuses the ladder's s1-s4. `formant` reuses x1/x2,
     /// y1/y2, s1/s2 as 3 independent 2-state SVF resonators (s3/s4 unused).
     /// Only active model's fields advance. `syncFilterTypes` clears shared
@@ -2620,40 +2619,13 @@ pub const PolySynth = struct {
         const q = 0.5 + res * 19.5;
         const c = std.math.clamp(cutoff, 20.0, self.sample_rate * 0.49);
         const w0 = 2.0 * std.math.pi * c / self.sample_rate;
-        const cos_w0 = @cos(w0);
-        const sin_w0 = @sin(w0);
-        const alpha = sin_w0 / (2.0 * q);
-        const a0_inv = 1.0 / (1.0 + alpha);
-        const neg2cos = -2.0 * cos_w0;
 
         return switch (filter_type) {
-            .lp => .{
-                .b0 = ((1.0 - cos_w0) * 0.5) * a0_inv,
-                .b1 = (1.0 - cos_w0) * a0_inv,
-                .b2 = ((1.0 - cos_w0) * 0.5) * a0_inv,
-                .a1 = neg2cos * a0_inv,
-                .a2 = (1.0 - alpha) * a0_inv,
-            },
-            .hp => .{
-                .b0 = ((1.0 + cos_w0) * 0.5) * a0_inv,
-                .b1 = -(1.0 + cos_w0) * a0_inv,
-                .b2 = ((1.0 + cos_w0) * 0.5) * a0_inv,
-                .a1 = neg2cos * a0_inv,
-                .a2 = (1.0 - alpha) * a0_inv,
-            },
-            .bp => .{
-                .b0 = (sin_w0 * 0.5) * a0_inv,
-                .b1 = 0.0,
-                .b2 = -(sin_w0 * 0.5) * a0_inv,
-                .a1 = neg2cos * a0_inv,
-                .a2 = (1.0 - alpha) * a0_inv,
-            },
-            .notch => .{
-                .b0 = a0_inv,
-                .b1 = neg2cos * a0_inv,
-                .b2 = a0_inv,
-                .a1 = neg2cos * a0_inv,
-                .a2 = (1.0 - alpha) * a0_inv,
+            .lp, .hp, .bp, .notch => blk: {
+                const g = @tan(w0 * 0.5);
+                const damp = 1.0 / q;
+                const a1 = 1.0 / (1.0 + g * (g + damp));
+                break :blk .{ .a1 = a1, .a2 = g * a1, .a3 = g * g * a1, .damp = damp };
             },
             .ladder => .{
                 .g = 1.0 - @exp(-w0),
@@ -2731,11 +2703,20 @@ pub const PolySynth = struct {
     fn filterSample(ft: FilterType, fc: FilterCoeffs, st: *FilterState, x: f32) f32 {
         switch (ft) {
             .lp, .hp, .bp, .notch => {
-                // zig fmt: off
-                const y = fc.b0 * x + fc.b1 * st.x1 + fc.b2 * st.x2 - fc.a1 * st.y1 - fc.a2 * st.y2;
-                st.x2 = st.x1; st.x1 = x; st.y2 = st.y1; st.y1 = y;
-                // zig fmt: on
-                return y;
+                // Store integrator states so cutoff jumps cannot feed output
+                // history from one resonance back into another.
+                const delta = x - st.s2;
+                const band = fc.a1 * st.s1 + fc.a2 * delta;
+                const low = st.s2 + fc.a2 * st.s1 + fc.a3 * delta;
+                st.s1 = 2 * band - st.s1;
+                st.s2 = 2 * low - st.s2;
+                return switch (ft) {
+                    .lp => low,
+                    .hp => x - fc.damp * band - low,
+                    .bp => band,
+                    .notch => x - fc.damp * band,
+                    else => unreachable,
+                };
             },
             .ladder => {
                 // tanh on the feedback-summed input bounds the loop, so
@@ -3667,6 +3648,37 @@ test "the monitor follows the newest voice and goes silent with it" {
 test "A4 tuning" {
     try std.testing.expectApproxEqAbs(@as(f32, 440.0), PolySynth.noteToFreq(69), 1e-3);
     try std.testing.expectApproxEqAbs(@as(f32, 261.63), PolySynth.noteToFreq(60), 0.01);
+}
+
+test "filter: repeated cutoff jumps at full resonance cannot amplify an impulse without bound" {
+    var s = try testSynth();
+    defer s.deinit();
+    for (std.enums.values(FilterType)) |ft| {
+        var state = PolySynth.FilterState{};
+        for (0..100) |block| {
+            const fc = s.computeFilterCoeffs(if (block % 2 == 0) 20_000 else 20, ft, 1);
+            for (0..64) |i| {
+                const y = PolySynth.filterSample(ft, fc, &state, if (block == 0 and i == 0) 1 else 0);
+                try std.testing.expect(@abs(y) < 100);
+            }
+        }
+    }
+}
+
+test "filter: low, high and band pass peak at Q at cutoff while the notch cancels" {
+    var s = try testSynth();
+    defer s.deinit();
+    for ([_]FilterType{ .lp, .hp, .bp, .notch }) |ft| {
+        const fc = s.computeFilterCoeffs(1000, ft, 1);
+        var state = PolySynth.FilterState{};
+        var peak: f32 = 0;
+        for (0..4800) |i| {
+            const x = @sin(2.0 * std.math.pi * @as(f32, @floatFromInt(i % 48)) / 48.0);
+            const y = PolySynth.filterSample(ft, fc, &state, x);
+            if (i >= 4704) peak = @max(peak, @abs(y));
+        }
+        try std.testing.expectApproxEqAbs(@as(f32, if (ft == .notch) 0 else 20), peak, 0.01);
+    }
 }
 
 test "filter: high-Q sweep near Nyquist stays finite" {
