@@ -2227,6 +2227,32 @@ test "a project's samples survive the file being moved on its own" {
     try testing.expectApproxEqAbs(@as(f32, -0.25), pad.samples[3], wav_eps);
 }
 
+test "save/load keeps factory hits after splitting drums into samplers" {
+    const testing = std.testing;
+    var path = TestProjectPath.init();
+    defer path.deinit();
+    var session = try Session.initDefault(testing.allocator);
+    defer session.deinit();
+    try session.setInstrument(0, .drum_machine);
+    const dm = &session.racks.items[0].instrument.drum_machine;
+    try dm.loadKitVariant(drum_kit.byName("digital").?);
+    dm.toggleStep(0, 0);
+    const count = try session.splitDrumTrack(0);
+
+    var loaded = try testRoundTrip(&session, try path.get());
+    defer loaded.deinit();
+    try testing.expectEqual(count, loaded.racks.items.len);
+    for (session.racks.items, loaded.racks.items) |before, after| {
+        const samples = before.instrument.sampler.pad.samples;
+        const restored = after.instrument.sampler.pad.samples;
+        try testing.expect(samples.len > 0);
+        try testing.expectEqual(samples.len, restored.len);
+        for (samples, restored) |a, b| {
+            try testing.expectApproxEqAbs(std.math.clamp(a, -1, 1), b, 0.0001);
+        }
+    }
+}
+
 test "save/load round-trip regenerates the kit rather than shipping its audio" {
     const testing = std.testing;
     var project_path = TestProjectPath.init();

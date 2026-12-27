@@ -732,6 +732,8 @@ pub const Session = struct {
             const copied = try dm.pads[pad_idx].?.dupe();
             fresh.deinit();
             fresh.* = copied;
+            // A standalone sampler has no kit to regenerate this hit from.
+            fresh.pad.user_sample = fresh.pad.samples.len != 0;
 
             const pp = &out_rack.pattern_player.?;
             var notes: [pattern_mod.max_notes]Note = undefined;
