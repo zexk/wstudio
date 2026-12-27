@@ -39,15 +39,7 @@ pub fn apiPlay(self: *App) void {
 pub fn apiStop(self: *App) void {
     if (!self.session.engine.send(.stop)) return;
     if (self.recording_punch_start_bar != null) self.session.syncLoop();
-    // A canceled count-in never produces a playing edge. Keep active
-    // bounds until finishRecording has placed the captured audio.
-    self.recording_pending_len = 0;
-    if (self.recording_active_len == 0) {
-        self.recording_punch_start_bar = null;
-        self.recording_punch_end_bar = null;
-        self.recording_loop_start_bar = null;
-        self.recording_loop_end_bar = null;
-    }
+    self.stopPendingRecording();
 }
 
 pub const ApiTransportInfo = struct {

@@ -3174,6 +3174,23 @@ pub const App = struct {
         }
     }
 
+    pub fn stopPendingRecording(self: *App) void {
+        // A short resample can start and stop between consecutive UI ticks.
+        if (self.recording_pending_len > 0 and self.resample_source != .off and self.session.engine.resample_blocks.len() > 0) {
+            self.startPendingRecording();
+            self.finishRecording();
+        }
+        // A canceled count-in never produces a playing edge. Keep active
+        // bounds until finishRecording has placed the captured audio.
+        self.recording_pending_len = 0;
+        if (self.recording_active_len == 0) {
+            self.recording_punch_start_bar = null;
+            self.recording_punch_end_bar = null;
+            self.recording_loop_start_bar = null;
+            self.recording_loop_end_bar = null;
+        }
+    }
+
     fn cancelActiveRecording(self: *App) void {
         if (self.audio_input.active != .none and self.input_monitor != .on) self.audio_input.stop();
         if (self.resample_source != .off) self.session.engine.setResampleSource(.off);

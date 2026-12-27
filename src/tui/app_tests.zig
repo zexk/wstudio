@@ -1084,6 +1084,29 @@ test "API stop cancels a queued or running count-in and restores the punch loop"
     }
 }
 
+test "resample saves short passes stopped before the first UI tick" {
+    var app = try testApp();
+    defer app.deinit();
+    app.io = std.testing.io;
+    try app.session.setInstrument(1, .audio);
+    app.session.toggleArm(1);
+    app.count_in_bars = 0;
+    app.resample_source = .master;
+    const engine = app.session.engine;
+    var out: [4]f32 = undefined;
+    app.applyAction(.toggle_play, 0);
+    engine.monitorInput(&.{ 0.1, 0.2 });
+    engine.process(&out);
+    app.applyAction(.toggle_play, 1);
+    engine.process(&out);
+    app.tick(2);
+    const clips = app.session.arrangement.lane(1).?.clips.items;
+    try std.testing.expectEqual(1, clips.len);
+    const source = app.session.project.audioSource(clips[0].content.audio.source_id).?;
+    defer std.Io.Dir.cwd().deleteFile(std.testing.io, source.path) catch {};
+    try std.testing.expectEqualSlices(f32, &.{ 0.1, 0.1, 0.2, 0.2 }, source.samples);
+}
+
 test "resample records the first playing block and excludes stopped callbacks" {
     var app = try testApp();
     defer app.deinit();
