@@ -376,8 +376,8 @@ fn ampDisplayValue(amp: anytype, t: f32) f32 {
 const mod_window_s: f32 = 2.0;
 
 fn modDisplayValue(rate_hz: f32, depth: f32, t: f32) f32 {
-    const cycles = std.math.clamp(rate_hz, 0.05, 20.0) * mod_window_s;
-    const swing = 0.08 + 0.38 * std.math.clamp(depth, 0, 1);
+    const cycles = std.math.clamp(rate_hz, 0.05, 5.0) * mod_window_s;
+    const swing = 0.46 * std.math.clamp(depth, 0, 1);
     return 0.5 + @sin(t * std.math.pi * 2.0 * cycles) * swing;
 }
 
@@ -1248,5 +1248,11 @@ test "effect plot places the dry hit and first delay echo separately" {
                 try std.testing.expectApproxEqAbs(buf[1000 * i], delayDisplayValue(&delay, t), 1e-5);
             }
         }
+    }
+}
+
+test "effect plot shows a stationary tap at zero modulation depth" {
+    for ([_]f32{ 0, 0.125, 0.25, 0.375 }) |t| {
+        try std.testing.expectEqual(@as(f32, 0.5), modDisplayValue(1, 0, t));
     }
 }
