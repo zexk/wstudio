@@ -170,12 +170,19 @@ pub const DrumMachine = struct {
     pub const Roll = struct {
         pub const Hit = struct {
             remaining: u8,
-            next_pos: f64,
-            interval: f64,
+            beat: f64,
+            interval_beats: f64,
+            next_pos: f64 = 0,
             vel: f32,
             tune: i8,
-            hold: f64,
+            hold: f64 = 0,
             started: bool = false,
+
+            pub fn updateTime(self: *Hit, transport: *const Transport) void {
+                const start = transport.framesAtBeats(self.beat);
+                self.next_pos = @floatFromInt(start);
+                self.hold = @floatFromInt(transport.framesAtBeats(self.beat + self.interval_beats) -| start);
+            }
         };
 
         current: Hit,
@@ -1263,8 +1270,8 @@ pub const DrumMachine = struct {
     }
 
     /// Schedule `note` on pad `p` - see `step_grid_ops.scheduleNote`.
-    pub fn scheduleNote(self: *DrumMachine, p: u8, note: MidiNote, step_pos: f64, step_frames: f64) void {
-        step_grid_ops.scheduleNote(self, p, note, step_pos, step_frames);
+    pub fn scheduleNote(self: *DrumMachine, p: u8, note: MidiNote, step_beat: f64, step_beats: f64) void {
+        step_grid_ops.scheduleNote(self, p, note, step_beat, step_beats);
     }
 
     /// Emit the pads' scheduled hits - see `step_grid_ops.drainRolls`.
@@ -1524,6 +1531,40 @@ test "step sequencer fires pads at correct boundaries" {
     peak = 0;
     for (buf) |s| peak = @max(peak, @abs(s));
     try std.testing.expect(peak > 0.01);
+}
+
+test "step grid follows the tempo map on seek and across a tempo change" {
+    var transport: Transport = .{ .sample_rate = 48_000, .playing = true };
+    transport.setTempoPoint(.{ .beat = 1, .bpm = 60 });
+    var dm = try testMachine(&transport);
+    defer dm.deinit();
+    dm.steps_per_beat = 4;
+    dm.toggleStep(0, 8);
+
+    var buf = [_]Sample{0} ** 512;
+    for ([_]u64{ 72_000, 96_000 }) |frame| {
+        dm.resetAll();
+        transport.seekFrames(frame);
+        @memset(&buf, 0);
+        dm.processBlock(&buf);
+        var peak: f32 = 0;
+        for (buf) |sample| peak = @max(peak, @abs(sample));
+        try std.testing.expectEqual(frame == 72_000, peak > 0.01);
+    }
+
+    dm.resetAll();
+    dm.toggleStep(0, 3);
+    dm.midi[0][3].?.duration_steps = 4;
+    dm.setStepRetrig(0, 3, 4);
+    transport.seekFrames(18_000);
+    dm.processBlock(&buf);
+    try std.testing.expectEqual(24_000, dm.rolls[0].?.current.next_pos);
+    while (transport.position_frames < 24_000) {
+        transport.advance(256);
+        dm.processBlock(&buf);
+    }
+    try std.testing.expectEqual(36_000, dm.rolls[0].?.current.next_pos);
+    try std.testing.expectEqual(12_000, dm.rolls[0].?.current.hold);
 }
 
 test "pad grid stores canonical MIDI notes" {
@@ -2266,9 +2307,9 @@ test "a roll spreads its hits across the step and survives block boundaries" {
     // Fire the step, then walk blocks and count the tail hits the roll
     // schedules. Counting through drainRolls directly keeps this about the
     // scheduling rather than about voice rendering.
-    dm.scheduleNote(0, dm.midi[0][0].?, 0.0, fps);
+    dm.scheduleNote(0, dm.midi[0][0].?, 0.0, 0.25);
     try std.testing.expectEqual(@as(u8, 4), dm.rolls[0].?.current.remaining);
-    try std.testing.expectApproxEqAbs(@as(f64, 1500), dm.rolls[0].?.current.interval, 1.0);
+    try std.testing.expectApproxEqAbs(@as(f64, 1500), dm.rolls[0].?.current.hold, 1.0);
 
     var pos: f64 = 0;
     var blocks: usize = 0;
@@ -2283,14 +2324,14 @@ test "a roll spreads its hits across the step and survives block boundaries" {
 
     // A plain step schedules exactly one hit, which the first drain clears.
     dm.midi[0][0].?.retrig = 0;
-    dm.scheduleNote(0, dm.midi[0][0].?, 0.0, fps);
+    dm.scheduleNote(0, dm.midi[0][0].?, 0.0, 0.25);
     try std.testing.expectEqual(@as(u8, 1), dm.rolls[0].?.current.remaining);
     dm.drainRolls(0, 256);
     try std.testing.expectEqual(@as(?DrumMachine.Roll, null), dm.rolls[0]);
 
     // A stop drops the tail instead of dumping it on the next block.
     dm.midi[0][0].?.retrig = 8;
-    dm.scheduleNote(0, dm.midi[0][0].?, 0.0, fps);
+    dm.scheduleNote(0, dm.midi[0][0].?, 0.0, 0.25);
     try std.testing.expect(dm.rolls[0] != null);
     dm.resetAll();
     try std.testing.expectEqual(@as(?DrumMachine.Roll, null), dm.rolls[0]);
@@ -2307,20 +2348,20 @@ test "micro-timing shifts a hit off its own step boundary, both directions" {
     const step_pos = 4.0 * fps;
 
     // Straight: the hit sits exactly on the boundary.
-    dm.scheduleNote(0, dm.midi[0][4].?, step_pos, fps);
+    dm.scheduleNote(0, dm.midi[0][4].?, 1.0, 0.25);
     try std.testing.expectApproxEqAbs(step_pos, dm.rolls[0].?.current.next_pos, 1.0);
 
     // Late by a quarter step.
     dm.resetAll();
     dm.setStepMicro(0, 4, 25);
-    dm.scheduleNote(0, dm.midi[0][4].?, step_pos, fps);
+    dm.scheduleNote(0, dm.midi[0][4].?, 1.0, 0.25);
     try std.testing.expectApproxEqAbs(step_pos + fps * 0.25, dm.rolls[0].?.current.next_pos, 1.0);
 
     // Early: the hit lands BEFORE its own boundary, which is the case a
     // boundary-ordered scan could never emit at the right frame.
     dm.resetAll();
     dm.setStepMicro(0, 4, -50);
-    dm.scheduleNote(0, dm.midi[0][4].?, step_pos, fps);
+    dm.scheduleNote(0, dm.midi[0][4].?, 1.0, 0.25);
     try std.testing.expectApproxEqAbs(step_pos - fps * 0.5, dm.rolls[0].?.current.next_pos, 1.0);
     try std.testing.expect(dm.rolls[0].?.current.next_pos < step_pos);
 
@@ -2344,13 +2385,13 @@ test "a hit just behind the playhead is clamped, one a whole block back is dropp
 
     // Scheduled 10 frames before the block start: still emitted (clamped to
     // frame 0), not silently lost.
-    dm.scheduleNote(0, dm.midi[0][0].?, 990.0, 6000.0);
+    dm.scheduleNote(0, dm.midi[0][0].?, 990.0 / 24_000.0, 0.25);
     dm.drainRolls(1000, 256);
     try std.testing.expectEqual(@as(?DrumMachine.Roll, null), dm.rolls[0]);
 
     // Scheduled far enough back that a seek must have jumped it: consumed
     // without firing, rather than dumped on the boundary.
-    dm.scheduleNote(0, dm.midi[0][0].?, 0.0, 6000.0);
+    dm.scheduleNote(0, dm.midi[0][0].?, 0.0, 0.25);
     dm.drainRolls(100_000, 256);
     try std.testing.expectEqual(@as(?DrumMachine.Roll, null), dm.rolls[0]);
 }
@@ -2449,7 +2490,7 @@ test "a gated pad stops at its step; a live hit waits for the note-off" {
     dm.toggleStep(0, 0);
 
     // 120 bpm at 4 steps per beat: 6000 frames a step.
-    dm.scheduleNote(0, dm.midi[0][0].?, 0.0, 6000.0);
+    dm.scheduleNote(0, dm.midi[0][0].?, 0.0, 0.25);
     dm.drainRolls(0, 256);
     try std.testing.expectApproxEqAbs(@as(f64, 6000.0), dm.pads[0].?.voices[0].v.hold_frames, 1e-6);
 

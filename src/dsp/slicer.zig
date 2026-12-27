@@ -1281,8 +1281,8 @@ pub const Slicer = struct {
     }
 
     /// Schedule `note` on slice `s` - see `step_grid_ops.scheduleNote`.
-    pub fn scheduleNote(self: *Slicer, s: u8, note: MidiNote, step_pos: f64, step_frames: f64) void {
-        step_grid_ops.scheduleNote(self, s, note, step_pos, step_frames);
+    pub fn scheduleNote(self: *Slicer, s: u8, note: MidiNote, step_beat: f64, step_beats: f64) void {
+        step_grid_ops.scheduleNote(self, s, note, step_beat, step_beats);
     }
 
     /// Emit the slices' scheduled hits - see `step_grid_ops.drainRolls`.
@@ -1579,7 +1579,7 @@ test "re-slicing mid-roll drops the pending hits instead of firing them on the n
     defer s.deinit();
     s.sliceInto(4);
 
-    s.scheduleNote(0, .{ .pitch = 0, .step = 0, .retrig = 4 }, 0.0, 4000.0);
+    s.scheduleNote(0, .{ .pitch = 0, .step = 0, .retrig = 4 }, 0.0, 1.0 / 6.0);
     try std.testing.expect(s.rolls[0] != null);
 
     try std.testing.expect(s.splitSlice(0));
@@ -1629,6 +1629,29 @@ test "step sequencer fires the right slice on schedule" {
     s.processBlock(&buf);
     try std.testing.expect(s.voices[2][0].active);
     try std.testing.expect(!s.voices[0][0].active);
+}
+
+test "song step grid follows the tempo map through a ramp" {
+    var transport = Transport{ .sample_rate = 48_000, .playing = true };
+    transport.setTempoPoint(.{ .beat = 1, .bpm = 120, .ramp_to_next = true });
+    transport.setTempoPoint(.{ .beat = 3, .bpm = 60 });
+    var s = try testSlicer(&transport);
+    defer s.deinit();
+    try installTestClip(&s);
+    s.sliceInto(4);
+    var midi = try Slicer.allocMidi(std.testing.allocator, 16);
+    midi[2][0] = Slicer.gridNote(2, 0, Slicer.vel_full);
+    s.setSongClips(&.{.{ .start_step = 64, .span_steps = 32, .step_count = 16, .steps_per_beat = 4, .midi = midi }}, 96, 32);
+    s.song_mode = true;
+    const hit = transport.framesAtBeats(2);
+    transport.seekFrames(hit - 1);
+    var buf = [_]Sample{0} ** 2;
+    s.processBlock(&buf);
+    try std.testing.expect(!s.voices[2][0].active);
+    transport.advance(1);
+    s.processBlock(&buf);
+    try std.testing.expect(s.voices[2][0].active);
+    try std.testing.expectEqual(@as(f64, @floatFromInt(transport.framesAtBeats(2.25) - hit)), s.voices[2][0].v.hold_frames);
 }
 
 test "note_on wraps a note onto a slice by index" {
