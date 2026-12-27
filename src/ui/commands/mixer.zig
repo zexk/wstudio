@@ -1179,9 +1179,18 @@ pub fn cmdClipLayer(app: *App, args: []const u8) void {
         app.setStatus("clip-layer: expected 0 to 255", .{});
         return;
     };
-    history.recordLane(app, @intCast(app.cursor));
-    clip.layer = layer;
-    app.dirty = true;
+    if (clip.layer != layer) {
+        const lane = app.session.arrangement.lane(app.cursor).?;
+        const index = lane.clipIndexAt(app.arr_cursor_bar *| app.arr_grid.ticks()).?;
+        history.recordLane(app, @intCast(app.cursor));
+        clip.layer = layer;
+        // As with a move, the selected clip takes the destination span.
+        lane.reseat(app.allocator, index) catch {
+            app.setStatus("clip-layer: out of memory", .{});
+            return;
+        };
+        if (app.session.song_mode) app.session.rebuildSongData();
+    }
     app.setStatus("clip layer: {d}", .{layer});
 }
 

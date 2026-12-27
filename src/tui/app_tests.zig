@@ -4154,6 +4154,39 @@ test "undo restores clips a stamp evicted" {
     try std.testing.expectEqual(@as(usize, 1), lane.clips.items.len);
 }
 
+fn expectReopen(app: *App) !void {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [128]u8 = undefined;
+    const path = try std.fmt.bufPrint(&buf, ".zig-cache/tmp/{s}/state.wsj", .{&tmp.sub_path});
+    const original = try savedProject(app);
+    defer std.testing.allocator.free(original);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "state.wsj", .data = original });
+    var loaded = try ws.persist.load(std.testing.allocator, std.testing.io, path);
+    defer loaded.deinit();
+    try ws.persist.save(std.testing.allocator, &loaded, std.testing.io, path);
+    const resaved = try tmp.dir.readFileAlloc(std.testing.io, "state.wsj", std.testing.allocator, .limited(64 << 20));
+    defer std.testing.allocator.free(resaved);
+    try std.testing.expectEqualSlices(u8, original, resaved);
+}
+
+test "clip-layer resolves overlaps before reopening and supports undo and redo" {
+    var app = try arrangementApp();
+    defer app.deinit();
+    try stampArrangementTestClip(&app);
+    commands.run(&app, "clip-layer 1");
+    app.session.racks.items[0].pattern_player.?.setNotes(&.{}, 4);
+    try app.session.stampClip(0, 0);
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
+    commands.run(&app, "clip-layer 0");
+    try expectReopen(&app);
+    const clips = app.session.arrangement.lane(0).?.clips.items;
+    try std.testing.expectEqual(@as(usize, 1), clips.len);
+    try std.testing.expectEqual(@as(u7, 60), clips[0].content.melodic.notes[0].pitch);
+    try expectUndoRedo(&app, before);
+}
+
 test "clip edits act on the clip the cursor names, not the bottom of a stack" {
     var app = try testApp();
     defer app.deinit();
