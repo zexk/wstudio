@@ -1373,10 +1373,25 @@ const eq_header_rows: usize = 1;
 /// terminal short enough to hit the `rows -| ...` clamp (ordinary sizes -
 /// the two only agreed once both saturated at `spectrum_rows`).
 pub fn eqVisualRows(rows: usize, compact: bool, bands: usize) usize {
-    // Header + strip + hint + section (6; 3 in compact mode) + graph + hz
-    // label + band rows must fit in rows-3 (the caller's header/transport/
-    // status - no separate hr() rule rows).
-    return @min(spectrum_rows, rows -| ((if (compact) @as(usize, 7) else 10) + bands));
+    // Reserve the Hz labels and the outer header, transport, prompt and status.
+    return @min(spectrum_rows, rows -| (bodyRow0(compact) + 1 + bands + 4));
+}
+
+pub const ParamWindow = struct {
+    first: usize,
+    end: usize,
+
+    pub fn contains(self: ParamWindow, pos: usize) bool {
+        return pos >= self.first and pos < self.end;
+    }
+};
+
+/// Keep the selected parameter visible even when the graph has shrunk
+/// to zero or a plugin exposes more parameters than there are screen rows.
+pub fn paramWindow(rows: usize, row0: usize, count: usize, selected: usize) ParamWindow {
+    const height = @min(count, rows -| (row0 + 4));
+    const first = @min(selected -| (height / 2), count - height);
+    return .{ .first = first, .end = first + height };
 }
 
 // EQ overview row: a 3-char gutter, then a 5-char cell per band
@@ -1459,7 +1474,7 @@ pub fn handleMouse(app: *App, ev: modal_mod.MouseEvent, row: usize, cols: u16, v
         return;
     }
     const body0 = bodyRow0(compact);
-    if (row < body0) return; // title / hint / section rows - not interactive
+    if (row < body0 or row >= view_rows -| 4) return;
     const rel = row - body0;
 
     // zig fmt: off
@@ -1488,9 +1503,12 @@ pub fn handleMouse(app: *App, ev: modal_mod.MouseEvent, row: usize, cols: u16, v
             }
             return;
         }
-        if (rel < detail_row0 or rel >= detail_row0 + eq_fields_per_band) return;
-        const cur_band = eqBandField(app.fx_param).band;
-        const idx = cur_band * eq_fields_per_band + (rel - detail_row0);
+        if (rel < detail_row0) return;
+        const bf = eqBandField(app.fx_param);
+        const window = paramWindow(view_rows, body0 + detail_row0, eq_fields_per_band, bf.field);
+        const field = window.first + (rel - detail_row0);
+        if (!window.contains(field)) return;
+        const idx = bf.band * eq_fields_per_band + field;
         switch (ev.kind) {
             // Clicking a specific field row is the mouse equivalent of
             // enter - it goes straight into that field's submenu.
@@ -1504,11 +1522,14 @@ pub fn handleMouse(app: *App, ev: modal_mod.MouseEvent, row: usize, cols: u16, v
         return;
     }
 
-    if (rel >= visibleParamCount(app, unit.kind(), &unit.payload)) return;
+    const count = visibleParamCount(app, unit.kind(), &unit.payload);
+    const window = paramWindow(view_rows, body0, count, displayPos(unit.kind(), count, app.fx_param));
+    if (!window.contains(window.first + rel)) return;
+    const idx = displayAt(unit.kind(), count, window.first + rel);
     switch (ev.kind) {
-        .press => { history.flushFxNudge(app); app.fx_param = displayAt(unit.kind(), visibleParamCount(app, unit.kind(), &unit.payload), rel); if (ev.button == .middle) resetMouseParam(app, target); },
+        .press => { history.flushFxNudge(app); app.fx_param = idx; if (ev.button == .middle) resetMouseParam(app, target); },
         .scroll_up, .scroll_down => {
-            app.fx_param = displayAt(unit.kind(), visibleParamCount(app, unit.kind(), &unit.payload), rel);
+            app.fx_param = idx;
             nudgeMouse(app, target, ev);
         },
         else => {},

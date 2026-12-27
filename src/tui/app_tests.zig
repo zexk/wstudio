@@ -10963,6 +10963,35 @@ test "FX strip modifier mouse gestures reorder bypass and remove" {
     try std.testing.expectEqual(@as(usize, 2), fx.units.items.len);
 }
 
+test "FX panel: the EQ and selected band controls fit above the transport" {
+    try expectFxPanelFits(.eq, "dyn amt", "dyn thr", spectrum_ed.eq_field_dyn_threshold);
+}
+
+test "FX panel: the final compressor rows stay visible and clickable" {
+    try expectFxPanelFits(.mb_comp, "hi-mkup", "hi-ratio", 14);
+}
+
+fn expectFxPanelFits(kind: ws.FxKind, last: []const u8, previous: []const u8, field: usize) !void {
+    var app = try testApp();
+    defer app.deinit();
+    _ = try app.session.racks.items[0].fx.insert(app.allocator, 0, kind, app.session.project.sample_rate);
+    typeKeys(&app, "s");
+    if (kind == .eq) app.handleKey(.enter, 0);
+
+    var buf: [64 * 1024]u8 = undefined;
+    for ([_]u16{ 24, 14, 16, 20, 42 }) |rows| {
+        app.fx_param = 0;
+        typeKeys(&app, "k");
+        var w = std.Io.Writer.fixed(&buf);
+        try tui_mod.draw(&app, &w, .{ .cols = 80, .rows = rows });
+        try std.testing.expectEqual(rows, std.mem.count(u8, w.buffered(), "\r\n") + 1);
+        try std.testing.expect(try renderedRow(w.buffered(), last) < rows - 3);
+        const y = try renderedRow(w.buffered(), previous);
+        app.handleMouse(.{ .x = 10, .y = y, .button = .left, .kind = .press }, 80, rows, 0);
+        try std.testing.expectEqual(field, app.fx_param);
+    }
+}
+
 test "clicking the EQ band-detail rows lands on the field actually drawn there" {
     // Regression: the click-side row math carried its own hand-copied
     // flat-offset constants instead of sharing the render side's formula,
