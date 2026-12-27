@@ -5,20 +5,14 @@ const types = @import("../core/types.zig");
 const dsp = @import("device.zig");
 const crossover = @import("crossover.zig");
 
-/// LR4 lowpass magnitude at `hz` for a crossover at `fc`: two Butterworth
-/// stages in series, so the second-order `1/sqrt(1 + x^4)` squared. -6 dB at
-/// the crossover, which is what makes the pair sum to unity.
-fn lr4Low(hz: f32, fc: f32) f32 {
-    const x = hz / @max(fc, 1.0);
-    const x4 = x * x * x * x;
-    return 1.0 / (1.0 + x4);
-}
-
-/// The highpass half of the same pair.
-fn lr4High(hz: f32, fc: f32) f32 {
-    const x = hz / @max(fc, 1.0);
-    const x4 = x * x * x * x;
-    return x4 / (1.0 + x4);
+/// The splitter is bilinear, so the two Butterworth stages see a ratio
+/// of prewarped frequencies. Hz alone overstates the stopband near Nyquist.
+fn lr4(hz: f32, fc: f32, sr: f32) struct { low: f32, high: f32 } {
+    if (hz >= sr * 0.5) return .{ .low = 0, .high = 1 };
+    const cutoff = std.math.clamp(fc, 20, @max(20, sr * 0.45));
+    const x = @tan(std.math.pi * hz / sr) / @tan(std.math.pi * cutoff / sr);
+    const x4: f64 = @as(f64, x) * x * x * x;
+    return .{ .low = @floatCast(1 / (1 + x4)), .high = @floatCast(x4 / (1 + x4)) };
 }
 
 pub const CrossoverFx = struct {
@@ -107,8 +101,8 @@ pub const CrossoverFx = struct {
     /// summing magnitudes is the network's real response and not an
     /// approximation of one. The allpass compensation drops out at unity.
     pub fn responseDb(self: *const CrossoverFx, hz: f32) f32 {
-        const lo = std.math.clamp(self.xover_lo_hz, 20, 20_000);
-        const hi = std.math.clamp(self.xover_hi_hz, 20, 20_000);
+        const lo = lr4(hz, self.xover_lo_hz, self.sample_rate);
+        const hi = lr4(hz, self.xover_hi_hz, self.sample_rate);
         const gains = [3]f32{
             types.dbToGain(dsp.sanitizeParam(self.low_gain_db, -60, 24, 0)),
             types.dbToGain(dsp.sanitizeParam(self.mid_gain_db, -60, 24, 0)),
@@ -122,9 +116,9 @@ pub const CrossoverFx = struct {
         const any_solo = solos[0] or solos[1] or solos[2];
 
         const bands = [3]f32{
-            lr4Low(hz, lo),
-            lr4High(hz, lo) * lr4Low(hz, hi),
-            lr4High(hz, lo) * lr4High(hz, hi),
+            lo.low,
+            lo.high * hi.low,
+            lo.high * hi.high,
         };
         var sum: f32 = 0;
         for (bands, gains, solos) |band, gain, solo| {
@@ -205,5 +199,26 @@ test "the plotted response matches what the crossover actually does" {
         const rms: f32 = @floatCast(@sqrt(sum / @as(f64, @floatFromInt(buf.len - from))));
         const measured_db = types.gainToDb(rms) - types.gainToDb(0.25 / @sqrt(2.0));
         try std.testing.expectApproxEqAbs(effect.responseDb(hz), measured_db, 1.0);
+    }
+}
+
+test "the mid solo plot follows the digital rolloff near Nyquist" {
+    for ([_]u32{ 48000, 8000 }) |rate| {
+        var effect = CrossoverFx.init(rate);
+        effect.setXovers(200, 10000);
+        effect.mid_solo = 1;
+        const hz: f32 = if (rate == 48000) 16000 else 3600;
+        var buf: [4800 * 2]types.Sample = undefined;
+        for (0..4800) |i| {
+            const t = @as(f64, @floatFromInt(i)) / effect.sample_rate;
+            const sample: f32 = @floatCast(@sin(2 * std.math.pi * hz * t));
+            buf[2 * i] = sample;
+            buf[2 * i + 1] = sample;
+        }
+        effect.processBlock(&buf);
+        var power: f64 = 0;
+        for (buf[4800..]) |s| power += @as(f64, s) * s;
+        const measured = types.gainToDb(@floatCast(@sqrt(power / 2400)));
+        try std.testing.expectApproxEqAbs(measured, effect.responseDb(hz), 0.1);
     }
 }
