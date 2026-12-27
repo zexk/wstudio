@@ -307,6 +307,7 @@ pub const StepRangeClip = struct {
     /// spans every row. Only this band is allocated, and only it is freed.
     row_lo: u8 = 0,
     row_hi: u8 = DrumMachine.max_pads - 1,
+    linewise: bool,
     notes: [DrumMachine.max_pads][]?DrumMachine.MidiNote,
 
     pub fn deinit(self: *const StepRangeClip, allocator: std.mem.Allocator) void {

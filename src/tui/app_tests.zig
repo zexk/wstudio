@@ -1612,6 +1612,45 @@ test "slicer grid: split undo and redo keep choke groups with their slices" {
     try std.testing.expectEqual(2, sl.choke_group[0]);
 }
 
+test "slicer grid: visual edits respect the current slice count" {
+    var app = try slicerGridApp();
+    defer app.deinit();
+    const sl = app.slicerInst();
+    sl.sliceInto(4);
+    sl.toggleStep(3, 0);
+    sl.sliceInto(2);
+    sl.toggleStep(0, 0);
+    typeKeys(&app, "V");
+    app.handleKey(.enter, 0);
+    typeKeys(&app, "i");
+    try std.testing.expect(sl.stepActive(1, 0));
+    typeKeys(&app, "j");
+    try std.testing.expect(sl.stepActive(1, 0));
+    app.handleKey(.escape, 0);
+    typeKeys(&app, "d");
+    try std.testing.expect(!sl.stepActive(1, 0));
+    sl.sliceInto(4);
+    try std.testing.expect(sl.stepActive(3, 0));
+}
+
+test "slicer grid: visual pastes clamp blocks and keep linewise rows after resizing" {
+    var app = try slicerGridApp();
+    defer app.deinit();
+    const sl = app.slicerInst();
+    sl.sliceInto(2);
+    sl.toggleStep(0, 0);
+    sl.toggleStep(1, 1);
+    typeKeys(&app, "vjylp");
+    try std.testing.expect(sl.stepActive(0, 8));
+    try std.testing.expect(sl.stepActive(1, 9));
+    typeKeys(&app, "Vy");
+    sl.sliceInto(4);
+    typeKeys(&app, "lp");
+    try std.testing.expect(sl.stepActive(0, 16));
+    try std.testing.expect(sl.stepActive(1, 17));
+    try std.testing.expect(!sl.stepActive(2, 9));
+}
+
 test "slicer grid: visual-line range yank/paste and dot-repeat" {
     var app = try slicerGridApp();
     defer app.deinit();
@@ -3825,10 +3864,10 @@ test "step-grid visual edit moves reverses and inverts selected hits" {
 test "linewise pastes keep their own rows, blockwise pastes follow the cursor row" {
     // A full-height yank must not slide down just because the cursor sits
     // on row 3 - that would turn a whole-grid copy into a transposition.
-    const linewise = .{ .row_lo = @as(u8, 0), .row_hi = @as(u8, 15) };
+    const linewise = .{ .linewise = true, .row_lo = @as(u8, 0), .row_hi = @as(u8, 15) };
     try std.testing.expectEqual(@as(usize, 0), step_grid.pasteBaseRow(linewise, 3, 16));
     // A 2-row block lands on the cursor row, clamped so it stays in-grid.
-    const block = .{ .row_lo = @as(u8, 4), .row_hi = @as(u8, 5) };
+    const block = .{ .linewise = false, .row_lo = @as(u8, 4), .row_hi = @as(u8, 5) };
     try std.testing.expectEqual(@as(usize, 3), step_grid.pasteBaseRow(block, 3, 16));
     try std.testing.expectEqual(@as(usize, 14), step_grid.pasteBaseRow(block, 15, 16));
 }

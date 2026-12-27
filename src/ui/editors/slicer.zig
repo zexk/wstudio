@@ -618,8 +618,7 @@ fn clearSliceRow(app: *App) void {
     app.setStatus("cleared slice {d}'s row", .{@as(u32, app.slicer_cursor[0]) + 1});
 }
 
-/// `yy`: yank the whole pattern as a full-width range (the slicer has no
-/// pattern variants, so range paste at step 0 reproduces it exactly).
+/// `yy` yanks all active rows as a full-width range.
 fn yankWholePattern(app: *App) void {
     const sl = app.slicerInst();
     const save_cursor = app.slicer_cursor[1];
@@ -772,7 +771,7 @@ fn exitVisual(app: *App) void {
 /// `v`, every slice under `V` (a null anchor) - and every slice for the
 /// operator forms too, which never set one.
 fn sliceRange(app: *App) step_grid.RowRange {
-    return step_grid.rowRange(u8, app.slicer_visual_slice_anchor, @intCast(app.slicer_cursor[0]), Slicer.max_slices);
+    return step_grid.rowRange(u8, app.slicer_visual_slice_anchor, @intCast(app.slicer_cursor[0]), app.slicerInst().slice_count);
 }
 
 /// Yank the selected slice band's steps within the selected range into the
@@ -782,7 +781,7 @@ fn yankSelection(app: *App) void {
     const sl = app.slicerInst();
     const r = step_grid.gridSelectionRange(u16, app.slicer_visual_anchor, app.slicer_cursor[1], app.slicer_grid.ticks(), sl.step_count);
     const rows = sliceRange(app);
-    const clip = step_grid.yankRangeDyn(StepRangeClip, app.allocator, sl, rows, r) catch {
+    const clip = step_grid.yankRangeDyn(StepRangeClip, app.allocator, sl, rows, r, app.slicer_visual_slice_anchor == null) catch {
         app.setStatus("yank failed - out of memory", .{});
         exitVisual(app);
         return;
@@ -823,8 +822,8 @@ fn pasteSelection(app: *App) void {
     };
     const sl = app.slicerInst();
     history.recordSlicer(app, app.slicer_track);
-    const base_row = step_grid.pasteBaseRow(clip, app.slicer_cursor[0], Slicer.max_slices);
-    const n = step_grid.pasteRangeDyn(sl, Slicer.max_slices, clip, app.slicer_cursor[1], base_row);
+    const base_row = step_grid.pasteBaseRow(clip, app.slicer_cursor[0], sl.slice_count);
+    const n = step_grid.pasteRangeDyn(sl, sl.slice_count, clip, app.slicer_cursor[1], base_row);
     app.last_edit = .slicer_range_paste;
     if (n < clip.width)
         app.setStatus("pasted {d} of {d} ticks - ran out of pattern", .{ n, clip.width })

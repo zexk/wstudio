@@ -756,7 +756,7 @@ fn yankSelection(app: *App) void {
     const dm = app.drumMachine();
     const r = step_grid.gridSelectionRange(u16, app.drum_visual_anchor, app.drum_cursor[1], app.drum_grid.ticks(), dm.step_count);
     const rows = padRange(app);
-    const clip = step_grid.yankRangeDyn(StepRangeClip, app.allocator, dm, rows, r) catch {
+    const clip = step_grid.yankRangeDyn(StepRangeClip, app.allocator, dm, rows, r, app.drum_visual_pad_anchor == null) catch {
         app.setStatus("yank failed - out of memory", .{});
         exitVisual(app);
         return;
