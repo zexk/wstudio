@@ -1476,16 +1476,21 @@ pub const PolySynth = struct {
         const safe_velocity = if (std.math.isFinite(velocity)) std.math.clamp(velocity, 0.0, 1.0) else 0.0;
         const safe_art = art.clamped();
         if (self.arp_on) {
-            const was_empty = self.held_count == 0;
+            const before = self.held_count;
             self.pushHeld(note, safe_velocity, safe_art);
             self.arpUpdateLatch();
             // Fresh press from silence: trigger immediately and restart the
             // step clock, rather than waiting out whatever phase happened
             // to be left over (also how a hold-latched arp gets replaced).
-            if (was_empty) {
+            if (before == 0) {
                 self.arp_phase = 0.0;
                 self.arp_index = 0;
                 self.arpFireStep();
+            } else if (self.arp_mode == .chord and self.arp_phase == 0 and
+                self.arp_gate_open and self.held_count > before)
+            {
+                // Simultaneous key presses arrive one at a time.
+                self.noteOnPoly(note, safe_velocity, safe_art);
             }
             return;
         }
@@ -5366,6 +5371,31 @@ test "arp octave range expands the sequence, lowest octave first" {
     try std.testing.expectEqual(@as(u7, 72), arpFiredNote(&synth));
     try std.testing.expectEqual(@as(u7, 84), arpFiredNote(&synth));
     try std.testing.expectEqual(@as(u7, 60), arpFiredNote(&synth)); // wraps
+}
+
+test "arp chord mode plays simultaneous keys together on the first step" {
+    var s = try testSynth();
+    defer s.deinit();
+    s.arp_on = true;
+    s.arp_mode = .chord;
+    s.noteOn(60, 1);
+    s.noteOnArt(64, 0.75, .{ .pan = 0.5 });
+    s.noteOn(67, 1);
+    s.noteOn(67, 1);
+    var buf: [128]Sample = @splat(0);
+    s.processBlock(&buf);
+    var notes: [3]u7 = undefined;
+    var count: usize = 0;
+    for (s.voices) |v| if (v.active and v.stage != .release) {
+        try std.testing.expect(count < notes.len);
+        notes[count] = v.note;
+        count += 1;
+        if (v.note == 64) {
+            try std.testing.expectEqual(0.75, v.velocity);
+            try std.testing.expectEqual(0.5, v.art.pan);
+        }
+    };
+    try std.testing.expectEqualSlices(u7, &.{ 60, 64, 67 }, notes[0..count]);
 }
 
 test "arp chord mode retriggers every held note together, ignoring octaves" {
