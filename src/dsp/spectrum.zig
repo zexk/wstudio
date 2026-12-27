@@ -145,16 +145,10 @@ pub const SpectrumAnalyzer = struct {
         for (self.mags, 0..) |*m, k| {
             m.* = fft.magnitude(self.real[k], self.imag[k]) * amp_norm;
         }
-        for (&self.band_mags, &self.bands) |*bm, *band| {
-            if (band.last_bin <= band.first_bin) {
-                bm.* = self.mags[band.first_bin];
-            } else {
-                var sum: f32 = 0.0;
-                const count = band.last_bin - band.first_bin + 1;
-                for (self.mags[band.first_bin .. band.last_bin + 1]) |m| sum += m;
-                bm.* = sum / @as(f32, @floatFromInt(count));
-            }
-        }
+        // High bands span many more bins. Averaging a tone with its
+        // silent neighbours makes its displayed peak fall with frequency.
+        for (&self.band_mags, &self.bands) |*bm, band|
+            bm.* = std.mem.max(f32, self.mags[band.first_bin .. band.last_bin + 1]);
 
         fft.toDb(&self.band_mags);
 
@@ -268,4 +262,27 @@ test "SpectrumAnalyzer produces non-zero output for sine" {
 
     try std.testing.expect(max_val > -30.0);
     _ = &max_idx;
+}
+
+fn toneSnapshot(sr: u32, bin: usize, right_gain: f32) !SpectrumSnapshot {
+    var sa = try SpectrumAnalyzer.init(std.testing.allocator, sr);
+    defer sa.deinit(std.testing.allocator);
+    sa.active.store(true, .release);
+    var buf: [default_fft_size * 2]Sample = undefined;
+    for (0..default_fft_size) |i| {
+        const angle = 2 * std.math.pi * @as(f64, @floatFromInt(i * bin)) / default_fft_size;
+        const x: Sample = @floatCast(@sin(angle));
+        buf[i * 2] = x;
+        buf[i * 2 + 1] = right_gain * x;
+    }
+    sa.push(&buf);
+    sa.analyze();
+    return sa.snapshot().?;
+}
+
+test "spectrum gives equal peaks to full-scale bass and treble tones" {
+    for ([_]usize{ 8, 512, 64 }) |bin| {
+        const snap = try toneSnapshot(48_000, bin, 1);
+        try std.testing.expectApproxEqAbs(@as(f32, 0), std.mem.max(f32, &snap.bins), 0.01);
+    }
 }
