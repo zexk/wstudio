@@ -1101,6 +1101,7 @@ pub fn toggleSpectrumPre(app: *App, target: EqTarget) void {
 pub fn eqSpectrumSnapshot(app: *App, target: EqTarget) ?ws.dsp.spectrum.SpectrumSnapshot {
     if (app.eq_spectrum_frozen) {
         if (app.eq_spectrum_frozen_snap) |held| return held;
+        if (!app.session.engine.canFreezeSpectrum()) return null;
     }
     const snapshot = switch (target) {
         .track => app.session.engine.trackSpectrumSnapshot(app.eq_track),

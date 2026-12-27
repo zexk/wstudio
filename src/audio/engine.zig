@@ -481,6 +481,8 @@ pub const Engine = struct {
     /// Control thread only. Shared editor actions can park the analyzer
     /// between two draws of the same graphical effect panel.
     spectrum_request_id: u32 = 0,
+    /// The audio thread acknowledges a selection after resetting the tap.
+    spectrum_applied_id: std.atomic.Value(u32) = .init(0),
     /// `Spsc` is single-producer only, but the control/UI thread isn't the
     /// only one calling `send` - a live MIDI input device dispatches from
     /// its own reader thread (see `MidiIn.dispatch`/`sendMidi` below). A
@@ -1250,10 +1252,14 @@ pub const Engine = struct {
         replaceSidechainSlots(&self.groups[idx].sidechain_sources, sources);
     }
 
+    fn selectsSpectrum(cmd: Command) bool {
+        return cmd == .set_spectrum_active or cmd == .set_spectrum_pre;
+    }
+
     pub fn send(self: *Engine, cmd: Command) bool {
         if (self.commands.push(cmd)) {
             if (cmd == .set_loop) self.requested_loop = cmd.set_loop;
-            if (cmd == .set_spectrum_active) self.spectrum_request_id +%= 1;
+            if (selectsSpectrum(cmd)) self.spectrum_request_id +%= 1;
             return true;
         }
         _ = self.dropped_commands.fetchAdd(1, .monotonic);
@@ -1563,9 +1569,22 @@ pub const Engine = struct {
         return self.master_spectrum.snapshot();
     }
 
+    /// Control thread. Freeze must wait for the requested tap and its first FFT.
+    pub fn canFreezeSpectrum(self: *const Engine) bool {
+        if (self.spectrum_applied_id.load(.acquire) != self.spectrum_request_id) return false;
+        return switch (self.active_spectrum_source) {
+            .master => self.master_spectrum.has_frame.load(.acquire),
+            .track, .group => self.track_spectrum.has_frame.load(.acquire),
+            .none => false,
+        };
+    }
+
     /// Audio thread, or offline owner before it saves the live transport.
     pub fn drainControls(self: *Engine) void {
-        while (self.commands.pop()) |cmd| self.applyCommand(cmd);
+        while (self.commands.pop()) |cmd| {
+            self.applyCommand(cmd);
+            if (selectsSpectrum(cmd)) _ = self.spectrum_applied_id.fetchAdd(1, .release);
+        }
     }
 
     fn drainCommands(self: *Engine) void {

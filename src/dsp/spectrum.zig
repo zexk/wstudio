@@ -42,6 +42,8 @@ pub const SpectrumAnalyzer = struct {
     band_mags: [num_bands]f32,
 
     active: std.atomic.Value(bool),
+    /// Distinguish the reset floor from a complete, silent FFT.
+    has_frame: std.atomic.Value(bool) = .init(false),
     gen: std.atomic.Value(u32),
     bin_atomics: [num_bands]std.atomic.Value(u32),
 
@@ -100,6 +102,7 @@ pub const SpectrumAnalyzer = struct {
     }
 
     pub fn reset(self: *SpectrumAnalyzer) void {
+        self.has_frame.store(false, .release);
         self.accumulated = 0;
         self.gen.store(self.gen.load(.acquire) +% 1, .release);
         for (&self.bin_atomics) |*bin| bin.store(@bitCast(@as(f32, -120.0)), .monotonic);
@@ -177,6 +180,7 @@ pub const SpectrumAnalyzer = struct {
             a.store(@bitCast(m), .monotonic);
         }
         self.gen.store(self.gen.load(.monotonic) +% 1, .release);
+        self.has_frame.store(true, .release);
 
         const hop = self.hop_size;
         if (self.accumulated > hop) {

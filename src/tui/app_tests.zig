@@ -14057,11 +14057,13 @@ test "spectrum freeze captures the EQ reading at the time of the toggle" {
     spectrum_ed.switchToTrack(&app, 0);
     app.session.engine.drainControls();
     const analyzer = &app.session.engine.track_spectrum;
-    analyzer.bin_atomics[12].store(@bitCast(@as(f32, -6)), .monotonic);
+    const tone = [_]types.Sample{ 0.5, 0.5, 0, 0, -0.5, -0.5, 0, 0 } ** 512;
+    analyzer.push(&tone);
+    analyzer.analyze();
     spectrum_ed.toggleSpectrumFreeze(&app, .track);
     analyzer.reset();
     const held = app.eq_spectrum_frozen_snap orelse return error.MissingFrozenReading;
-    try std.testing.expectEqual(@as(f32, -6), held.bins[12]);
+    try std.testing.expectApproxEqAbs(@as(f32, -6.02), std.mem.max(f32, &held.bins), 0.01);
     try std.testing.expectEqual(held, spectrum_ed.eqSpectrumSnapshot(&app, .track).?);
     spectrum_ed.toggleSpectrumFreeze(&app, .track);
     try std.testing.expect(app.eq_spectrum_frozen_snap == null);
@@ -14124,4 +14126,41 @@ test "spectrum dB range changes the visible noise floor" {
         try std.testing.expectEqual(span == 96, std.mem.indexOf(u8, frame[0..hz], "⣿") != null);
         try std.testing.expectEqual(span == 96, std.mem.indexOf(u8, frame[0..hz], "-40dB") != null);
     }
+}
+
+test "a frozen spectrum waits for the new tap after a focus change" {
+    var app = try testApp();
+    defer app.deinit();
+    const fx = &app.session.racks.items[0].fx;
+    _ = try fx.insert(app.session.allocator, 0, .eq, 48_000);
+    _ = try fx.insert(app.session.allocator, 1, .eq, 48_000);
+    spectrum_ed.switchToTrack(&app, 0);
+    const engine = app.session.engine;
+    engine.drainControls();
+    const analyzer = &engine.track_spectrum;
+    const signal = [_]types.Sample{ 1, 1, 0, 0, -1, -1, 0, 0 } ** 512;
+    analyzer.push(&signal);
+    analyzer.analyze();
+    spectrum_ed.toggleSpectrumFreeze(&app, .track);
+    try std.testing.expect(app.eq_spectrum_frozen_snap != null);
+
+    spectrum_ed.setFocus(&app, .track, 1);
+    // The control thread can draw before the audio callback runs.
+    try std.testing.expect(spectrum_ed.eqSpectrumSnapshot(&app, .track) == null);
+    engine.drainControls();
+    try std.testing.expect(spectrum_ed.eqSpectrumSnapshot(&app, .track) == null);
+    const quiet = [_]types.Sample{0} ** signal.len;
+    analyzer.push(&quiet);
+    analyzer.analyze();
+    const reading = spectrum_ed.eqSpectrumSnapshot(&app, .track) orelse return error.MissingFrozenReading;
+    try std.testing.expect(std.mem.allEqual(f32, &reading.bins, -120));
+
+    spectrum_ed.toggleSpectrumPre(&app, .track);
+    try std.testing.expect(spectrum_ed.eqSpectrumSnapshot(&app, .track) == null);
+    engine.drainControls();
+    try std.testing.expect(spectrum_ed.eqSpectrumSnapshot(&app, .track) == null);
+    analyzer.push(&signal);
+    analyzer.analyze();
+    const pre = spectrum_ed.eqSpectrumSnapshot(&app, .track) orelse return error.MissingFrozenReading;
+    try std.testing.expectApproxEqAbs(@as(f32, 0), std.mem.max(f32, &pre.bins), 0.01);
 }
