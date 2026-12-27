@@ -7299,6 +7299,34 @@ test "synth envelope modified nudge changes curve, not duration" {
     try std.testing.expectEqual(@as(u16, 16), app.synth_cursor);
 }
 
+test "wt.table undo and redo swap imported audio and bundled waveforms" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try redirectHome(&tmp);
+    var app = try App.init(std.testing.allocator, std.testing.io);
+    defer app.deinit();
+    try app.session.setInstrument(0, .poly_synth);
+    app.view = .synth_editor;
+    app.synth_track = 0;
+    var wav_buf: [96]u8 = undefined;
+    var fw = std.Io.Writer.fixed(&wav_buf);
+    try ws.wav.write(&fw, app.session.project.sample_rate, 1, &.{ 0.25, -0.5, 0.75, -1.0 }, .pcm16);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "wave.wav", .data = fw.buffered() });
+    var path_buf: [128]u8 = undefined;
+    const path = try std.fmt.bufPrint(&path_buf, ".zig-cache/tmp/{s}/wave.wav", .{&tmp.sub_path});
+    for (ws.dsp.PolySynth.wt_table_ids) |id| {
+        app.synth_cursor = id;
+        const before = try savedProject(&app);
+        defer std.testing.allocator.free(before);
+        commands_load.loadWavetableFromPath(&app, ws.dsp.PolySynth.wtTableSlot(id).?, path);
+        try expectUndoRedo(&app, before);
+        const imported = try savedProject(&app);
+        defer std.testing.allocator.free(imported);
+        typeKeys(&app, "l");
+        try expectUndoRedo(&app, imported);
+    }
+}
+
 test "wt.table h/l picks a bundled wavetable, wrapping past both ends" {
     const Bundled = ws.dsp.synth.BundledWavetable;
     var app = try testApp();

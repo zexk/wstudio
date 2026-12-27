@@ -303,6 +303,12 @@ pub const Entry = union(enum) {
     scale: ?ws.theory.Scale,
     fx: FxState,
     param_nudge: ParamNudgeState,
+    wavetable: struct {
+        track: u16,
+        slot: ws.dsp.PolySynth.OscSlot,
+        table: ws.dsp.wavetable.Wavetable,
+        bundled: ?ws.dsp.synth.BundledWavetable,
+    },
     mod_target: ModTargetState,
     swing: SwingState,
     mixer: MixerState,
@@ -332,6 +338,7 @@ pub const Entry = union(enum) {
             },
             .fx => |*f| f.deinit(allocator),
             .scale, .param_nudge, .drum_spread => {},
+            .wavetable => |*w| ws.dsp.wavetable.deinit(&w.table, allocator),
             .mod_target => {},
             .swing => {},
             .mixer => {},
@@ -352,6 +359,7 @@ pub const Entry = union(enum) {
             .scale => "scale",
             .fx => "fx",
             .param_nudge => "param",
+            .wavetable => "wavetable",
             .mod_target => "mod target",
             .swing => "swing",
             .mixer => "mixer",
@@ -518,6 +526,7 @@ fn retargetStack(stack: *std.ArrayListUnmanaged(Entry), allocator: std.mem.Alloc
             },
             .sections, .scale => {}, // arrangement-wide, names no track
             .param_nudge => |*p| if (remap.apply(p.track)) |nt| { p.track = nt; } else { keep = false; },
+            .wavetable => |*w| if (remap.apply(w.track)) |nt| { w.track = nt; } else { keep = false; },
             .mod_target => |*m| if (remap.apply(m.track)) |nt| { m.track = nt; } else { keep = false; },
             .swing => |*s| if (remap.apply(s.track)) |nt| { s.track = nt; } else { keep = false; },
             .mixer => |*m| switch (m.target) {

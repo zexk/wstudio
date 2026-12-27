@@ -479,11 +479,13 @@ pub fn loadWavetableFromPath(app: *App, slot: ws.dsp.PolySynth.OscSlot, path: []
     };
     const data = readFileForLoad(app, "load", path) orelse return;
     defer app.allocator.free(data);
-    s.loadWavetable(slot, data) catch |e| {
+    var table = ws.dsp.wavetable.fromWav(app.allocator, data) catch |e| {
         app.setStatus("load: parse error: {s}", .{@errorName(e)});
         return;
     };
-    app.dirty = true;
+    var bundled: ?ws.dsp.synth.BundledWavetable = null;
+    s.swapWavetable(slot, &table, &bundled);
+    history.push(app, .{ .wavetable = .{ .track = @intCast(app.cursor), .slot = slot, .table = table, .bundled = bundled } });
     app.setStatus("wavetable loaded into osc {s}: {s}", .{ @tagName(slot), std.fs.path.basename(path) });
 }
 

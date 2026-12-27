@@ -964,9 +964,7 @@ fn adjustModifiedParam(app: *App, steps: i32) void {
 /// `wt.table`'s `h`/`l`, applied here on the control thread rather than over
 /// the engine queue every other param takes: picking a table reloads it and
 /// rebuilds its band-limited mip levels, which allocates and runs an FFT,
-/// and the audio thread must do neither. Same direct-mutation path
-/// `:load` already uses, and like it the swap isn't undoable - the
-/// slot holds audio, not a value `set_track_param_abs` could restore.
+/// and the audio thread must do neither. Undo owns the displaced audio.
 fn stepWtTable(app: *App, synth: *ws.dsp.PolySynth, slot: ws.dsp.PolySynth.OscSlot, steps: i32) void {
     if (steps == 0) return;
     const Bundled = ws.dsp.synth.BundledWavetable;
@@ -975,15 +973,13 @@ fn stepWtTable(app: *App, synth: *ws.dsp.PolySynth, slot: ws.dsp.PolySynth.OscSl
     // bundled ring at its first entry rather than refusing to move.
     const cur: i32 = if (synth.wtBundled(slot)) |kind| @intFromEnum(kind) else 0;
     const next: Bundled = @enumFromInt(@mod(cur + steps, n));
-    synth.selectBundledWavetables(
-        if (slot == .a) next else null,
-        if (slot == .b) next else null,
-        if (slot == .c) next else null,
-    ) catch |e| {
+    var table = ws.dsp.wavetable.loadBundled(app.allocator, next) catch |e| {
         app.setStatus("wt.table: {s}", .{@errorName(e)});
         return;
     };
-    app.dirty = true;
+    var bundled: ?Bundled = next;
+    synth.swapWavetable(slot, &table, &bundled);
+    history.push(app, .{ .wavetable = .{ .track = app.synth_track, .slot = slot, .table = table, .bundled = bundled } });
     app.setStatus("osc {s} wavetable: {s}", .{ @tagName(slot), @tagName(next) });
 }
 

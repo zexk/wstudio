@@ -827,6 +827,14 @@ fn applyEntry(app: *App, entry: undo_mod.Entry) ?undo_mod.Entry {
             }
             return .{ .param_nudge = displaced };
         },
+        .wavetable => |w| {
+            if (w.track >= app.session.racks.items.len) return null;
+            const inst = &app.session.racks.items[w.track].instrument;
+            if (inst.* != .poly_synth) return null;
+            var displaced = w;
+            inst.poly_synth.swapWavetable(w.slot, &displaced.table, &displaced.bundled);
+            return .{ .wavetable = displaced };
+        },
         .mod_target => |m| {
             if (m.track >= app.session.racks.items.len) return null;
             const synth = switch (app.session.racks.items[m.track].instrument) {
