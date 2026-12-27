@@ -710,6 +710,10 @@ pub fn cmdScale(app: *App, args: []const u8) void {
         app.setScale(null);
         return;
     }
+    app.setScale(parseScale(app, trimmed) orelse return);
+}
+
+pub fn parseScale(app: *App, trimmed: []const u8) ?theory.Scale {
     var it = std.mem.splitScalar(u8, trimmed, ' ');
     const first = it.next().?;
     const rest = std.mem.trim(u8, it.rest(), " ");
@@ -719,20 +723,20 @@ pub fn cmdScale(app: *App, args: []const u8) void {
     if (theory.ScaleType.parse(first) == null) {
         root = theory.parsePitchClass(first) orelse {
             app.setStatus("scale: unknown root or type '{s}'", .{first});
-            return;
+            return null;
         };
         type_str = rest;
     }
     const kind: theory.ScaleType = if (type_str.len > 0)
         theory.ScaleType.parse(type_str) orelse {
             app.setStatus("scale: unknown type '{s}' (try major/minor/dorian/…)", .{type_str});
-            return;
+            return null;
         }
     else if (app.session.project.scale) |s|
         s.kind
     else
         .major;
-    app.setScale(.{ .root = root, .kind = kind });
+    return .{ .root = root, .kind = kind };
 }
 
 /// `:tuning [<name> [<root>]]` - the temperament pitched instruments play

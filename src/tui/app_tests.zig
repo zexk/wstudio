@@ -10027,6 +10027,8 @@ test ":snap-scale pulls off-scale notes onto the nearest tone, and sets the scal
     try std.testing.expectEqual(@as(u7, 61), pp.notes[0].pitch);
 
     // Args set the scale first, exactly as :scale parses them.
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
     commands.run(&app, "snap-scale d minor");
     try std.testing.expectEqual(@as(?u4, 2), if (app.session.project.scale) |s| s.root else null);
     try std.testing.expectEqual(@as(u7, 60), pp.notes[0].pitch); // C# -> C
@@ -10036,8 +10038,18 @@ test ":snap-scale pulls off-scale notes onto the nearest tone, and sets the scal
     // Idempotent, and undoable as one step.
     commands.run(&app, "snap-scale");
     try std.testing.expectEqual(@as(u7, 60), pp.notes[0].pitch);
-    history.doUndo(&app);
-    try std.testing.expectEqual(@as(u7, 61), pp.notes[0].pitch);
+    try expectUndoRedo(&app, before);
+}
+
+test ":snap-scale and :scale undo and redo changes that move no notes" {
+    var app = try pianoRollApp();
+    defer app.deinit();
+    for ([_][]const u8{ "snap-scale d minor", "scale f major", "scale off" }) |line| {
+        const before = try savedProject(&app);
+        defer std.testing.allocator.free(before);
+        commands.run(&app, line);
+        try expectUndoRedo(&app, before);
+    }
 }
 
 test ":scale Tab cycles off, root pitch classes, then scale-type names" {

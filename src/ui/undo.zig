@@ -27,6 +27,8 @@ pub const MelodicState = struct {
     length_beats: f64,
     notes: []Note, // owned
     clip_start_tick: ?u32 = null,
+    /// Only an inline :snap-scale changes the key together with the notes.
+    scale: ?struct { value: ?ws.theory.Scale } = null,
     clip: ?struct { tick: u32, displaced: ?Clip.Melodic = null } = null,
 
     pub fn deinit(self: *MelodicState, allocator: std.mem.Allocator) void {
@@ -291,6 +293,7 @@ pub const Entry = union(enum) {
     /// `.lanes` already carries them, but a section edit touches no clip, so
     /// snapshotting every lane to undo one marker would be wasteful.
     sections: []Section,
+    scale: ?ws.theory.Scale,
     fx: FxState,
     param_nudge: ParamNudgeState,
     mod_target: ModTargetState,
@@ -321,7 +324,7 @@ pub const Entry = union(enum) {
                 allocator.free(s);
             },
             .fx => |*f| f.deinit(allocator),
-            .param_nudge => {},
+            .scale, .param_nudge => {},
             .mod_target => {},
             .swing => {},
             .mixer => {},
@@ -339,6 +342,7 @@ pub const Entry = union(enum) {
             .slicer => "slicer",
             .lane, .lanes => "clip",
             .sections => "section",
+            .scale => "scale",
             .fx => "fx",
             .param_nudge => "param",
             .mod_target => "mod target",
@@ -504,7 +508,7 @@ fn retargetStack(stack: *std.ArrayListUnmanaged(Entry), allocator: std.mem.Alloc
                 ml.lanes.shrinkRetainingCapacity(kept);
                 if (kept == 0) keep = false;
             },
-            .sections => {}, // arrangement-wide, names no track
+            .sections, .scale => {}, // arrangement-wide, names no track
             .param_nudge => |*p| if (remap.apply(p.track)) |nt| { p.track = nt; } else { keep = false; },
             .mod_target => |*m| if (remap.apply(m.track)) |nt| { m.track = nt; } else { keep = false; },
             .swing => |*s| if (remap.apply(s.track)) |nt| { s.track = nt; } else { keep = false; },

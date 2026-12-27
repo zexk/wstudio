@@ -1329,8 +1329,10 @@ pub const App = struct {
     }
 
     pub fn setScale(self: *App, scale: ?ws.theory.Scale) void {
-        self.session.project.scale = scale;
-        self.dirty = true;
+        if (!std.meta.eql(self.session.project.scale, scale)) {
+            history.push(self, .{ .scale = self.session.project.scale });
+            self.session.project.scale = scale;
+        }
         if (scale) |active|
             self.setStatus("scale: {s} {s}", .{ ws.theory.pitchClassName(active.root), active.kind.label() })
         else

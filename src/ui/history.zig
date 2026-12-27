@@ -78,6 +78,10 @@ fn melodicClipAt(app: *App, track: u16, tick: u32) ?*ws.Clip.Melodic {
 fn restoreMelodic(app: *App, m: undo_mod.MelodicState, displaced: *undo_mod.MelodicState) void {
     const pp = &app.session.racks.items[m.track].pattern_player.?;
     pp.setNotes(m.notes, m.length_beats);
+    if (m.scale) |scale| {
+        displaced.scale = .{ .value = app.session.project.scale };
+        app.session.project.scale = scale.value;
+    }
     displaced.clip = null;
     if (m.clip) |clip| {
         const content = clip.displaced orelse ws.Clip.Melodic{ .notes = m.notes, .length_beats = m.length_beats };
@@ -691,6 +695,11 @@ fn applyEntry(app: *App, entry: undo_mod.Entry) ?undo_mod.Entry {
             restoreSections(app, ml.sections);
             if (app.session.song_mode) app.session.rebuildSongData();
             return displaced;
+        },
+        .scale => |scale| {
+            const displaced = app.session.project.scale;
+            app.session.project.scale = scale;
+            return .{ .scale = displaced };
         },
         .sections => |s| {
             const displaced = dupeSections(app) orelse return null;
