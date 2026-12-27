@@ -829,6 +829,23 @@ test "command validation rejects arguments on commands that take none" {
     }
 }
 
+test "command validation rejects invalid scales before snapping to a previous scale" {
+    var app = try pianoRollApp();
+    defer app.deinit();
+    const pp = &app.session.racks.items[0].pattern_player.?;
+    pp.addNote(.{ .pitch = 61, .start_beat = 0, .duration_beat = 0.25 });
+    commands.run(&app, "scale C major");
+    app.dirty = false;
+    commands.run(&app, "snap-scale nonsense");
+    try std.testing.expectEqual(@as(u7, 61), pp.notes[0].pitch);
+    try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], "unknown") != null);
+    commands.run(&app, "scale minor junk");
+    try std.testing.expectEqual(.major, app.session.project.scale.?.kind);
+    try std.testing.expect(!app.dirty);
+    commands.run(&app, "snap-scale C   major");
+    try std.testing.expect(pp.notes[0].pitch != 61);
+}
+
 test ":export-midi protects project and failed-write destinations" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

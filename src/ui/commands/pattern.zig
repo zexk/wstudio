@@ -28,7 +28,6 @@ const commands = @import("../commands.zig");
 const path_buf_len = commands.path_buf_len;
 const parseFiniteFloat = commands.parseFiniteFloat;
 const expandHome = commands.expandHome;
-const cmdScale = commands.cmdScale;
 
 const resolveMelodic = cu.resolveMelodic;
 const cursorDrumTrack = cu.cursorDrumTrack;
@@ -539,12 +538,7 @@ pub fn cmdDiscardLengths(app: *App, _: []const u8) void {
 /// to and it says so.
 pub fn cmdSnapScale(app: *App, args: []const u8) void {
     const trimmed = std.mem.trim(u8, args, " ");
-    if (trimmed.len > 0) {
-        cmdScale(app, trimmed);
-        // A bad root/type already reported itself; don't then snap to a
-        // stale scale the user didn't ask for.
-        if (app.session.project.scale == null) return;
-    }
+    if (trimmed.len > 0 and !commands.applyScale(app, trimmed)) return;
     const scale = app.session.project.scale orelse {
         app.setStatus("snap-scale: no scale set - :scale <root> <type> first", .{});
         return;
