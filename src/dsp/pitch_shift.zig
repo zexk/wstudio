@@ -192,6 +192,7 @@ pub const PitchShift = struct {
         const formant = dsp.sanitizeParam(self.formant, min_formant, max_formant, 0.0);
 
         if (self.isUnity()) {
+            if (!self.first_shift or self.pending_len != 0) self.reset();
             // Nothing to do, and running the shifter at unity would still
             // cost its latency and a little smearing.
             for (buf) |*s| s.* = dsp.sanitizeParam(s.*, -16.0, 16.0, 0.0);
@@ -424,4 +425,19 @@ test "an idle shifter reports no latency, because it adds none" {
 
     shifter.semitones = 7.0;
     try std.testing.expect(shifter.device().latencyFrames() > 0);
+}
+
+test "returning to unity discards the previous shifted audio" {
+    var shifter = try PitchShift.init(std.testing.allocator, 48_000);
+    defer shifter.deinit(std.testing.allocator);
+    shifter.semitones = 7;
+    var tone = [_]Sample{ 0.5, -0.5 } ** 1025;
+    shifter.processBlock(&tone);
+
+    shifter.semitones = 0;
+    var silence = [_]Sample{0} ** (8192 * 2);
+    shifter.processBlock(&silence);
+    shifter.semitones = 7;
+    shifter.processBlock(&silence);
+    for (silence) |s| try std.testing.expect(@abs(s) < 1e-6);
 }
