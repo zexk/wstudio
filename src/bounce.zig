@@ -289,6 +289,7 @@ pub const WavRender = struct {
     pub fn commit(self: *WavRender) !void {
         try self.wav_writer.finish();
         try self.file_writer.interface.flush();
+        try self.file.file.sync(self.io);
         try self.file.replace(self.io);
     }
 
@@ -336,6 +337,7 @@ pub fn writeFile(
     var file = try std.Io.Dir.cwd().createFileAtomic(io, path, .{ .replace = true });
     defer file.deinit(io);
     try file.file.writeStreamingAll(io, encoded);
+    try file.file.sync(io);
     try file.replace(io);
 }
 
@@ -350,6 +352,38 @@ fn resetDevices(session: *Session) void {
     };
     for (session.master_fx.chain(&fx_buf)) |dev| dev.reset();
     session.engine.clearDelays();
+}
+
+test "export preserves WAV and encoded destinations on a late disk error" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var session = try Session.initDefaultWithSampleRate(std.testing.allocator, 48_000);
+    defer session.deinit();
+    const selection: Range = .{ .start_frame = 0, .total_frames = 256, .content_frames = 256, .has_loop_region = false };
+    var io = std.testing.io;
+    var vtable = io.vtable.*;
+    vtable.fileSync = struct {
+        fn fail(_: ?*anyopaque, _: std.Io.File) std.Io.File.SyncError!void {
+            return error.NoSpaceLeft;
+        }
+    }.fail;
+    io.vtable = &vtable;
+    for ([_][]const u8{ "mix.wav", "mix.flac", "mix.ogg" }) |name| {
+        var buf: [128]u8 = undefined;
+        const path = try std.fmt.bufPrint(&buf, ".zig-cache/tmp/{s}/{s}", .{ &tmp.sub_path, name });
+        try tmp.dir.writeFile(std.testing.io, .{ .sub_path = name, .data = "first mix" });
+        writeFile(std.testing.allocator, io, path, &session, selection, .pcm16) catch |err| switch (err) {
+            error.UnsupportedEncoding => continue,
+            error.NoSpaceLeft => {
+                const data = try tmp.dir.readFileAlloc(std.testing.io, name, std.testing.allocator, .limited(32));
+                defer std.testing.allocator.free(data);
+                try std.testing.expectEqualStrings("first mix", data);
+                continue;
+            },
+            else => return err,
+        };
+        return error.MissingSync;
+    }
 }
 
 test "range uses longest pattern and preserves loop selection" {
