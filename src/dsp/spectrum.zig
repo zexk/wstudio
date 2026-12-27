@@ -84,7 +84,8 @@ pub const SpectrumAnalyzer = struct {
         };
         @memset(self.buffer, @splat(0));
         for (self.window, 0..) |*w, i| {
-            w.* = 0.5 * (1.0 - std.math.cos(2.0 * std.math.pi * @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(fsize - 1))));
+            // Periodic Hann gives the same half-scale coherent gain at every FFT size.
+            w.* = 0.5 * (1.0 - std.math.cos(2.0 * std.math.pi * @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(fsize))));
         }
         self.precomputeBands();
         return self;
@@ -326,4 +327,19 @@ test "spectrum peaks use the editor frequency axis at every project rate" {
     const low_rate = try toneSnapshot(8000, 1000, 1);
     // Nothing above the 4 kHz Nyquist limit, even with energy near it.
     for (low_rate.bins[62..]) |db| try std.testing.expectEqual(@as(f32, -120), db);
+}
+
+test "spectrum tone calibration holds for short and long FFT windows" {
+    for ([_]usize{ 64, 256, 2048 }) |size| {
+        var analyzer = try SpectrumAnalyzer.initConfig(std.testing.allocator, 48_000, size, size / 2);
+        defer analyzer.deinit(std.testing.allocator);
+        analyzer.active.store(true, .release);
+        for (0..size) |i| {
+            const x = @sin(std.math.pi / 4.0 * @as(f32, @floatFromInt(i % 8)));
+            analyzer.push(&.{ x, x });
+        }
+        analyzer.analyze();
+        const snap = analyzer.snapshot().?;
+        try std.testing.expectApproxEqAbs(@as(f32, 0), std.mem.max(f32, &snap.bins), 0.001);
+    }
 }
