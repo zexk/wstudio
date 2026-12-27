@@ -9119,6 +9119,24 @@ test "piano roll dot keeps a two-step cut after a repeat at the loop end" {
     try std.testing.expect(pp.noteAt(60, 1.5) != null);
 }
 
+test "piano roll bounds the cursor after a shorter paste, undo, shrink or coarser snap" {
+    var app = try pianoRollApp();
+    defer app.deinit();
+    const pp = &app.session.racks.items[0].pattern_player.?;
+    pp.length_beats = 4;
+    typeKeys(&app, "yy+gGp");
+    try std.testing.expectEqual(@as(u16, 15), app.piano_cursor_step);
+    typeKeys(&app, "+gGu");
+    try std.testing.expectEqual(@as(u16, 15), app.piano_cursor_step);
+    typeKeys(&app, "+gG-");
+    try std.testing.expectEqual(@as(u16, 15), app.piano_cursor_step);
+    typeKeys(&app, "zGn");
+    try std.testing.expect(pp.noteAt(60, 3.5) != null);
+    try std.testing.expectEqual(@as(u16, 7), app.piano_cursor_step);
+    typeKeys(&app, "TgGT");
+    try std.testing.expectEqual(@as(u16, 7), app.piano_cursor_step);
+}
+
 test "piano roll count paste tiles the range yank back-to-back" {
     var app = try pianoRollApp();
     defer app.deinit();

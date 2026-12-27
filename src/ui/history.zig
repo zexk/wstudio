@@ -94,6 +94,7 @@ fn restoreMelodic(app: *App, m: undo_mod.MelodicState, displaced: *undo_mod.Melo
     } else if (app.piano_clip_link) |link| {
         if (link.track == m.track) app.piano_clip_link = null;
     }
+    if (app.piano_track == m.track) @import("editors/piano.zig").clampCursor(app);
 }
 
 /// Snapshot one drum machine's whole pattern bank. Every captured slot's

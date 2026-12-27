@@ -79,7 +79,7 @@ pub fn switchTo(app: *App, track: u16) void {
             for (pp.notes[1..pp.note_count]) |note| {
                 if (note.start_beat < first.start_beat) first = note;
             }
-            app.piano_cursor_step = pattern_mod.clampStep(@round(first.start_beat * stepsPerBeatF(app)));
+            app.piano_cursor_step = pattern_mod.clampStep(@floor(first.start_beat * stepsPerBeatF(app)));
             app.piano_cursor_pitch = first.pitch;
         }
     }
@@ -91,6 +91,7 @@ pub fn switchTo(app: *App, track: u16) void {
     app.piano_stamp = false;
     app.piano_visual_edit = false;
     app.view = .piano_roll;
+    clampCursor(app);
 }
 
 fn cursorChord(app: *App, quality: theory.ChordQuality, inversion: u3) theory.Scale.Chord {
@@ -406,6 +407,7 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
                 const bar: f64 = app.session.project.quarterBeatsPerBar();
                 history.push(app, history.captureMelodic(app, app.piano_track));
                 pp.length_beats = @max(bar, pp.length_beats - bar);
+                clampCursor(app);
                 app.setStatus("loop: {d:.0} beats", .{pp.length_beats});
                 syncLinkedClip(app);
                 return true;
@@ -539,6 +541,11 @@ fn repeatLastEdit(app: *App, pp: *pattern_mod.PatternPlayer, max_step: u16) void
     }
 }
 
+pub fn clampCursor(app: *App) void {
+    const pp = currentPatternPlayer(app) orelse return;
+    moveStep(app, pattern_mod.clampStep(pp.length_beats * stepsPerBeatF(app)), 0);
+}
+
 /// Move the step cursor by `delta` steps, clamped to the loop.
 fn moveStep(app: *App, max_step: u16, delta: i32) void {
     const top = @max(@as(i64, max_step) - 1, 0);
@@ -570,7 +577,7 @@ fn toggleGrid(app: *App) void {
     app.piano_grid = if (app.piano_grid == .straight) .triplet else .straight;
     app.piano_cursor_step = pattern_mod.clampStep(@round(old_beat * stepsPerBeatF(app)));
     app.piano_note_len = 1.0 / stepsPerBeatF(app);
-    ensureVisible(app);
+    clampCursor(app);
     app.setStatus("grid: {s}", .{app.pianoGridLabel()});
 }
 
@@ -581,7 +588,7 @@ fn zoom(app: *App, delta: i8) void {
     app.piano_division = if (delta > 0) app.piano_division.finer() else app.piano_division.coarser();
     app.piano_cursor_step = pattern_mod.clampStep(@round(old_beat * stepsPerBeatF(app)));
     app.piano_note_len = 1.0 / stepsPerBeatF(app);
-    ensureVisible(app);
+    clampCursor(app);
     app.setStatus("grid: {s}", .{app.pianoGridLabel()});
 }
 
@@ -1520,6 +1527,7 @@ fn paste(app: *App) void {
     if (app.piano_clip) |*clip| {
         history.push(app, history.captureMelodic(app, app.piano_track));
         pp.setNotes(clip.notes[0..clip.count], clip.length_beats);
+        clampCursor(app);
         app.setStatus("pasted {d} notes ({d:.0} beats)", .{ clip.count, clip.length_beats });
         syncLinkedClip(app);
     } else app.setStatus("nothing yanked - y copies the pattern", .{});
