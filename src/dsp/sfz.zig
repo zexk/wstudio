@@ -285,16 +285,16 @@ fn appendRegion(allocator: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, sampl
 }
 
 /// Where an opcode's value ends inside `after` (the text past its `=`). A
-/// sample path may contain spaces, so the value runs up to the token that
-/// starts the *next* `key=`, not to the next space.
+/// sample path may contain spaces, so stop at a header or the next opcode.
 fn valueEnd(after: []const u8) usize {
-    var from: usize = 0;
-    while (std.mem.indexOfScalarPos(u8, after, from, '=')) |eq| {
-        var i = eq;
+    for (after, 0..) |ch, pos| {
+        if (ch == '<' and (pos == 0 or std.ascii.isWhitespace(after[pos - 1]))) return pos;
+        if (ch != '=') continue;
+        var i = pos;
+        while (i > 0 and std.ascii.isWhitespace(after[i - 1])) i -= 1;
         while (i > 0 and !std.ascii.isWhitespace(after[i - 1])) i -= 1;
         // No whitespace ahead of it: that `=` sits inside this value.
         if (i > 0) return i;
-        from = eq + 1;
     }
     return after.len;
 }
@@ -436,6 +436,35 @@ test "off-rate sample keeps its recorded frames and native rate ratio" {
     const r = bank.presets[0].regions[0];
     const rate = r.rate_ratio * std.math.pow(f64, 2.0, r.tune_semitones / 12.0);
     try std.testing.expectApproxEqAbs(@as(f64, 44_100), rate * 48_000, 1e-8);
+}
+
+test "SFZ missing values cannot absorb the next region or its sample" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try writeTestSample(tmp.dir);
+    for ([_][]const u8{
+        "<region> sample= <region> sample=tone.wav",
+        "<region> sample=<region> sample=tone.wav",
+        "<region> sample=tone.wav tune= <region> sample=tone.wav",
+        "<region> sample=tone.wav tune= key=60",
+        "<region> sample=tone.wav tune= // no value",
+        "<group> group_label= <region> sample=tone.wav",
+    }) |text| try expectRejected(tmp.dir, text, 48_000, error.Malformed);
+    try expectRejected(tmp.dir, "<region> key=60 <region> sample=tone.wav", 48_000, error.MissingSample);
+}
+
+test "SFZ keeps adjacent regions on one line and accepts spaces around equals" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try writeTestSample(tmp.dir);
+    const text = "<global> volume = -3 <group> ampeg_decay=0.25 <region> key=60 sample=tone.wav <region> sample = tone.wav key = 61";
+    var bank = try parse(std.testing.allocator, std.testing.io, tmp.dir, text, "Pair", 48_000);
+    defer bank.deinit();
+    const regions = bank.presets[0].regions;
+    try std.testing.expectEqual(2, regions.len);
+    try std.testing.expectEqual(60, regions[0].root_key);
+    try std.testing.expectEqual(61, regions[1].root_key);
+    for (regions) |r| try std.testing.expectEqual(0.25, r.decay_s);
 }
 
 test "SFZ reads inline headers and several opcodes per line" {
