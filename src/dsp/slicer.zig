@@ -414,10 +414,7 @@ pub const Slicer = struct {
             self.slice_count = 0;
             for (&self.slices) |*p| p.* = .{ .samples = samples, .retrig = true };
         } else {
-            for (&self.slices) |*p| {
-                p.samples = samples;
-                pad_mod.clampTimeParamsToDuration(p, self.sample_rate);
-            }
+            for (&self.slices) |*p| p.samples = samples;
         }
         self.clearVoices();
     }

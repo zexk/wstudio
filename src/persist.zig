@@ -932,6 +932,27 @@ test "save/load keeps short chops at both ends of a sample" {
     try testing.expectEqual(sl.slices[1].start_norm, restored.slices[1].start_norm);
 }
 
+test "save/load keeps a split slice's inherited attack" {
+    const testing = std.testing;
+    var path = TestProjectPath.init();
+    defer path.deinit();
+    var session = try Session.initDefault(testing.allocator);
+    defer session.deinit();
+    try session.setInstrument(0, .slicer);
+    const sl = &session.racks.items[0].instrument.slicer;
+    const samples = try testing.allocator.alloc(f32, session.project.sample_rate);
+    @memset(samples, 0);
+    sl.setSamples(samples, "loop");
+    sl.setParamAbsolute(Slicer.paramId(0, 3), 0.8);
+    try testing.expect(sl.splitSlice(0));
+    try testing.expectEqual(@as(f32, 0.8), sl.slices[1].attack_s);
+
+    var loaded = try testRoundTrip(&session, try path.get());
+    defer loaded.deinit();
+    const restored = &loaded.racks.items[0].instrument.slicer;
+    try testing.expectEqual(sl.slices[1].attack_s, restored.slices[1].attack_s);
+}
+
 test "save/load round-trip restores a slicer's user-loaded sample audio" {
     const testing = std.testing;
     var project_path = TestProjectPath.init();
