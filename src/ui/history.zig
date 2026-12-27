@@ -512,6 +512,24 @@ pub fn liveParamValue(app: *App, track: u16, id: u16) ?f32 {
     };
 }
 
+fn captureParam(app: *App, track: u16, id: u16) ?undo_mod.ParamNudgeState {
+    var state = undo_mod.ParamNudgeState{
+        .track = track,
+        .id = id,
+        .value = liveParamValue(app, track, id) orelse return null,
+    };
+    switch (app.session.racks.items[track].instrument) {
+        .sampler, .drum_machine, .slicer => if (ws.dsp.pad.affectsTimeRange(id & 0x1f)) {
+            var times: [undo_mod.ParamNudgeState.time_ids.len]f32 = undefined;
+            for (undo_mod.ParamNudgeState.time_ids, &times) |param, *time|
+                time.* = liveParamValue(app, track, (id & ~@as(u16, 0x1f)) | param) orelse return null;
+            state.times = times;
+        },
+        else => {},
+    }
+    return state;
+}
+
 /// Note one nudge (`steps`, already signed) of param `id` on `track`,
 /// called right BEFORE the caller sends the live `set_track_param` command
 /// (so the captured before-value predates the nudge). Continues the open
@@ -524,8 +542,7 @@ pub fn noteParamNudge(app: *App, track: u16, id: u16, steps: i32) void {
         if (p.track == track and p.id == id) return;
         flushParamNudge(app);
     }
-    const before = liveParamValue(app, track, id) orelse return;
-    app.pending_param_nudge = .{ .track = track, .id = id, .before = before };
+    app.pending_param_nudge = captureParam(app, track, id);
 }
 
 /// Record a one-shot absolute param write - a command that sets a value
@@ -533,8 +550,7 @@ pub fn noteParamNudge(app: *App, track: u16, id: u16, steps: i32) void {
 /// value back. Flushes any open nudge batch first, same ordering the
 /// editors use before any other history push.
 pub fn recordParamSet(app: *App, track: u16, id: u16) void {
-    const before = liveParamValue(app, track, id) orelse return;
-    push(app, .{ .param_nudge = .{ .track = track, .id = id, .value = before } });
+    push(app, .{ .param_nudge = captureParam(app, track, id) orelse return });
 }
 
 /// Commit the in-flight param-nudge batch (if any) to the undo stack,
@@ -544,7 +560,7 @@ pub fn flushParamNudge(app: *App) void {
     const p = app.pending_param_nudge orelse return;
     app.pending_param_nudge = null;
     app.dirty = true;
-    app.history.push(app.allocator, .{ .param_nudge = .{ .track = p.track, .id = p.id, .value = p.before } });
+    app.history.push(app.allocator, .{ .param_nudge = p });
 }
 
 /// Remap or drop the in-flight param/FX nudge batch (if any) after a
@@ -736,9 +752,16 @@ fn applyEntry(app: *App, entry: undo_mod.Entry) ?undo_mod.Entry {
             // regardless of clamps or enum/toggle params (see
             // ParamNudgeState). liveParamValue doubles as the target check:
             // null (track gone, instrument swapped) skips the entry.
-            const displaced = liveParamValue(app, p.track, p.id) orelse return null;
+            const displaced = captureParam(app, p.track, p.id) orelse return null;
             _ = app.session.engine.setTrackParam(p.track, p.id, p.value);
-            return .{ .param_nudge = .{ .track = p.track, .id = p.id, .value = displaced } };
+            if (p.times) |times| {
+                // Restore the duration first, then the times it can constrain.
+                const base = p.id & ~@as(u16, 0x1f);
+                for (undo_mod.ParamNudgeState.time_ids, times) |param, time| {
+                    if (base | param != p.id) _ = app.session.engine.setTrackParam(p.track, base | param, time);
+                }
+            }
+            return .{ .param_nudge = displaced };
         },
         .mod_target => |m| {
             if (m.track >= app.session.racks.items.len) return null;

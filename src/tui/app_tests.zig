@@ -1514,6 +1514,58 @@ test "slicer grid: advancing entry, pattern double, and source-order sequence" {
     try std.testing.expect(app.slicerInst().stepActive(2, 9));
 }
 
+fn expectParamUndoRedo(app: *App, before: []const u8) !void {
+    const edited = try savedProject(app);
+    defer std.testing.allocator.free(edited);
+    try std.testing.expect(!std.mem.eql(u8, before, edited));
+    history.doUndo(app);
+    processEdits(app);
+    try expectSavedProject(app, before);
+    history.doRedo(app);
+    processEdits(app);
+    try expectSavedProject(app, edited);
+}
+
+test "pad duration edits undo and redo the clamped envelopes and fades" {
+    var app = try slicerGridApp();
+    defer app.deinit();
+    try installSlicerTestClip(&app);
+    app.slicerInst().sliceInto(2);
+    app.slicer_cursor[0] = 1;
+    app.drum_track = 2;
+    app.drum_cursor[0] = 1;
+    const smp = &app.session.racks.items[1].instrument.sampler;
+    const samples = try app.allocator.alloc(f32, smp.sample_rate / 10);
+    @memset(samples, 0.1);
+    smp.setSamples(samples, "test");
+    smp.pad.user_sample = true;
+    const dm = &app.session.racks.items[2].instrument.drum_machine;
+    for ([_]*ws.dsp.Pad{ &smp.pad, &dm.pads[1].?.pad, &app.slicerInst().slices[1] }, 0..) |pad, i| {
+        app.sampler_target = switch (i) {
+            0 => .{ .sampler = 1 },
+            1 => .{ .drum = 2 },
+            else => .{ .slice = 0 },
+        };
+        app.sampler_param = switch (i) {
+            0 => 1,
+            1 => ws.dsp.pad.pitch_id,
+            else => ws.dsp.pad.stretch_id,
+        };
+        const time = ws.dsp.pad.playDurationSeconds(pad, app.session.project.sample_rate) * 0.95;
+        pad.attack_s = time;
+        pad.decay_s = time;
+        pad.release_s = time;
+        pad.fade_in_s = time;
+        pad.fade_out_s = time;
+        const before = try savedProject(&app);
+        defer std.testing.allocator.free(before);
+        sampler_ed.adjustParam(&app, if (i == 1) 12 else -10);
+        processEdits(&app);
+        try std.testing.expect(pad.fade_out_s < time);
+        try expectParamUndoRedo(&app, before);
+    }
+}
+
 fn processEdits(app: *App) void {
     var block: [64]types.Sample = undefined;
     app.session.engine.process(&block);

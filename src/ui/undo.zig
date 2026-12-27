@@ -179,6 +179,9 @@ pub const ParamNudgeState = struct {
     track: u16,
     id: u16,
     value: f32,
+    /// Changing a pad's playback duration can shorten its envelope and fades.
+    times: ?[time_ids.len]f32 = null,
+    pub const time_ids = [_]u16{ 3, 4, 6, 10, 11 };
 };
 
 pub const ModTargetState = struct {
@@ -200,14 +203,8 @@ pub const MixerState = struct {
     value: f32,
 };
 
-/// A synth/sampler param-nudge batch still open (cursor hasn't moved off
-/// the param yet). `before` is the absolute value captured when the batch
-/// opened.
-pub const PendingParamNudge = struct {
-    track: u16,
-    id: u16,
-    before: f32,
-};
+/// The same snapshot stays pending while nudges coalesce.
+pub const PendingParamNudge = ParamNudgeState;
 
 /// An FX param-nudge batch still open (cursor hasn't moved off this unit's
 /// param row yet). `before` is the chain snapshot captured when the batch
