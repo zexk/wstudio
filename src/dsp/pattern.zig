@@ -1442,6 +1442,22 @@ test "flam echoes notes at fading velocity, either side of the beat" {
     try std.testing.expectEqual(@as(u16, 300), pp.note_count);
 }
 
+test "flam counts only echoes inside the loop against capacity" {
+    var synth = try testSynth();
+    defer synth.deinit();
+    var transport: Transport = .{ .sample_rate = 48_000 };
+    var pp = PatternPlayer.init(synth.device(), &transport);
+    pp.length_beats = 8;
+    const whole: Sel = .{ .lo_beat = 0, .hi_beat = 8 };
+    for (0..172) |i| pp.addNote(.{ .pitch = 60, .start_beat = @as(f64, @floatFromInt(i)) / 32, .duration_beat = 0.02 });
+
+    try std.testing.expectEqual(@as(?u16, null), pp.flam(whole, 0.0625, 2));
+    try std.testing.expectEqual(172, pp.note_count);
+    // Two first echoes and four second echoes fall before beat zero.
+    try std.testing.expectEqual(@as(?u16, 338), pp.flam(whole, -0.0625, 2));
+    try std.testing.expectEqual(510, pp.note_count);
+}
+
 test "arpeggiate deals chords out one step per note, up and down" {
     var synth = try testSynth();
     defer synth.deinit();
