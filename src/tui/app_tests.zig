@@ -9025,6 +9025,40 @@ test "piano roll count paste tiles the range yank back-to-back" {
     try std.testing.expect(pp.noteAt(60, 2.5) == null);
 }
 
+test "visual zero jumps to the start and continues counts in every time editor" {
+    var app = try testApp();
+    defer app.deinit();
+    try app.session.stampClip(0, 0);
+    for ([_]AppView{ .piano_roll, .drum_grid, .arrangement, .automation, .slicer_grid }) |view| {
+        switch (view) {
+            .piano_roll => app.openStepEditor(0),
+            .drum_grid => app.openStepEditor(2),
+            .arrangement => app.view = .arrangement,
+            .automation => automation_ed.switchTo(&app, 0, 0),
+            .slicer_grid => {
+                try app.session.setInstrument(1, .slicer);
+                app.openStepEditor(1);
+                app.slicerInst().sliceInto(2);
+            },
+            else => unreachable,
+        }
+        for ([_][]const u8{ "3lv0", "10l" }, [_]u32{ 0, 10 }) |keys, expected| {
+            typeKeys(&app, keys);
+            try std.testing.expectEqual(modal_mod.Mode.visual, app.modal.mode);
+            const cell = switch (view) {
+                .piano_roll => app.piano_cursor_step,
+                .drum_grid => app.drum_cursor[1] / app.drum_grid.ticks(),
+                .arrangement => app.arr_cursor_bar,
+                .automation => app.automation_cursor_step,
+                .slicer_grid => app.slicer_cursor[1] / app.slicer_grid.ticks(),
+                else => unreachable,
+            };
+            try std.testing.expectEqual(expected, cell);
+        }
+        app.handleKey(.escape, 0);
+    }
+}
+
 test "pendingCmdText renders operator, count, and visual width" {
     var app = try testApp();
     defer app.deinit();

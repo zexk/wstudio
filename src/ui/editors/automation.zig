@@ -439,6 +439,11 @@ fn handleVisual(app: *App, key: modal_mod.Key, clip: *ws.Clip) bool {
             'l' => { moveCursor(app, clip, app.takeCount()); return true; },
             'H' => { moveCursor(app, clip, -4 * app.takeCount()); return true; },
             'L' => { moveCursor(app, clip, 4 * app.takeCount()); return true; },
+            '0' => {
+                if (app.modal.count > 0) return false;
+                app.automation_cursor_step = 0;
+                return true;
+            },
             'g' => { app.automation_cursor_step = 0; return true; },
             'G' => { app.automation_cursor_step = maxStep(app, clip); return true; },
             'w' => { jumpBar(app, clip, app.takeCount()); return true; },

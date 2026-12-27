@@ -619,6 +619,11 @@ fn handleVisual(app: *App, key: modal_mod.Key) bool {
             'K' => { movePad(app, -8 * app.takeCount()); return true; },
             'w' => { jumpBar(app, app.takeCount()); return true; },
             'b' => { jumpBar(app, -app.takeCount()); return true; },
+            '0' => {
+                if (app.modal.count > 0) return false;
+                app.drum_cursor[1] = 0;
+                return true;
+            },
             'g' => { app.drum_cursor[1] = 0; return true; },
             'G' => {
                 const dm = app.drumMachine();

@@ -450,6 +450,11 @@ fn handleVisual(app: *App, key: modal_mod.Key, lane_count: usize) bool {
             'L' => { moveBar(app, 4 * app.takeCount()); return true; },
             'w' => { jumpBar(app, app.takeCount()); return true; },
             'b' => { jumpBar(app, -app.takeCount()); return true; },
+            '0' => {
+                if (app.modal.count > 0) return false;
+                app.arr_cursor_bar = 0;
+                return true;
+            },
             'g' => { app.arr_cursor_bar = 0; return true; },
             'G' => { gotoEnd(app); return true; },
             'W' => { moveClipEdge(app, 1, app.takeCount()); return true; },
