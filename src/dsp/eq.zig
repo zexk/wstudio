@@ -675,6 +675,12 @@ pub const ParametricEq = struct {
             self.auto_gain_db = 0.0;
             return;
         }
+        // Probes at or above Nyquist would fold back into lower bands.
+        var count: usize = 0;
+        for (auto_gain_probe_freqs) |f| {
+            if (f >= self.sr * 0.5) break;
+            count += 1;
+        }
         var magnitudes: [auto_gain_probe_freqs.len]f32 = @splat(1);
         for (&self.bands) |*band| {
             if (!band.enabled) continue;
@@ -682,11 +688,11 @@ pub const ParametricEq = struct {
             // Measure the knob settings without disturbing that window.
             var fixed = band.*;
             if (fixed.dyn_enabled) fixed.recompute(self.sr);
-            for (auto_gain_probe_freqs, &magnitudes) |f, *mag| mag.* *= bandMagnitude(&fixed, f, self.sr);
+            for (auto_gain_probe_freqs[0..count], magnitudes[0..count]) |f, *mag| mag.* *= bandMagnitude(&fixed, f, self.sr);
         }
         var sum_db: f32 = 0.0;
-        for (magnitudes) |mag| sum_db += types.gainToDb(mag);
-        const avg = sum_db / @as(f32, @floatFromInt(auto_gain_probe_freqs.len));
+        for (magnitudes[0..count]) |mag| sum_db += types.gainToDb(mag);
+        const avg = sum_db / @as(f32, @floatFromInt(@max(count, 1)));
         self.auto_gain_db = std.math.clamp(-avg, -18.0, 18.0);
     }
 
@@ -1375,4 +1381,30 @@ test "a stereo dynamic EQ band detects wide audio while mid ignores it" {
         try std.testing.expectApproxEqAbs(if (mode == .stereo) @as(f32, 0.126) else 0.5, peak, 0.005);
         try std.testing.expectApproxEqAbs(if (mode == .stereo) @as(f32, 1) else 0, eq.bands[3].dyn_factor, 0.01);
     }
+}
+
+test "auto gain measures only audible probes in an 8 kHz project" {
+    var eq = ParametricEq.init(8000);
+    eq.setType(3, .highshelf, 1);
+    eq.setFreq(3, 3000);
+    eq.setGain(3, 18);
+    var impulse = [_]Sample{0} ** 512;
+    impulse[0] = 1;
+    eq.processBlock(&impulse);
+    var sum_db: f64 = 0;
+    var count: f64 = 0;
+    for (ParametricEq.auto_gain_probe_freqs) |freq| {
+        if (freq >= 4000) break;
+        var re: f64 = 0;
+        var im: f64 = 0;
+        for (0..impulse.len / 2) |i| {
+            const angle = 2 * std.math.pi * @as(f64, freq) * @as(f64, @floatFromInt(i)) / 8000;
+            re += impulse[2 * i] * @cos(angle);
+            im -= impulse[2 * i] * @sin(angle);
+        }
+        sum_db += 10 * @log10(re * re + im * im);
+        count += 1;
+    }
+    eq.setAutoGain(true);
+    try std.testing.expectApproxEqAbs(@as(f32, @floatCast(-sum_db / count)), eq.auto_gain_db, 0.01);
 }
