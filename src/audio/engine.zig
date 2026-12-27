@@ -425,10 +425,13 @@ const TrackAutomation = struct {
             a.curve.swapPoints(&b.curve);
             const active = a.active.load(.acquire);
             const param_id = a.param_id.load(.acquire);
+            const instance_id = a.instance_id.load(.acquire);
             a.active.store(b.active.load(.acquire), .release);
             a.param_id.store(b.param_id.load(.acquire), .release);
+            a.instance_id.store(b.instance_id.load(.acquire), .release);
             b.active.store(active, .release);
             b.param_id.store(param_id, .release);
+            b.instance_id.store(instance_id, .release);
         }
     }
 };
@@ -4194,12 +4197,16 @@ test "swapTracks exchanges the parallel automation and sidechain rows too" {
     engine.trackAt(0).* = .{ .active = true };
     engine.trackAt(1).* = .{ .active = true };
     engine.setTrackAutomation(0, .pan, &.{.{ .beat = 0.0, .value = -0.5 }});
+    engine.setTrackSynthParam(0, 0, 42, 2, &.{.{ .beat = 0, .value = 0.3 }});
+    engine.setTrackSynthParam(1, 0, 0, 21, &.{.{ .beat = 0, .value = 1000 }});
     engine.setTrackSidechainSources(1, &.{.{ .track = 3 }});
 
     engine.swapTracks(0, 1);
 
     try std.testing.expectApproxEqAbs(@as(f32, -0.5), engine.automation[1].pan.valueAt(0.0).?, 1e-6);
     try std.testing.expect(engine.automation[0].pan.valueAt(0.0) == null);
+    try std.testing.expectEqual(@as(u32, 42), engine.automation[1].synth_slots[0].instance_id.load(.acquire));
+    try std.testing.expectEqual(@as(u32, 0), engine.automation[0].synth_slots[0].instance_id.load(.acquire));
     try std.testing.expectEqual(@as(u16, 3), engine.track_sidechain[0][0].?.track);
     try std.testing.expectEqual(@as(?Compressor.SidechainSource, null), engine.track_sidechain[1][0]);
 }
