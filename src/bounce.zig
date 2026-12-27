@@ -512,6 +512,34 @@ test "bounce applies automated latency to the detector without repeating the sig
     try std.testing.expect(out[2 * 1737] > 0.12);
 }
 
+test "bounce settles a pending bypass before measuring latency" {
+    const allocator = std.testing.allocator;
+    var session = try Session.initDefaultWithSampleRate(allocator, 48_000);
+    defer session.deinit();
+    const rack = session.racks.items[0];
+    const fx = try rack.fx.insert(allocator, 0, .limiter, 48_000);
+    fx.payload.limiter.lookahead_ms = 10;
+    session.syncTrackChain(0, rack);
+    const engine = session.engine;
+    engine.trackAt(0).pan = -1;
+    engine.setTrackAudioRegions(0, &.{.{
+        .start_frame = 0,
+        .end_frame = 3,
+        .source_start_frame = 0,
+        .source_length_frames = 3,
+        .source_sample_rate = 48_000,
+        .channel_count = 1,
+        .samples = &.{ 0.25, 0, -0.5 },
+    }});
+    var out: [6]types.Sample = undefined;
+    for ([_]bool{ true, false }) |bypassed| {
+        fx.bypassed = bypassed;
+        render(&session, &out, 0);
+        try std.testing.expectEqual(0.25, out[0]);
+        try std.testing.expectEqual(-0.5, out[4]);
+    }
+}
+
 test "range uses longest pattern and preserves loop selection" {
     var session = try Session.initDefaultWithSampleRate(std.testing.allocator, 48_000);
     defer session.deinit();

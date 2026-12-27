@@ -434,6 +434,7 @@ pub const FxUnit = struct {
     }
 
     fn reset(self: *FxUnit) void {
+        self.setBypassed(self.bypassed);
         self.payload.device().reset();
     }
 
