@@ -298,6 +298,29 @@ pub fn draw(self: *App, w: *std.Io.Writer, size: terminal_mod.Size) !void {
 }
 // zig fmt: on
 
+/// Clamp all rows to one size snapshot. Both DEC 2026 markers must
+/// reach the terminal together, even if an allocation fails mid-frame.
+pub fn drawFrame(
+    app: *App,
+    size: terminal_mod.Size,
+    frame: *std.Io.Writer.Allocating,
+    out: *std.Io.Writer.Allocating,
+) ![]const u8 {
+    frame.clearRetainingCapacity();
+    out.clearRetainingCapacity();
+    try draw(app, &frame.writer, size);
+    try out.writer.writeAll(terminal_mod.begin_sync);
+    var lines = std.mem.splitSequence(u8, frame.written(), "\r\n");
+    var first = true;
+    while (lines.next()) |line| {
+        if (!first) try out.writer.writeAll("\r\n");
+        first = false;
+        try style.writeClamped(&out.writer, line, size.cols);
+    }
+    try out.writer.writeAll(terminal_mod.end_sync);
+    return out.written();
+}
+
 /// Full-screen stand-in below min_cols x min_rows. ASCII only so the
 /// byte-length centering math holds.
 fn drawTooSmall(w: *std.Io.Writer, size: terminal_mod.Size) !void {
@@ -387,16 +410,12 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process
     // zig fmt: on
     app.audio_label = audio.label();
 
-    // Sized to comfortably fit the heaviest single-view frame: the drum
-    // grid at max pads (64) x max steps (64), where every cell carries its
-    // own ANSI color code, runs to ~55KB on a wide+tall terminal. A fixed
-    // writer that runs out mid-frame silently truncates (Writer.fixed's
-    // error is swallowed below), which cuts the DEC 2026 sync bracket in
-    // half and leaves the terminal stuck mid-redraw - 32KB was tight enough
-    // for that to actually happen once pad/step banking stacked up.
-    var frame_buf: [160 * 1024]u8 = undefined;
-    // The clamped copy actually sent to the terminal - see the write below.
-    var out_buf: [160 * 1024]u8 = undefined;
+    // A dense drum grid can outgrow any ordinary fixed buffer. Reuse
+    // both allocations across frames, growing only when needed.
+    var frame = std.Io.Writer.Allocating.init(allocator);
+    defer frame.deinit();
+    var out = std.Io.Writer.Allocating.init(allocator);
+    defer out.deinit();
     var input_buf: [128]u8 = undefined;
     var keys: [64]modal_mod.Key = undefined;
     var input_decoder: terminal_mod.StreamDecoder = .{};
@@ -502,28 +521,8 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process
         if (has_midi) { if (using_midi) app.serviceMidiInput(&midi_in); }
         // zig fmt: on
 
-        var w = std.Io.Writer.fixed(&frame_buf);
-        draw(&app, &w, term.size()) catch {};
-
-        // No row may be wider than the terminal: one that is wraps, and a
-        // wrapped row pushes every row after it down and scrolls the header
-        // off the top. The views clamp what they know is unbounded, but the
-        // content is user data (a path, a preset name, a plugin's own name),
-        // so the frame gets one last pass here where the width is known.
-        // Bracket it in a DEC 2026 synchronized update, inside the same
-        // single write: without it tmux/compositing terminals can repaint
-        // mid-frame, which reads as flicker on plain navigation.
-        var out = std.Io.Writer.fixed(&out_buf);
-        out.writeAll(terminal_mod.begin_sync) catch {};
-        var frame_rows = std.mem.splitSequence(u8, w.buffered(), "\r\n");
-        var first_row = true;
-        while (frame_rows.next()) |row| {
-            if (!first_row) out.writeAll("\r\n") catch {};
-            first_row = false;
-            style.writeClamped(&out, row, term.size().cols) catch {};
-        }
-        out.writeAll(terminal_mod.end_sync) catch {};
-        term.write(out.buffered());
+        const bytes_out = drawFrame(&app, term.size(), &frame, &out) catch continue;
+        term.write(bytes_out);
     }
 
     // The main loop broke on should_quit: the session is still alive.

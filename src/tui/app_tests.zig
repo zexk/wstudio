@@ -13613,6 +13613,26 @@ test "synth tab groups draw one card, and the strip follows the cursor" {
     try std.testing.expectEqual(@as(u8, 2), app.synth_lfo_tab);
 }
 
+test "TUI: a wide fine-grid redraw reaches the status line and ends the synchronized update" {
+    var app = try testApp();
+    defer app.deinit();
+    app.drum_track = 2;
+    app.view = .drum_grid;
+    app.drum_grid = .one_twenty_eighth;
+    app.setStatus("all banks drawn", .{});
+    var frame = std.Io.Writer.Allocating.init(std.testing.allocator);
+    defer frame.deinit();
+    var out = std.Io.Writer.Allocating.init(std.testing.allocator);
+    defer out.deinit();
+    const wide = try tui_mod.drawFrame(&app, .{ .cols = 820, .rows = 90 }, &frame, &out);
+    try std.testing.expect(std.mem.indexOf(u8, wide, "all banks drawn") != null);
+    try std.testing.expect(std.mem.startsWith(u8, wide, "\x1b[?2026h"));
+    try std.testing.expect(std.mem.endsWith(u8, wide, "\x1b[?2026l"));
+    const small = try tui_mod.drawFrame(&app, .{ .cols = 80, .rows = 14 }, &frame, &out);
+    try std.testing.expectEqual(1, std.mem.count(u8, small, "\x1b[?2026h"));
+    try std.testing.expect(std.mem.endsWith(u8, small, "\x1b[?2026l"));
+}
+
 test "TUI: resizing with command completion open keeps the prompt and status on screen" {
     var app = try testApp();
     defer app.deinit();
