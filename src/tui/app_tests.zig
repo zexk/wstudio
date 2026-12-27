@@ -1267,6 +1267,25 @@ test "slicer grid: slice, step toggle, play triggers the right slice" {
     try std.testing.expect(peak > 0.001);
 }
 
+test "bpm-sync on a sampler restores warp, pitch and stretch with one undo and redo" {
+    var app = try testApp();
+    defer app.deinit();
+    app.cursor = 1;
+    const smp = &app.session.racks.items[1].instrument.sampler;
+    app.session.project.tempo_bpm = 120;
+    app.session.project.scale = .{ .root = 4, .kind = .minor };
+    smp.clip_root = 7;
+    smp.pad.warp_method = .beats;
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
+    commands.run(&app, "bpm-sync 90");
+    processEdits(&app);
+    try std.testing.expectEqual(@as(f32, 0.75), smp.pad.stretch_ratio);
+    try std.testing.expectEqual(@as(f32, -3), smp.pad.pitch_semitones);
+    try std.testing.expectEqual(ws.dsp.pad.WarpMethod.tones, smp.pad.warp_method);
+    try expectParamUndoRedo(&app, before);
+}
+
 test "bpm-sync warps a slicer for tempo and spends its pitch on the project key" {
     var app = try testApp();
     defer app.deinit();

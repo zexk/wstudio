@@ -530,6 +530,16 @@ fn captureParam(app: *App, track: u16, id: u16) ?undo_mod.ParamNudgeState {
     return state;
 }
 
+/// :bpm-sync sets stretch, warp mode and optionally pitch in one action.
+pub fn captureSamplerSync(app: *App, track: u16) ?undo_mod.ParamNudgeState {
+    var state = captureParam(app, track, ws.dsp.pad.stretch_id) orelse return null;
+    state.sync = .{
+        .pitch = liveParamValue(app, track, ws.dsp.pad.pitch_id) orelse return null,
+        .warp = liveParamValue(app, track, ws.dsp.pad.warp_method_id) orelse return null,
+    };
+    return state;
+}
+
 /// Note one nudge (`steps`, already signed) of param `id` on `track`,
 /// called right BEFORE the caller sends the live `set_track_param` command
 /// (so the captured before-value predates the nudge). Continues the open
@@ -752,8 +762,12 @@ fn applyEntry(app: *App, entry: undo_mod.Entry) ?undo_mod.Entry {
             // regardless of clamps or enum/toggle params (see
             // ParamNudgeState). liveParamValue doubles as the target check:
             // null (track gone, instrument swapped) skips the entry.
-            const displaced = captureParam(app, p.track, p.id) orelse return null;
+            const displaced = (if (p.sync != null) captureSamplerSync(app, p.track) else captureParam(app, p.track, p.id)) orelse return null;
             _ = app.session.engine.setTrackParam(p.track, p.id, p.value);
+            if (p.sync) |sync| {
+                _ = app.session.engine.setTrackParam(p.track, ws.dsp.pad.warp_method_id, sync.warp);
+                _ = app.session.engine.setTrackParam(p.track, ws.dsp.pad.pitch_id, sync.pitch);
+            }
             if (p.times) |times| {
                 // Restore the duration first, then the times it can constrain.
                 const base = p.id & ~@as(u16, 0x1f);

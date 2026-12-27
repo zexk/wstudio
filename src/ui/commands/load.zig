@@ -862,7 +862,8 @@ pub fn cmdBpmSync(app: *App, args: []const u8) void {
         }
         var warp: ?ws.dsp.pad.WarpMethod = null;
         if (clip_bpm) |b| {
-            history.recordParamSet(app, @intCast(track), ws.dsp.pad.stretch_id);
+            if (history.captureSamplerSync(app, @intCast(track))) |state|
+                history.push(app, .{ .param_nudge = state });
             _ = app.session.engine.send(.{ .set_track_param_abs = .{
                 .track = @intCast(track),
                 .id = ws.dsp.pad.stretch_id,
@@ -870,7 +871,6 @@ pub fn cmdBpmSync(app: *App, args: []const u8) void {
             } });
             // Same material-picks-the-algorithm rule as the slicer arm.
             warp = warpForClip(smp.pad.samples, smp.sample_rate, smp.clip_root);
-            history.recordParamSet(app, @intCast(track), ws.dsp.pad.warp_method_id);
             _ = app.session.engine.send(.{ .set_track_param_abs = .{
                 .track = @intCast(track),
                 .id = ws.dsp.pad.warp_method_id,
@@ -878,7 +878,7 @@ pub fn cmdBpmSync(app: *App, args: []const u8) void {
             } });
         }
         if (tune) |semitones| {
-            history.recordParamSet(app, @intCast(track), ws.dsp.pad.pitch_id);
+            if (clip_bpm == null) history.recordParamSet(app, @intCast(track), ws.dsp.pad.pitch_id);
             _ = app.session.engine.send(.{ .set_track_param_abs = .{
                 .track = @intCast(track),
                 .id = ws.dsp.pad.pitch_id,

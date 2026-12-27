@@ -181,6 +181,7 @@ pub const ParamNudgeState = struct {
     value: f32,
     /// Changing a pad's playback duration can shorten its envelope and fades.
     times: ?[time_ids.len]f32 = null,
+    sync: ?struct { pitch: f32, warp: f32 } = null,
     pub const time_ids = [_]u16{ 3, 4, 6, 10, 11 };
 };
 
