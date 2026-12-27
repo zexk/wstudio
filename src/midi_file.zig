@@ -157,7 +157,7 @@ pub fn writeProject(allocator: std.mem.Allocator, notes: []const Note, midi_even
 
 fn appendTempo(allocator: std.mem.Allocator, track: *std.ArrayListUnmanaged(u8), delta: u64, bpm: f64) !void {
     const safe = if (std.math.isFinite(bpm) and bpm > 0) bpm else default_tempo_bpm;
-    const mpqn: u32 = @intFromFloat(std.math.clamp(60_000_000.0 / safe, 1.0, 16_777_215.0));
+    const mpqn: u32 = @intFromFloat(@round(std.math.clamp(60_000_000.0 / safe, 1.0, 16_777_215.0)));
     try writeVarLen(allocator, track, delta);
     try track.appendSlice(allocator, &.{ 0xFF, 0x51, 0x03, @intCast(mpqn >> 16), @intCast((mpqn >> 8) & 0xFF), @intCast(mpqn & 0xFF) });
 }
@@ -502,6 +502,18 @@ test "format-0 export keeps simultaneous equal pitches on different channels" {
         9 => try std.testing.expectEqual(1, note.duration_beat),
         else => return error.UnexpectedChannel,
     };
+}
+
+test "MIDI export round-trips tempo in whole microseconds per quarter" {
+    const allocator = std.testing.allocator;
+    const bytes = try write(allocator, &.{}, 33);
+    defer allocator.free(bytes);
+    const parsed = try parse(allocator, bytes);
+    defer parsed.deinit(allocator);
+    const again = try write(allocator, &.{}, parsed.tempo_bpm);
+    defer allocator.free(again);
+    try std.testing.expectEqualSlices(u8, bytes, again);
+    try std.testing.expectEqual(60_000_000.0 / 1_818_182.0, parsed.tempo_bpm);
 }
 
 test "write then parse round-trips notes, tempo, and length" {
