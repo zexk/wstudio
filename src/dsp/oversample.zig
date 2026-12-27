@@ -16,7 +16,7 @@
 //! stage would buy roughly another 6dB - reach for either if a shaper ever
 //! has to stay clean with an octave of pitch-up on top of it.
 //!
-//! Only the saturator uses this. `dsp/tape.zig` is a modulated delay with no
+//! The saturator, clipper and amp use this. `dsp/tape.zig` is a delay with no
 //! shaping stage, and `dsp/crusher.zig` aliases on purpose - that fold *is*
 //! the bitcrusher.
 
@@ -129,8 +129,11 @@ pub const Stage2x = struct {
         // Zero-stuff: the doubled stream is the sample, then nothing.
         const a = shaper(context, self.up[ch].push(x * 2.0));
         const b = shaper(context, self.up[ch].push(0.0));
-        _ = self.down[ch].push(a);
-        return self.down[ch].push(b);
+        // The two filters delay by 30 doubled-rate samples. Keeping the
+        // odd phase would put the result half a frame ahead of the dry path.
+        const out = self.down[ch].push(a);
+        _ = self.down[ch].push(b);
+        return out;
     }
 };
 
@@ -204,4 +207,19 @@ test "shaping at 2x keeps the folded energy far below the harmonics" {
         power_oversampled += @as(f64, o) * o;
     }
     try std.testing.expect(power_oversampled < power_direct);
+}
+
+test "the 2x round trip centres an impulse on the reported frame" {
+    const Identity = struct {
+        fn shape(_: void, x: f32) f32 {
+            return x;
+        }
+    };
+    var stage: Stage2x = .{};
+    var response: [2 * latency_frames + 1]f32 = undefined;
+    for (&response, 0..) |*s, i| s.* = stage.process(0, if (i == 0) 1 else 0, {}, Identity.shape);
+    try std.testing.expect(response[latency_frames] > 0.5);
+    for (0..latency_frames) |i| {
+        try std.testing.expectApproxEqAbs(response[i], response[2 * latency_frames - i], 1e-6);
+    }
 }
