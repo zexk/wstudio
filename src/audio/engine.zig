@@ -885,6 +885,8 @@ pub const Engine = struct {
             var bar = self.transport.barBeatAtFrames(position).bar;
             outer: while (true) : (bar +|= 1) {
                 const bar_beat = self.transport.beatAtBar(bar);
+                const next_bar = self.transport.beatAtBar(bar +| 1);
+                if (next_bar <= bar_beat) break;
                 const meter = time_map.meterAt(
                     self.transport.meterPoints(),
                     .{ .beat = 0, .numerator = @max(self.transport.time_signature.beats_per_bar, 1), .denominator = @max(self.transport.time_signature.beat_unit, 1) },
@@ -892,12 +894,13 @@ pub const Engine = struct {
                 );
                 const unit_quarters = 4.0 / @as(f64, @floatFromInt(@max(meter.denominator, 1)));
                 for (0..@max(meter.numerator, 1)) |i| {
-                    const click = self.transport.framesAtBeats(bar_beat + @as(f64, @floatFromInt(i)) * unit_quarters);
+                    const beat = bar_beat + @as(f64, @floatFromInt(i)) * unit_quarters;
+                    if (beat >= next_bar) break; // A meter point can cut this bar short.
+                    const click = self.transport.framesAtBeats(beat);
                     if (click >= end) break :outer;
                     if (click < position) continue;
                     self.metronome.trigger(i == 0, @intCast(click - position));
                 }
-                if (bar == std.math.maxInt(u64)) break;
             }
         }
 
@@ -3380,6 +3383,19 @@ test "metronome accents beat 1 of every bar" {
     var block: [64]Sample = undefined;
     engine.process(&block); // fires beat 0 (the downbeat) at frame 0
     try std.testing.expect(engine.metronome.is_accent);
+}
+
+test "metronome accents a meter change that cuts a beat short inside a block" {
+    const engine = try testEngine();
+    defer destroyTestEngine(engine);
+    engine.transport.setMeterPoint(.{ .beat = 2.5, .numerator = 3, .denominator = 8 });
+    engine.metronome_enabled = true;
+    engine.transport.seekFrames(60_000 - 16);
+    engine.transport.play();
+    var block: [32 * channels]Sample = undefined;
+    engine.process(&block);
+    try std.testing.expect(std.mem.allEqual(Sample, block[0 .. 16 * channels], 0));
+    try std.testing.expectEqual(engine.metronome.accent_click[1], block[17 * channels]);
 }
 
 test "metronome tolerates an invalid zero-beat time signature" {
