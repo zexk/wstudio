@@ -1323,7 +1323,7 @@ pub const Slicer = struct {
             .note_off => |e| if (self.slice_count > 0) {
                 var oldest: ?*SliceVoice = null;
                 for (&self.voices[e.note % self.slice_count]) |*sv| {
-                    if (!sv.active or sv.v.release_frames >= 0.0) continue;
+                    if (!sv.active or sv.v.hold_frames >= 0 or sv.v.release_frames >= 0) continue;
                     if (oldest == null or sv.age < oldest.?.age) oldest = sv;
                 }
                 if (oldest) |sv| pad_mod.release(&sv.v);
@@ -2073,6 +2073,21 @@ test "ungrouped retrigger still overlaps (choke stays opt-in)" {
     var active: usize = 0;
     for (s.voices[0]) |sv| active += @intFromBool(sv.active);
     try std.testing.expectEqual(@as(usize, 2), active);
+}
+
+test "live note-off skips a sequenced hit on the same slice" {
+    var transport = Transport{ .sample_rate = 48_000 };
+    var s = try testSlicer(&transport);
+    defer s.deinit();
+    s.sliceInto(2);
+    s.choke_group[0] = 0;
+    pad_mod.setPlayMode(&s.slices[0], .gate);
+    s.slices[0].loop = .forward;
+    s.chokeTriggerTuned(0, 1, 0, 0, 1000);
+    s.handleEvent(.{ .note_on = .{ .note = 0, .velocity = 1 } });
+    s.handleEvent(.{ .note_off = .{ .note = 0 } });
+    try std.testing.expect(s.voices[0][0].v.release_frames < 0);
+    try std.testing.expectEqual(0, s.voices[0][1].v.release_frames);
 }
 
 test "note-off releases only oldest overlapping slice voice" {

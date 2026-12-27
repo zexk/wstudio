@@ -335,7 +335,7 @@ pub const Sampler = struct {
     pub fn releaseNote(self: *Sampler, note: u7) void {
         var oldest: ?*NoteVoice = null;
         for (&self.voices) |*nv| {
-            if (!nv.active or nv.note != note or nv.v.release_frames >= 0.0) continue;
+            if (!nv.active or nv.note != note or nv.v.hold_frames >= 0 or nv.v.release_frames >= 0) continue;
             if (oldest == null or nv.age < oldest.?.age) oldest = nv;
         }
         if (oldest) |nv| pad_dsp.release(&nv.v);
@@ -598,6 +598,18 @@ test "mono mode chokes a still-ringing voice on retrigger" {
     for (s.voices) |nv| { if (nv.active) active_count += 1; }
     // zig fmt: on
     try std.testing.expectEqual(@as(usize, 1), active_count);
+}
+
+test "live note-off skips a sequenced hit on the same pad" {
+    var s = try Sampler.init(std.testing.allocator, 48_000);
+    defer s.deinit();
+    pad_dsp.setPlayMode(&s.pad, .gate);
+    s.pad.loop = .forward;
+    s.triggerHeld(60, 1, 0, 1000);
+    s.trigger(60, 1, 0);
+    s.releaseNote(60);
+    try std.testing.expect(s.voices[0].v.release_frames < 0);
+    try std.testing.expectEqual(0, s.voices[1].v.release_frames);
 }
 
 test "note-off releases only oldest same-pitch voice" {
