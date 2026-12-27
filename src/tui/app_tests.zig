@@ -3160,6 +3160,18 @@ test "automation clipboard clamps gain values when pasted into pan" {
     try std.testing.expectEqual(@as(f32, -12), clip.automation.gain[0].value);
 }
 
+test "automation clipboard preserves the point at the clip end when later points cannot fit" {
+    var app = try testApp();
+    defer app.deinit();
+    try app.session.stampClip(0, 0);
+    automation_ed.switchTo(&app, 0, 0);
+    const clip = automation_ed.currentClip(&app).?;
+    typeKeys(&app, "klk0vlygGP");
+    try std.testing.expectEqual(@as(usize, 3), clip.automation.gain.len);
+    try std.testing.expectEqual(@as(f64, 4), clip.automation.gain[2].beat);
+    try std.testing.expectEqual(clip.automation.gain[0].value, clip.automation.gain[2].value);
+}
+
 test "automation editor: nudge, `.` repeat, and visual range yank/delete/paste" {
     var app = try testApp();
     defer app.deinit();

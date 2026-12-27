@@ -548,23 +548,18 @@ fn pasteSelection(app: *App, clip: *ws.Clip) void {
         return;
     };
     const base_beat = @as(f64, @floatFromInt(app.automation_cursor_step)) * 0.25;
-    const max_beat: f64 = @as(f64, @floatFromInt(maxStep(app, clip))) * 0.25;
-    // Points are rebased in beat order (see yankSelection), so once one
-    // clamps against `max_beat` every point after it clamps to the exact
-    // same beat too - setPoint overwrites rather than adding a second point
-    // there, silently collapsing the run to one unless it's called out.
+    const max_beat = ws.time_grid.tickToBeat(clip.length_ticks);
     var placed: usize = 0;
-    var last_beat: ?f64 = null;
     const range = curveRange(app, app.automation_focus);
     for (rc.points) |p| {
-        const beat = std.math.clamp(base_beat + p.beat, 0, max_beat);
+        const beat = base_beat + p.beat;
+        if (beat > max_beat) break;
         automation_mod.setPoint(app.allocator, points, beat, std.math.clamp(p.value, range[0], range[1])) catch {
             app.setStatus("paste failed (out of memory)", .{});
             return;
         };
         _ = automation_mod.setCurve(points.*, beat, p.curve);
-        if (last_beat == null or @abs(beat - last_beat.?) >= 1e-9) placed += 1;
-        last_beat = beat;
+        placed += 1;
     }
     app.last_edit = .automation_range_paste;
     if (app.session.song_mode) app.session.rebuildSongData();
