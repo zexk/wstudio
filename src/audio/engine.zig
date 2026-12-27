@@ -1355,7 +1355,11 @@ pub const Engine = struct {
             if (isolated_track != null) {
                 @memcpy(span, self.resample_scratch[0..span.len]);
             } else {
-                if (self.metronome_enabled) self.fireMetronome(span, count);
+                if (self.metronome_enabled) {
+                    self.fireMetronome(span, count);
+                } else {
+                    self.metronome.active = false;
+                }
                 self.renderMaster(span, count);
             }
             t.advance(count);
@@ -3381,6 +3385,21 @@ test "metronome accents beat 1 of every bar" {
     var block: [64]Sample = undefined;
     engine.process(&block); // fires beat 0 (the downbeat) at frame 0
     try std.testing.expect(engine.metronome.is_accent);
+}
+
+test "re-enabling the metronome between beats never resumes an old click" {
+    const engine = try testEngine();
+    defer destroyTestEngine(engine);
+    var block: [256 * channels]Sample = undefined;
+    _ = engine.send(.play);
+    _ = engine.send(.{ .set_metronome = true });
+    engine.process(&block);
+    try std.testing.expect(engine.peak[0] > 0);
+    _ = engine.send(.{ .set_metronome = false });
+    for (0..10) |_| engine.process(&block);
+    _ = engine.send(.{ .set_metronome = true });
+    engine.process(&block);
+    try std.testing.expectEqual(0, engine.peak[0]);
 }
 
 test "metronome accents a meter change that cuts a beat short inside a block" {
