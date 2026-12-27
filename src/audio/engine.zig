@@ -1314,25 +1314,27 @@ pub const Engine = struct {
         @memset(self.track_peak[0..track_count], .{ 0.0, 0.0 });
         self.group_peak = [_][channels]f32{.{ 0.0, 0.0 }} ** max_groups;
 
-        if (self.pre_roll_frames_remaining > 0) {
-            // Count-in: click through the armed bar, no track audio, and
-            // the transport itself stays stopped until it's done. If the
-            // count-in ends mid-block, render only up to that point here so
-            // the remainder of the block still gets real track audio instead
-            // of the whole block going silent on the punch-in.
-            const roll_frames: u32 = @intCast(@min(self.pre_roll_frames_remaining, frames));
-            self.firePreRoll(out[0 .. roll_frames * channels], roll_frames);
-            const rest = frames - roll_frames;
-            if (rest > 0) {
-                const tail = out[roll_frames * channels ..];
-                self.renderTracks(tail, rest, null);
-                if (self.metronome_enabled) self.fireMetronome(tail, rest);
-            }
-        } else {
-            self.renderTracks(out, frames, null);
-            if (self.metronome_enabled) self.fireMetronome(out, frames);
+        // The count-in has its own clock. Master automation and sidechains
+        // must start on the same frame as the tracks at punch-in.
+        const roll_frames: u32 = @intCast(@min(self.pre_roll_frames_remaining, frames));
+        if (roll_frames > 0) {
+            const roll = out[0 .. roll_frames * channels];
+            for (&self.sidechain_captures) |*c| c.captured = false;
+            self.firePreRoll(roll, roll_frames);
+            self.renderMaster(roll, roll_frames);
         }
+        const rest = frames - roll_frames;
+        if (rest > 0) {
+            const tail = out[roll_frames * channels ..];
+            self.renderTracks(tail, rest, null);
+            if (self.metronome_enabled) self.fireMetronome(tail, rest);
+            self.renderMaster(tail, rest);
+            self.transport.advance(rest);
+        }
+        self.publishBlock(out, track_count);
+    }
 
+    fn renderMaster(self: *Engine, out: []Sample, frames: u32) void {
         const master_tap: ?SpectrumTap = if (self.active_spectrum_source == .master and self.active_spectrum_target != null)
             .{ .target = self.active_spectrum_target.?, .analyzer = &self.master_spectrum, .pre = self.spectrum_pre }
         else
@@ -1352,6 +1354,13 @@ pub const Engine = struct {
         self.limiter.processBlock(out);
         if (self.resample_source_kind.load(.acquire) == 3) self.captureResample(out, frames);
 
+        if (master_tap == null) {
+            self.master_spectrum.push(out);
+            self.master_spectrum.analyze();
+        }
+    }
+
+    fn publishBlock(self: *Engine, out: []const Sample, track_count: u16) void {
         // Peaks measured post-limiter, so the meters show what actually
         // reaches the output.
         self.peak = .{ 0.0, 0.0 };
@@ -1363,15 +1372,8 @@ pub const Engine = struct {
             }
         }
 
-        if (master_tap == null) {
-            self.master_spectrum.push(out);
-            self.master_spectrum.analyze();
-        }
-
         self.master_correlation.push(out);
         self.master_loudness.push(out);
-
-        self.transport.advance(frames);
 
         self.shared.playing.store(self.transport.playing, .monotonic);
         self.shared.pre_rolling.store(self.pre_roll_frames_remaining > 0, .monotonic);
@@ -3287,6 +3289,33 @@ test "record count-in clicks immediately, keeps the transport stopped, then star
     for (0..300) |_| engine.process(&block); // +76_800 frames - comfortably past the bar
     try std.testing.expect(engine.transport.playing);
     try std.testing.expectEqual(@as(u64, 0), engine.pre_roll_frames_remaining);
+    try std.testing.expectEqual(@as(u64, 399 * 256 - 96_000), engine.transport.position_frames);
+}
+
+test "a mid-block count-in ends at the first frame of the song" {
+    const engine = try testEngine();
+    defer destroyTestEngine(engine);
+    engine.trackAt(0).* = .{ .active = true };
+    engine.setTrackAudioRegions(0, &.{.{
+        .start_frame = 0,
+        .end_frame = 1,
+        .source_start_frame = 0,
+        .source_length_frames = 1,
+        .source_sample_rate = 48_000,
+        .channel_count = 1,
+        .samples = &.{0.5},
+    }});
+    engine.setMixAutomation(.master_gain, &.{
+        .{ .beat = 0, .value = 1, .curve = .hold },
+        .{ .beat = 1.0 / 32.0, .value = 0 },
+    });
+
+    _ = engine.send(.{ .record = 1 });
+    var block: [2048 * channels]Sample = undefined;
+    for (0..47) |_| engine.process(&block);
+    const punch = 96_000 - 46 * 2048;
+    try std.testing.expect(block[punch * channels] > 0);
+    try std.testing.expectEqual(@as(u64, 2048 - punch), engine.uiSnapshot().position_frames);
 }
 
 test "record count-in clicks even when the regular metronome is off" {
