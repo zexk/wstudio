@@ -3051,6 +3051,23 @@ test "arrangement: held enter resizes the fresh clip, release places it" {
     try std.testing.expectEqual(lane.clips.items[0].endTick() / app.arr_grid.ticks(), app.arr_cursor_bar);
 }
 
+test "automation editor: pasting gain onto pan stays in range through undo and redo" {
+    var app = try testApp();
+    defer app.deinit();
+    try app.session.stampClip(0, 0);
+    automation_ed.switchTo(&app, 0, 0);
+    typeKeys(&app, "jjjvy");
+    app.handleKey(.tab, 0);
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
+    typeKeys(&app, "P");
+    try expectReopen(&app);
+    const automation = &automation_ed.currentClip(&app).?.automation;
+    try std.testing.expectEqual(@as(f32, -3), automation.gain[0].value);
+    try std.testing.expectEqual(@as(f32, -1), automation.pan[0].value);
+    try expectUndoRedo(&app, before);
+}
+
 test "automation editor: nudge, `.` repeat, and visual range yank/delete/paste" {
     var app = try testApp();
     defer app.deinit();
