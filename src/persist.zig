@@ -2182,6 +2182,31 @@ test "save/load round-trip persists a user-loaded sampler clip" {
     try testing.expectApproxEqAbs(@as(f32, 0.8), ls.pad.gain, 1e-4);
 }
 
+test "save/load publishes rendered loops in pattern mode" {
+    const testing = std.testing;
+    var path = TestProjectPath.init();
+    defer path.deinit();
+    var session = try Session.initDefault(testing.allocator);
+    defer session.deinit();
+    try session.setInstrument(0, .audio);
+    session.racks.items[0].rendered_loop = true;
+    const id = try session.project.addAudioSource("frozen", session.project.sample_rate, 1, &.{ 0.25, -0.25 });
+    try session.arrangement.lane(0).?.place(testing.allocator, ws_arrangement.Clip.initAudio(0, 32, .{
+        .source_id = id,
+        .source_start_frame = 0,
+        .source_length_frames = 2,
+    }));
+    session.setSongMode(false);
+    try testing.expect(session.engine.trackAt(0).audio_lane.?.regions[0].loop);
+
+    var loaded = try testRoundTrip(&session, try path.get());
+    defer loaded.deinit();
+    try testing.expect(!loaded.song_mode);
+    const lane = loaded.engine.trackAt(0).audio_lane orelse return error.MissingRenderedLoop;
+    try testing.expect(lane.regions[0].loop);
+    try testing.expectEqual(2, lane.regions[0].end_frame);
+}
+
 test "save/load round-trip persists audio sources and regions" {
     const testing = std.testing;
     var project_path = TestProjectPath.init();

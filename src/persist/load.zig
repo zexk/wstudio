@@ -150,7 +150,11 @@ pub fn loadBytes(allocator: std.mem.Allocator, io: std.Io, data: []const u8) !Se
     var session = try buildSession(allocator, &snap);
     restoreSamples(io, cache, &snap, &session);
     restoreAudioSources(allocator, cache, &snap, &session);
-    if (session.song_mode) session.rebuildSongData();
+    // setSongMode ran before the audio cache was available. Rendered loops
+    // need their regions in pattern mode too.
+    for (session.racks.items, 0..) |rack, i| {
+        if (session.song_mode or rack.rendered_loop) session.syncTrackAudio(@intCast(i));
+    }
     return session;
 }
 
