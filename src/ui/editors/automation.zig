@@ -488,7 +488,7 @@ fn yankSelection(app: *App, clip: *ws.Clip) void {
     var list: std.ArrayListUnmanaged(AutomationPoint) = .empty;
     for (points) |p| {
         if (p.beat < lo_beat or p.beat >= hi_beat) continue;
-        list.append(app.allocator, .{ .beat = p.beat - lo_beat, .value = p.value }) catch {
+        list.append(app.allocator, .{ .beat = p.beat - lo_beat, .value = p.value, .curve = p.curve }) catch {
             list.deinit(app.allocator);
             app.setStatus("yank failed (out of memory)", .{});
             return;
@@ -561,6 +561,7 @@ fn pasteSelection(app: *App, clip: *ws.Clip) void {
             app.setStatus("paste failed (out of memory)", .{});
             return;
         };
+        _ = automation_mod.setCurve(points.*, beat, p.curve);
         if (last_beat == null or @abs(beat - last_beat.?) >= 1e-9) placed += 1;
         last_beat = beat;
     }

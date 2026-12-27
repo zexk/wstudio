@@ -3136,6 +3136,17 @@ test "visual hints name the automation time motions" {
     try std.testing.expectEqual(@as(usize, 0), automation_ed.currentClip(&app).?.automation.gain.len);
 }
 
+test "automation clipboard keeps the outgoing curve on new and replaced points" {
+    var app = try testApp();
+    defer app.deinit();
+    try app.session.stampClip(0, 0);
+    automation_ed.switchTo(&app, 0, 0);
+    const clip = automation_ed.currentClip(&app).?;
+    typeKeys(&app, "kcvylPljP");
+    try std.testing.expectEqual(@as(usize, 3), clip.automation.gain.len);
+    for (clip.automation.gain) |point| try std.testing.expectEqual(.hold, point.curve);
+}
+
 test "automation editor: nudge, `.` repeat, and visual range yank/delete/paste" {
     var app = try testApp();
     defer app.deinit();
