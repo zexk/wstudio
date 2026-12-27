@@ -13254,6 +13254,22 @@ test "synth tab groups draw one card, and the strip follows the cursor" {
     try std.testing.expectEqual(@as(u8, 2), app.synth_lfo_tab);
 }
 
+test "TUI: resizing with command completion open keeps the prompt and status on screen" {
+    var app = try testApp();
+    defer app.deinit();
+    typeKeys(&app, ":s");
+    app.handleKey(.tab, 0);
+    try std.testing.expect(app.suggest_popup_open);
+
+    var buf: [32 * 1024]u8 = undefined;
+    for ([_]u16{ 28, 14, 17, 26 }) |rows| {
+        var w = std.Io.Writer.fixed(&buf);
+        try tui_mod.draw(&app, &w, .{ .cols = 80, .rows = rows });
+        try std.testing.expectEqual(rows, std.mem.count(u8, w.buffered(), "\r\n") + 1);
+        try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "TRACKS") != null);
+    }
+}
+
 test "every view survives every terminal size it can be handed" {
     var app = try testApp();
     defer app.deinit();
