@@ -39,6 +39,25 @@ pub const ResampleSource = union(enum) { off, track: u16, group: u8, master };
 const RenderTarget = union(enum) { live, mix, track: u16 };
 const LoopRegion = struct { enabled: bool, start_frames: u64, end_frames: u64 };
 
+/// Shared by the engine, session routing and undo history.
+pub const TrackRemap = union(enum) {
+    delete: u16,
+    swap: struct { a: u16, b: u16 },
+    /// A new track was inserted at this index; everything from here on
+    /// shifted up by one.
+    insert: u16,
+
+    /// The track's new index, or null if it no longer exists (delete
+    /// only - neither a swap nor an insert ever removes a track).
+    pub fn apply(self: TrackRemap, track: u16) ?u16 {
+        return switch (self) {
+            .delete => |del| if (track == del) null else if (track > del) track - 1 else track,
+            .swap => |s| if (track == s.a) s.b else if (track == s.b) s.a else track,
+            .insert => |at| if (track >= at) track + 1 else track,
+        };
+    }
+};
+
 pub const Command = union(enum) {
     play,
     stop,
@@ -765,6 +784,14 @@ pub const Engine = struct {
         self.track_count.store(@intCast(@min(project.tracks.items.len, max_tracks)), .release);
     }
 
+    fn remapTrackControls(self: *Engine, op: TrackRemap) void {
+        // Commands already in the queue name slots in the old graph.
+        self.drainControls();
+        if (self.resample_source == .track) {
+            self.resample_source = if (op.apply(self.resample_source.track)) |t| .{ .track = t } else .off;
+        }
+    }
+
     /// Shift engine slots [idx, total) up by one (to make room for a new
     /// track), then initialize `idx` as a new active track with no chain.
     /// `total` is the track count before the insert. Shifts the parallel
@@ -778,6 +805,7 @@ pub const Engine = struct {
     pub fn applyInsertTrack(self: *Engine, idx: u16, total: u16, gain: f32, pan: f32, muted: bool) void {
         self.lockGraph();
         defer self.unlockGraph();
+        self.remapTrackControls(.{ .insert = idx });
         var i: usize = @min(total, max_tracks - 1);
         // The pointer about to be evicted from the visible range - nothing
         // in [idx, total] still needs its CURRENT content, so it's safe to
@@ -814,6 +842,7 @@ pub const Engine = struct {
     pub fn applyDeleteTrack(self: *Engine, idx: u16, total: u16) void {
         self.lockGraph();
         defer self.unlockGraph();
+        self.remapTrackControls(.{ .delete = idx });
         // The track actually being deleted - overwritten out of the visible
         // range by the very first loop iteration below, so nothing else
         // needs its content past this point.
@@ -841,6 +870,7 @@ pub const Engine = struct {
     pub fn swapTracks(self: *Engine, a: u16, b: u16) void {
         self.lockGraph();
         defer self.unlockGraph();
+        self.remapTrackControls(.{ .swap = .{ .a = a, .b = b } });
         const pa = self.tracks[a].load(.monotonic);
         const pb = self.tracks[b].load(.monotonic);
         self.tracks[a].store(pb, .release);
@@ -1196,6 +1226,11 @@ pub const Engine = struct {
         replaceSidechainSlots(&self.master_sidechain_sources, sources);
     }
 
+    fn detachResampleGroup(self: *Engine, idx: u8) void {
+        self.drainControls();
+        if (self.resample_source == .group and self.resample_source.group == idx) self.resample_source = .off;
+    }
+
     /// Same shape as `setMasterChain` but for group submix bus `idx` - FX
     /// stages only, no instrument slot. `active` marks the group slot in use
     /// (`renderTracks` skips inactive slots entirely); called whenever
@@ -1206,6 +1241,7 @@ pub const Engine = struct {
         self.lockGraph();
         defer self.unlockGraph();
         const g = &self.groups[idx];
+        if (g.active and !active) self.detachResampleGroup(idx);
         g.active = active;
         g.chain.set(devices);
         if (devices.len != 0) self.ensureRouteDelays();
@@ -1216,6 +1252,7 @@ pub const Engine = struct {
         self.lockGraph();
         defer self.unlockGraph();
         const g = &self.groups[idx];
+        if (g.active and !active) self.detachResampleGroup(idx);
         g.active = active;
         g.chain.set(devices);
         if (devices.len != 0) self.ensureRouteDelays();
@@ -1556,7 +1593,7 @@ pub const Engine = struct {
         return self.master_spectrum.snapshot();
     }
 
-    /// Audio thread, or offline owner before it saves the live transport.
+    /// Audio thread, offline owner or graph editor holding the graph gate.
     pub fn drainControls(self: *Engine) void {
         while (self.commands.pop()) |cmd| self.applyCommand(cmd);
     }
@@ -3897,6 +3934,43 @@ test "grouped tracks submix through their group's FX chain; ungrouped tracks are
 
     try std.testing.expect(ungrouped_loud > 0.05); // reaches `out` at all - routing works
     try std.testing.expect(grouped_loud < ungrouped_loud * 0.5); // crushed by the group's compressor
+}
+
+test "resample follows a track through queued and active graph edits" {
+    var impulse: LatentImpulse = .{ .latency = 0 };
+    const engine = try testEngine();
+    defer destroyTestEngine(engine);
+    engine.applyInsertTrack(0, 0, 1, 0, false);
+    engine.applyInsertTrack(1, 1, 1, 0, false);
+    engine.setTrackChain(0, &.{impulse.device()});
+    try std.testing.expect(engine.send(.{ .record_resample = .{ .source = .{ .track = 0 }, .bars = 0 } }));
+    try std.testing.expect(engine.send(.{ .set_track_gain = .{ .track = 0, .gain = 0.5 } }));
+    var out: [8]Sample = undefined;
+    engine.swapTracks(0, 1);
+    engine.process(&out);
+    try std.testing.expect(engine.popResample().?.samples[0] > 0);
+    try std.testing.expectEqual(0.5, engine.trackAt(1).gain);
+    engine.applyInsertTrack(1, 2, 1, 0, false);
+    try std.testing.expectEqual(2, engine.resample_source.track);
+    engine.applyDeleteTrack(0, 3);
+    try std.testing.expectEqual(1, engine.resample_source.track);
+    engine.swapTracks(0, 1);
+    try std.testing.expectEqual(0, engine.resample_source.track);
+    engine.applyDeleteTrack(0, 2);
+    try std.testing.expect(engine.resample_source == .off);
+}
+
+test "resample detaches a deleted group before its slot is reused" {
+    const engine = try testEngine();
+    defer destroyTestEngine(engine);
+    engine.setGroupChainState(0, true, &.{}, &.{});
+    try std.testing.expect(engine.send(.{ .record_resample = .{ .source = .{ .group = 0 }, .bars = 0 } }));
+    engine.setGroupChainState(0, false, &.{}, &.{});
+    engine.setGroupChainState(0, true, &.{}, &.{});
+    var out: [8]Sample = undefined;
+    engine.process(&out);
+    try std.testing.expect(engine.resample_source == .off);
+    try std.testing.expect(engine.popResample() == null);
 }
 
 test "resample keeps muted track and group spans as silence" {
