@@ -100,6 +100,7 @@ pub const PitchBendCurve = struct {
             var move = index;
             while (move + 1 < self.count) : (move += 1) self.points[move] = self.points[move + 1];
             self.count -= 1;
+            self.points[self.count] = .{}; // The snapshot includes the entire array.
             return true;
         }
         return false;
@@ -133,6 +134,7 @@ test "PitchBendCurve sorts, keeps unbounded values, interpolates, and removes po
     try std.testing.expect(curve.movePoint(0, 0.25, -1.0));
     try std.testing.expect(curve.removePoint(0.25));
     try std.testing.expectEqual(@as(u8, 1), curve.count);
+    try std.testing.expectEqualDeep(curve, curve.sanitized());
 }
 
 /// A step position (already multiplied out to `beats * steps_per_beat`) as
