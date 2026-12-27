@@ -16,7 +16,9 @@ pub const Shape = enum { sine, triangle, saw, square };
 pub const shape_names = [_][]const u8{ "sine", "triangle", "saw", "square" };
 
 pub const Lfo = struct {
-    phase: f32 = 0.0,
+    // At 192 kHz a slow sweep can take millions of ticks. Rounding
+    // every addition to f32 shifts the next beat audibly.
+    phase: f64 = 0.0,
 
     /// Repairs a non-finite phase (automation/undo/preset-load edge cases
     /// can leave it NaN/inf) - call once per block, before the sample loop,
@@ -28,7 +30,7 @@ pub const Lfo = struct {
 
     /// Advances by `inc` (cycles/sample, i.e. `rate_hz / sample_rate`) and
     /// wraps back into [0, 1).
-    pub fn tick(self: *Lfo, inc: f32) void {
+    pub fn tick(self: *Lfo, inc: f64) void {
         self.phase += inc;
         self.phase -= @floor(self.phase);
     }
@@ -36,15 +38,16 @@ pub const Lfo = struct {
     /// Bipolar sine `offset` cycles ahead of the current phase (e.g. -0.25
     /// for a quarter-cycle-behind stereo-widening offset).
     pub fn sine(self: Lfo, offset: f32) f32 {
-        return @sin((self.phase + offset) * 2.0 * std.math.pi);
+        const angle: f32 = @floatCast((self.phase + offset) * 2.0 * std.math.pi);
+        return @sin(angle);
     }
 
     /// Bipolar sample of any basic `Shape` at the current phase.
     pub fn sample(self: Lfo, shape: Shape) f32 {
         return switch (shape) {
             .sine => self.sine(0.0),
-            .triangle => 1.0 - 4.0 * @abs(self.phase - 0.5),
-            .saw => 2.0 * self.phase - 1.0,
+            .triangle => @floatCast(1.0 - 4.0 * @abs(self.phase - 0.5)),
+            .saw => @floatCast(2.0 * self.phase - 1.0),
             .square => if (self.phase < 0.5) 1.0 else -1.0,
         };
     }
@@ -67,5 +70,14 @@ test "sample holds the textbook values at cardinal phases" {
         try std.testing.expectApproxEqAbs(c.tri, lfo.sample(.triangle), 1e-6);
         try std.testing.expectApproxEqAbs(c.saw, lfo.sample(.saw), 1e-6);
         try std.testing.expectApproxEqAbs(c.sq, lfo.sample(.square), 1e-6);
+    }
+}
+
+test "a slow sweep finishes on time at high sample rates" {
+    for ([_]u32{ 24_000, 96_000, 3_840_000 }) |period| {
+        var lfo: Lfo = .{};
+        const inc = 1.0 / @as(f32, @floatFromInt(period));
+        for (0..period) |_| lfo.tick(inc);
+        try std.testing.expectApproxEqAbs(@as(f32, 0), lfo.sine(0), 1e-5);
     }
 }

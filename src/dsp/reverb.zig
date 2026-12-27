@@ -58,6 +58,7 @@ pub const Reverb = struct {
     /// Shared write position for every channel's predelay line - same
     /// single-index-drives-both-lines shape as Chorus.index.
     predelay_idx: usize = 0,
+    predelay_fade: delay_line.TapFade = .{},
     channels: [2]Channel,
 
     const Comb = struct {
@@ -142,6 +143,7 @@ pub const Reverb = struct {
 
     pub fn reset(self: *Reverb) void {
         self.predelay_idx = 0;
+        self.predelay_fade = .{};
         for (&self.channels) |*ch| {
             for (&ch.combs) |*comb| {
                 @memset(comb.buf, 0.0);
@@ -155,6 +157,14 @@ pub const Reverb = struct {
     }
 
     pub const device = dsp.deviceOf(@This());
+
+    fn readPredelay(self: *const Reverb, line: []const Sample, offset: f32, old_weight: f32) Sample {
+        const limit: f32 = @floatFromInt(line.len - 2);
+        const tap = delay_line.readInterp(line, self.predelay_idx, @min(self.predelay_fade.to + offset, limit));
+        if (old_weight == 0) return tap;
+        const old = delay_line.readInterp(line, self.predelay_idx, @min(self.predelay_fade.from + offset, limit));
+        return std.math.lerp(tap, old, old_weight);
+    }
 
     pub fn processBlock(self: *Reverb, buf: []Sample) void {
         // room >= 1 makes each comb's own feedback loop gain >= 1, so
@@ -177,13 +187,14 @@ pub const Reverb = struct {
 
         const frames = buf.len / 2;
         for (0..frames) |i| {
+            const old_weight = self.predelay_fade.advance(predelay_frames, self.sample_rate);
             var wet: [2]f32 = undefined;
             inline for (0..2) |ch_i| {
                 const ch = &self.channels[ch_i];
                 const dry = buf[i * 2 + ch_i];
 
                 ch.predelay[self.predelay_idx] = dry;
-                const delayed = delay_line.readInterp(ch.predelay, self.predelay_idx, predelay_frames);
+                const delayed = self.readPredelay(ch.predelay, 0, old_weight);
                 const input = delayed * input_gain;
 
                 var w: f32 = 0.0;
@@ -204,10 +215,8 @@ pub const Reverb = struct {
                 if (impulse) {
                     for (impulse_taps, 0..) |t, tap| {
                         const stereo_offset: f32 = @floatFromInt(ch_i * (tap + 1));
-                        // The line is sized to fit this; the clamp is the
-                        // belt-and-braces layer, not the shaping.
-                        const delay = @min(predelay_frames + t.ms * 0.001 * sr_f + stereo_offset, @as(f32, @floatFromInt(ch.predelay.len - 2)));
-                        w += delay_line.readInterp(ch.predelay, self.predelay_idx, delay) * t.gain;
+                        const offset = t.ms * 0.001 * sr_f + stereo_offset;
+                        w += self.readPredelay(ch.predelay, offset, old_weight) * t.gain;
                     }
                 }
 
@@ -235,6 +244,20 @@ fn testInitAllocationFailures(allocator: std.mem.Allocator) !void {
 
 test "init cleans up every partial allocation" {
     try std.testing.checkAllAllocationFailures(std.testing.allocator, testInitAllocationFailures, .{});
+}
+
+test "a predelay jump does not cut off the first reflection mid-wave" {
+    var reverb = try Reverb.init(std.testing.allocator, 48_000);
+    defer reverb.deinit(std.testing.allocator);
+    reverb.impulse = 1;
+    reverb.mix = 1;
+    var buf = [_]Sample{1} ** (600 * 2);
+    // At 12 ms only the 7 ms reflection has arrived.
+    reverb.processBlock(buf[0 .. 576 * 2]);
+    try std.testing.expectApproxEqAbs(@as(Sample, 0.36), buf[575 * 2], 0.001);
+    reverb.predelay_ms = 100;
+    reverb.processBlock(buf[576 * 2 ..]);
+    for (576 * 2..buf.len) |i| try std.testing.expectApproxEqAbs(buf[i - 2], buf[i], 0.005);
 }
 
 test "impulse produces a decaying tail, not an explosion" {

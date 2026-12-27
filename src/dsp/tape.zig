@@ -25,6 +25,7 @@ pub const Tape = struct {
     mix: f32 = 1.0,
     lfo_wow: Lfo = .{},
     lfo_flutter: Lfo = .{},
+    depth_fade: delay_line.TapFadeFor([2]f32) = .{},
     ring: [2][len]f32 = [_][len]f32{[_]f32{0.0} ** len} ** 2,
     pos: usize = 0,
 
@@ -71,14 +72,19 @@ pub const Tape = struct {
         const head = center - 4.0; // `readInterp` reads 2 frames either side
         const swing = wow_depth * max_wow_samples + flutter_depth * max_flutter_samples;
         const fit: f32 = if (swing > head) head / swing else 1.0;
+        const depths = [2]f32{ fit * wow_depth * max_wow_samples, fit * flutter_depth * max_flutter_samples };
         var i: usize = 0;
         while (i + 1 < buf.len) : (i += 2) {
             const wow = self.lfo_wow.sine(0.0);
             const flutter = self.lfo_flutter.sine(0.0);
-            const delay = center + fit * (wow * wow_depth * max_wow_samples +
-                flutter * flutter_depth * max_flutter_samples);
+            const old_weight = self.depth_fade.advance(depths, @intFromFloat(self.sample_rate));
+            const delay = center + wow * self.depth_fade.to[0] + flutter * self.depth_fade.to[1];
             inline for (0..2) |ch| {
-                const tap = delay_line.readInterp(&self.ring[ch], self.pos, delay);
+                var tap = delay_line.readInterp(&self.ring[ch], self.pos, delay);
+                if (old_weight > 0) {
+                    const old_delay = center + wow * self.depth_fade.from[0] + flutter * self.depth_fade.from[1];
+                    tap += old_weight * (delay_line.readInterp(&self.ring[ch], self.pos, old_delay) - tap);
+                }
                 // Only the wobble should move the two voices apart.
                 const dry = if (mix == 0) buf[i + ch] else self.ring[ch][(self.pos + center_frames) % len];
                 self.ring[ch][self.pos] = buf[i + ch];
@@ -97,6 +103,7 @@ pub const Tape = struct {
         self.pos = 0;
         self.lfo_wow.reset();
         self.lfo_flutter.reset();
+        self.depth_fade = .{};
     }
 };
 

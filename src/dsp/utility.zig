@@ -30,6 +30,7 @@ pub const Utility = struct {
     autogain_target_lufs: f32 = -18,
     delay_line_l: []types.Sample,
     delay_line_r: []types.Sample,
+    delay_fade: @import("delay_line.zig").TapFade = .{},
     write_pos: usize = 0,
     noise_state: u32 = 0x6d2b79f5,
     noise_low: f32 = 0,
@@ -43,6 +44,9 @@ pub const Utility = struct {
     side_hp2_y: f32 = 0,
     loudness: LoudnessMeter,
     autogain_db: f32 = 0,
+    autogain_active: bool = false,
+    autogain_linear: f64 = 1,
+    fade_step: f64 = 0,
     sample_rate: u32,
 
     pub const device = dsp.deviceOf(@This());
@@ -72,6 +76,7 @@ pub const Utility = struct {
         @memset(self.delay_line_l, 0);
         @memset(self.delay_line_r, 0);
         self.write_pos = 0;
+        self.delay_fade = .{};
         self.noise_state = 0x6d2b79f5;
         self.noise_low = 0;
         self.noise_prev = 0;
@@ -79,6 +84,9 @@ pub const Utility = struct {
         self.clearSideHistory();
         self.loudness = LoudnessMeter.init(self.sample_rate);
         self.autogain_db = 0;
+        self.autogain_active = false;
+        self.autogain_linear = 1;
+        self.fade_step = 0;
     }
 
     fn clearSideHistory(self: *Utility) void {
@@ -109,38 +117,32 @@ pub const Utility = struct {
         };
     }
 
+    fn targetGain(self: *const Utility, target: f32) f64 {
+        const measured = self.loudness.shortTerm();
+        if (measured <= LoudnessMeter.floor_lufs) return self.autogain_linear;
+        return types.dbToGain(std.math.clamp(target - measured, -24, 24));
+    }
+
     pub fn processBlock(self: *Utility, buf: []types.Sample) void {
         const autogain_on = dsp.sanitizeParam(self.autogain_on, 0, 1, 0) >= 0.5;
-        const autogain_from = self.autogain_db;
-        if (autogain_on) {
-            self.loudness.push(buf);
-            const measured = self.loudness.shortTerm();
-            if (measured > LoudnessMeter.floor_lufs) {
-                const wanted = std.math.clamp(dsp.sanitizeParam(self.autogain_target_lufs, -36, -6, -18) - measured, -24.0, 24.0);
-                const seconds = @as(f32, @floatFromInt(buf.len / 2)) / @as(f32, @floatFromInt(@max(self.sample_rate, 1)));
-                const rate: f32 = if (wanted < self.autogain_db) 24.0 else 3.0;
-                const step = rate * seconds;
-                self.autogain_db += std.math.clamp(wanted - self.autogain_db, -step, step);
-            }
-        } else {
-            self.autogain_db = 0;
+        const sr: f64 = @floatFromInt(@max(self.sample_rate, 1));
+        if (self.autogain_active and !autogain_on) {
+            self.loudness = LoudnessMeter.init(self.sample_rate);
+            // Fade to unity over 5 ms, independent of host block size.
+            self.fade_step = @abs(1 - self.autogain_linear) / @max(1, sr * 0.005);
         }
-        // The autogain move is one figure for the whole block, but applying
-        // it as one gain for the whole block is a step, not a ride: falling
-        // at 24 dB/s that is a 2 dB jump at every block edge on a 4096-frame
-        // host. Ramp across the block instead, in the linear domain so the
-        // per-frame cost is an add rather than a `pow`. With autogain off
-        // both ends are the same number and this is the old constant gain.
-        const trim_db = dsp.sanitizeParam(self.gain_db, -24, 24, 0);
-        const gain_from = types.dbToGain(trim_db + autogain_from);
-        const gain_to = types.dbToGain(trim_db + self.autogain_db);
-        const gain_step = (gain_to - gain_from) / @as(f32, @floatFromInt(@max(buf.len / 2, 1)));
-        var gain = gain_from;
+        self.autogain_active = autogain_on;
+        const target = dsp.sanitizeParam(self.autogain_target_lufs, -36, -6, -18);
+        var wanted: f64 = if (autogain_on) self.targetGain(target) else 1;
+        // A constant dB/s rate becomes a multiplication per frame.
+        const fall = if (autogain_on) @exp(-24 * std.math.ln10 / (20 * sr)) else 1;
+        const rise = if (autogain_on) @exp(3 * std.math.ln10 / (20 * sr)) else 1;
+        const trim = types.dbToGain(dsp.sanitizeParam(self.gain_db, -24, 24, 0));
         const polarity: f32 = if (dsp.sanitizeParam(self.invert, 0, 1, 0) >= 0.5) -1 else 1;
         const mono = dsp.sanitizeParam(self.mono, 0, 1, 0) >= 0.5;
         const channel: u2 = @intFromFloat(@round(dsp.sanitizeParam(self.channel, 0, 2, 0)));
         const swap = dsp.sanitizeParam(self.swap, 0, 1, 0) >= 0.5;
-        const delay: usize = @intFromFloat(@round(dsp.sanitizeParam(self.delay_frames, 0, max_delay_frames, 0)));
+        const delay = @round(dsp.sanitizeParam(self.delay_frames, 0, max_delay_frames, 0));
         const noise_on = dsp.sanitizeParam(self.noise_on, 0, 1, 0) >= 0.5;
         const noise_color: u3 = @intFromFloat(@round(dsp.sanitizeParam(self.noise_color, 0, 4, 0)));
         const noise_gain = types.dbToGain(dsp.sanitizeParam(self.noise_db, -60, 0, -18));
@@ -158,6 +160,16 @@ pub const Utility = struct {
         while (i + 1 < buf.len) : (i += 2) {
             var left = dsp.sanitizeParam(buf[i], -16, 16, 0);
             var right = dsp.sanitizeParam(buf[i + 1], -16, 16, 0);
+            const gain = trim * @as(f32, @floatCast(self.autogain_linear));
+            if (autogain_on) {
+                self.autogain_linear = if (wanted < self.autogain_linear)
+                    @max(wanted, self.autogain_linear * fall)
+                else
+                    @min(wanted, self.autogain_linear * rise);
+                if (self.loudness.pushFrame(left, right)) wanted = self.targetGain(target);
+            } else if (self.autogain_linear != 1) {
+                self.autogain_linear += std.math.clamp(1 - self.autogain_linear, -self.fade_step, self.fade_step);
+            }
             if (noise_on) {
                 const noise = self.noiseSample(noise_color) * noise_gain;
                 left += noise;
@@ -195,12 +207,19 @@ pub const Utility = struct {
             if (swap) std.mem.swap(f32, &left, &right);
             self.delay_line_l[self.write_pos] = left * gain * polarity;
             self.delay_line_r[self.write_pos] = right * gain * polarity;
-            const read_pos = (self.write_pos + self.delay_line_l.len - delay) % self.delay_line_l.len;
+            const old_weight = self.delay_fade.advance(delay, self.sample_rate);
+            const len = self.delay_line_l.len;
+            const read_pos = (self.write_pos + len - @as(usize, @intFromFloat(self.delay_fade.to))) % len;
             buf[i] = self.delay_line_l[read_pos];
             buf[i + 1] = self.delay_line_r[read_pos];
+            if (old_weight > 0) {
+                const old_pos = (self.write_pos + len - @as(usize, @intFromFloat(self.delay_fade.from))) % len;
+                buf[i] += old_weight * (self.delay_line_l[old_pos] - buf[i]);
+                buf[i + 1] += old_weight * (self.delay_line_r[old_pos] - buf[i + 1]);
+            }
             self.write_pos = (self.write_pos + 1) % self.delay_line_l.len;
-            gain += gain_step;
         }
+        self.autogain_db = types.gainToDb(@floatCast(self.autogain_linear));
     }
 };
 
@@ -266,6 +285,26 @@ test "utility generates deterministic colored noise" {
     var second = [_]types.Sample{0} ** 16;
     utility.processBlock(&second);
     try std.testing.expectEqualSlices(types.Sample, &first, &second);
+}
+
+test "re-enabling utility autogain starts a new loudness measurement" {
+    var u = try Utility.init(std.testing.allocator, 48_000);
+    defer u.deinit(std.testing.allocator);
+    u.autogain_on = 1;
+    var buf: [1024]types.Sample = undefined;
+    for (0..20) |_| {
+        for (&buf, 0..) |*x, i| x.* = if (i % 48 < 24) 0.8 else -0.8;
+        u.processBlock(&buf);
+    }
+    try std.testing.expect(u.autogain_db < 0);
+    u.autogain_on = 0;
+    @memset(&buf, 0);
+    for (0..300) |_| u.processBlock(&buf);
+    u.autogain_on = 1;
+    @memset(&buf, 0.01);
+    u.processBlock(&buf);
+    try std.testing.expectEqual(@as(f32, 0), u.autogain_db);
+    try std.testing.expectEqual(@as(f32, 0.01), buf[buf.len - 1]);
 }
 
 test "utility autogain moves sustained audio toward target" {
@@ -360,6 +399,29 @@ test "mono below drops sub side energy without narrowing the body" {
     try std.testing.expectApproxEqAbs(dry_side, off_side, dry_side * 0.01);
 }
 
+test "utility autogain follows completed loudness blocks across host buffer sizes" {
+    var whole = try Utility.init(std.testing.allocator, 48_000);
+    defer whole.deinit(std.testing.allocator);
+    var split = try Utility.init(std.testing.allocator, 48_000);
+    defer split.deinit(std.testing.allocator);
+    for (0..5) |block| {
+        whole.autogain_on = if (block == 4) 0 else 1;
+        split.autogain_on = whole.autogain_on;
+        var a: [4096 * 2]types.Sample = undefined;
+        for (&a, 0..) |*x, i| {
+            const frame = block * 4096 + i / 2;
+            const level: f32 = if (frame < 4600) 0.01 else 1;
+            x.* = if (frame % 48 < 24) level else -level;
+        }
+        var b = a;
+        whole.processBlock(&a);
+        var off: usize = 0;
+        while (off < b.len) : (off += 74) split.processBlock(b[off..@min(b.len, off + 74)]);
+        for (a, b) |x, y| try std.testing.expectApproxEqAbs(x, y, 1e-6);
+        if (block == 1) try std.testing.expectEqual(@as(f32, 0.01), @abs(a[800]));
+    }
+}
+
 test "autogain rides across a block instead of stepping at its edge" {
     // One gain for the whole block means the whole move lands as a jump at
     // the block edge - up to 2 dB on a 4096-frame host, since the fall rate
@@ -415,4 +477,25 @@ test "the bass filter cannot replay stereo history in mono or after reactivation
         u.processBlock(&mono);
         for (mono) |s| try std.testing.expectEqual(@as(f32, 0.25), s);
     }
+}
+
+test "utility fades between delay taps and resets to an exact frame offset" {
+    var unit = try Utility.init(std.testing.allocator, 48_000);
+    defer unit.deinit(std.testing.allocator);
+    var past = [_]types.Sample{ -1, 1 } ** 256;
+    var now = [_]types.Sample{ 1, -1 } ** 256;
+    unit.processBlock(&past);
+    unit.processBlock(&now);
+    unit.delay_frames = 512;
+    var prev: f32 = 1;
+    unit.processBlock(&now);
+    for (0..256) |i| {
+        try std.testing.expectApproxEqAbs(prev, now[2 * i], 0.01);
+        try std.testing.expectEqual(-now[2 * i], now[2 * i + 1]);
+        prev = now[2 * i];
+    }
+    try std.testing.expectEqual(@as(f32, -1), prev);
+    unit.reset();
+    unit.processBlock(&now);
+    try std.testing.expect(std.mem.allEqual(types.Sample, &now, 0));
 }

@@ -26,33 +26,30 @@ pub const Filter = struct {
         const mix = dsp.sanitizeParam(self.mix, 0, 1, 1);
         const mode: u2 = @intFromFloat(std.math.clamp(@round(dsp.sanitizeParam(self.mode, 0, 2, 0)), 0, 2));
         const damping = 1 / resonance;
-        // This SVF topology is only conditionally stable: solving its
-        // characteristic equation's Jury conditions for [low, band] gives
-        // f^2 + 2*f*damping < 4 as the binding constraint (the other,
-        // f*damping < 2, is looser and falls out for free once this one
-        // holds). Past that boundary the state (self.low/self.band, never
-        // clamped like the output is) grows every sample instead of
-        // settling, reaching NaN within a few hundred blocks - reachable at
-        // ordinary settings (e.g. resonance 1.4, cutoff 20kHz at 48kHz is
-        // already past it). Capping f at the boundary (95% of it, for
-        // rounding headroom) trades a silently narrower cutoff at extreme
-        // resonance for never leaving the filter stuck blown up until
-        // `reset()`.
+        // Stay inside the SVF's stability boundary f² + 2*f*damping < 4.
         const f_stable_max = 0.95 * (-damping + @sqrt(damping * damping + 4.0));
         const f = @min(2 * @sin(std.math.pi * cutoff / self.sample_rate), f_stable_max);
+        // Store (low + f*band/2, r*band/2) in place of the two raw SVF
+        // outputs. Their squared norm cannot grow on silence, even when
+        // automation switches between different stable filters every frame.
+        const r = @sqrt(4 - f * f - 2 * f * damping);
+        const g = f / r;
+        const band_scale = 2 / r;
+        const step = f * r * 0.5;
 
         var i: usize = 0;
         while (i + 1 < buf.len) : (i += 2) {
             inline for (0..2) |channel| {
                 const dry = dsp.sanitizeParam(buf[i + channel], -16, 16, 0);
                 const input = std.math.tanh(dry * drive);
-                self.low[channel] += f * self.band[channel];
-                const high = input - self.low[channel] - damping * self.band[channel];
-                self.band[channel] += f * high;
+                const low = self.low[channel] + g * self.band[channel];
+                const high = input - low - damping * band_scale * self.band[channel];
+                self.band[channel] += step * high;
+                self.low[channel] = low + g * self.band[channel];
                 const wet = switch (mode) {
-                    0 => self.low[channel],
+                    0 => low,
                     1 => high,
-                    else => self.band[channel],
+                    else => band_scale * self.band[channel],
                 };
                 buf[i + channel] = std.math.clamp(dry * (1 - mix) + wet * mix, -16, 16);
             }
@@ -76,6 +73,21 @@ test "filter modes stay finite under hostile input" {
         filter.drive_db = 24;
         try dsp.expectBoundedUnderNoise(&filter, 16.1);
     }
+}
+
+test "rapid resonance automation cannot amplify an impulse into a sustained burst" {
+    var filter = Filter.init(48_000);
+    filter.cutoff_hz = 20_000;
+    var peak: f32 = 0;
+    for (0..512) |i| {
+        filter.resonance = if (i % 2 == 0) 0.1 else 1.4;
+        var frame = [_]types.Sample{ if (i == 0) 0.5 else 0, 0 };
+        filter.processBlock(&frame);
+        peak = @max(peak, @abs(frame[0]));
+    }
+    try std.testing.expect(peak < 1);
+    try std.testing.expect(@abs(filter.low[0]) < 1e-6);
+    try std.testing.expect(@abs(filter.band[0]) < 1e-6);
 }
 
 test "mix zero passes input unchanged" {

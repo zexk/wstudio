@@ -156,7 +156,7 @@ const EqBand = struct {
     dyn_factor: f32 = 0.0,
     dyn_peak: f32 = 0,
     dyn_frames: usize = 0,
-    detector_state: BiquadState = .{},
+    detector_state: [2]BiquadState = @splat(.{}),
 
     /// Primary filter coefficients - the whole shape for every kind except
     /// `.tiltshelf`, which also uses `coeffs2` for its second (high-shelf)
@@ -270,9 +270,18 @@ const EqBand = struct {
             for (0..n) |i| {
                 const l = chunk[2 * i];
                 const r = chunk[2 * i + 1];
-                const input = if (band.stereo_mode == .side) l - r else l + r;
-                const y = biquadStep(&band.bp, &band.detector_state, input * 0.5);
-                band.dyn_peak = @max(band.dyn_peak, @abs(y));
+                if (band.stereo_mode == .stereo) {
+                    // Sum-to-mono detection would make stereo behave like
+                    // mid on wide signals. Link the filtered peaks instead.
+                    inline for (.{ l, r }, 0..) |x, ch| {
+                        const y = biquadStep(&band.bp, &band.detector_state[ch], x);
+                        band.dyn_peak = @max(band.dyn_peak, @abs(y));
+                    }
+                } else {
+                    const input = if (band.stereo_mode == .side) l - r else l + r;
+                    const y = biquadStep(&band.bp, &band.detector_state[0], input * 0.5);
+                    band.dyn_peak = @max(band.dyn_peak, @abs(y));
+                }
             }
             band.processSamples(chunk);
             offset += n * 2;
@@ -303,7 +312,7 @@ const EqBand = struct {
     }
 
     fn resetDetector(band: *EqBand) void {
-        band.detector_state = .{};
+        band.detector_state = @splat(.{});
         band.dyn_env = 0.0;
         band.dyn_factor = 0.0;
         band.dyn_peak = 0;
@@ -666,15 +675,24 @@ pub const ParametricEq = struct {
             self.auto_gain_db = 0.0;
             return;
         }
-        var sum_db: f32 = 0.0;
+        // Probes at or above Nyquist would fold back into lower bands.
+        var count: usize = 0;
         for (auto_gain_probe_freqs) |f| {
-            var mag: f32 = 1.0;
-            for (&self.bands) |*b| if (b.enabled) {
-                mag *= bandMagnitude(b, f, self.sr);
-            };
-            sum_db += types.gainToDb(mag);
+            if (f >= self.sr * 0.5) break;
+            count += 1;
         }
-        const avg = sum_db / @as(f32, @floatFromInt(auto_gain_probe_freqs.len));
+        var magnitudes: [auto_gain_probe_freqs.len]f32 = @splat(1);
+        for (&self.bands) |*band| {
+            if (!band.enabled) continue;
+            // The live coefficients include the last detector window.
+            // Measure the knob settings without disturbing that window.
+            var fixed = band.*;
+            if (fixed.dyn_enabled) fixed.recompute(self.sr);
+            for (auto_gain_probe_freqs[0..count], magnitudes[0..count]) |f, *mag| mag.* *= bandMagnitude(&fixed, f, self.sr);
+        }
+        var sum_db: f32 = 0.0;
+        for (magnitudes[0..count]) |mag| sum_db += types.gainToDb(mag);
+        const avg = sum_db / @as(f32, @floatFromInt(@max(count, 1)));
         self.auto_gain_db = std.math.clamp(-avg, -18.0, 18.0);
     }
 
@@ -1320,4 +1338,73 @@ test "broadening a narrow bell cannot boost a stored tone past its gain" {
     @memset(&buf, 0);
     eq.processBlock(&buf);
     try std.testing.expectApproxEqAbs(@as(f32, 0), std.mem.max(Sample, &buf), 2);
+}
+
+test "auto gain ignores active dynamic cuts when a different knob is touched" {
+    var eq = ParametricEq.init(48_000);
+    eq.setType(3, .lowshelf, 1);
+    eq.setFreq(3, 1000);
+    eq.setDynEnabled(3, true);
+    eq.setDynThreshold(3, -40);
+    eq.setDynAmount(3, -18);
+    eq.setAutoGain(true);
+    const before = eq.auto_gain_db;
+    var buf: [4800 * 2]Sample = undefined;
+    for (0..4800) |i| {
+        const x = 0.5 * @sin(2 * std.math.pi * @as(f32, @floatFromInt(i)) / 48);
+        buf[2 * i] = x;
+        buf[2 * i + 1] = x;
+    }
+    eq.processBlock(&buf);
+    try std.testing.expect(eq.bands[3].dyn_factor > 0.9);
+    const live = eq.bands[3].coeffs;
+    eq.setGain(0, 0);
+    try std.testing.expectApproxEqAbs(before, eq.auto_gain_db, 1e-4);
+    try std.testing.expectEqual(live, eq.bands[3].coeffs);
+}
+
+test "a stereo dynamic EQ band detects wide audio while mid ignores it" {
+    var eq = ParametricEq.init(48_000);
+    eq.setDynEnabled(3, true);
+    eq.setDynThreshold(3, -20);
+    eq.setDynAmount(3, -12);
+    for ([_]StereoMode{ .stereo, .mid }) |mode| {
+        eq.setStereoMode(3, mode);
+        var buf: [4800 * 2]Sample = undefined;
+        for (0..4800) |i| {
+            const x = 0.5 * @sin(2 * std.math.pi * @as(f32, @floatFromInt(i)) / 48);
+            buf[2 * i] = x;
+            buf[2 * i + 1] = -x;
+        }
+        eq.processBlock(&buf);
+        const peak = std.mem.max(Sample, buf[8000..]);
+        try std.testing.expectApproxEqAbs(if (mode == .stereo) @as(f32, 0.126) else 0.5, peak, 0.005);
+        try std.testing.expectApproxEqAbs(if (mode == .stereo) @as(f32, 1) else 0, eq.bands[3].dyn_factor, 0.01);
+    }
+}
+
+test "auto gain measures only audible probes in an 8 kHz project" {
+    var eq = ParametricEq.init(8000);
+    eq.setType(3, .highshelf, 1);
+    eq.setFreq(3, 3000);
+    eq.setGain(3, 18);
+    var impulse = [_]Sample{0} ** 512;
+    impulse[0] = 1;
+    eq.processBlock(&impulse);
+    var sum_db: f64 = 0;
+    var count: f64 = 0;
+    for (ParametricEq.auto_gain_probe_freqs) |freq| {
+        if (freq >= 4000) break;
+        var re: f64 = 0;
+        var im: f64 = 0;
+        for (0..impulse.len / 2) |i| {
+            const angle = 2 * std.math.pi * @as(f64, freq) * @as(f64, @floatFromInt(i)) / 8000;
+            re += impulse[2 * i] * @cos(angle);
+            im -= impulse[2 * i] * @sin(angle);
+        }
+        sum_db += 10 * @log10(re * re + im * im);
+        count += 1;
+    }
+    eq.setAutoGain(true);
+    try std.testing.expectApproxEqAbs(@as(f32, @floatCast(-sum_db / count)), eq.auto_gain_db, 0.01);
 }

@@ -42,10 +42,10 @@ pub const AutoPan = struct {
         const rate_hz = dsp.sanitizeParam(self.rate_hz, 0.05, 20, 1);
         const beats = dsp.sanitizeParam(self.beats, 0.25, 16, 1);
         const synced = dsp.sanitizeParam(self.sync, 0, 1, 1) >= 0.5;
-        const rate = if (synced and self.transport != null)
-            @as(f32, @floatCast(1.0 / (self.transport.?.framesPerBeat() * beats)))
+        const rate: f64 = if (synced and self.transport != null)
+            1.0 / (self.transport.?.framesPerBeat() * beats)
         else
-            rate_hz / self.sample_rate;
+            @as(f64, rate_hz) / self.sample_rate;
         self.lfo.sanitize();
 
         var i: usize = 0;

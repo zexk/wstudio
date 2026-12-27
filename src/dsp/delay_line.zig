@@ -15,6 +15,38 @@
 const types = @import("../core/types.zig");
 const Sample = types.Sample;
 
+/// Interpolation smooths fractional positions, but a jump to another part
+/// of the ring needs two taps. Finish each 5 ms fade before taking the
+/// latest target so even automation faster than the fade stays continuous.
+pub const TapFade = TapFadeFor(f32);
+
+/// Tape needs both modulation depths to change on the same frame.
+pub fn TapFadeFor(comptime T: type) type {
+    return struct {
+        from: T = std.mem.zeroes(T),
+        to: T = std.mem.zeroes(T),
+        remaining: u32 = 0,
+        started: bool = false,
+
+        /// Advance once per stereo frame and return the weight of the old tap.
+        pub fn advance(self: *@This(), target: T, sample_rate: u32) f32 {
+            if (!self.started) {
+                self.to = target;
+                self.started = true;
+            }
+            const frames = @max(1, sample_rate / 200);
+            if (self.remaining == 0) {
+                if (std.meta.eql(self.to, target)) return 0;
+                self.from = self.to;
+                self.to = target;
+                self.remaining = frames;
+            }
+            self.remaining -= 1;
+            return @as(f32, @floatFromInt(self.remaining)) / @as(f32, @floatFromInt(frames));
+        }
+    };
+}
+
 /// A pole at 1 holds the last sample as DC forever. Stop at 20 Hz,
 /// the bottom of the audible range, even at maximum damping.
 pub fn maxDamping(sample_rate: u32) f32 {
@@ -73,4 +105,44 @@ test "interpolates exactly on-grid and stays close on a linear ramp" {
 test "a sub-frame predelay cannot pull in the oldest sample" {
     const line = [_]Sample{ 0, 1, 0, 0, 0, 0, 0, 0 };
     try std.testing.expectEqual(@as(Sample, 0), readInterp(&line, 0, 0.5));
+}
+
+fn expectDepthFade(unit: anytype, depth: *f32, target: f32, phase: *f64) !void {
+    unit.mix = 1;
+    depth.* = 0;
+    // At the change the shallow tap reads +1 and the deep tap reads -1.
+    var past = [_]Sample{-1} ** (960 * 2);
+    var recent = [_]Sample{1} ** (640 * 2);
+    unit.processBlock(&past);
+    unit.processBlock(&recent);
+    var previous = recent[recent.len - 2];
+    try std.testing.expectEqual(@as(f32, 1), previous);
+    phase.* = 0.25;
+    depth.* = target;
+    var now = [_]Sample{1} ** (240 * 2);
+    unit.processBlock(&now);
+    for (0..240) |i| {
+        try std.testing.expectApproxEqAbs(previous, now[i * 2], 0.01);
+        previous = now[i * 2];
+    }
+    try std.testing.expectApproxEqAbs(@as(f32, -1), previous, 1e-5);
+}
+
+test "chorus depth automation blends moving taps" {
+    var unit = try @import("chorus.zig").Chorus.init(std.testing.allocator, 48_000);
+    defer unit.deinit(std.testing.allocator);
+    try expectDepthFade(&unit, &unit.depth_ms, 10, &unit.lfo.phase);
+}
+
+test "flanger depth automation blends moving taps" {
+    var unit = try @import("flanger.zig").Flanger.init(std.testing.allocator, 48_000);
+    defer unit.deinit(std.testing.allocator);
+    unit.feedback = 0;
+    try expectDepthFade(&unit, &unit.depth, 1, &unit.lfo.phase);
+}
+
+test "tape depth automation blends moving taps" {
+    var unit = @import("tape.zig").Tape.init(48_000);
+    unit.flutter_depth = 0;
+    try expectDepthFade(&unit, &unit.wow_depth, 1, &unit.lfo_wow.phase);
 }

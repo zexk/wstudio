@@ -272,14 +272,20 @@ const AudioLane = struct {
     regions: []AudioRegion,
 };
 
-/// Bounded per-track delay used to align primary mix routes. Storage is
-/// allocated on the control thread only when some track reports latency.
-const max_pdc_frames: usize = 8192;
-const pdc_samples = (max_pdc_frames + 1) * channels;
-const PdcBuffer = [pdc_samples]Sample;
+/// Rubber Band doubles its analysis window at these rate boundaries. Allow
+/// a full downward sweep (about 44k frames at 192 kHz) without charging
+/// every track and send in a 44.1 kHz session for the largest ring.
+fn pdcLimit(sample_rate: u32) u32 {
+    return switch (sample_rate) {
+        0...32_768 => 8192,
+        32_769...65_536 => 12_288,
+        65_537...131_072 => 24_576,
+        else => 49_152,
+    };
+}
 
 const TrackDelay = struct {
-    samples: std.atomic.Value(?*PdcBuffer) = .init(null),
+    samples: std.atomic.Value(?[*]Sample) = .init(null),
     next_block: u64 = 0,
     written: u64 = 0,
 
@@ -294,17 +300,17 @@ const TrackDelay = struct {
         return self.samples.load(.acquire) != null;
     }
 
-    fn process(self: *TrackDelay, buf: []Sample, delay_frames: usize, block: u64) void {
+    fn process(self: *TrackDelay, buf: []Sample, delay: usize, block: u64, limit: u32) void {
         const storage = self.samples.load(.acquire) orelse return;
         // A muted track or inactive send skips blocks. Invalidate the
         // history without clearing a whole ring on the audio thread.
         if (block != self.next_block) self.written = 0;
         self.next_block = block +% 1;
-        const frame_capacity = max_pdc_frames + 1;
-        const delay = @min(delay_frames, max_pdc_frames);
+        std.debug.assert(delay <= limit);
+        const frame_capacity: usize = limit + 1;
+        var write_frame: usize = @intCast(self.written % frame_capacity);
+        var read_frame = (write_frame + frame_capacity - delay) % frame_capacity;
         for (0..buf.len / channels) |frame| {
-            const write_frame: usize = @intCast(self.written % frame_capacity);
-            const read_frame = (write_frame + frame_capacity - delay) % frame_capacity;
             inline for (0..channels) |channel| {
                 const input_index = frame * channels + channel;
                 const write_index = write_frame * channels + channel;
@@ -312,6 +318,10 @@ const TrackDelay = struct {
                 buf[input_index] = if (self.written < delay) 0 else storage[read_frame * channels + channel];
             }
             self.written +%= 1;
+            write_frame += 1;
+            if (write_frame == frame_capacity) write_frame = 0;
+            read_frame += 1;
+            if (read_frame == frame_capacity) read_frame = 0;
         }
     }
 };
@@ -516,6 +526,8 @@ pub const Engine = struct {
     dropped_commands: std.atomic.Value(u32) = .init(0),
     /// Largest primary-route latency beyond PDC storage seen since UI poll.
     excessive_latency_frames: std.atomic.Value(u32) = .init(0),
+    /// Fixed at construction, shared by every route's delay allocation.
+    pdc_limit: u32,
     master_gain: f32 = 1.0,
     /// Always-on master-bus limiter: catches hot mixes before the WAV
     /// writer's ±1 clamp (and the DAC) turns them into hard-clip distortion.
@@ -704,6 +716,7 @@ pub const Engine = struct {
         self.* = .{
             .allocator = allocator,
             .transport = .{ .sample_rate = sample_rate },
+            .pdc_limit = pdcLimit(sample_rate),
             .limiter = limiter,
             .metronome = metronome,
             .preview = preview,
@@ -733,8 +746,8 @@ pub const Engine = struct {
         self.allocator.free(self.track_sends);
         for (self.track_pool) |*track| {
             self.freeAudioLane(track.audio_lane);
-            if (track.pdc.samples.load(.acquire)) |samples| std.heap.page_allocator.destroy(samples);
-            for (&track.send_pdc) |*delay| if (delay.samples.load(.acquire)) |samples| std.heap.page_allocator.destroy(samples);
+            self.freeDelay(&track.pdc);
+            for (&track.send_pdc) |*delay| self.freeDelay(delay);
         }
         self.allocator.free(self.tracks);
         self.allocator.free(self.track_pool);
@@ -1005,11 +1018,16 @@ pub const Engine = struct {
         self.delay_block +%= 1;
     }
 
-    fn ensureDelay(_: *Engine, delay: *TrackDelay) void {
+    fn ensureDelay(self: *Engine, delay: *TrackDelay) void {
         if (delay.samples.load(.acquire) != null) return;
-        const samples = std.heap.page_allocator.create(PdcBuffer) catch return;
+        const samples = std.heap.page_allocator.alloc(Sample, (self.pdc_limit + 1) * channels) catch return;
         @memset(samples, 0.0);
-        if (delay.samples.cmpxchgStrong(null, samples, .release, .acquire) != null) std.heap.page_allocator.destroy(samples);
+        if (delay.samples.cmpxchgStrong(null, samples.ptr, .release, .acquire) != null) std.heap.page_allocator.free(samples);
+    }
+
+    fn freeDelay(self: *Engine, delay: *TrackDelay) void {
+        if (delay.samples.load(.acquire)) |samples|
+            std.heap.page_allocator.free(samples[0 .. (self.pdc_limit + 1) * channels]);
     }
 
     fn chainLatencyRaw(chain: []const dsp.Device) u32 {
@@ -1030,7 +1048,7 @@ pub const Engine = struct {
     }
 
     fn routeLatency(self: *const Engine, track: *const TrackState, target: SendTarget) u32 {
-        return @min(chainLatencyRaw(track.chain.slice()) +| self.destinationLatency(target), max_pdc_frames);
+        return chainLatencyRaw(track.chain.slice()) +| self.destinationLatency(target);
     }
 
     fn maxGraphRouteLatency(self: *Engine) u32 {
@@ -1041,16 +1059,15 @@ pub const Engine = struct {
             if (!track.active) continue;
             const chain_latency = chainLatencyRaw(track.chain.slice());
             const primary_raw = chain_latency +| self.destinationLatency(primaryTarget(track));
-            maximum = @max(maximum, @min(primary_raw, max_pdc_frames));
-            if (primary_raw > max_pdc_frames) _ = self.excessive_latency_frames.fetchMax(primary_raw - @as(u32, max_pdc_frames), .monotonic);
+            maximum = @max(maximum, primary_raw);
             for (self.track_sends[ti]) |maybe_send| {
                 const route_send = maybe_send orelse continue;
                 const raw = chain_latency +| self.destinationLatency(route_send.target);
-                maximum = @max(maximum, @min(raw, max_pdc_frames));
-                if (raw > max_pdc_frames) _ = self.excessive_latency_frames.fetchMax(raw - @as(u32, max_pdc_frames), .monotonic);
+                maximum = @max(maximum, raw);
             }
         }
-        return maximum;
+        if (maximum > self.pdc_limit) _ = self.excessive_latency_frames.fetchMax(maximum - self.pdc_limit, .monotonic);
+        return @min(maximum, self.pdc_limit);
     }
 
     pub fn takeExcessiveLatencyFrames(self: *Engine) u32 {
@@ -1104,6 +1121,9 @@ pub const Engine = struct {
         self.lockGraph();
         const state = self.trackAt(track);
         const old = state.audio_lane;
+        // Audio-only tracks can start rendering without ever installing
+        // a device chain, after the other routes have been prepared.
+        if (replacement != null) self.ensureDelay(&state.pdc);
         state.audio_lane = replacement;
         self.unlockGraph();
         self.freeAudioLane(old);
@@ -2009,8 +2029,18 @@ pub const Engine = struct {
         // tracks with no synth-param automation pay nothing extra.
         var lanes: [max_sample_accurate_lanes]*SynthAutomationSlot = undefined;
         var lane_count: usize = 0;
-        for (&auto.synth_slots) |*slot| {
+        slots: for (&auto.synth_slots) |*slot| {
             if (!slot.active.load(.acquire)) continue;
+            // Queued lane events run inside each device, after the block
+            // controller below. Leave its bound parameters to it alone.
+            for (&self.controllers) |*maybe| {
+                const ctrl = &(maybe.* orelse continue);
+                for (ctrl.targets) |entry| {
+                    const target = entry orelse continue;
+                    if (target.track == ti and target.instance_id == slot.instance_id.load(.acquire) and
+                        target.param_id == slot.param_id.load(.acquire)) continue :slots;
+                }
+            }
             if (lane_count < lanes.len) {
                 lanes[lane_count] = slot;
                 lane_count += 1;
@@ -2158,7 +2188,7 @@ pub const Engine = struct {
         const primary_signal: []const Sample = if (track.pdc.active()) blk: {
             const delayed = self.route_scratch[0 .. frames * channels];
             @memcpy(delayed, scratch);
-            track.pdc.process(delayed, max_route_latency -| self.routeLatency(track, primaryTarget(track)), self.delay_block);
+            track.pdc.process(delayed, max_route_latency -| self.routeLatency(track, primaryTarget(track)), self.delay_block, self.pdc_limit);
             break :blk delayed;
         } else scratch;
 
@@ -2253,7 +2283,7 @@ pub const Engine = struct {
             const send_signal: []const Sample = if (track.send_pdc[slot].active()) blk: {
                 const delayed = self.route_scratch[0 .. frames * channels];
                 @memcpy(delayed, scratch);
-                track.send_pdc[slot].process(delayed, max_route_latency -| self.routeLatency(track, snd.target), self.delay_block); // saturating, same reason as the primary route above
+                track.send_pdc[slot].process(delayed, max_route_latency -| self.routeLatency(track, snd.target), self.delay_block, self.pdc_limit);
                 break :blk delayed;
             } else scratch;
             if (!automated and !send_automated) {
@@ -2815,6 +2845,51 @@ test "plugin delay compensation aligns track impulses" {
     try std.testing.expect(output[4] > 0.3);
 }
 
+test "plugin delay compensation aligns a 192 kHz Pitch Shift with a dry track" {
+    const engine = try testEngineAt(192_000);
+    defer destroyTestEngine(engine);
+    var shifter = try @import("../dsp/pitch_shift.zig").PitchShift.init(std.testing.allocator, 192_000);
+    defer shifter.deinit(std.testing.allocator);
+    shifter.formant = 1;
+    var dry = LatentImpulse{ .latency = 0 };
+    var shifted = LatentImpulse{ .latency = 0 };
+    engine.trackAt(0).* = .{ .active = true };
+    engine.trackAt(1).* = .{ .active = true };
+    engine.setTrackChain(0, &.{dry.device()});
+    engine.setTrackChain(1, &.{ shifted.device(), shifter.device() });
+
+    const latency = shifter.latencyFrames();
+    var frame: usize = 0;
+    while (frame <= latency) : (frame += 512) {
+        var out: [512 * channels]Sample = undefined;
+        engine.process(&out);
+        for (0..512) |i| {
+            if (frame + i == latency) {
+                try std.testing.expect(out[i * channels] > 0.3);
+            } else {
+                try std.testing.expect(@abs(out[i * channels]) < 0.1);
+            }
+        }
+    }
+    try std.testing.expectEqual(@as(u64, latency), engine.mixLatencyFrames());
+    try std.testing.expectEqual(@as(u32, 0), engine.takeExcessiveLatencyFrames());
+}
+
+test "plugin delay compensation covers the lowest pitch at each project rate" {
+    for ([_]u32{ 44_100, 48_000, 96_000, 192_000 }) |sr| {
+        const engine = try testEngineAt(sr);
+        defer destroyTestEngine(engine);
+        var shifter = try @import("../dsp/pitch_shift.zig").PitchShift.init(std.testing.allocator, sr);
+        defer shifter.deinit(std.testing.allocator);
+        shifter.semitones = -24;
+        shifter.cents = -100;
+        engine.trackAt(0).* = .{ .active = true };
+        engine.setTrackChain(0, &.{shifter.device()});
+        try std.testing.expectEqual(@as(u64, shifter.latencyFrames()), engine.mixLatencyFrames());
+        try std.testing.expectEqual(@as(u32, 0), engine.takeExcessiveLatencyFrames());
+    }
+}
+
 test "plugin delay compensation never replays a hit after a muted route resumes" {
     const engine = try testEngine();
     defer destroyTestEngine(engine);
@@ -2915,9 +2990,9 @@ test "mix automation stores independent master group and send curves" {
 }
 
 test "plugin latency beyond PDC storage is surfaced" {
-    var latent = LatentImpulse{ .latency = max_pdc_frames + 37 };
     const engine = try testEngine();
     defer destroyTestEngine(engine);
+    var latent = LatentImpulse{ .latency = engine.pdc_limit + 37 };
     engine.trackAt(0).* = .{ .active = true };
     engine.setTrackChain(0, &.{latent.device()});
 
@@ -4983,4 +5058,51 @@ test "the metronome clicks the signature's own beat unit, like the count-in does
     const six = countClicks(eighths, 3 * 48_000 / 2);
     try std.testing.expectEqual(@as(u32, 6), six.count);
     try std.testing.expect(six.first_accent);
+}
+
+test "plugin delay compensation covers a new audio lane with no devices" {
+    const engine = try testEngine();
+    defer destroyTestEngine(engine);
+    var latent = LatentImpulse{ .latency = 2 };
+    engine.trackAt(0).* = .{ .active = true };
+    engine.setTrackChain(0, &.{latent.device()});
+    engine.applyInsertTrack(1, 1, 1, 0, false);
+    engine.setTrackAudioRegions(1, &.{.{
+        .start_frame = 0,
+        .end_frame = 2,
+        .source_start_frame = 0,
+        .source_length_frames = 2,
+        .source_sample_rate = 48_000,
+        .channel_count = 1,
+        .samples = &.{ 0.25, 0 },
+    }});
+
+    var out: [8]Sample = undefined;
+    engine.transport.play();
+    engine.process(&out);
+    try std.testing.expectEqual(@as(Sample, 0), out[0]);
+    try std.testing.expect(out[4] > 0.3);
+}
+
+test "a controller overrides only its own FX automation lane" {
+    const rack = @import("../rack.zig");
+    const engine = try testEngine();
+    defer destroyTestEngine(engine);
+    var first = rack.FxUnit{ .instance_id = 7, .payload = try rack.Fx.initPayload(std.testing.allocator, .filter, 48_000) };
+    var second = rack.FxUnit{ .instance_id = 8, .payload = first.payload };
+    engine.trackAt(0).* = .{ .active = true };
+    engine.setTrackChain(0, &.{ first.device(), second.device() });
+    engine.setTrackSynthParam(0, 0, 7, 1, &.{.{ .beat = 0, .value = 200 }});
+    engine.setTrackSynthParam(0, 1, 8, 1, &.{.{ .beat = 0, .value = 300 }});
+    var bank: [max_controllers]?controller_mod.Controller = @splat(null);
+    bank[0] = .{};
+    bank[0].?.targets[0] = .{ .track = 0, .instance_id = 7, .param_id = 1, .center = 5000, .lo = 20, .hi = 20_000 };
+    engine.setControllers(bank);
+    var buf: [128]Sample = undefined;
+    engine.process(&buf);
+    try std.testing.expectEqual(@as(f32, 5000), first.payload.filter.cutoff_hz);
+    try std.testing.expectEqual(@as(f32, 300), second.payload.filter.cutoff_hz);
+    engine.setControllers(@splat(null));
+    engine.process(&buf);
+    try std.testing.expectEqual(@as(f32, 200), first.payload.filter.cutoff_hz);
 }

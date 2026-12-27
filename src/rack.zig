@@ -274,10 +274,30 @@ pub const FxPayload = union(enum) {
                 try copy.loadState(component, controller orelse &.{});
                 return .{ .vst3 = copy };
             },
-            else => {
-                var copy = self.*;
-                copy.device().reset();
-                return copy;
+            inline else => |value, tag| {
+                var copy = value;
+                copy.reset();
+                if (tag == .auto_pan) copy.transport = null;
+                // Reset clears history but keeps the original filter design.
+                // Presets and pasted units can cross project sample rates.
+                switch (tag) {
+                    .eq => {
+                        copy.sr = @floatFromInt(@max(sr, 1));
+                        copy.setAnalog(copy.analog);
+                    },
+                    .mb_comp, .crossover => {
+                        copy.sample_rate = @floatFromInt(@max(sr, 1));
+                        copy.setXovers(copy.xover_lo_hz, copy.xover_hi_hz);
+                    },
+                    .ott => {
+                        copy.mb.sample_rate = @floatFromInt(@max(sr, 1));
+                        copy.mb.setXovers(copy.mb.xover_lo_hz, copy.mb.xover_hi_hz);
+                    },
+                    .sat => copy.dc_pole = Saturator.init(sr).dc_pole,
+                    .stereo_width, .crush => {},
+                    else => copy.sample_rate = @TypeOf(copy).init(sr).sample_rate,
+                }
+                return @unionInit(FxPayload, @tagName(tag), copy);
             },
         }
     }
@@ -338,7 +358,7 @@ pub const FxUnit = struct {
                 if (self.payload == .sidechain) self.payload.sidechain.reset();
                 return;
             }
-            self.processPayload(buf);
+            self.withModulation(.render, buf);
             return;
         }
         // Fading: keep a dry copy to blend against. Chunked so the copy is
@@ -357,7 +377,7 @@ pub const FxUnit = struct {
             if (detector) |d| {
                 self.payload.sidechain.detector = if (d.len == buf.len) d[off..][0..len] else null;
             }
-            self.processPayload(slice);
+            self.withModulation(.render, slice);
             var f: usize = 0;
             while (f + 1 < len) : (f += 2) {
                 self.wet = if (target > self.wet)
@@ -375,15 +395,18 @@ pub const FxUnit = struct {
         }
     }
 
-    fn processPayload(self: *FxUnit, buf: []types.Sample) void {
+    /// Delay compensation must see the same effective knobs as rendering.
+    /// Both calls run on the audio thread and restore the saved controls.
+    fn withModulation(self: *FxUnit, comptime action: enum { render, latency }, buf: []types.Sample) if (action == .render) void else u32 {
         const max_params = 256;
         var modded_idx: [max_params]u16 = undefined;
         var modded_base: [max_params]f32 = undefined;
         var modded_count: usize = 0;
+        var paired_low: ?f32 = null;
         // An EQ kind changes which knob shares the gain/slope row and can
         // turn dynamics off. Solo also changes the other bands' switches.
         var eq_base: [eq_mod.num_eq_bands]struct { gain: f32, slope: u8, dyn: bool, solo: bool } = undefined;
-        const count = fx_params.paramCount(self.kind());
+        const count = if (self.mod_bus != null and self.mod_bus.?.count != 0) fx_params.paramCount(self.kind()) else 0;
         std.debug.assert(count <= max_params);
         for (0..count) |idx| {
             if (!fx_params.isAutomatable(self.kind(), idx)) continue;
@@ -397,19 +420,31 @@ pub const FxUnit = struct {
             const range = fx_params.paramRange(&self.payload, idx);
             modded_idx[modded_count] = @intCast(idx);
             modded_base[modded_count] = fx_params.getParam(&self.payload, idx);
-            fx_params.setParamAbsolute(
-                &self.payload,
-                idx,
-                modded_base[modded_count] + amount * (range[1] - range[0]),
-            );
+            const value = modded_base[modded_count] + amount * (range[1] - range[0]);
             modded_count += 1;
+            // A simultaneous sweep can move the lower point past the
+            // previous upper point. Only single-knob moves clamp against it.
+            if (self.payload == .crossover or self.payload == .mb_comp) {
+                if (idx == fx_params.mb_xover_lo and self.mod(fx_params.mb_xover_hi) != 0) {
+                    paired_low = value;
+                    continue;
+                }
+                if (idx == fx_params.mb_xover_hi and paired_low != null) {
+                    switch (self.payload) {
+                        inline .crossover, .mb_comp => |*unit| unit.setXovers(paired_low.?, value),
+                        else => unreachable,
+                    }
+                    continue;
+                }
+            }
+            fx_params.setParamAbsolute(&self.payload, idx, value);
         }
 
-        switch (self.payload) {
+        const result = if (action == .latency) self.payload.device().latencyFrames() else switch (self.payload) {
             .clap => |v| v.device().process(buf),
             .vst3 => |v| v.device().process(buf),
             inline else => |*v| v.processBlock(buf),
-        }
+        };
 
         // Twice, because a setter can clamp against a sibling field that is
         // still holding *its* modulated value on the first pass - the same
@@ -431,6 +466,7 @@ pub const FxUnit = struct {
                 b.solo = base.solo;
             }
         }
+        return result;
     }
 
     fn reset(self: *FxUnit) void {
@@ -442,6 +478,10 @@ pub const FxUnit = struct {
         // it must not claim the payload's latency and have the engine
         // compensate for a unit that is not running.
         if (self.bypassed and self.wet == 0.0) return 0;
+        if (self.mod_bus != null and self.mod_bus.?.count != 0) switch (self.payload) {
+            .pitch_shift, .limiter, .sat, .tape => return self.withModulation(.latency, &.{}),
+            else => {},
+        };
         return self.payload.device().latencyFrames();
     }
 
@@ -592,7 +632,7 @@ pub const Fx = struct {
             .expander => .{ .expander = Expander.init(sr) },
             .clipper => .{ .clipper = Clipper.init(sr) },
             .crossover => .{ .crossover = CrossoverFx.init(sr) },
-            .sat     => .{ .sat = .{} },
+            .sat     => .{ .sat = Saturator.init(sr) },
             .amp     => .{ .amp = Amp.init(sr) },
             .crush   => .{ .crush = .{} },
             .chorus  => .{ .chorus = try Chorus.init(allocator, sr) },
@@ -763,9 +803,8 @@ pub const Fx = struct {
             nu.* = .{
                 .payload = try u.payload.dupe(allocator, sr),
                 .instance_id = u.instance_id,
-                .bypassed = u.bypassed,
-                .wet = u.wet,
             };
+            nu.setBypassed(u.bypassed);
             errdefer nu.payload.deinit(allocator);
             try out.units.append(allocator, nu);
         }
@@ -1225,6 +1264,72 @@ test "Fx.dupe preserves every built-in control in an undo snapshot" {
     }
 }
 
+test "Fx.dupe settles a pending bypass fade in the undo snapshot" {
+    const allocator = std.testing.allocator;
+    var fx: Fx = .{};
+    defer fx.deinit(allocator);
+    const unit = try fx.insert(allocator, 0, .utility, 48_000);
+    unit.payload.utility.gain_db = -24;
+    unit.bypassed = true;
+    var copy = try fx.dupe(allocator, 48_000);
+    defer copy.deinit(allocator);
+    var buf = [_]f32{ 0.5, -0.5 };
+    copy.units.items[0].device().process(&buf);
+    try std.testing.expectEqualSlices(f32, &.{ 0.5, -0.5 }, &buf);
+    try std.testing.expectEqual(@as(f32, 1), unit.wet);
+}
+
+test "Fx.dupe leaves a tempo synced Auto Pan independent of the old transport" {
+    const allocator = std.testing.allocator;
+    var transport: Transport = .{ .sample_rate = 48_000, .tempo_bpm = 120 };
+    var source = try Fx.initPayload(allocator, .auto_pan, 48_000);
+    defer source.deinit(allocator);
+    source.auto_pan.attachTransport(&transport);
+    var copy = try source.dupe(allocator, 48_000);
+    defer copy.deinit(allocator);
+    // Until the new project attaches, use the copied free-running rate.
+    var expected = AutoPan.init(48_000);
+    var a = [_]f32{1} ** 480;
+    var b = a;
+    copy.device().process(&a);
+    expected.processBlock(&b);
+    try std.testing.expectEqual(b[b.len - 1], a[a.len - 1]);
+}
+
+test "Fx.dupe retunes built-in effects to the destination sample rate" {
+    const allocator = std.testing.allocator;
+    for (internal_fx_kinds) |kind| {
+        var source = try Fx.initPayload(allocator, kind, 44_100);
+        defer source.deinit(allocator);
+        var target = try Fx.initPayload(allocator, kind, 96_000);
+        defer target.deinit(allocator);
+        for ([_]*FxPayload{ &source, &target }) |p| switch (p.*) {
+            .eq => |*eq| {
+                eq.setGain(3, 10);
+                eq.setAnalog(true);
+                eq.setAutoGain(true);
+            },
+            .freq_shift => |*f| f.shift_hz = 200,
+            .transient_shaper => |*t| t.attack = 0.6,
+            .pitch_shift => |*ps| ps.semitones = 7,
+            .limiter => |*lim| lim.lookahead_ms = 1,
+            .crossover => |*c| c.setXovers(3000, 9000),
+            .mb_comp => |*m| m.setXovers(3000, 9000),
+            else => {},
+        };
+        var copy = try source.dupe(allocator, 96_000);
+        defer copy.deinit(allocator);
+        var a: [2048]f32 = undefined;
+        for (&a, 0..) |*x, i| x.* = 0.5 * @cos(@as(f32, @floatFromInt(i / 2)) * 0.1);
+        var b = a;
+        copy.device().process(&a);
+        target.device().process(&b);
+        errdefer std.debug.print("sample rate mismatch in {s}\n", .{@tagName(kind)});
+        try std.testing.expectEqual(copy.device().latencyFrames(), target.device().latencyFrames());
+        for (a, b) |got, want| try std.testing.expectApproxEqAbs(want, got, 1e-6);
+    }
+}
+
 test "every FX payload stays finite when constructed with zero sample rate" {
     const allocator = std.testing.allocator;
     for (internal_fx_kinds) |kind| {
@@ -1400,7 +1505,7 @@ test "rack duplication cleans partial instruments after allocation failure" {
 }
 
 test "modulating a cross-clamped param pair puts both bases back" {
-    // `processPayload` saves each modulated param's base, writes the
+    // `withModulation` saves each modulated param's base, writes the
     // modulated value, and writes the base back after the block. That round
     // trip is not the identity for a param whose setter clamps against a
     // sibling: the crossover's `setXoverLo` clamps against `xover_hi_hz`,
@@ -1478,4 +1583,91 @@ test "temporary EQ modulation preserves the saved kind, slope, dynamics and solo
     try std.testing.expectEqual(@as(u8, 1), eq.bands[0].slope);
     try std.testing.expect(eq.bands[0].dyn_enabled);
     try std.testing.expect(eq.bands[1].solo);
+}
+
+test "tube saturator preserves bass across project rates and copies" {
+    const allocator = std.testing.allocator;
+    var source = try Fx.initPayload(allocator, .sat, 48_000);
+    source.sat.shape = 1;
+    var copy = try source.dupe(allocator, 192_000);
+    var target = try Fx.initPayload(allocator, .sat, 192_000);
+    target.sat.shape = 1;
+
+    const measure = struct {
+        fn rms(sat: *Saturator, sr: usize) f32 {
+            var tone: [3840 * 2]types.Sample = undefined;
+            const period = sr / 50;
+            for (0..period) |i| {
+                const x = 0.01 * @sin(2 * std.math.pi * @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(period)));
+                tone[2 * i] = x;
+                tone[2 * i + 1] = x;
+            }
+            var buf: [tone.len]types.Sample = undefined;
+            for (0..6) |_| {
+                @memcpy(buf[0 .. 2 * period], tone[0 .. 2 * period]);
+                sat.processBlock(buf[0 .. 2 * period]);
+            }
+            var power: f32 = 0;
+            for (buf[0 .. 2 * period]) |x| power += x * x;
+            return @sqrt(power / @as(f32, @floatFromInt(2 * period)));
+        }
+    };
+    const reference = measure.rms(&source.sat, 48_000);
+    try std.testing.expectApproxEqRel(reference, measure.rms(&target.sat, 192_000), 0.005);
+    try std.testing.expectApproxEqRel(reference, measure.rms(&copy.sat, 192_000), 0.005);
+}
+
+test "modulating both crossover points uses the pair for the current block" {
+    inline for (.{ FxKind.crossover, FxKind.mb_comp }) |kind| {
+        var fx: Fx = .{};
+        defer fx.deinit(std.testing.allocator);
+        const unit = try fx.insert(std.testing.allocator, 0, kind, 48_000);
+        if (kind == .crossover) unit.payload.crossover.low_solo = 1;
+        var reference = @field(unit.payload, @tagName(kind));
+        reference.setXovers(6000, 12000);
+
+        var bus: FxModBus = .{};
+        unit.mod_bus = &bus;
+        bus.add(unit.instance_id, 0, (6000.0 - 200) / 19980.0);
+        bus.add(unit.instance_id, 1, (12000.0 - 2000) / 19980.0);
+        var actual = [_]types.Sample{0} ** 128;
+        actual[0] = 0.5;
+        var expected = actual;
+        reference.processBlock(&expected);
+        unit.device().process(&actual);
+        for (expected, actual) |want, got| try std.testing.expectApproxEqAbs(want, got, 1e-5);
+        try std.testing.expectEqual(@as(f32, 200), fx_params.getParam(&unit.payload, 0));
+        try std.testing.expectEqual(@as(f32, 2000), fx_params.getParam(&unit.payload, 1));
+    }
+}
+
+test "rack latency reflects modulation without changing the saved controls" {
+    const cases = [_]struct { kind: FxKind, id: u16, amount: f32 }{
+        .{ .kind = .pitch_shift, .id = 2, .amount = 1.0 / 24.0 },
+        .{ .kind = .limiter, .id = 2, .amount = 0.5 },
+        .{ .kind = .limiter, .id = 3, .amount = 1 },
+        .{ .kind = .tape, .id = 4, .amount = -1 },
+        .{ .kind = .sat, .id = 2, .amount = -1 },
+    };
+    for (cases) |case| {
+        var fx: Fx = .{};
+        defer fx.deinit(std.testing.allocator);
+        const unit = try fx.insert(std.testing.allocator, 0, case.kind, 48_000);
+        const ref = try fx.insert(std.testing.allocator, 1, case.kind, 48_000);
+        var bus: FxModBus = .{};
+        unit.mod_bus = &bus;
+        const base = fx_params.getParam(&unit.payload, case.id);
+        const range = fx_params.paramRange(&unit.payload, case.id);
+        fx_params.setParamAbsolute(&ref.payload, case.id, base + case.amount * (range[1] - range[0]));
+        const expected = ref.latencyFrames();
+        try std.testing.expect(expected != unit.latencyFrames());
+        bus.add(unit.instance_id, case.id, case.amount);
+        try std.testing.expectEqual(expected, unit.latencyFrames());
+        var buf = [_]types.Sample{0} ** 1024;
+        unit.processBlock(&buf);
+        try std.testing.expectEqual(expected, unit.latencyFrames());
+        try std.testing.expectEqual(base, fx_params.getParam(&unit.payload, case.id));
+        unit.setBypassed(true);
+        try std.testing.expectEqual(@as(u32, 0), unit.latencyFrames());
+    }
 }

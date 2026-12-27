@@ -178,7 +178,7 @@ pub const Limiter = struct {
         const alr_threshold_db = types.gainToDb(ceiling) - alr_knee_db;
         const alr_attack = dsp.smoothingCoefMs(10.0, self.sample_rate);
         const alr_release = dsp.smoothingCoefMs(alr_release_ms, self.sample_rate);
-        if (!std.math.isFinite(self.alr_env) or self.alr_env < 0.0) self.alr_env = 0.0;
+        if (!alr_on or !std.math.isFinite(self.alr_env) or self.alr_env < 0.0) self.alr_env = 0.0;
 
         var i: usize = 0;
         while (i + 1 < buf.len) : (i += 2) {
@@ -447,6 +447,25 @@ test "ALR takes the brickwall out of continuous duty" {
     try std.testing.expect(regulated.gain > plain.gain * 1.5);
     // And the ceiling still holds on the regulated path.
     try std.testing.expect(peak_out <= regulated.ceiling + 1e-4);
+}
+
+test "re-enabling ALR after silence does not duck a new quiet passage" {
+    var lim = try Limiter.init(std.testing.allocator, 48_000);
+    defer lim.deinit(std.testing.allocator);
+    lim.alr = 1;
+    var buf = [_]Sample{0.9} ** 4096;
+    lim.processBlock(&buf);
+    try std.testing.expect(buf[buf.len - 1] < 0.8);
+    try std.testing.expectEqual(@as(f32, 1), lim.gain);
+
+    lim.alr = 0;
+    @memset(&buf, 0);
+    for (0..32) |_| lim.processBlock(&buf);
+    lim.alr = 1;
+    var quiet = [_]Sample{ 0.125, -0.125 };
+    lim.processBlock(&quiet);
+    try std.testing.expectEqual(@as(Sample, 0.125), quiet[0]);
+    try std.testing.expectEqual(@as(Sample, -0.125), quiet[1]);
 }
 
 test "ALR off is byte-identical to the limiter without it" {

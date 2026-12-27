@@ -14,7 +14,7 @@ pub const Crusher = struct {
     downsample: f32 = 4.0,
     /// 0 = dry only, 1 = wet only.
     mix: f32 = 1.0,
-    /// Sample-and-hold state: last quantised frame + frames until refresh.
+    /// Last quantised frame and the number of frames held since refresh.
     hold: [2]Sample = .{ 0.0, 0.0 },
     counter: u32 = 0,
 
@@ -33,6 +33,7 @@ pub const Crusher = struct {
         // zig fmt: off
         const q    = std.math.pow(f32, 2.0, @round(bits) - 1.0);
         const step: u32 = @intFromFloat(@round(downsample));
+        if (self.counter >= step) self.counter = 0;
         var i: usize = 0;
         while (i + 1 < buf.len) : (i += 2) {
             const left = dsp.sanitizeParam(buf[i], -16, 16, 0);
@@ -92,4 +93,16 @@ test "invalid parameters cannot trap or poison output" {
     var buf = [_]Sample{ 0.3, -0.7, 0.05, 0.9 };
     crush.processBlock(&buf);
     for (buf) |sample| try std.testing.expect(std.math.isFinite(sample));
+}
+
+test "shortening a hold refreshes an expired sample immediately" {
+    for ([_]f32{ 1, 4 }) |step| {
+        var crush = Crusher{ .downsample = 32 };
+        var note = [_]Sample{0.5} ** 10;
+        crush.processBlock(&note);
+        crush.downsample = step;
+        var silence = [_]Sample{ 0, 0 };
+        crush.processBlock(&silence);
+        try std.testing.expectEqual([_]Sample{ 0, 0 }, silence);
+    }
 }

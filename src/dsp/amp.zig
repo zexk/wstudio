@@ -280,19 +280,38 @@ fn sectionDb(b: []const f32, a: []const f32, w: f32) f32 {
 // ---------------------------------------------------------------------------
 // Tone stack
 
-/// Third-order direct-form-I section, coefficients recomputed per block from
-/// the three pot positions and the voicing's components. Held in f64 during
-/// design: the `m^2` terms very nearly cancel the `m` terms and the products
-/// span 1e-25 to 1e15, which f32 loses.
+/// The three integrators of the passive tone circuit. Keeping their
+/// state separate from the output mix lets the pots move without feeding
+/// old output back into a new filter. Direct-form poles also lose too much
+/// precision near DC at high sample rates.
 const ToneStack = struct {
-    b: [4]f32 = .{ 1, 0, 0, 0 },
-    a: [3]f32 = .{ 0, 0, 0 },
-    x: [2][3]f32 = .{.{ 0, 0, 0 }} ** 2,
-    y: [2][3]f32 = .{.{ 0, 0, 0 }} ** 2,
+    state: [2][3]f64 = @splat(@splat(0)),
+    g0: f64 = 0,
+    g1: f64 = 0,
+    feedback: f64 = 0,
+    scale: f64 = 0,
+    memory: f64 = 0,
+    mix: [3]f64 = @splat(0),
+
+    const Circuit = struct {
+        a: [3]f64,
+        b: [3]f64,
+
+        fn magDb(self: Circuit, sr: f32, w: f32) f32 {
+            // Evaluate the analog polynomial at the bilinear frequency.
+            const omega = 2 * @as(f64, sr) * @tan(@as(f64, w) * 0.5);
+            const w2 = omega * omega;
+            const nr = -self.b[1] * w2;
+            const ni = omega * (self.b[0] - self.b[2] * w2);
+            const dr = 1 - self.a[1] * w2;
+            const di = omega * (self.a[0] - self.a[2] * w2);
+            return types.gainToDb(@floatCast(@sqrt((nr * nr + ni * ni) / (dr * dr + di * di))));
+        }
+    };
 
     /// `t`/`m`/`l` are the treble, middle and bass wiper fractions, already
     /// tapered by the caller.
-    fn design(self: *ToneStack, sr: f32, t_in: f32, m_in: f32, l_in: f32, v: *const Voicing) void {
+    fn circuit(t_in: f32, m_in: f32, l_in: f32, v: *const Voicing) Circuit {
         const t: f64 = t_in;
         const m: f64 = m_in;
         const l: f64 = l_in;
@@ -312,13 +331,12 @@ const ToneStack = struct {
             l * (c1 * c2 * r1 * r2 + c1 * c2 * r2 * r4 + c1 * c3 * r2 * r4) +
             l * m * (c1 * c3 * r2 * r3 + c2 * c3 * r2 * r3) +
             (c1 * c2 * r1 * r3 + c1 * c2 * r3 * r4 + c1 * c3 * r3 * r4);
-        const b3 = l * m * (c1 * c2 * c3 * r1 * r2 * r3 + c1 * c2 * c3 * r2 * r3 * r4) -
-            m * m * (c1 * c2 * c3 * r1 * r3 * r3 + c1 * c2 * c3 * r3 * r3 * r4) +
-            m * (c1 * c2 * c3 * r1 * r3 * r3 + c1 * c2 * c3 * r3 * r3 * r4) +
-            t * c1 * c2 * c3 * r1 * r3 * r4 - t * m * c1 * c2 * c3 * r1 * r3 * r4 +
-            t * l * c1 * c2 * c3 * r1 * r2 * r4;
+        // Factored to reach exactly zero at no bass and full mid,
+        // where the circuit reduces to second order.
+        const common = (l * r2 + (1 - m) * r3) * m * r3 * (r1 + r4);
+        const treble = ((1 - m) * r3 + l * r2) * r1 * r4;
+        const b3 = c1 * c2 * c3 * (common + t * treble);
 
-        const a0: f64 = 1;
         const a1 = (c1 * r1 + c1 * r3 + c2 * r3 + c2 * r4 + c3 * r4) +
             m * c3 * r3 + l * (c1 * r2 + c2 * r2);
         const a2 = m * (c1 * c3 * r1 * r3 - c2 * c3 * r3 * r4 + c1 * c3 * r3 * r3 + c2 * c3 * r3 * r3) +
@@ -327,61 +345,44 @@ const ToneStack = struct {
             l * (c1 * c2 * r2 * r4 + c1 * c2 * r1 * r2 + c1 * c3 * r2 * r4 + c2 * c3 * r2 * r4) +
             (c1 * c2 * r1 * r4 + c1 * c3 * r1 * r4 + c1 * c2 * r3 * r4 +
                 c1 * c2 * r1 * r3 + c1 * c3 * r3 * r4 + c2 * c3 * r3 * r4);
-        const a3 = l * m * (c1 * c2 * c3 * r1 * r2 * r3 + c1 * c2 * c3 * r2 * r3 * r4) -
-            m * m * (c1 * c2 * c3 * r1 * r3 * r3 + c1 * c2 * c3 * r3 * r3 * r4) +
-            m * (c1 * c2 * c3 * r3 * r3 * r4 + c1 * c2 * c3 * r1 * r3 * r3 - c1 * c2 * c3 * r1 * r3 * r4) +
-            l * c1 * c2 * c3 * r1 * r2 * r4 +
-            c1 * c2 * c3 * r1 * r3 * r4;
-
-        // Bilinear transform with c = 2/T, eqn. 2. The paper's A/B are the
-        // z^-n coefficients before normalisation; A0 is negative, which is
-        // why every term below is divided by it rather than by |A0|.
-        const c: f64 = 2.0 * @as(f64, sr);
-        const c2p = c * c;
-        const c3p = c2p * c;
-        const bb = [4]f64{
-            -b1 * c - b2 * c2p - b3 * c3p,
-            -b1 * c + b2 * c2p + 3 * b3 * c3p,
-            b1 * c + b2 * c2p - 3 * b3 * c3p,
-            b1 * c - b2 * c2p + b3 * c3p,
-        };
-        const aa = [4]f64{
-            -a0 - a1 * c - a2 * c2p - a3 * c3p,
-            -3 * a0 - a1 * c + a2 * c2p + 3 * a3 * c3p,
-            -3 * a0 + a1 * c + a2 * c2p - 3 * a3 * c3p,
-            -a0 + a1 * c - a2 * c2p + a3 * c3p,
-        };
-        // A0 is a sum of same-sign negatives and cannot reach zero for any
-        // pot setting, but a hostile sample rate could still make it tiny.
-        if (!(@abs(aa[0]) > 1e-30)) return;
-        for (&self.b, bb) |*dst, src| dst.* = @floatCast(src / aa[0]);
-        for (&self.a, aa[1..]) |*dst, src| dst.* = @floatCast(src / aa[0]);
-        for (self.b) |v2| if (!std.math.isFinite(v2)) return self.bypass();
-        for (self.a) |v2| if (!std.math.isFinite(v2)) return self.bypass();
+        const a3 = c1 * c2 * c3 * (common + treble);
+        return .{ .a = .{ a1, a2, a3 }, .b = .{ b1, b2, b3 } };
     }
 
-    fn bypass(self: *ToneStack) void {
-        self.b = .{ 1, 0, 0, 0 };
-        self.a = .{ 0, 0, 0 };
+    fn design(self: *ToneStack, sr: f32, treble: f32, mid: f32, bass: f32, v: *const Voicing) void {
+        const network = circuit(treble, mid, bass, v);
+        const a1, const a2, const a3 = network.a;
+        const c = 2 * @as(f64, sr);
+        // Trapezoidal integrators for the terms a_i*s^i / A(s). Solve
+        // their shared feedback once per block. Scale the last state by
+        // its feedback contribution to avoid dividing by a vanishing a3.
+        self.g0 = 1 / (c * a1);
+        self.g1 = a1 / (c * a2);
+        self.feedback = 1 + self.g1 * (1 + self.g0);
+        const e = c * a3 / a2;
+        self.scale = 1 / (e + self.feedback);
+        self.memory = e * self.scale;
+        self.mix = .{ network.b[0] / a1, network.b[1] / a2, if (a3 > 0) network.b[2] / a3 else 0 };
+        if (a3 == 0) {
+            for (&self.state) |*s| s[2] = 0;
+        }
     }
 
     fn step(self: *ToneStack, ch: usize, input: f32) f32 {
-        const x = &self.x[ch];
-        const y = &self.y[ch];
-        const out = self.b[0] * input + self.b[1] * x[0] + self.b[2] * x[1] + self.b[3] * x[2] -
-            self.a[0] * y[0] - self.a[1] * y[1] - self.a[2] * y[2];
-        x[2] = x[1];
-        x[1] = x[0];
-        x[0] = input;
-        y[2] = y[1];
-        y[1] = y[0];
-        y[0] = out;
-        return out;
+        const s = &self.state[ch];
+        const residual = input - s[0] - (1 + self.g0) * s[1];
+        const term2 = residual * self.scale + s[2];
+        const term1 = s[1] + self.g1 * term2;
+        const term0 = s[0] + self.g0 * term1;
+        const term3 = residual - self.feedback * term2;
+        s[0] = 2 * term0 - s[0];
+        s[1] = 2 * term1 - s[1];
+        s[2] = 2 * self.memory * term2 - s[2];
+        return @floatCast(self.mix[0] * term1 + self.mix[1] * term2 + self.mix[2] * term3);
     }
 
     fn clear(self: *ToneStack) void {
-        self.x = .{.{ 0, 0, 0 }} ** 2;
-        self.y = .{.{ 0, 0, 0 }} ** 2;
+        self.state = @splat(@splat(0));
     }
 };
 
@@ -443,6 +444,10 @@ pub const Amp = struct {
         self.hp_y1 = .{[_]f32{0} ** max_couplings} ** 2;
         self.tone.clear();
         self.shelf.clear();
+        self.clearCab();
+    }
+
+    fn clearCab(self: *Amp) void {
         self.cab_hp.clear();
         self.cab_notch.clear();
         self.cab_presence.clear();
@@ -546,7 +551,14 @@ pub const Amp = struct {
         // A presence control is a treble lift in the power amp's feedback
         // loop; a high shelf at the same corner is what that comes out as.
         self.shelf.set(.peak, self.sample_rate, 2800.0, 0.8, set.presence * 10.0);
-        self.designCab(set.v);
+        if (set.cab_on) self.designCab(set.v) else self.clearCab();
+
+        // Shorter preamps leave the extra coupling capacitors idle.
+        // A later model switch must not pick up their last note.
+        inline for (0..2) |ch| {
+            @memset(self.hp_x1[ch][set.v.stages + 1 ..], 0);
+            @memset(self.hp_y1[ch][set.v.stages + 1 ..], 0);
+        }
 
         const pre = types.dbToGain(drive_db);
         const makeup = types.dbToGain(set.v.makeup_db);
@@ -596,9 +608,8 @@ pub const Amp = struct {
         var db = @as(f32, @floatFromInt(set.v.stages + 1)) *
             sectionDb(&.{ r, -r }, &.{-r}, w * 0.5);
 
-        var tone: ToneStack = .{};
-        tone.design(sr, set.treble, set.mid, set.bass, set.v);
-        db += sectionDb(&tone.b, &tone.a, w) + set.v.makeup_db;
+        const tone = ToneStack.circuit(set.treble, set.mid, set.bass, set.v);
+        db += tone.magDb(sr, w) + set.v.makeup_db;
 
         var shelf: Biquad = .{};
         shelf.set(.peak, sr, 2800.0, 0.8, set.presence * 10.0);
@@ -649,6 +660,34 @@ fn toneRms(amp: *Amp, hz: f32, level: f32) f32 {
     for (buf[from..]) |v| sum += @as(f64, v) * v;
     const rms = @sqrt(sum / @as(f64, @floatFromInt(buf.len - from)));
     return types.gainToDb(@floatCast(rms));
+}
+
+test "amp tone stack decays after one hit with the bass up at high sample rates" {
+    for ([_]u32{ 192_000, 384_000 }) |sr| {
+        for (&voicings) |*v| {
+            var tone: ToneStack = .{};
+            tone.design(@floatFromInt(sr), 0.6, 1, 1, v);
+            _ = tone.step(0, 0.1);
+            for (0..sr / 4) |_| _ = tone.step(0, 0);
+            try std.testing.expectApproxEqAbs(@as(f32, 0), tone.step(0, 0), 1e-5);
+        }
+    }
+}
+
+test "amp tone automation does not feed old treble back through the bass poles" {
+    for (&voicings) |*v| {
+        var tone: ToneStack = .{};
+        var peak: f32 = 0;
+        for ([_][3]f32{ .{ 0, 0, 1 }, .{ 1, 0, 1 }, .{ 1, 1, 0 }, .{ 1, 1, 1 } }) |knobs| {
+            tone.design(48_000, knobs[0], knobs[1], knobs[2], v);
+            for (0..2400) |i| {
+                const y = tone.step(0, @sin(@as(f32, @floatFromInt(i % 6)) * (std.math.pi / 3.0)));
+                try std.testing.expect(std.math.isFinite(y));
+                peak = @max(peak, @abs(y));
+            }
+        }
+        try std.testing.expect(peak < 2);
+    }
 }
 
 test "mid at zero scoops relative to mid wide open" {
@@ -830,6 +869,33 @@ test "the plotted response matches the shape the amp actually has" {
         const expected = amp.responseDb(hz) - amp.responseDb(1000.0);
         try std.testing.expectApproxEqAbs(expected, toneRms(&measured, hz, 0.01) - rms_ref, 1.5);
     }
+}
+
+fn expectSilentAmpSwitch(cabinet: bool) !void {
+    var amp = Amp.init(48_000);
+    amp.model = 2;
+    amp.cab = if (cabinet) 1 else 0;
+    var buf: [1024]Sample = undefined;
+    for (&buf, 0..) |*x, i| x.* = 0.1 * @sin(@as(f32, @floatFromInt(i / 2)) * 0.1);
+    amp.processBlock(&buf);
+
+    if (cabinet) amp.cab = 0 else amp.model = 0;
+    for (0..96) |_| {
+        @memset(&buf, 0);
+        amp.processBlock(&buf);
+    }
+    if (cabinet) amp.cab = 1 else amp.model = 2;
+    @memset(&buf, 0);
+    amp.processBlock(&buf);
+    for (buf) |x| try std.testing.expectApproxEqAbs(@as(Sample, 0), x, 1e-5);
+}
+
+test "switching the amp cabinet back on after silence does not replay a note" {
+    try expectSilentAmpSwitch(true);
+}
+
+test "returning to the lead amp after silence does not revive idle gain stages" {
+    try expectSilentAmpSwitch(false);
 }
 
 test "amp stays finite under hostile input" {

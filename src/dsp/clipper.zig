@@ -133,7 +133,10 @@ pub const Clipper = struct {
         const drive_db = dsp.sanitizeParam(self.drive_db, 0.0, 24.0, 0.0);
         const odp_on = dsp.sanitizeParam(self.odp, 0.0, 1.0, 0.0) >= 0.5;
         const odp_knee_db = dsp.sanitizeParam(self.odp_knee_db, 0.0, 24.0, 6.0);
-        if (!std.math.isFinite(self.odp_env) or self.odp_env < 0.0) self.odp_env = 0.0;
+        if (!odp_on or !std.math.isFinite(self.odp_env) or self.odp_env < 0.0) {
+            self.odp_env = 0.0;
+            self.odp_gain_db = 0.0;
+        }
 
         const drive = types.dbToGain(drive_db);
         const curve = self.curveFor();
@@ -163,9 +166,6 @@ pub const Clipper = struct {
                 self.odp_gain_db = types.gainToDb(trim);
                 l *= trim;
                 r *= trim;
-            } else if (self.odp_gain_db != 0.0) {
-                self.odp_env = 0.0;
-                self.odp_gain_db = 0.0;
             }
 
             buf[i * 2] = self.stage.process(0, l, curve, Curve.apply);
@@ -235,6 +235,22 @@ test "overdrive protection trims a loud passage before the curve sees it" {
     // a limiter: a fraction of a dB to a few dB, never the whole overshoot.
     try std.testing.expect(clip.odp_gain_db < -0.5);
     try std.testing.expect(clip.odp_gain_db > -12.0);
+}
+
+test "disabling ODP clears even an envelope that has not reached the knee" {
+    var clip = Clipper.init(48_000);
+    clip.odp = 1;
+    _ = settledPeak(&clip, 0.4);
+    try std.testing.expectEqual(@as(f32, 0), clip.odp_gain_db);
+
+    clip.odp = 0;
+    _ = settledPeak(&clip, 0);
+    clip.odp_knee_db = 24;
+    clip.odp = 1;
+    var quiet = [_]Sample{0.02} ** 256;
+    clip.processBlock(&quiet);
+    try std.testing.expectApproxEqAbs(@as(Sample, 0.02), quiet[quiet.len - 1], 0.0001);
+    try std.testing.expectEqual(@as(f32, 0), clip.odp_gain_db);
 }
 
 test "invalid parameters cannot trap or poison output" {

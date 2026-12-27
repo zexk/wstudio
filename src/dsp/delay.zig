@@ -1,8 +1,5 @@
-//! Stereo feedback delay: a fixed-size ring per channel read through
-//! `delay_line`'s cubic-Lagrange tap, so `time_s` is a plain per-block
-//! param (like feedback/mix) that can be swept live with no click and no
-//! buffer-clearing reset - unlike the old integer-only tap, which needed a
-//! control-side `setTime` that resized the active ring and zeroed it.
+//! Stereo feedback delay with fractional taps and a short crossfade
+//! between delay times, keeping the ring live through automation.
 
 const std = @import("std");
 const types = @import("../core/types.zig");
@@ -20,6 +17,7 @@ pub const StereoDelay = struct {
     /// actually allocated.
     max_time_s: f32,
     time_s: f32 = 0.375,
+    time_fade: delay_line.TapFade = .{},
     feedback: f32 = 0.35,
     /// 0 = dry only, 1 = wet only.
     mix: f32 = 0.25,
@@ -66,6 +64,7 @@ pub const StereoDelay = struct {
         @memset(self.lines[0], 0.0);
         @memset(self.lines[1], 0.0);
         self.pos = 0;
+        self.time_fade = .{};
         self.damp_state = .{ 0.0, 0.0 };
     }
 
@@ -88,10 +87,16 @@ pub const StereoDelay = struct {
         const delay_frames = @max(time_s * @as(f32, @floatFromInt(self.sample_rate)), 1.0);
         const frames = buf.len / 2;
         for (0..frames) |i| {
+            const old_weight = self.time_fade.advance(delay_frames, self.sample_rate);
             inline for (0..2) |ch| {
                 const dry = buf[i * 2 + ch];
                 const line = self.lines[ch];
-                const raw_tap = delay_line.readFeedback(line, self.pos, delay_frames);
+                var raw_tap = delay_line.readFeedback(line, self.pos, self.time_fade.to);
+                if (old_weight > 0) {
+                    // Linear weights also keep the feedback gain bounded.
+                    const old_tap = delay_line.readFeedback(line, self.pos, self.time_fade.from);
+                    raw_tap = std.math.lerp(raw_tap, old_tap, old_weight);
+                }
                 self.damp_state[ch] = raw_tap * (1.0 - damp) + self.damp_state[ch] * damp;
                 const tap = self.damp_state[ch];
                 line[self.pos] = dry + tap * feedback;
@@ -173,6 +178,32 @@ test "changing time_s live does not clear the ring" {
     delay.time_s = 0.2; // old setTime would have zeroed the ring here
 
     try std.testing.expectApproxEqAbs(@as(Sample, 1.0), delay.lines[0][0], 1e-6);
+}
+
+test "abrupt delay time changes crossfade without jumping between opposite peaks" {
+    var delay = try StereoDelay.init(std.testing.allocator, 48_000, 1);
+    defer delay.deinit(std.testing.allocator);
+    delay.time_s = 0.01;
+    delay.mix = 1;
+    delay.feedback = 0;
+    var buf: [2880 * 2]Sample = undefined;
+    for (0..buf.len / 2) |i| {
+        const x = @cos(@as(f32, @floatFromInt(i)) * (2 * std.math.pi / 480.0));
+        buf[2 * i] = x;
+        buf[2 * i + 1] = -x;
+    }
+    delay.processBlock(buf[0 .. 1920 * 2]);
+    delay.time_s = 0.025;
+    delay.processBlock(buf[1920 * 2 .. 2000 * 2]);
+    delay.time_s = 0.02;
+    delay.processBlock(buf[2000 * 2 .. 2400 * 2]);
+    delay.time_s = 0.015;
+    delay.processBlock(buf[2400 * 2 ..]);
+    for (1920 * 2..buf.len) |i| {
+        try std.testing.expectApproxEqAbs(buf[i - 2], buf[i], 0.03);
+    }
+    try std.testing.expectApproxEqAbs(@as(Sample, -1), buf[buf.len - 2], 0.001);
+    try std.testing.expectApproxEqAbs(@as(Sample, 1), buf[buf.len - 1], 0.001);
 }
 
 test "time_s at the bottom of its range echoes near-instantly, not a full ring-length later" {

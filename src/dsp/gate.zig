@@ -62,8 +62,7 @@ pub const Gate = struct {
     /// Current gain: `range` shut ... 1 open. Starts shut so a track that
     /// begins under the threshold doesn't leak its first buffer.
     gain: f32 = 0.0,
-    /// Frames left in the current hold window, counted down one per frame.
-    hold_left: f32 = 0.0,
+    hold: detector.Hold = .{},
     /// Latched detector state - which of the two thresholds applies next.
     /// Only meaningful when `hysteresis_db` > 0.
     open: bool = false,
@@ -85,7 +84,6 @@ pub const Gate = struct {
         const hold_ms = dsp.sanitizeParam(self.hold_ms, 0.0, 500.0, 0.0);
         const hysteresis_db = dsp.sanitizeParam(self.hysteresis_db, 0.0, 40.0, 0.0);
         const range_db = dsp.sanitizeParam(self.range_db, mute_range_db, 0.0, mute_range_db);
-        if (!std.math.isFinite(self.hold_left) or self.hold_left < 0.0) self.hold_left = 0.0;
         // zig fmt: off
         const thresh      = types.dbToGain(threshold_db);
         const close_thresh = types.dbToGain(threshold_db - hysteresis_db);
@@ -103,7 +101,7 @@ pub const Gate = struct {
             dsp.sanitizeParam(self.sc_mode, 0.0, 1.0, 0.0) >= 0.5,
             self.sample_rate,
         );
-        if (!shaping.active()) self.det_state.reset();
+        self.det_state.prepare(shaping);
         // Reset and a raised range can both leave the gain below the floor.
         self.gain = @max(self.gain, shut);
         // zig fmt: off
@@ -117,12 +115,8 @@ pub const Gate = struct {
             // and this reduces exactly to the old single comparison.
             self.open = if (self.open) self.env >= close_thresh else self.env >= thresh;
             const above = self.open;
-            if (above) {
-                self.hold_left = hold_frames;
-            } else if (self.hold_left > 0.0) {
-                self.hold_left -= 1.0;
-            }
-            const target: f32 = if (above or self.hold_left > 0.0) 1.0 else shut;
+            const holding = self.hold.tick(above, hold_frames);
+            const target: f32 = if (above or holding) 1.0 else shut;
             const coef = if (target > self.gain) attack else release;
             self.gain = target + coef * (self.gain - target);
             buf[i]     *= self.gain;
@@ -139,7 +133,7 @@ pub const Gate = struct {
         self.env = 0.0;
         self.det_state.reset();
         self.gain = 0.0;
-        self.hold_left = 0.0;
+        self.hold = .{};
         self.open = false;
     }
 };
