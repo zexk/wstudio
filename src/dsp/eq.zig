@@ -225,6 +225,10 @@ const EqBand = struct {
     fn reset(band: *EqBand) void {
         band.state_mode = band.stereo_mode;
         band.state = std.mem.zeroes([max_slope][2]BiquadState);
+        band.resetDetector();
+    }
+
+    fn resetDetector(band: *EqBand) void {
         band.detector_state = .{};
         band.dyn_env = 0.0;
         band.dyn_factor = 0.0;
@@ -499,10 +503,6 @@ pub const ParametricEq = struct {
             // on, so switching it off has to put the static gain back
             // itself - otherwise the band stays stuck wherever the detector
             // last left it, playing a gain the editor no longer shows.
-            // Clearing the detector too, so re-enabling starts from silence
-            // rather than an envelope frozen from minutes ago.
-            band.dyn_env = 0.0;
-            band.dyn_factor = 0.0;
             band.recompute(self.sr);
         }
     }
@@ -562,6 +562,9 @@ pub const ParametricEq = struct {
             if (band.dyn_enabled and usesGain(band.kind)) {
                 band.updateDynamicEnvelope(self.sr, buf);
                 band.recomputeWithGain(self.sr, band.gain_db + band.dyn_amount_db * band.dyn_factor);
+            } else {
+                // Both the switch and a change of kind can bypass the detector.
+                band.resetDetector();
             }
             if (band.stereo_mode == .stereo) {
                 var i: usize = 0;
@@ -1141,4 +1144,23 @@ test "switching from mid to side cannot turn mono history into stereo" {
     var mono = [_]Sample{ 0.25, 0.25 } ** 256;
     eq.processBlock(&mono);
     for (0..256) |i| try std.testing.expectEqual(mono[2 * i], mono[2 * i + 1]);
+}
+
+test "enabling a dynamic band starts with a silent detector" {
+    for ([_]bool{ true, false }) |change_kind| {
+        var eq = ParametricEq.init(48_000);
+        eq.setDynEnabled(3, true);
+        eq.setDynThreshold(3, -60);
+        eq.setDynAmount(3, 12);
+        var hit = [_]Sample{ 1, 1 };
+        eq.processBlock(&hit);
+        if (change_kind) eq.setType(3, .lowpass, 1) else eq.setDynEnabled(3, false);
+        var silence = [_]Sample{0} ** 4096;
+        eq.processBlock(&silence);
+        if (change_kind) eq.setType(3, .peak, 1);
+        eq.setDynEnabled(3, true);
+        @memset(&silence, 0);
+        eq.processBlock(&silence);
+        try std.testing.expectEqual(@as(f32, 0), eq.bands[3].dyn_factor);
+    }
 }
