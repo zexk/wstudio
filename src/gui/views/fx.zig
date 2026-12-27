@@ -496,7 +496,10 @@ fn compDisplayValue(comp: anytype, t: f32) f32 {
         Comp.upwardBoostDb(over_db, ratio, knee_db)
     else
         Comp.downwardReductionDb(over_db, ratio, knee_db);
-    return dynOutput(in_db, gain_db + std.math.clamp(comp.makeup_db, -24.0, 24.0));
+    // Parallel compression blends amplitudes after wet-path makeup.
+    const wet = ws.types.dbToGain(gain_db + std.math.clamp(comp.makeup_db, -24.0, 24.0));
+    const gain = std.math.lerp(@as(f32, 1), wet, std.math.clamp(comp.mix, 0, 1));
+    return dynOutput(in_db, ws.types.gainToDb(gain));
 }
 
 /// A limiter is its ceiling: everything above it lands on it. ALR moves the
@@ -1190,5 +1193,20 @@ test "effect plot follows measured small-signal filter response" {
         const t = @log10(@as(f32, @floatFromInt(case.hz)) / 20) / 3;
         const shown_db = filterDisplayValue(&filter, t) * 54 - 48;
         try std.testing.expectApproxEqAbs(measured_db, shown_db, 0.02);
+    }
+}
+
+test "effect plot shows the compressor mix heard after attack and makeup" {
+    for ([_]f32{ 0, 0.5, 1 }) |mix| {
+        var comp = ws.dsp.Compressor.init(48_000);
+        comp.attack_ms = 0.1;
+        comp.threshold_db = -24;
+        comp.makeup_db = 3;
+        comp.mix = mix;
+        var tone = [_]ws.types.Sample{0.5} ** 1024;
+        comp.processBlock(&tone);
+        const t = dynOutput(ws.types.gainToDb(0.5), 0);
+        const actual = dynInputDb(compDisplayValue(&comp, t));
+        try std.testing.expectApproxEqAbs(ws.types.gainToDb(tone[1023]), actual, 0.01);
     }
 }
