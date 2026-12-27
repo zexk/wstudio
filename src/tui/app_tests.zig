@@ -8285,6 +8285,16 @@ test "arrangement clipboard keeps linewise placement when a track is added" {
     try std.testing.expect(app.session.arrangement.lane(1).?.clipAt(128) == null);
 }
 
+test "arrangement clipboard preflights every lane before inserting time" {
+    var app = try arrangementApp();
+    defer app.deinit();
+    try stampArrangementTestClip(&app);
+    try app.session.stampClipAtTick(1, std.math.maxInt(u32) - 128);
+    typeKeys(&app, "VyV2P");
+    try std.testing.expect(app.session.arrangement.lane(0).?.clipAt(0) != null);
+    try std.testing.expectEqual(ws.input.Mode.normal, app.modal.mode);
+}
+
 test "arrangement clips: yank/paste, count-move, kind guard, undo" {
     var app = try testApp();
     defer app.deinit();

@@ -742,11 +742,22 @@ fn pasteSelection(app: *App, insert: bool) void {
         return;
     }
     const hi_lane = @min(lane_count - 1, base_lane + clip.lane_span - 1);
+    const cursor_tick = cursorTick(app);
+    if (insert) {
+        // Check the whole band before opening a gap in the first lane.
+        for (base_lane..hi_lane + 1) |track| {
+            const lane = app.session.arrangement.lane(track) orelse continue;
+            if (clip.width_ticks > max_timeline_tick - @max(cursor_tick, lane.lengthTicks())) {
+                app.setStatus("insert would exceed the timeline", .{});
+                exitVisual(app);
+                return;
+            }
+        }
+    }
     if (hi_lane > base_lane or (insert and lane_count == 1)) {
         history.recordLanes(app, base_lane, hi_lane);
     } else history.recordLane(app, @intCast(base_lane));
     var pasted: u32 = 0;
-    const cursor_tick = cursorTick(app);
     if (insert) {
         for (base_lane..hi_lane + 1) |track| {
             const lane = app.session.arrangement.lane(track) orelse continue;
