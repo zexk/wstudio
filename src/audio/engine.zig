@@ -483,9 +483,8 @@ pub const Engine = struct {
     held_midi: [256]HeldMidiNote = undefined,
     held_midi_count: usize = 0,
     dropped_midi_off: [2]std.atomic.Value(u64) = .{ .init(0), .init(0) },
-    /// Mono input samples crossing from capture/control thread to audio
-    /// thread for direct monitoring. Capacity covers about 340 ms at 48 kHz.
-    monitor_samples: Spsc(Sample, 16384) = .{},
+    /// Publish both channels together so a partial read cannot shift stereo.
+    monitor_frames: Spsc([channels]Sample, 8192) = .{},
     resample_blocks: capture_types.Queue = .{},
     resample_source_kind: std.atomic.Value(u8) = .init(0),
     resample_source_index: std.atomic.Value(u16) = .init(0),
@@ -1279,24 +1278,22 @@ pub const Engine = struct {
     }
 
     pub fn monitorInput(self: *Engine, samples: []const Sample) void {
-        for (samples) |sample| {
-            if (!self.monitor_samples.push(sample)) break;
-            if (!self.monitor_samples.push(sample)) break;
-        }
+        for (samples) |sample| if (!self.monitor_frames.push(@splat(sample))) break;
     }
 
     pub fn monitorInputInterleaved(self: *Engine, samples: []const Sample, input_channels: u8) void {
         if (input_channels == 1) return self.monitorInput(samples);
-        for (samples) |sample| if (!self.monitor_samples.push(sample)) break;
+        if (input_channels != channels) return;
+        for (0..samples.len / channels) |frame| {
+            if (!self.monitor_frames.push(samples[frame * channels ..][0..channels].*)) break;
+        }
     }
 
     fn mixMonitoredInput(self: *Engine, out: []Sample) void {
         var frame: usize = 0;
         while (frame < out.len / channels) : (frame += 1) {
-            const left = self.monitor_samples.pop() orelse break;
-            const right = self.monitor_samples.pop() orelse left;
-            out[frame * channels] += left;
-            out[frame * channels + 1] += right;
+            const input = self.monitor_frames.pop() orelse break;
+            inline for (0..channels) |ch| out[frame * channels + ch] += input[ch];
         }
     }
 
@@ -2487,6 +2484,17 @@ fn testEngineAt(sample_rate: u32) !*Engine {
     errdefer std.testing.allocator.destroy(engine);
     engine.* = try Engine.init(std.testing.allocator, sample_rate);
     return engine;
+}
+
+test "input monitor never pairs a trailing left sample with the next stereo frame" {
+    const engine = try testEngine();
+    defer destroyTestEngine(engine);
+    engine.monitorInputInterleaved(&.{ 0.1, -0.1, 0.2 }, 2);
+    engine.monitorInputInterleaved(&.{ 0.3, -0.3 }, 2);
+    engine.monitorInput(&.{0.4});
+    var out: [8]Sample = undefined;
+    engine.process(&out);
+    try std.testing.expectEqualSlices(Sample, &.{ 0.1, -0.1, 0.3, -0.3, 0.4, 0.4, 0, 0 }, &out);
 }
 
 test "input monitor duplicates mono capture into stereo output" {
