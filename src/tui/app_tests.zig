@@ -833,6 +833,23 @@ test "r toggles record-arm on the cursor track in the tracks view" {
     try std.testing.expectStringEndsWith(app.status_buf[0..app.status_len], "disarmed");
 }
 
+test "finishRecording uses one undo and redo step for a multitrack pass" {
+    var app = try App.init(std.testing.allocator, std.Io.failing);
+    defer app.deinit();
+    _ = try app.session.addTrack("other");
+    for (0..2) |i| {
+        try app.session.setInstrument(i, .audio);
+        app.recording_active_buf[i] = @intCast(i);
+    }
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
+    app.recording_active_len = 2;
+    try app.recording_accum.appendSlice(app.allocator, &.{ 0.1, 0.2, 0.3 });
+    app.finishRecording();
+    for (0..2) |i| try std.testing.expect(app.session.arrangement.lane(i).?.clipAt(0) != null);
+    try expectUndoRedo(&app, before);
+}
+
 test "finishRecording creates one audio source and region from synthetic capture" {
     var app = try testApp(); // synth(0), sampler(1), drums(2)
     defer app.deinit();
