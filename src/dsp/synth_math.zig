@@ -145,7 +145,7 @@ pub fn advanceEnv(stage: *Stage, level: *f64, sustain_v: f64, sh: EnvShape) bool
                 stage.* = .sustain;
             }
         },
-        .sustain => {},
+        .sustain => level.* += sh.sustain_step,
         .release => {
             if (sh.curves[2] < 0.0)
                 level.* -= (level.* + sh.ov[2]) * sh.kr
@@ -166,6 +166,7 @@ pub fn advanceEnv(stage: *Stage, level: *f64, sustain_v: f64, sh: EnvShape) bool
 const EnvShape = struct {
     attack: f32,
     decay: f32,
+    sustain_step: f64 = 0,
     release: f32,
     curves: [3]f32 = @splat(0.0),
     ka: f64 = 0.0,

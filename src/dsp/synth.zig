@@ -2063,9 +2063,15 @@ pub const PolySynth = struct {
             const env3_decay_inc   = (1.0 - env3_sustain_v) / @max(eff(&mods, 123, self.env3_decay_s) * self.sample_rate, 1.0);
             const env3_release_inc = 1.0 / @max(eff(&mods, 125, self.env3_release_s) * self.sample_rate, 1.0);
 
-            const amp_shape  = envShape(attack_inc, decay_inc, release_inc, sustain_v, .{ eff(&mods, 246, self.env_curve), eff(&mods, 400, self.env_decay_curve), eff(&mods, 401, self.env_release_curve) });
-            const fenv_shape = envShape(fenv_attack_inc, fenv_decay_inc, fenv_release_inc, fenv_sustain_v, .{ eff(&mods, 247, self.fenv_curve), eff(&mods, 402, self.fenv_decay_curve), eff(&mods, 403, self.fenv_release_curve) });
-            const env3_shape = envShape(env3_attack_inc, env3_decay_inc, env3_release_inc, env3_sustain_v, .{ eff(&mods, 248, self.env3_curve), eff(&mods, 404, self.env3_decay_curve), eff(&mods, 405, self.env3_release_curve) });
+            var amp_shape  = envShape(attack_inc, decay_inc, release_inc, sustain_v, .{ eff(&mods, 246, self.env_curve), eff(&mods, 400, self.env_decay_curve), eff(&mods, 401, self.env_release_curve) });
+            var fenv_shape = envShape(fenv_attack_inc, fenv_decay_inc, fenv_release_inc, fenv_sustain_v, .{ eff(&mods, 247, self.fenv_curve), eff(&mods, 402, self.fenv_decay_curve), eff(&mods, 403, self.fenv_release_curve) });
+            var env3_shape = envShape(env3_attack_inc, env3_decay_inc, env3_release_inc, env3_sustain_v, .{ eff(&mods, 248, self.env3_curve), eff(&mods, 404, self.env3_decay_curve), eff(&mods, 405, self.env3_release_curve) });
+            // Ramp edits on held notes. Decays ending inside this block
+            // already land on the new sustain level.
+            const span: f64 = @floatFromInt(frames);
+            if (v.stage == .sustain) amp_shape.sustain_step = (sustain_v - v.env) / span;
+            if (v.stage2 == .sustain) fenv_shape.sustain_step = (fenv_sustain_v - v.env2) / span;
+            if (v.stage3 == .sustain) env3_shape.sustain_step = (env3_sustain_v - v.env3) / span;
 
             const drive1_v = eff(&mods, 249, self.filter_drive);
             const drive2_v = eff(&mods, 250, self.filter2_drive);
@@ -5812,6 +5818,26 @@ test "toggling arp off mid-note releases the stuck voice" {
     synth.processBlock(&buf); // on->off edge: release whatever was sounding
 
     try std.testing.expectEqual(.release, synth.voices[idx].stage);
+}
+
+test "all three envelopes follow live sustain changes on a held note" {
+    var s = try testSynth();
+    defer s.deinit();
+    for ([_]u16{ 16, 17, 24, 25, 122, 123 }) |id| s.setParamAbsolute(id, 0.001);
+    for ([_]u16{ 18, 26, 124 }) |id| s.setParamAbsolute(id, 0.75);
+    s.noteOn(60, 1);
+    try expectStaysFinite(&s, 1);
+    const v = &s.voices[s.newest_voice];
+    try std.testing.expectEqual(PolySynth.Stage.sustain, v.stage);
+    try std.testing.expectEqual(PolySynth.Stage.sustain, v.stage2);
+    try std.testing.expectEqual(PolySynth.Stage.sustain, v.stage3);
+    s.setParamAbsolute(18, 0.25);
+    s.setParamAbsolute(26, 1);
+    s.setParamAbsolute(124, 0);
+    try expectStaysFinite(&s, 1);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.25), v.env, 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f64, 1), v.env2, 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f64, 0), v.env3, 1e-6);
 }
 
 test "long envelope releases finish on time even at nearly linear curves" {
