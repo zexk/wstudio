@@ -9137,6 +9137,46 @@ test "piano roll bounds the cursor after a shorter paste, undo, shrink or coarse
     try std.testing.expectEqual(@as(u16, 7), app.piano_cursor_step);
 }
 
+test "piano roll bounds a repeated grab by the actual movement and preserves microtiming" {
+    var app = try pianoRollApp();
+    defer app.deinit();
+    const pp = &app.session.racks.items[0].pattern_player.?;
+    for ([_]f64{ 0.0, 1.0 }) |beat| pp.addNote(.{ .pitch = 60, .start_beat = beat, .duration_beat = 0.125 });
+    typeKeys(&app, "MhlM3l.");
+    try std.testing.expect(pp.noteAt(60, 1.25) != null);
+    typeKeys(&app, "0l'MlM");
+    try std.testing.expect(pp.noteAt(60, 0.5 + 1.0 / 32.0) != null);
+    typeKeys(&app, "YlY");
+    try std.testing.expect(pp.noteAt(60, 0.5 + 1.0 / 32.0) != null);
+    try std.testing.expect(pp.noteAt(60, 0.75 + 1.0 / 32.0) != null);
+    typeKeys(&app, "u");
+    try std.testing.expectEqual(@as(u16, 2), pp.note_count);
+}
+
+test "piano roll bounds a grabbed off-grid note to its original tick within each step" {
+    var app = try pianoRollApp();
+    defer app.deinit();
+    const pp = &app.session.racks.items[0].pattern_player.?;
+    for ([_]f64{ 1.0 / 32.0, 1.0 + 2.0 / 32.0 }) |beat| pp.addNote(.{ .pitch = 60, .start_beat = beat, .duration_beat = 0.125 });
+    typeKeys(&app, "MlM3l.");
+    try std.testing.expect(pp.noteAt(60, 9.0 / 32.0) != null);
+    try std.testing.expect(pp.noteAt(60, 1.25 + 2.0 / 32.0) != null);
+}
+
+test "piano roll bounds a mouse clone to the selected off-grid onset" {
+    var app = try pianoMouseApp();
+    defer app.deinit();
+    const pp = &app.session.racks.items[0].pattern_player.?;
+    pp.addNote(.{ .pitch = 72, .start_beat = 1.0 / 32.0, .duration_beat = 0.125 });
+    const row = app_mod.content_top + 3;
+    app.handleMouse(.{ .x = 7, .y = row, .button = .left, .kind = .press, .shift = true }, 80, 24, 0);
+    app.handleMouse(.{ .x = 10, .y = row, .button = .left, .kind = .drag }, 80, 24, 0);
+    app.handleMouse(.{ .x = 10, .y = row, .button = .left, .kind = .release }, 80, 24, 0);
+    try std.testing.expectEqual(@as(u16, 2), pp.note_count);
+    try std.testing.expect(pp.noteAt(72, 1.0 / 32.0) != null);
+    try std.testing.expect(pp.noteAt(72, 9.0 / 32.0) != null);
+}
+
 test "piano roll count paste tiles the range yank back-to-back" {
     var app = try pianoRollApp();
     defer app.deinit();

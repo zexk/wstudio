@@ -913,7 +913,7 @@ pub const App = struct {
     /// `last_edit` when it drops. `moved` distinguishes a mouse drag that
     /// never actually left its starting cell (a plain click) from one that
     /// did - see editors/piano.zig's handleMouse.
-    piano_grab_delta: struct { dstep: i32 = 0, dpitch: i32 = 0, moved: bool = false } = .{},
+    piano_grab_delta: struct { dstep: i32 = 0, dpitch: i32 = 0, moved: bool = false, onset: ?f64 = null } = .{},
     /// In-progress piano-roll mouse gestures, shared by both frontends the
     /// way `drum_paint_state` is. `piano_mouse_draw`: the note the press
     /// just placed is being sized by the drag that follows (FL's draw-drag).
