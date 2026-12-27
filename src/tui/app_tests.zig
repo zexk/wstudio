@@ -8295,6 +8295,46 @@ test "arrangement clipboard preflights every lane before inserting time" {
     try std.testing.expectEqual(ws.input.Mode.normal, app.modal.mode);
 }
 
+test "arrangement clipboard counts paste full ranges with gaps and repeat as a batch" {
+    var app = try arrangementApp();
+    defer app.deinit();
+    try stampArrangementTestClip(&app);
+    typeKeys(&app, "v4lyl3p");
+    const lane = app.session.arrangement.lane(0).?;
+    try std.testing.expectEqual(@as(usize, 4), lane.clips.items.len);
+    for ([_]u32{ 160, 320, 480 }) |tick| try std.testing.expectEqual(tick, lane.clipAt(tick).?.start_tick);
+    typeKeys(&app, "l.");
+    try std.testing.expectEqual(@as(usize, 7), lane.clips.items.len);
+    typeKeys(&app, "u");
+    try std.testing.expectEqual(@as(usize, 4), lane.clips.items.len);
+    typeKeys(&app, "u");
+    try std.testing.expectEqual(@as(usize, 1), lane.clips.items.len);
+}
+
+test "arrangement clipboard counted visual insert shifts clips and markers together" {
+    var app = try arrangementApp();
+    defer app.deinit();
+    try stampArrangementTestClip(&app);
+    try app.session.project.setSection(128, "verse");
+    typeKeys(&app, "VyV3P");
+    try std.testing.expectEqual(@as(u32, 224), app.session.project.sections.items[0].tick);
+    try std.testing.expectEqual(@as(usize, 4), app.session.arrangement.lane(0).?.clips.items.len);
+    typeKeys(&app, ".");
+    try std.testing.expectEqual(@as(u32, 320), app.session.project.sections.items[0].tick);
+    typeKeys(&app, "u");
+    try std.testing.expectEqual(@as(u32, 224), app.session.project.sections.items[0].tick);
+}
+
+test "arrangement clipboard refuses a count that cannot play on a step lane" {
+    var app = try arrangementApp();
+    defer app.deinit();
+    try app.session.stampClip(2, 0);
+    app.cursor = 2;
+    typeKeys(&app, "yy4l999999P");
+    try std.testing.expectEqual(@as(usize, 1), app.session.arrangement.lane(2).?.clips.items.len);
+    try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], "limit") != null);
+}
+
 test "arrangement clips: yank/paste, count-move, kind guard, undo" {
     var app = try testApp();
     defer app.deinit();

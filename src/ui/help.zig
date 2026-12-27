@@ -479,7 +479,7 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.key("x",            "cut one grid cell from the clip at the cursor");
     t.key("d / y",        "add a motion to cut / yank a range on the current lane");
     t.key("dd / yy",      "clear / yank the entire lane");
-    t.key("p / P",        "paste over existing clips / insert time and paste");
+    t.key("p / P",        "paste over existing clips / insert time and paste. Counts repeat the full range");
     t.key("v / V",        "lane block / all lanes. y yank, d cut, D remove time, p/P paste");
     t.key("(visual) =",   "set the A/B loop from selected time");
     t.key("< / >",        "move clip left / right by one grid cell");

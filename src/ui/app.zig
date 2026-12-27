@@ -369,7 +369,7 @@ pub const RepeatOp = union(enum) {
     arr_move_clip: struct { delta: i32 },
     arr_resize_clip: struct { delta: i32 },
     arr_range_delete: struct { width: u32, row_offset: ?i32 },
-    arr_range_paste: struct { insert: bool },
+    arr_range_paste: struct { insert: bool, reps: u32 },
     automation_range_delete: struct { width: u32 },
     automation_range_paste,
     automation_nudge: struct { delta: i32 },
