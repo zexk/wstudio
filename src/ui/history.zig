@@ -5,6 +5,7 @@
 const std = @import("std");
 const ws = @import("wstudio");
 const pattern_mod = ws.dsp.pattern;
+const synth_mod = ws.dsp.synth;
 const undo_mod = @import("undo.zig");
 const App = @import("app.zig").App;
 const step_grid = @import("editors/step_grid.zig");
@@ -533,6 +534,10 @@ fn captureParam(app: *App, track: u16, id: u16) ?undo_mod.ParamNudgeState {
         .value = liveParamValue(app, track, id) orelse return null,
     };
     switch (app.session.racks.items[track].instrument) {
+        .poly_synth => |*s| if (id >= synth_mod.lfo_wave_id_base and id < synth_mod.lfo_wave_id_base + 3) {
+            const slot = id - synth_mod.lfo_wave_id_base;
+            state.lfo = .{ .points = s.lfo_custom[slot], .count = s.lfo_custom_count[slot] };
+        },
         .sampler, .drum_machine, .slicer => if (ws.dsp.pad.affectsTimeRange(id & 0x1f)) {
             var times: [undo_mod.ParamNudgeState.time_ids.len]f32 = undefined;
             for (undo_mod.ParamNudgeState.time_ids, &times) |param, *time|
@@ -542,6 +547,23 @@ fn captureParam(app: *App, track: u16, id: u16) ?undo_mod.ParamNudgeState {
         else => {},
     }
     return state;
+}
+
+/// A custom wave has no preset id to write back. Set the count last so the
+/// previous shape's neighbouring phases cannot clamp the restored points.
+fn restoreLfo(app: *App, track: u16, slot: u16, shape: synth_mod.LfoWaveShape) void {
+    const engine = app.session.engine;
+    const base = synth_mod.lfo_custom_id_base + slot * synth_mod.lfo_custom_ids_per_slot;
+    const count_id = base + synth_mod.max_lfo_shape_points * 2;
+    const curves = synth_mod.lfo_curve_id_base + slot * synth_mod.max_lfo_shape_points;
+    _ = engine.setTrackParam(track, count_id, 0);
+    for (shape.points, 0..) |point, i| {
+        const index: u16 = @intCast(i);
+        _ = engine.setTrackParam(track, base + index * 2, point.phase);
+        _ = engine.setTrackParam(track, base + index * 2 + 1, point.value);
+        _ = engine.setTrackParam(track, curves + index, point.curve);
+    }
+    _ = engine.setTrackParam(track, count_id, @floatFromInt(shape.count));
 }
 
 /// :bpm-sync sets stretch, warp mode and optionally pitch in one action.
@@ -789,7 +811,9 @@ fn applyEntry(app: *App, entry: undo_mod.Entry) ?undo_mod.Entry {
             // ParamNudgeState). liveParamValue doubles as the target check:
             // null (track gone, instrument swapped) skips the entry.
             const displaced = (if (p.sync != null) captureSamplerSync(app, p.track) else captureParam(app, p.track, p.id)) orelse return null;
-            _ = app.session.engine.setTrackParam(p.track, p.id, p.value);
+            if (p.lfo) |shape| {
+                restoreLfo(app, p.track, p.id - synth_mod.lfo_wave_id_base, shape);
+            } else _ = app.session.engine.setTrackParam(p.track, p.id, p.value);
             if (p.sync) |sync| {
                 _ = app.session.engine.setTrackParam(p.track, ws.dsp.pad.warp_method_id, sync.warp);
                 _ = app.session.engine.setTrackParam(p.track, ws.dsp.pad.pitch_id, sync.pitch);

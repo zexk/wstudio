@@ -1618,6 +1618,25 @@ test "pad duration edits keep releases below a millisecond on undo" {
     try expectParamUndoRedo(&app, before);
 }
 
+test "LFO wave presets undo and redo a hand-drawn shape" {
+    var app = try synthEditorApp();
+    defer app.deinit();
+    const synth = &app.session.racks.items[0].instrument.poly_synth;
+    for (0..3) |slot| {
+        synth.lfo_custom_count[slot] = 3;
+        synth.lfo_custom[slot][0] = .{ .phase = 0.1, .value = 0.4 };
+        synth.lfo_custom[slot][1] = .{ .phase = 0.87, .value = -0.75, .curve = 0.2 };
+        synth.lfo_custom[slot][2] = .{ .phase = 0.9, .value = 0.5 };
+        app.synth_cursor = ws.dsp.synth.lfo_wave_id_base + @as(u16, @intCast(slot));
+        const before = try savedProject(&app);
+        defer std.testing.allocator.free(before);
+        typeKeys(&app, "l");
+        processEdits(&app);
+        try std.testing.expect(synth.paramValue(app.synth_cursor).? != 0);
+        try expectParamUndoRedo(&app, before);
+    }
+}
+
 fn processEdits(app: *App) void {
     var block: [64]types.Sample = undefined;
     app.session.engine.process(&block);
