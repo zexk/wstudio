@@ -8257,6 +8257,23 @@ test "arrangement clipboard accepts a slicer clip back on its own lane" {
     try std.testing.expect(pasted.content.drum.midi[0][0] != null);
 }
 
+test "arrangement clipboard undo restores sections on a one-track project" {
+    var app = try App.init(std.testing.allocator, std.Io.failing);
+    defer app.deinit();
+    try app.session.setInstrument(0, .poly_synth);
+    try stampArrangementTestClip(&app);
+    app.view = .arrangement;
+    try app.session.project.setSection(128, "verse");
+    typeKeys(&app, "VD");
+    try std.testing.expectEqual(@as(u32, 96), app.session.project.sections.items[0].tick);
+    typeKeys(&app, "u");
+    try std.testing.expectEqual(@as(u32, 128), app.session.project.sections.items[0].tick);
+    typeKeys(&app, "VyP");
+    try std.testing.expectEqual(@as(u32, 160), app.session.project.sections.items[0].tick);
+    typeKeys(&app, "u");
+    try std.testing.expectEqual(@as(u32, 128), app.session.project.sections.items[0].tick);
+}
+
 test "arrangement clips: yank/paste, count-move, kind guard, undo" {
     var app = try testApp();
     defer app.deinit();

@@ -634,7 +634,7 @@ fn deleteSelection(app: *App) void {
 /// Delete selected time and shift later clips left.
 fn removeTimeSelection(app: *App) void {
     const lanes = laneRange(app);
-    if (lanes.height() > 1) history.recordLanes(app, lanes.lo, lanes.hi) else history.recordLane(app, @intCast(lanes.lo));
+    history.recordLanes(app, lanes.lo, lanes.hi);
     const r = selectionRange(app);
     const hi = r.hi +| app.arr_grid.ticks();
     for (lanes.lo..lanes.hi + 1) |track| {
@@ -742,7 +742,7 @@ fn pasteSelection(app: *App, insert: bool) void {
         return;
     }
     const hi_lane = @min(lane_count - 1, base_lane + clip.lane_span - 1);
-    if (hi_lane > base_lane) {
+    if (hi_lane > base_lane or (insert and lane_count == 1)) {
         history.recordLanes(app, base_lane, hi_lane);
     } else history.recordLane(app, @intCast(base_lane));
     var pasted: u32 = 0;
