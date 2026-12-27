@@ -400,7 +400,7 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
             // curve.
             'd' => { armOperator(app, 'd'); return true; },
             'y' => { armOperator(app, 'y'); return true; },
-            // Open the synth-param picker (poly_synth tracks only) to start
+            // Open the instrument parameter picker to start
             // automating a param that isn't on this clip yet - tab only
             // cycles curves that already have a lane (see nextTarget).
             'p' => { openParamPicker(app); return true; },
@@ -415,7 +415,7 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
             'v', 'V' => {
                 app.automation_visual_anchor = app.automation_cursor_step;
                 app.modal.mode = .visual;
-                app.setStatus("visual: hjkl extend, y/d/p act on the range, esc cancels", .{});
+                app.setStatus("visual: h/l extend, w/b beat, o swap, y/d/p yank/cut/paste, esc cancels", .{});
                 return true;
             },
             '.' => { repeatLastEdit(app, clip); return true; },

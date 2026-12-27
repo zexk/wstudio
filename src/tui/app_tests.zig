@@ -3085,6 +3085,18 @@ test "visual hints name the active piano field" {
     try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], app.piano_note_field.label()) != null);
 }
 
+test "visual hints name the automation time motions" {
+    var app = try testApp();
+    defer app.deinit();
+    try app.session.stampClip(0, 0);
+    automation_ed.switchTo(&app, 0, 0);
+    typeKeys(&app, "v");
+    try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], "h/l extend") != null);
+    typeKeys(&app, "jkl");
+    try std.testing.expectEqual(@as(u32, 1), app.automation_cursor_step);
+    try std.testing.expectEqual(@as(usize, 0), automation_ed.currentClip(&app).?.automation.gain.len);
+}
+
 test "automation editor: nudge, `.` repeat, and visual range yank/delete/paste" {
     var app = try testApp();
     defer app.deinit();

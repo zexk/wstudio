@@ -523,7 +523,7 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.key("v / V",        "visual mode: select a step range on the current curve - y/d/p (both keys are equivalent)");
     t.key(".",            "repeat the last nudge or visual range delete/paste");
     t.key("tab",          "cycle gain -> pan -> instrument params already on this clip -> gain");
-    t.key("p",            "pick an instrument param to automate (synth ~30, sampler 9 continuous params)");
+    t.key("p",            "choose a parameter for the instrument, pad or slice");
     t.key("P",            "paste the latest range yank at the cursor (p is taken by the param picker above)");
     t.key("",             "  the curve runs across clips: in / out in the status row are this clip's edge levels");
     t.key("",             "  on one track, 'a' on another clip reopens the last parameter");
@@ -532,7 +532,7 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.taggedSection(.spectrum, "FX CHAIN  (same chain view for a track, the master bus, or a group)");
     t.key("",             "chains start empty; build them unit by unit, in any order, duplicates allowed");
     t.key("a",            "insert an effect after the focused slot (opens the FX picker); / filters it by name, g/G jumps first/last");
-    t.key("A",            "add an automation lane for the selected effect parameter");
+    t.key("A",            "track FX only, automate the selected parameter if supported");
     t.key("x",            "remove the focused unit");
     t.key("y / P",        "yank / paste the focused unit (works across track, group, and master chains)");
     t.key("< / >",        "move the focused unit one slot left / right along the chain");
