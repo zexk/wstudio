@@ -67,15 +67,15 @@ pub fn trackContentBeats(session: *const Session, track: usize) f64 {
 }
 
 pub fn range(session: *const Session, tail_seconds: f32) Range {
-    const transport = session.engine.transport;
-    const has_loop_region = transport.loop_enabled and transport.loop_end_frames > transport.loop_start_frames;
-    const start_frame: u64 = if (has_loop_region) transport.loop_start_frames else 0;
-    const content_frames: u64 = if (has_loop_region) transport.loop_end_frames - transport.loop_start_frames else blk: {
+    const loop = session.engine.loopSelection();
+    const has_loop_region = loop.enabled and loop.end_frames > loop.start_frames;
+    const start_frame: u64 = if (has_loop_region) loop.start_frames else 0;
+    const content_frames: u64 = if (has_loop_region) loop.end_frames - loop.start_frames else blk: {
         const max_beats = if (session.song_mode)
             @max(1.0, time_grid.tickToBeat(session.arrangement.lengthTicks()))
         else
             @max(1.0, contentBeats(session));
-        break :blk transport.framesAtBeats(max_beats);
+        break :blk session.project.framesAtBeat(max_beats);
     };
     return .{
         .start_frame = start_frame,
@@ -352,6 +352,28 @@ test "range uses longest pattern and preserves loop selection" {
     const selected = range(&session, 0);
     try std.testing.expectEqual(@as(u64, 12_000), selected.start_frame);
     try std.testing.expectEqual(@as(u64, 24_000), selected.total_frames);
+}
+
+test "range follows loop and tempo edits before the next audio callback" {
+    var session = try Session.initDefaultWithSampleRate(std.testing.allocator, 48_000);
+    defer session.deinit();
+    try session.setInstrument(0, .poly_synth);
+    session.project.loop_enabled = true;
+    session.project.loop_start_bar = 1;
+    session.project.loop_end_bar = 2;
+    session.setSongMode(true);
+    const selected = range(&session, 0);
+    try std.testing.expectEqual(96_000, selected.start_frame);
+    try std.testing.expectEqual(96_000, selected.content_frames);
+
+    var buffer: [256 * engine_mod.channels]types.Sample = undefined;
+    session.engine.process(&buffer);
+    session.project.tempo_bpm = 60;
+    _ = session.engine.send(.{ .set_tempo = 60 });
+    session.setSongMode(false);
+    const pattern = range(&session, 0);
+    try std.testing.expect(!pattern.has_loop_region);
+    try std.testing.expectEqual(192_000, pattern.content_frames);
 }
 
 test "writeWav's decay tail stays silent instead of firing the loop's next repeat" {

@@ -37,6 +37,7 @@ pub const max_sends_per_track = @import("../project.zig").max_sends_per_track;
 pub const SpectrumSource = enum { none, track, master, group };
 pub const ResampleSource = union(enum) { off, track: u16, group: u8, master };
 const RenderTarget = union(enum) { live, mix, track: u16 };
+const LoopRegion = struct { enabled: bool, start_frames: u64, end_frames: u64 };
 
 pub const Command = union(enum) {
     play,
@@ -108,7 +109,7 @@ pub const Command = union(enum) {
     /// (false) the `target` device set above.
     set_spectrum_pre: bool,
     /// A/B loop region (frames). See Transport.advance for the wrap.
-    set_loop: struct { enabled: bool, start_frames: u64, end_frames: u64 },
+    set_loop: LoopRegion,
     set_metronome: bool,
     /// See `wstudio.o.metronome_click_gain`.
     set_metronome_gain: f32,
@@ -466,6 +467,7 @@ pub const Engine = struct {
     allocator: std.mem.Allocator,
     transport: Transport,
     commands: Spsc(Command, 256) = .{},
+    requested_loop: ?LoopRegion = null,
     /// `Spsc` is single-producer only, but the control/UI thread isn't the
     /// only one calling `send` - a live MIDI input device dispatches from
     /// its own reader thread (see `MidiIn.dispatch`/`sendMidi` below). A
@@ -1223,9 +1225,22 @@ pub const Engine = struct {
     }
 
     pub fn send(self: *Engine, cmd: Command) bool {
-        if (self.commands.push(cmd)) return true;
+        if (self.commands.push(cmd)) {
+            if (cmd == .set_loop) self.requested_loop = cmd.set_loop;
+            return true;
+        }
         _ = self.dropped_commands.fetchAdd(1, .monotonic);
         return false;
+    }
+
+    /// Control thread only. Until the first loop command these fields
+    /// still hold the initial selection loaded before playback started.
+    pub fn loopSelection(self: *const Engine) LoopRegion {
+        return self.requested_loop orelse .{
+            .enabled = self.transport.loop_enabled,
+            .start_frames = self.transport.loop_start_frames,
+            .end_frames = self.transport.loop_end_frames,
+        };
     }
 
     /// Same contract as `send`, for the one other command producer (live
