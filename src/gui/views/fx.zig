@@ -386,7 +386,7 @@ fn modDisplayValue(rate_hz: f32, depth: f32, t: f32) f32 {
 fn crushDisplayValue(crush: anytype, t: f32) f32 {
     const bits = std.math.clamp(@round(crush.bits), 1, 16);
     const steps = std.math.pow(f32, 2.0, bits - 1.0);
-    return @round(t * steps) / steps;
+    return std.math.lerp(t, @round(t * steps) / steps, std.math.clamp(crush.mix, 0, 1));
 }
 
 /// A reverb tail across the same two-second window the delay draws: silence
@@ -1208,5 +1208,14 @@ test "effect plot shows the compressor mix heard after attack and makeup" {
         const t = dynOutput(ws.types.gainToDb(0.5), 0);
         const actual = dynInputDb(compDisplayValue(&comp, t));
         try std.testing.expectApproxEqAbs(ws.types.gainToDb(tone[1023]), actual, 0.01);
+    }
+}
+
+test "effect plot shows the bitcrusher blend at each mix" {
+    for ([_]f32{ 0, 0.5, 1 }) |mix| {
+        var crusher = ws.dsp.Crusher{ .bits = 3, .downsample = 1, .mix = mix };
+        var pair = [_]ws.types.Sample{ 0.3, 0.3 };
+        crusher.processBlock(&pair);
+        try std.testing.expectApproxEqAbs(pair[0], crushDisplayValue(&crusher, 0.3), 1e-6);
     }
 }
