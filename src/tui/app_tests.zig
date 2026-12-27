@@ -8289,6 +8289,20 @@ test "piano roll visual transpose refuses to clamp at the MIDI range edge" {
     app.handleKey(.escape, 0);
 }
 
+test ":transpose refuses a count far outside the pitch range" {
+    var app = try pianoRollApp();
+    defer app.deinit();
+    const pp = &app.session.racks.items[0].pattern_player.?;
+    pp.addNote(.{ .pitch = 60, .start_beat = 0.0, .duration_beat = 0.5 });
+
+    for ([_][]const u8{ "transpose 2147483647", "transpose -2147483648" }) |line| {
+        commands.run(&app, line);
+        try std.testing.expect(pp.noteAt(60, 0.0) != null);
+    }
+    commands.run(&app, "transpose 12");
+    try std.testing.expect(pp.noteAt(72, 0.0) != null);
+}
+
 test "piano roll blockwise visual bounds the selection to the pitch band j/k grows" {
     var app = try pianoRollApp();
     defer app.deinit();
