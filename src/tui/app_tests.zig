@@ -11024,6 +11024,20 @@ test "FX chain: y/P copies a unit across tracks with independent settings" {
     try std.testing.expectApproxEqAbs(@as(f32, 0.73), source.payload.delay.feedback, 0.0001);
 }
 
+test "FX chain: transient attack steps linearly across zero with or without a count" {
+    var app = try testApp();
+    defer app.deinit();
+    const unit = try app.session.racks.items[0].fx.insert(app.allocator, 0, .transient_shaper, app.session.project.sample_rate);
+    typeKeys(&app, "s2l");
+    const counted = unit.payload.transient_shaper.attack;
+    try std.testing.expectApproxEqAbs(@as(f32, 0.1), counted, 1e-6);
+    unit.payload.transient_shaper.attack = 0;
+    typeKeys(&app, "ll");
+    try std.testing.expectApproxEqAbs(counted, unit.payload.transient_shaper.attack, 1e-6);
+    typeKeys(&app, "H");
+    try std.testing.expectApproxEqAbs(@as(f32, -0.1), unit.payload.transient_shaper.attack, 1e-6);
+}
+
 test "FX chain: param nudges coalesce into one undo step, u right after nudging still undoes it" {
     var app = try testApp();
     defer app.deinit();

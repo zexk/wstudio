@@ -712,6 +712,8 @@ fn perceptualNudge(p: *const FxPayload, idx: usize) bool {
         .clap, .vst3 => return false,
         else => {},
     }
+    // Multiplicative steps can't cross zero on signed controls like transient attack.
+    if (fx_p.paramRange(p, idx)[0] < 0) return false;
     const name = paramName(p, idx);
     inline for (.{ "attack", "release", "time", "rate", "cutoff", "freq" }) |part| {
         if (std.mem.indexOf(u8, name, part) != null) return true;
