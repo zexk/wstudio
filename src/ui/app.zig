@@ -3191,13 +3191,17 @@ pub const App = struct {
         self.recording_loop_end_bar = null;
     }
 
+    fn recordingInput(self: *const App) bool {
+        return self.recording_active_len > 0 and self.resample_source == .off;
+    }
+
     pub fn setInputMonitor(self: *App, mode: InputMonitor) bool {
         if (mode == .on and self.audio_input.active == .none) {
             self.audio_input.start(self.session.project.sample_rate, self.audio_input_device.slice()) catch {
                 self.setStatus("monitor: no audio input device", .{});
                 return false;
             };
-        } else if (mode != .on and self.recording_active_len == 0 and self.audio_input.active != .none) {
+        } else if (mode != .on and !self.recordingInput() and self.audio_input.active != .none) {
             self.audio_input.stop();
         }
         self.input_monitor = mode;
@@ -3280,7 +3284,8 @@ pub const App = struct {
     /// called every tick while a pass is active, and once more at the very
     /// end of `finishRecording` to pick up the tail.
     fn drainRecording(self: *App) void {
-        while (self.audio_input.popDropout()) |dropout| {
+        while (self.resample_source == .off) {
+            const dropout = self.audio_input.popDropout() orelse break;
             if (self.recording_first_dropout_frame == null) self.recording_first_dropout_frame = dropout.start_frame;
             self.recording_dropout_frames += dropout.frames;
         }
@@ -4444,7 +4449,7 @@ pub const App = struct {
         if (self.recording_active_len > 0 and self.recording_punch_start_bar != null and position_frames >= punch_end)
             self.finishRecording()
         else if (self.recording_active_len > 0) self.drainRecording();
-        if (self.recording_active_len == 0 and self.input_monitor == .on) self.drainInputMonitor();
+        if (!self.recordingInput() and self.input_monitor == .on) self.drainInputMonitor();
         if (!playing and was_playing) self.finishRecording();
         if (!playing and was_playing) self.recording_punch_start_bar = null;
         if (!playing and was_playing) self.recording_punch_end_bar = null;

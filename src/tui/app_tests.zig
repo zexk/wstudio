@@ -947,6 +947,27 @@ test "punch recording trims queued input by capture frames" {
     try std.testing.expectEqualSlices(f32, &.{ 4, 5, 6, 7 }, app.recording_accum.items);
 }
 
+test "input monitor keeps draining without reporting input dropouts on a resampled take" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var app = try testApp();
+    defer app.deinit();
+    app.input_monitor = .on;
+    app.resample_source = .master;
+    app.recording_active_buf[0] = 1;
+    app.recording_active_len = 1;
+    app.audio_input.stopped = .alsa;
+    var block: ws.audio_input.CaptureBlock = .{ .frames = 1 };
+    block.samples[0..2].* = .{ 0.2, 0.3 };
+    try std.testing.expect(app.audio_input.alsa.queue.push(block));
+    try std.testing.expect(app.audio_input.alsa.dropouts.push(.{ .start_frame = 1, .frames = 16 }));
+    app.tick(0);
+    var out: [2]f32 = undefined;
+    app.session.engine.process(&out);
+    try std.testing.expectEqualSlices(f32, &.{ 0.2, 0.3 }, &out);
+    try std.testing.expectEqual(0, app.recording_dropout_frames);
+    try std.testing.expect(app.audio_input.popDropout() == null);
+}
+
 test "resample records the first playing block and excludes stopped callbacks" {
     var app = try testApp();
     defer app.deinit();
