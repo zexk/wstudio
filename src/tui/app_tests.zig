@@ -12573,6 +12573,13 @@ test "wstudio.api transport snapshot and partial update" {
     try std.testing.expectError(error.LuaError, rt.loadString("wstudio.api.transport_set({ loop = { enabled = true, start_bar = 5, end_bar = 4 } })"));
     try std.testing.expectError(error.LuaError, rt.loadString("wstudio.api.transport_set({ position_beats = -1 })"));
     try std.testing.expectError(error.LuaError, rt.loadString("wstudio.api.transport_set({ metronome = 'yes' })"));
+
+    try app.session.project.setTempoPoint(.{ .beat = 1, .bpm = 20 });
+    try std.testing.expectError(error.LuaError, rt.loadString("wstudio.api.transport_set({ tempo = 120, position_beats = 2e14 })"));
+    try std.testing.expectEqual(tempo_before, app.session.project.tempo_bpm);
+    try app.session.project.setTempoPoint(.{ .beat = 1, .bpm = 120 });
+    try rt.loadString("wstudio.api.transport_set({ tempo = 20, position_beats = 2e14 })");
+    try std.testing.expectEqual(20, app.session.project.tempo_bpm);
 }
 
 test "wstudio.api exposes editor context and feature detection" {

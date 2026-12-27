@@ -543,9 +543,9 @@ pub fn apiTransportSet(state: ?*c.lua_State) callconv(.c) c_int {
     c.lua_settop(l, -2);
 
     if (update.position_beats) |beats| {
-        const tempo = update.tempo orelse app.session.project.tempo_bpm;
-        const frames = beats * @as(f64, @floatFromInt(app.session.project.sample_rate)) * 60.0 / tempo;
-        if (frames > @as(f64, @floatFromInt(std.math.maxInt(u64)))) return c.luaL_error(l, "position_beats is too large");
+        var timeline = app.session.project;
+        if (update.tempo) |tempo| timeline.tempo_bpm = tempo;
+        if (timeline.framesAtBeat(beats) == std.math.maxInt(u64)) return c.luaL_error(l, "position_beats is too large");
     }
     if (update.tempo) |value| _ = app.apiSetTempo(value);
     if (update.position_beats) |value| if (!app.apiSeekBeats(value)) return c.luaL_error(l, "position_beats is too large");
