@@ -642,6 +642,7 @@ test ":export-midi then :import-midi round-trips the cursor track's pattern" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try redirectHome(&tmp);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "p.mid.tmp", .data = "another writer" });
 
     var app = try App.init(std.testing.allocator, std.testing.io);
     defer app.deinit();
@@ -657,6 +658,8 @@ test ":export-midi then :import-midi round-trips the cursor track's pattern" {
     const export_cmd = try std.fmt.bufPrint(&cmd_buf, ":export-midi .zig-cache/tmp/{s}/p.mid", .{&tmp.sub_path});
     for (export_cmd) |c| app.handleKey(.{ .char = c }, 0);
     app.handleKey(.enter, 0);
+    var sibling: [32]u8 = undefined;
+    try std.testing.expectEqualStrings("another writer", try tmp.dir.readFile(std.testing.io, "p.mid.tmp", &sibling));
 
     pp.clearNotes(); // prove import repopulates it, not a no-op
     var cmd_buf2: [96]u8 = undefined;
@@ -755,6 +758,10 @@ test ":import-midi undo restores notes events and tempo" {
     try std.testing.expectEqual(@as(usize, 2), app.session.project.tempo_points.items.len);
 }
 
+fn noSpaceOnSync(_: ?*anyopaque, _: std.Io.File) std.Io.File.SyncError!void {
+    return error.NoSpaceLeft;
+}
+
 test ":export-midi protects project and failed-write destinations" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -781,14 +788,15 @@ test ":export-midi protects project and failed-write destinations" {
     var midi_path_buf: [96]u8 = undefined;
     const midi_path = try std.fmt.bufPrint(&midi_path_buf, ".zig-cache/tmp/{s}/keep.mid", .{&tmp.sub_path});
     try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = midi_path, .data = "existing" });
-    var tmp_path_buf: [100]u8 = undefined;
-    const tmp_path = try std.fmt.bufPrint(&tmp_path_buf, "{s}.tmp", .{midi_path});
-    try std.Io.Dir.cwd().createDirPath(std.testing.io, tmp_path);
+    var vtable = std.testing.io.vtable.*;
+    vtable.fileSync = noSpaceOnSync;
+    app.io.vtable = &vtable;
     const failed_command = try std.fmt.bufPrint(&cmd_buf, ":export-midi {s}", .{midi_path});
     for (failed_command) |c| app.handleKey(.{ .char = c }, 0);
     app.handleKey(.enter, 0);
 
     try std.testing.expect(std.mem.startsWith(u8, app.status_buf[0..app.status_len], "export-midi: cannot write"));
+    try std.testing.expectStringEndsWith(app.status_buf[0..app.status_len], "NoSpaceLeft");
     const existing = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, midi_path, std.testing.allocator, .limited(9));
     defer std.testing.allocator.free(existing);
     try std.testing.expectEqualStrings("existing", existing);
@@ -7944,11 +7952,7 @@ test "write-quit reports a late disk error and keeps the previous project" {
     app.applyAction(.toggle_mute, 0);
 
     var vtable = testing.io.vtable.*;
-    vtable.fileSync = struct {
-        fn fail(_: ?*anyopaque, _: std.Io.File) std.Io.File.SyncError!void {
-            return error.NoSpaceLeft;
-        }
-    }.fail;
+    vtable.fileSync = noSpaceOnSync;
     app.io.vtable = &vtable;
     commands_mixer.cmdWriteQuit(&app, "");
     try testing.expect(!app.should_quit);
