@@ -19,7 +19,15 @@ pub const Filter = struct {
         return .{ .sample_rate = @floatFromInt(@max(sample_rate, 1000)) };
     }
 
-    pub fn processBlock(self: *Filter, buf: []types.Sample) void {
+    const Design = struct {
+        f: f32,
+        damping: f32,
+        mode: u2,
+        drive: f32,
+        mix: f32,
+    };
+
+    fn design(self: *const Filter) Design {
         const cutoff = dsp.sanitizeParam(self.cutoff_hz, 20, @min(20_000, self.sample_rate * 0.45), 1000);
         const resonance = dsp.sanitizeParam(self.resonance, 0.1, 1.4, 0.7);
         const drive = types.dbToGain(dsp.sanitizeParam(self.drive_db, 0, 24, 0));
@@ -29,6 +37,40 @@ pub const Filter = struct {
         // Stay inside the SVF's stability boundary f² + 2*f*damping < 4.
         const f_stable_max = 0.95 * (-damping + @sqrt(damping * damping + 4.0));
         const f = @min(2 * @sin(std.math.pi * cutoff / self.sample_rate), f_stable_max);
+        return .{ .f = f, .damping = damping, .mode = mode, .drive = drive, .mix = mix };
+    }
+
+    /// Small-signal response of the exact discrete SVF. The drive is the
+    /// slope of tanh at zero. Sum the dry and wet paths before taking
+    /// magnitude so partial mixes also show phase cancellation.
+    pub fn responseDb(self: *const Filter, hz: f32) f32 {
+        if (hz > self.sample_rate * 0.5) return -120;
+        const c = self.design();
+        const w = 2 * std.math.pi * @as(f64, hz) / self.sample_rate;
+        const h = 1 - @cos(w);
+        const s = @sin(w);
+        const f: f64 = c.f;
+        const df = f * c.damping;
+        // Divide numerator and denominator by z^-1. Then
+        // (1 - z^-1)^2 / z^-1 is just -2*(1 - cos(w)).
+        const den_re = f * f + (df - 2) * h;
+        const den_im = df * s;
+        const num_re = switch (c.mode) {
+            0 => f * f,
+            1 => -2 * h,
+            else => -f * h,
+        };
+        const num_im = if (c.mode == 2) f * s else 0;
+        const re = (1 - c.mix) * den_re + c.mix * c.drive * num_re;
+        const im = (1 - c.mix) * den_im + c.mix * c.drive * num_im;
+        const power = (re * re + im * im) / (den_re * den_re + den_im * den_im);
+        return @floatCast(10 * @log10(@max(power, 1e-12)));
+    }
+
+    pub fn processBlock(self: *Filter, buf: []types.Sample) void {
+        const c = self.design();
+        const f = c.f;
+        const damping = c.damping;
         // Store (low + f*band/2, r*band/2) in place of the two raw SVF
         // outputs. Their squared norm cannot grow on silence, even when
         // automation switches between different stable filters every frame.
@@ -41,17 +83,17 @@ pub const Filter = struct {
         while (i + 1 < buf.len) : (i += 2) {
             inline for (0..2) |channel| {
                 const dry = dsp.sanitizeParam(buf[i + channel], -16, 16, 0);
-                const input = std.math.tanh(dry * drive);
+                const input = std.math.tanh(dry * c.drive);
                 const low = self.low[channel] + g * self.band[channel];
                 const high = input - low - damping * band_scale * self.band[channel];
                 self.band[channel] += step * high;
                 self.low[channel] = low + g * self.band[channel];
-                const wet = switch (mode) {
+                const wet = switch (c.mode) {
                     0 => low,
                     1 => high,
                     else => band_scale * self.band[channel],
                 };
-                buf[i + channel] = std.math.clamp(dry * (1 - mix) + wet * mix, -16, 16);
+                buf[i + channel] = std.math.clamp(dry * (1 - c.mix) + wet * c.mix, -16, 16);
             }
         }
     }

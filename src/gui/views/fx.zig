@@ -353,14 +353,7 @@ fn showsEffectCurve(kind: ws.FxKind) bool {
 
 fn filterDisplayValue(filter: anytype, t: f32) f32 {
     const freq = 20.0 * std.math.pow(f32, 1000.0, t);
-    const x = freq / std.math.clamp(filter.cutoff_hz, 20, 20_000);
-    const q = std.math.clamp(filter.resonance, 0.1, 1.4);
-    const magnitude = switch (@as(u2, @intFromFloat(@round(std.math.clamp(filter.mode, 0, 2))))) {
-        0 => 1.0 / @sqrt(1.0 + x * x * x * x),
-        1 => x * x / @sqrt(1.0 + x * x * x * x),
-        else => (x / q) / @sqrt((1.0 - x * x) * (1.0 - x * x) + (x / q) * (x / q)),
-    };
-    const db = 20.0 * std.math.log10(@max(magnitude, 1e-6));
+    const db = filter.responseDb(freq);
     return std.math.clamp((db + 48.0) / 54.0, 0, 1);
 }
 
@@ -1162,4 +1155,40 @@ test "effect panels wrap into even rows" {
     try std.testing.expectEqual(@as(usize, 2), packGroups(groups, 16, 13).len);
     try std.testing.expectEqual(@as(usize, 2), packGroups(groups, 16, 9).len);
     try std.testing.expectEqual(@as(usize, 9), packGroups(groups, 16, 9).widest());
+}
+
+test "effect plot follows measured small-signal filter response" {
+    const cases = [_]struct { mode: f32, q: f32, mix: f32, drive: f32, hz: u32, cutoff: f32 = 1000 }{
+        .{ .mode = 0, .q = 0.1, .mix = 1, .drive = 0, .hz = 1000 },
+        .{ .mode = 1, .q = 1.4, .mix = 0.5, .drive = 0, .hz = 500 },
+        .{ .mode = 2, .q = 0.7, .mix = 1, .drive = 6, .hz = 2000 },
+        .{ .mode = 0, .q = 0.7, .mix = 0, .drive = 12, .hz = 8000 },
+        .{ .mode = 0, .q = 0.1, .mix = 1, .drive = 0, .hz = 8000, .cutoff = 8000 },
+    };
+    for (cases) |case| {
+        var filter = ws.dsp.Filter.init(48_000);
+        filter.mode = case.mode;
+        filter.resonance = case.q;
+        filter.cutoff_hz = case.cutoff;
+        filter.mix = case.mix;
+        filter.drive_db = case.drive;
+        const period = 48_000 / case.hz;
+        var tone: [96 * 2]ws.types.Sample = undefined;
+        for (0..96) |i| {
+            const x = 1e-4 * @sin(2 * std.math.pi * @as(f32, @floatFromInt(i % period)) / @as(f32, @floatFromInt(period)));
+            tone[2 * i] = x;
+            tone[2 * i + 1] = x;
+        }
+        var wet = tone;
+        for (0..50) |_| {
+            wet = tone;
+            filter.processBlock(&wet);
+        }
+        var power: f32 = 0;
+        for (wet) |s| power += s * s;
+        const measured_db = 10 * @log10(power / (96 * 1e-8));
+        const t = @log10(@as(f32, @floatFromInt(case.hz)) / 20) / 3;
+        const shown_db = filterDisplayValue(&filter, t) * 54 - 48;
+        try std.testing.expectApproxEqAbs(measured_db, shown_db, 0.02);
+    }
 }
