@@ -329,6 +329,9 @@ pub const FxUnit = struct {
     /// so they cannot resume minutes later on the way back in.
     wet: f32 = 1.0,
     mod_bus: ?*const FxModBus = null,
+    /// Two automation lanes at one sample arrive as separate events.
+    /// Keep the first request before its single-knob clamp until audio runs.
+    pending_xover: ?struct { low: bool, value: f32 } = null,
 
     pub fn kind(self: *const FxUnit) FxKind {
         return std.meta.activeTag(self.payload);
@@ -351,6 +354,7 @@ pub const FxUnit = struct {
     /// travelling between bypassed and active. A settled bypass returns
     /// without touching the buffer or the payload at all.
     fn processBlock(self: *FxUnit, buf: []types.Sample) void {
+        self.pending_xover = null;
         const target: f32 = if (self.bypassed) 0.0 else 1.0;
         if (!std.math.isFinite(self.wet)) self.wet = target;
         if (self.wet == target) {
@@ -430,10 +434,7 @@ pub const FxUnit = struct {
                     continue;
                 }
                 if (idx == fx_params.mb_xover_hi and paired_low != null) {
-                    switch (self.payload) {
-                        inline .crossover, .mb_comp => |*unit| unit.setXovers(paired_low.?, value),
-                        else => unreachable,
-                    }
+                    self.setXovers(paired_low.?, value);
                     continue;
                 }
             }
@@ -469,7 +470,15 @@ pub const FxUnit = struct {
         return result;
     }
 
+    fn setXovers(self: *FxUnit, low: f32, high: f32) void {
+        switch (self.payload) {
+            inline .crossover, .mb_comp => |*unit| unit.setXovers(low, high),
+            else => unreachable,
+        }
+    }
+
     fn reset(self: *FxUnit) void {
+        self.pending_xover = null;
         self.payload.device().reset();
     }
 
@@ -512,6 +521,20 @@ pub const FxUnit = struct {
                 if (p.instance_id == 0 or p.instance_id != self.instance_id) return;
                 const idx: usize = @intCast(p.id);
                 if (!fx_params.isPayloadAutomatable(&self.payload, idx)) return;
+                if ((self.payload == .crossover or self.payload == .mb_comp) and
+                    (idx == fx_params.mb_xover_lo or idx == fx_params.mb_xover_hi))
+                {
+                    if (!std.math.isFinite(p.value)) return;
+                    const low = idx == fx_params.mb_xover_lo;
+                    if (self.pending_xover) |other| {
+                        if (other.low != low) {
+                            self.setXovers(if (low) p.value else other.value, if (low) other.value else p.value);
+                            self.pending_xover = null;
+                            return;
+                        }
+                    }
+                    self.pending_xover = .{ .low = low, .value = p.value };
+                }
                 switch (self.payload) {
                     .clap => |plugin| {
                         const info = plugin.parameterInfo(@intCast(idx)) orelse return;

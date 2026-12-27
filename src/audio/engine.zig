@@ -5009,3 +5009,35 @@ test "FX automation sets delay compensation before the first track renders" {
     try std.testing.expectEqual(@as(Sample, 0), out[0]);
     try std.testing.expect(out[48 * channels] > 0.3);
 }
+
+test "FX automation at the same offset moves both crossovers past their old limits" {
+    const rack = @import("../rack.zig");
+    const engine = try testEngine();
+    defer destroyTestEngine(engine);
+    inline for (.{ rack.FxKind.crossover, rack.FxKind.mb_comp }) |kind| {
+        var unit = rack.FxUnit{ .instance_id = 7, .payload = try rack.Fx.initPayload(std.testing.allocator, kind, 48_000) };
+        const effect = &@field(unit.payload, @tagName(kind));
+        engine.trackAt(0).* = .{ .active = true };
+        engine.setTrackChain(0, &.{unit.device()});
+        engine.setTrackSynthParam(0, 0, 7, 0, &.{.{ .beat = 0, .value = 6000 }});
+        engine.setTrackSynthParam(0, 1, 7, 1, &.{.{ .beat = 0, .value = 12000 }});
+        var out: [128 * channels]Sample = undefined;
+        engine.process(&out);
+        try std.testing.expectEqual(@as(f32, 6000), effect.xover_lo_hz);
+        try std.testing.expectEqual(@as(f32, 12000), effect.xover_hi_hz);
+        engine.setTrackSynthParam(0, 0, 7, 1, &.{.{ .beat = 0, .value = 2000 }});
+        engine.setTrackSynthParam(0, 1, 7, 0, &.{.{ .beat = 0, .value = 200 }});
+        engine.process(&out);
+        try std.testing.expectEqual(@as(f32, 200), effect.xover_lo_hz);
+        try std.testing.expectEqual(@as(f32, 2000), effect.xover_hi_hz);
+
+        // Events separated by rendering still behave like single knobs.
+        engine.setTrackSynthParam(0, 0, 7, 0, &.{.{ .beat = 0, .value = 6000 }});
+        engine.setTrackSynthParam(0, 1, 7, 0, &.{});
+        engine.process(&out);
+        try std.testing.expectEqual(@as(f32, 1980), effect.xover_lo_hz);
+        engine.setTrackSynthParam(0, 0, 7, 1, &.{.{ .beat = 0, .value = 12000 }});
+        engine.process(&out);
+        try std.testing.expectEqual(@as(f32, 1980), effect.xover_lo_hz);
+    }
+}
