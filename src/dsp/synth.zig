@@ -886,9 +886,9 @@ pub const PolySynth = struct {
                 for (&self.env_stage) |*stage| stage.store(silent, .monotonic);
                 return;
             };
-            const envs = [3]struct { Stage, f32 }{ .{ v.stage, v.env }, .{ v.stage2, v.env2 }, .{ v.stage3, v.env3 } };
+            const envs = [3]struct { Stage, f64 }{ .{ v.stage, v.env }, .{ v.stage2, v.env2 }, .{ v.stage3, v.env3 } };
             for (envs, 0..) |env, i| {
-                self.env_level[i].store(env[1], .monotonic);
+                self.env_level[i].store(@floatCast(env[1]), .monotonic);
                 self.env_stage[i].store(@intFromEnum(env[0]), .monotonic);
             }
         }
@@ -976,13 +976,14 @@ pub const PolySynth = struct {
         /// Current filter input drives, ramped before nonlinear stages.
         filter_drives: [2]f32 = @splat(1.0),
         // Amplitude envelope
-        env:   f32   = 0.0,
+        // A long decay near full sustain advances by less than one f32 ulp.
+        env:   f64   = 0.0,
         stage: Stage = .attack,
         // Filter envelope
-        env2:   f32   = 0.0,
+        env2:   f64   = 0.0,
         stage2: Stage = .attack,
         // ENV 3: free-assignable, no fixed destination - pure matrix source.
-        env3:   f32   = 0.0,
+        env3:   f64   = 0.0,
         stage3: Stage = .attack,
         // zig fmt: on
         /// Filter state per slot per channel (same coefficients L/R,
@@ -1853,8 +1854,8 @@ pub const PolySynth = struct {
                 .lfo      => lfo_vals[0],
                 .lfo2     => lfo_vals[1],
                 .lfo3     => lfo_vals[2],
-                .fenv     => if (v) |vv| vv.env2 else 0.0,
-                .aenv     => if (v) |vv| vv.env else 0.0,
+                .fenv     => if (v) |vv| @floatCast(vv.env2) else 0.0,
+                .aenv     => if (v) |vv| @floatCast(vv.env) else 0.0,
                 .velocity => if (v) |vv| vv.velocity else 0.0,
                 .keytrack => if (v) |vv| (@as(f32, @floatFromInt(vv.note)) - 60.0) / 64.0 else 0.0,
                 .wheel    => self.controller_smooth[0],
@@ -1862,7 +1863,7 @@ pub const PolySynth = struct {
                 .mac2     => self.controller_smooth[2],
                 .mac3     => self.controller_smooth[3],
                 .mac4     => self.controller_smooth[4],
-                .env3     => if (v) |vv| vv.env3 else 0.0,
+                .env3     => if (v) |vv| @floatCast(vv.env3) else 0.0,
                 .random    => if (v) |vv| vv.random else 0.0,
                 .alternate => if (v) |vv| vv.alternate else 0.0,
                 .channel_pressure => self.channel_pressure,
@@ -2373,7 +2374,7 @@ pub const PolySynth = struct {
                     filt_r = if (self.filter_routing == .series) filt2_r else (filt1_r + filt2_r) * 0.5;
                 }
 
-                const sg = v.env * v.velocity * v.out_gain * amp_mod;
+                const sg = @as(f32, @floatCast(v.env)) * v.velocity * v.out_gain * amp_mod;
                 const out_l = filt_l * sg * art_pan[0] + v.steal_tail_l * v.steal_fade;
                 const out_r = filt_r * sg * art_pan[1] + v.steal_tail_r * v.steal_fade;
                 buf[i * 2] += out_l;
@@ -5813,9 +5814,34 @@ test "toggling arp off mid-note releases the stuck voice" {
     try std.testing.expectEqual(.release, synth.voices[idx].stage);
 }
 
+test "long envelope releases finish on time even at nearly linear curves" {
+    const frames = 480_000;
+    for ([_]f32{ 0.001, -0.001, 1e-10, -1e-10, 0, 1, -1 }) |curve| {
+        var v = PolySynth.Voice{ .stage = .release, .env = 1 };
+        const shape = synth_math.envShape(1, 1, 1.0 / @as(f32, frames), 0, @splat(curve));
+        var elapsed: usize = 0;
+        while (elapsed < frames + 2 and v.env > 0) : (elapsed += 1)
+            _ = synth_math.advanceEnv(&v.stage, &v.env, 0, shape);
+        try std.testing.expectEqual(0, v.env);
+        try std.testing.expect(elapsed >= frames - 1 and elapsed <= frames + 1);
+    }
+}
+
+test "long envelope decays reach sustain close to full level" {
+    const frames = 240_000;
+    const sustain: f32 = 0.9999995;
+    for ([_]f32{ 0, 1, -1 }) |curve| {
+        var v = PolySynth.Voice{ .stage = .decay, .env = 1 };
+        const shape = synth_math.envShape(1, (1 - sustain) / frames, 1, sustain, @splat(curve));
+        for (0..frames + 100) |_| _ = synth_math.advanceEnv(&v.stage, &v.env, sustain, shape);
+        try std.testing.expectEqual(PolySynth.Stage.sustain, v.stage);
+        try std.testing.expectEqual(sustain, v.env);
+    }
+}
+
 test "envelope curve spans logarithmic, linear, and exponential shapes" {
     const curves = [_]f32{ -1.0, 0.0, 1.0 };
-    var levels: [3]f32 = @splat(0.0);
+    var levels: [3]f64 = @splat(0.0);
     for (curves, 0..) |curve, i| {
         var stage: PolySynth.Stage = .attack;
         const shape = synth_math.envShape(0.01, 0.005, 0.01, 0.5, @splat(curve));
@@ -5831,8 +5857,8 @@ test "envelope stage curves are independent" {
     const attack_bent = synth_math.envShape(0.01, 0.01, 0.01, 0.5, .{ -1, 0, 0 });
     const decay_bent = synth_math.envShape(0.01, 0.01, 0.01, 0.5, .{ 0, -1, 0 });
 
-    var linear_level: f32 = 0;
-    var bent_level: f32 = 0;
+    var linear_level: f64 = 0;
+    var bent_level: f64 = 0;
     var attack: PolySynth.Stage = .attack;
     var bent_attack: PolySynth.Stage = .attack;
     _ = synth_math.advanceEnv(&attack, &linear_level, 0.5, linear);
@@ -5845,7 +5871,7 @@ test "envelope stage curves are independent" {
     var bent_decay: PolySynth.Stage = .decay;
     _ = synth_math.advanceEnv(&decay, &linear_level, 0.5, attack_bent);
     _ = synth_math.advanceEnv(&bent_decay, &bent_level, 0.5, decay_bent);
-    try std.testing.expectEqual(@as(f32, 0.99), linear_level);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.99), linear_level, 1e-9);
     try std.testing.expect(bent_level < linear_level);
 }
 
