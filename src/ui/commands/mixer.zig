@@ -110,12 +110,14 @@ pub fn parseBounceArgs(app: *App, args: []const u8) struct { path: []const u8, b
             bit_depth = .pcm24;
             trimmed = std.mem.trim(u8, trimmed[0..sp], " ");
         } else if (std.mem.eql(u8, tail, "16")) {
+            bit_depth = .pcm16;
             trimmed = std.mem.trim(u8, trimmed[0..sp], " ");
         }
     } else if (std.mem.eql(u8, trimmed, "24")) {
         bit_depth = .pcm24;
         trimmed = "";
     } else if (std.mem.eql(u8, trimmed, "16")) {
+        bit_depth = .pcm16;
         trimmed = "";
     }
     return .{ .path = trimmed, .bit_depth = bit_depth };

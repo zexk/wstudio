@@ -846,6 +846,17 @@ test "command validation rejects invalid scales before snapping to a previous sc
     try std.testing.expect(pp.notes[0].pitch != 61);
 }
 
+test "command validation honors explicit bounce depth over a 24-bit default" {
+    var app = try testApp();
+    defer app.deinit();
+    app.bounce_bit_depth = .pcm24;
+    const named = commands_mixer.parseBounceArgs(&app, " my mix.wav   16  ");
+    try std.testing.expectEqualStrings("my mix.wav", named.path);
+    try std.testing.expectEqual(.pcm16, named.bit_depth);
+    try std.testing.expectEqual(.pcm16, commands_mixer.parseBounceArgs(&app, "16").bit_depth);
+    try std.testing.expectEqual(.pcm24, commands_mixer.parseBounceArgs(&app, "my mix.wav").bit_depth);
+}
+
 test ":export-midi protects project and failed-write destinations" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
