@@ -14067,3 +14067,25 @@ test "spectrum freeze captures the EQ reading at the time of the toggle" {
     try std.testing.expect(app.eq_spectrum_frozen_snap == null);
     try std.testing.expectEqual(@as(f32, -120), spectrum_ed.eqSpectrumSnapshot(&app, .track).?.bins[12]);
 }
+
+test "the spectrum scale and highest band survive a narrow terminal" {
+    var app = try testApp();
+    defer app.deinit();
+    _ = try app.session.racks.items[0].fx.insert(app.session.allocator, 0, .eq, app.session.project.sample_rate);
+    spectrum_ed.switchToTrack(&app, 0);
+    app.eq_spectrum_frozen = true;
+    app.eq_spectrum_frozen_snap = .{ .bins = @splat(-120) };
+    app.eq_spectrum_frozen_snap.?.bins[79] = 0;
+    for ([_]u16{ 80, 120 }) |cols| {
+        var buf: [64 * 1024]u8 = undefined;
+        var writer = std.Io.Writer.fixed(&buf);
+        try tui_mod.draw(&app, &writer, .{ .cols = cols, .rows = 48 });
+        const frame = writer.buffered();
+        const hz = std.mem.indexOf(u8, frame, "Hz    20") orelse return error.MissingAxis;
+        const axis = frame[hz + 6 ..];
+        const width: usize = @min(80, cols - 8);
+        try std.testing.expectEqual(width - 1, std.mem.indexOf(u8, axis, "20k") orelse return error.MissingHighTick);
+        try std.testing.expectEqual(ws.dsp.spectrum.frequencyColumn(320, width), std.mem.indexOf(u8, axis, "320") orelse return error.MissingMidTick);
+        try std.testing.expect(std.mem.indexOf(u8, frame[0..hz], "⣿") != null);
+    }
+}

@@ -257,7 +257,7 @@ pub fn drawFxView(
         // source of truth instead of two hand-tuned formulas.
         const visual_rows: usize = spectrum_ed.eqVisualRows(rows, compact, bands);
         // Limit band count to available horizontal space (6-char dB gutter + bands).
-        const draw_bands = @min(spectrum_band_count, cols -| 8);
+        const draw_bands: usize = @min(spectrum_band_count, cols -| 8);
 
         const db_range: f32 = app.tui_spectrum_db_range;
         const db_offset: f32 = -60.0;
@@ -298,7 +298,11 @@ pub fn drawFxView(
                     else grn;
                     // zig fmt: on
                 for (0..draw_bands) |band| {
-                    const db_val = ssnap.bins[band];
+                    // Preserve peaks across the whole axis even when the
+                    // terminal has fewer columns than the analyzer has bands.
+                    const first = band * spectrum_band_count / draw_bands;
+                    const end = (band + 1) * spectrum_band_count / draw_bands;
+                    const db_val = std.mem.max(f32, ssnap.bins[first..end]);
                     const raw = (db_val - db_offset) / db_range;
                     const norm = if (std.math.isNan(raw)) 0.0 else std.math.clamp(raw, 0.0, 1.0);
                     const pixel_height: usize = @intFromFloat(norm * @as(f32, @floatFromInt(total_pixels)));
@@ -322,40 +326,30 @@ pub fn drawFxView(
         }
 
         try w.writeAll(dim ++ "Hz    ");
-        const freq_labels = [_]struct { idx: usize, label: []const u8 }{
+        const freq_labels = [_]struct { hz: f32, label: []const u8 }{
             // zig fmt: off
-            .{ .idx = 0,  .label = "20"  },
-            .{ .idx = 12, .label = "40"  },
-            .{ .idx = 24, .label = "80"  },
-            .{ .idx = 36, .label = "160" },
-            .{ .idx = 48, .label = "320" },
-            .{ .idx = 55, .label = "640" },
-            .{ .idx = 61, .label = "1.2k"},
-            .{ .idx = 67, .label = "2.5k"},
-            .{ .idx = 72, .label = "5k"  },
+            .{ .hz =    20, .label = "20"   },
+            .{ .hz =    40, .label = "40"   },
+            .{ .hz =    80, .label = "80"   },
+            .{ .hz =   160, .label = "160"  },
+            .{ .hz =   320, .label = "320"  },
+            .{ .hz =   640, .label = "640"  },
+            .{ .hz =  1200, .label = "1.2k" },
+            .{ .hz =  2500, .label = "2.5k" },
+            .{ .hz =  5000, .label = "5k"   },
+            .{ .hz = 10000, .label = "10k"  },
+            .{ .hz = 20000, .label = "20k"  },
             // zig fmt: on
-            .{ .idx = 76, .label = "10k" },
-            .{ .idx = 78, .label = "20k" },
         };
 
-        // Pad each label out to its target bin (`idx`) by tracked column,
-        // not by looping one char per bin - a previous version wrote each
-        // label in a single step without advancing the loop past its
-        // extra characters, so every label after the first drifted right
-        // of its bin and the top "20k" (human hearing's upper edge)
-        // always landed past the terminal width and got dropped, even on
-        // normal-width terminals with room to spare.
+        // Skip crowded labels so every remaining tick stays at its
+        // frequency. Reserve the rightmost column for the 20 kHz mark.
         var col: usize = 0;
         for (freq_labels) |lbl| {
-            if (lbl.idx >= draw_bands) continue;
-            // Never start before one space past the previous label -
-            // "10k"/"20k" sit only two bins apart at the top of the
-            // range, closer than "10k" is wide, so clamp forward instead
-            // of dropping the tick entirely (still shows, just nudged off
-            // its exact bin).
-            const min_start = if (col == 0) lbl.idx else col + 1;
-            const start = @max(lbl.idx, min_start);
-            if (6 + start + lbl.label.len > cols) break;
+            if (draw_bands == 0) break;
+            const start = ws.dsp.spectrum.frequencyColumn(lbl.hz, draw_bands);
+            if ((col != 0 and start <= col) or 6 + start + lbl.label.len > cols) continue;
+            if (lbl.hz < 20_000 and start + lbl.label.len + 1 >= draw_bands) continue;
             for (col..start) |_| try w.writeByte(' ');
             try w.writeAll(lbl.label);
             col = start + lbl.label.len;

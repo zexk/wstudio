@@ -59,7 +59,7 @@ pub const eqStereoModeLabel = fx_meta.eqStereoModeLabel;
 /// Spectrum-analyzer pane geometry, shared with the TUI render half
 /// (views/spectrum.zig) so the mouse row math here and the draw path agree.
 pub const spectrum_rows: usize = 18;
-pub const spectrum_band_count: usize = 80;
+pub const spectrum_band_count: usize = ws.dsp.spectrum.num_bands;
 
 /// The insertable kinds in picker display order (signal-flow-ish: dynamics,
 /// tone, character, modulation, time).
