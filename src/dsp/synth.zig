@@ -1670,7 +1670,11 @@ pub const PolySynth = struct {
     fn syncArpMode(self: *PolySynth) void {
         if (self.arp_on == self.arp_was_on) return;
         self.arp_was_on = self.arp_on;
-        self.arpReleaseActive();
+        self.releaseKeys();
+    }
+
+    fn releaseKeys(self: *PolySynth) void {
+        self.releaseActive();
         self.held_count = 0;
         self.arp_latch_count = 0;
         self.arp_index = 0;
@@ -1689,16 +1693,14 @@ pub const PolySynth = struct {
         if (self.arp_hold or self.arp_latch_count == self.held_count) return;
         self.arpUpdateLatch();
         if (self.held_count == 0) {
-            self.arpReleaseActive();
+            self.releaseActive();
             self.arp_gate_open = false;
             self.arp_index = 0;
         }
     }
 
-    /// Release every currently active voice (there's nothing else sounding
-    /// while the arp owns note triggering, so this is always "close the
-    /// arp's own gate", never a stray note belonging to something else).
-    fn arpReleaseActive(self: *PolySynth) void {
+    /// Close all three envelopes without truncating release tails.
+    fn releaseActive(self: *PolySynth) void {
         for (&self.voices) |*v| {
             if (v.active and v.stage != .release) {
                 // zig fmt: off
@@ -1760,7 +1762,7 @@ pub const PolySynth = struct {
         if (n == 0) return;
 
         if (self.arp_mode == .chord) {
-            self.arpReleaseActive();
+            self.releaseActive();
             for (0..n) |i| self.noteOnPoly(self.arp_latch_notes[i], self.arp_latch_vel[i], self.arp_latch_art[i]);
             self.arp_gate_open = true;
             return;
@@ -1797,7 +1799,7 @@ pub const PolySynth = struct {
         };
         // zig fmt: on
 
-        self.arpReleaseActive();
+        self.releaseActive();
         self.noteOnPoly(seq_notes[idx], seq_vels[idx], seq_art[idx]);
         self.arp_gate_open = true;
     }
@@ -2328,7 +2330,7 @@ pub const PolySynth = struct {
         if (self.arp_on) {
             self.arp_phase += self.syncedRate(self.arp_sync, self.arp_rate_hz) * frames_f / self.sample_rate;
             if (self.arp_gate_open and self.arp_phase >= self.arp_gate) {
-                self.arpReleaseActive();
+                self.releaseActive();
                 self.arp_gate_open = false;
             }
             while (self.arp_phase >= 1.0) {
@@ -2832,7 +2834,7 @@ pub const PolySynth = struct {
             .fenv_sustain      => self.fenv_sustain   = v01,
             .fenv_release      => self.fenv_release_s = v01 * 4.0,
             .all_sound_off     => self.resetAll(),
-            .all_notes_off, .omni_mode_off, .omni_mode_on, .mono_mode_on, .poly_mode_on => { for (0..128) |n| self.noteOff(@intCast(n)); },
+            .all_notes_off, .omni_mode_off, .omni_mode_on, .mono_mode_on, .poly_mode_on => self.releaseKeys(),
             .local_control     => {},
             // MIDI 1.0 Reset All Controllers resets performance controllers,
             // not program parameters such as volume, pan, or envelope times.
@@ -5014,6 +5016,37 @@ test "time parameters nudge by ratio and glide keeps explicit zero" {
     try std.testing.expect(synth.lfo_slew_ms >= 0.05);
 }
 
+test "applyCC: all notes off releases stacked strikes and a held arp without muting tails" {
+    var s = try testSynth();
+    defer s.deinit();
+    for ([_]VoiceMode{ .poly, .mono, .legato }) |mode| {
+        s.voice_mode = mode;
+        for ([_]bool{ false, true }) |arp| {
+            s.resetAll();
+            s.arp_on = arp;
+            s.arp_hold = true;
+            s.noteOn(60, 1);
+            s.noteOn(60, 1);
+            if (arp) {
+                s.noteOff(60);
+                s.noteOff(60);
+            }
+            var buf: [128]Sample = @splat(0);
+            s.processBlock(&buf);
+            s.applyCC(123, 0);
+            try std.testing.expectEqual(0, s.held_count);
+            try std.testing.expectEqual(0, s.arp_latch_count);
+            try std.testing.expect(!s.arp_gate_open);
+            try std.testing.expect(s.voices[s.newest_voice].active);
+            for (s.voices) |v| if (v.active) {
+                try std.testing.expectEqual(.release, v.stage);
+                try std.testing.expectEqual(.release, v.stage2);
+                try std.testing.expectEqual(.release, v.stage3);
+            };
+        }
+    }
+}
+
 test "applyCC: reset all controllers restores transient performance controls only" {
     var synth = try testSynth();
     defer synth.deinit();
@@ -5351,7 +5384,7 @@ test "arp gate releases every envelope" {
     synth.arp_on = true;
     synth.noteOn(60, 1.0);
 
-    synth.arpReleaseActive();
+    synth.releaseActive();
 
     try std.testing.expectEqual(PolySynth.Stage.release, synth.voices[0].stage);
     try std.testing.expectEqual(PolySynth.Stage.release, synth.voices[0].stage2);
