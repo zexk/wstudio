@@ -669,6 +669,7 @@ pub const PolySynth = struct {
     /// rack that points at it.
     transport: ?*const Transport = null,
     note_queue: dsp.NoteQueue = .{},
+    render_offset: u32 = 0,
 
     // ── ARP ─────────────────────────────────────────────────────────────────
     // A step sequencer sitting in front of note triggering, one step per
@@ -1876,18 +1877,29 @@ pub const PolySynth = struct {
     }
 
     pub fn processBlock(self: *PolySynth, buf: []Sample) void {
+        self.processBlockAt(buf, 0);
+    }
+
+    pub fn processBlockAt(self: *PolySynth, buf: []Sample, frame_offset: u32) void {
+        self.render_offset = frame_offset;
         self.note_queue.render(self, buf, renderSpan);
     }
 
     fn renderSpan(self: *PolySynth, buf: []Sample) void {
         const frames = buf.len / 2;
         if (frames == 0) return;
+        defer self.render_offset +|= @intCast(frames);
         if (!self.wt_lock.tryLock()) return;
         defer self.wt_lock.unlock();
         self.smoothControllers(frames);
 
         // Block-rate LFOs: sample once before the voice loop so all voices
         // receive the same values, avoiding inter-voice phase desync.
+        const locked = [3]bool{
+            self.lockLfo(0, &self.lfo_phase, self.lfo_sync, self.lfo_retrig),
+            self.lockLfo(1, &self.lfo2_phase, self.lfo2_sync, self.lfo2_retrig),
+            self.lockLfo(2, &self.lfo3_phase, self.lfo3_sync, self.lfo3_retrig),
+        };
         var lfo_vals = [3]f32{
             self.lfoVal(0, self.lfo_shape, offsetPhase(self.lfo_phase, self.lfo_phase_offset)),
             self.lfoVal(1, self.lfo2_shape, offsetPhase(self.lfo2_phase, self.lfo2_phase_offset)),
@@ -2286,9 +2298,9 @@ pub const PolySynth = struct {
 
         // Advance the LFOs once per block after all voices are done.
         const frames_f: f32 = @floatFromInt(frames);
-        self.advanceLfo(0, &self.lfo_phase, self.lfo_sync, self.lfo_rate_hz, self.lfo_retrig, frames_f);
-        self.advanceLfo(1, &self.lfo2_phase, self.lfo2_sync, self.lfo2_rate_hz, self.lfo2_retrig, frames_f);
-        self.advanceLfo(2, &self.lfo3_phase, self.lfo3_sync, self.lfo3_rate_hz, self.lfo3_retrig, frames_f);
+        self.advanceLfo(0, &self.lfo_phase, self.lfo_sync, self.lfo_rate_hz, self.lfo_retrig, frames_f, locked[0]);
+        self.advanceLfo(1, &self.lfo2_phase, self.lfo2_sync, self.lfo2_rate_hz, self.lfo2_retrig, frames_f, locked[1]);
+        self.advanceLfo(2, &self.lfo3_phase, self.lfo3_sync, self.lfo3_rate_hz, self.lfo3_retrig, frames_f, locked[2]);
 
         // Arp step timer: block-rate like the LFOs above. The gate check
         // runs before the wrap loop so a step fired earlier this same block
@@ -2434,9 +2446,6 @@ pub const PolySynth = struct {
         self.lfo_custom_count[slot] = preset.count;
     }
 
-    /// Advance one LFO's phase by a block; a wrap redraws the slot's sample
-    /// & hold level, and the slot's chaos attractor always integrates
-    /// (cheap enough to do regardless of the active shape, same as sh).
     /// A slot's effective rate in Hz: `rate_hz` unless `sync` names a
     /// division and a Transport is attached, in which case the project
     /// tempo decides. Shared by the LFOs and the arp step clock.
@@ -2447,19 +2456,19 @@ pub const PolySynth = struct {
         return @floatCast(bpm / 60.0 / beats);
     }
 
-    /// Phase the transport itself dictates for a `.free` tempo-synced slot,
-    /// or null when the slot has to free-run instead (no division, no
-    /// transport, stopped, or a retrigger mode that owns the phase). Locking
-    /// to the playhead is what makes a synced wobble land on the same beat
-    /// every pass through a loop, rather than wherever the phase drifted to.
-    fn gridPhase(self: *const PolySynth, sync: LfoSync, retrig: LfoRetrig) ?f32 {
-        if (retrig != .free) return null;
-        const beats = sync.beatsPerCycle() orelse return null;
-        const t = self.transport orelse return null;
-        if (!t.playing) return null;
-        const cycles = t.positionBeats() / beats;
-        if (!std.math.isFinite(cycles)) return null;
-        return @floatCast(cycles - @floor(cycles));
+    // Sample the playhead before reading the waveform. Both automation
+    // and scheduled notes can split the block without moving the transport.
+    fn lockLfo(self: *PolySynth, slot: usize, phase: *f32, sync: LfoSync, retrig: LfoRetrig) bool {
+        if (retrig != .free) return false;
+        const beats = sync.beatsPerCycle() orelse return false;
+        const t = self.transport orelse return false;
+        if (!t.playing) return false;
+        const cycles = t.beatsAtFrames(t.position_frames +| self.render_offset) / beats;
+        if (!std.math.isFinite(cycles)) return false;
+        const locked: f32 = @floatCast(cycles - @floor(cycles));
+        if (locked < phase.*) self.lfo_sh[slot] = nextNoise(&self.lfo_sh_rand);
+        phase.* = locked;
+        return true;
     }
 
     fn advanceLfo(
@@ -2470,14 +2479,11 @@ pub const PolySynth = struct {
         rate_hz: f32,
         retrig: LfoRetrig,
         frames: f32,
+        locked: bool,
     ) void {
         const phase_inc = self.syncedRate(sync, rate_hz) * frames / self.sample_rate;
-        if (self.gridPhase(sync, retrig)) |locked| {
-            // A jump backwards is a wrap (or a seek) - either way the S&H
-            // level is due a fresh draw, same as the free-running branch.
-            if (locked < phase.*) self.lfo_sh[slot] = nextNoise(&self.lfo_sh_rand);
-            phase.* = locked;
-        } else if (retrig == .one_shot and self.lfo_oneshot_done[slot]) {
+        if (locked) return advanceChaos(&self.lfo_chaos[slot], phase_inc);
+        if (retrig == .one_shot and self.lfo_oneshot_done[slot]) {
             phase.* = 1.0;
         } else {
             phase.* += phase_inc;
@@ -4133,6 +4139,7 @@ test "LFO tempo sync: a free-running synced slot locks phase to the playhead" {
     @memset(&buf, 0.0);
     s.processBlock(&buf);
     try std.testing.expectApproxEqAbs(@as(f32, 0.25), s.lfo_phase, 1e-4);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.25), s.monitor.lfo_phase[0].load(.monotonic), 1e-4);
 
     // Jumping the playhead jumps the LFO with it - that's the point: the
     // same wobble lands on the same beat every pass through a loop.
@@ -4140,6 +4147,25 @@ test "LFO tempo sync: a free-running synced slot locks phase to the playhead" {
     @memset(&buf, 0.0);
     s.processBlock(&buf);
     try std.testing.expectApproxEqAbs(@as(f32, 0.75), s.lfo_phase, 1e-4);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.75), s.monitor.lfo_phase[0].load(.monotonic), 1e-4);
+}
+
+test "LFO tempo sync uses the mapped start of each automation span" {
+    var s = try testSynth();
+    defer s.deinit();
+    var t: Transport = .{ .sample_rate = 48_000, .playing = true };
+    t.setTempoPoint(.{ .beat = 0, .bpm = 95, .ramp_to_next = true });
+    t.setTempoPoint(.{ .beat = 4, .bpm = 170 });
+    t.seekFrames(t.framesAtBeats(2));
+    s.attachTransport(&t);
+    s.lfo_sync = .n1_4;
+    s.lfo2_sync = .n1_4;
+    s.lfo3_sync = .n1_4;
+    var buf: [128]Sample = @splat(0);
+    s.device().processAt(&buf, 512);
+    const expected: f32 = @floatCast(t.beatsAtFrames(t.position_frames + 512) - 2);
+    for (&s.monitor.lfo_phase) |*phase|
+        try std.testing.expectApproxEqAbs(expected, phase.load(.monotonic), 1e-6);
 }
 
 test "LFO retrigger: key restarts the phase, free does not, legato never does" {
