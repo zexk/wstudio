@@ -1584,6 +1584,7 @@ pub const App = struct {
         if (self.macro_recording) |reg| {
             if (!replaying) {
                 if (key == .char and key.char == 'q' and self.modal.mode == .normal) {
+                    self.cancelPendingCommand();
                     self.macro_recording = null;
                     self.setStatus("recorded @{c} ({d} keys)", .{ 'a' + reg, self.macro_reg_lens[reg] });
                     return true;
@@ -1595,6 +1596,7 @@ pub const App = struct {
         }
         if (self.modal.mode == .normal and key == .char and workspaceView(self.view)) {
             if (key.char == 'q' and self.macro_recording == null and !replaying) {
+                self.cancelPendingCommand();
                 self.macro_pending = .record;
                 self.setStatus("record macro: name it a-z", .{});
                 return true;
@@ -1602,6 +1604,7 @@ pub const App = struct {
             if (key.char == '@') {
                 self.macro_pending = .play;
                 self.macro_pending_count = @intCast(@max(1, self.takeCount()));
+                self.cancelPendingCommand();
                 return true;
             }
         }
@@ -2213,6 +2216,21 @@ pub const App = struct {
         return p;
     }
 
+    // Global shortcuts bypass the editor that normally consumes or
+    // cancels the pending operator. A later motion mustn't finish it.
+    fn cancelPendingCommand(self: *App) void {
+        self.modal.pending = null;
+        self.modal.count = 0;
+        self.piano_op_pending = null;
+        self.drum_op_pending = null;
+        self.slicer_op_pending = null;
+        self.arr_op_pending = null;
+        self.automation_op_pending = null;
+        self.pending_prefix = null;
+        self.pending_prefix_count = 0;
+        self.tracks_del_pending = false;
+    }
+
     fn handleKeyBuiltin(self: *App, key_in: modal_mod.Key, now_ns: i96) void {
         self.now_ns = now_ns;
         if (key_in == .ctrl_c) {
@@ -2220,6 +2238,7 @@ pub const App = struct {
                 self.applyAction(self.modal.handle(key_in), now_ns);
                 return;
             }
+            self.cancelPendingCommand();
             _ = self.requestQuit();
             return;
         }
@@ -2264,6 +2283,7 @@ pub const App = struct {
         // brings escape back here. Gated to normal mode so command/search
         // typing and piano-roll insert notes never trigger it.
         if (self.modal.mode == .normal and self.view != .help and key == .char and key.char == '?') {
+            self.cancelPendingCommand();
             commands.cmdHelp(self, "");
             return;
         }
@@ -2272,6 +2292,7 @@ pub const App = struct {
         // workspace view's normal mode (same interception spot as `?`
         // above: ahead of the view switch, since no view binds backtick).
         if (self.modal.mode == .normal and key == .char and key.char == '`' and workspaceView(self.view)) {
+            self.cancelPendingCommand();
             self.jumpAlternate();
             return;
         }
@@ -5052,17 +5073,10 @@ pub const App = struct {
         self.piano_visual_edit = false;
         self.drum_visual_edit = false;
         self.slicer_visual_edit = false;
-        self.piano_op_pending = null;
-        self.drum_op_pending = null;
-        self.slicer_op_pending = null;
-        self.arr_op_pending = null;
-        self.automation_op_pending = null;
-        self.pending_prefix = null;
-        self.pending_prefix_count = 0;
+        self.cancelPendingCommand();
         self.keymap_pending_len = 0;
         self.macro_pending = .none;
         self.macro_pending_count = 1;
-        self.tracks_del_pending = false;
         self.tracks_visual_anchor = null;
         self.browser_visual_anchor = null;
         self.alt_context = null;

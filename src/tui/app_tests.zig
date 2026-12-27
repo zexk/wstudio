@@ -8195,6 +8195,29 @@ test "piano roll enter release drops the stamp session (hold-to-shape)" {
     try std.testing.expect(pp.noteAt(61, 1.0) != null);
 }
 
+test "interrupted deletes: help cancels the first d on a track" {
+    var app = try testApp();
+    defer app.deinit();
+    const tracks = app.session.racks.items.len;
+    typeKeys(&app, "d??d");
+    try std.testing.expectEqual(tracks, app.session.racks.items.len);
+    try std.testing.expect(app.tracks_del_pending);
+}
+
+test "interrupted deletes: global shortcuts cancel a piano operator and its count" {
+    for ([_][]const u8{ "??", "``", "qaq", "@z" }) |keys| {
+        var app = try testApp();
+        defer app.deinit();
+        typeKeys(&app, "pd3");
+        const pp = &app.session.racks.items[0].pattern_player.?;
+        pp.addNote(.{ .pitch = 60, .start_beat = 0, .duration_beat = 0.25 });
+        typeKeys(&app, keys);
+        typeKeys(&app, "l");
+        try std.testing.expect(pp.noteAt(60, 0) != null);
+        try std.testing.expectEqual(1, app.piano_cursor_step);
+    }
+}
+
 test "macros: q records, @ replays with a count, @@ repeats the last register" {
     var app = try pianoRollApp();
     defer app.deinit();
