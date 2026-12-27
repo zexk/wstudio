@@ -730,6 +730,20 @@ test "a loaded project keeps its own pattern shape, not the config defaults" {
     try testing.expectEqual(@as(u8, 24), loaded.racks.items[2].instrument.slicer.step_count);
 }
 
+test "save/load keeps a slicer name before audio is loaded" {
+    const testing = std.testing;
+    var path = TestProjectPath.init();
+    defer path.deinit();
+    var session = try Session.initDefault(testing.allocator);
+    defer session.deinit();
+    try session.setInstrument(0, .slicer);
+    session.racks.items[0].instrument.slicer.rename("Break");
+
+    var loaded = try testRoundTrip(&session, try path.get());
+    defer loaded.deinit();
+    try testing.expectEqualStrings("Break", loaded.racks.items[0].instrument.slicer.clipName());
+}
+
 test "save/load round-trip persists a slicer's slices, pattern, and swing" {
     const testing = std.testing;
     var project_path = TestProjectPath.init();

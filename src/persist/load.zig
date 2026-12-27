@@ -594,6 +594,7 @@ pub fn buildSession(allocator: std.mem.Allocator, snap: *const Snapshot) !Sessio
                 const slicer = try Slicer.init(allocator, sr, &engine.transport);
                 rack.instrument = .{ .slicer = slicer };
                 const sl = &rack.instrument.slicer;
+                    sl.rename(sls.name);
                     const count: u8 = @intCast(@min(sls.slices.len, Slicer.max_slices));
                     sl.slice_count = count;
                     for (sls.slices[0..count], sl.slices[0..count]) |ps, *p| {
