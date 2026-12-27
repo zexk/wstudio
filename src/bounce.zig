@@ -157,6 +157,11 @@ fn prepareLatency(session: *Session) void {
                 if (lookahead != null or true_peak != null)
                     lim.prepareRender(lookahead orelse lim.lookahead_ms, true_peak orelse lim.true_peak);
             },
+            inline .sat, .tape => |*effect, kind| {
+                const mix_id = if (kind == .sat) 2 else 4;
+                if (automatedMaximum(session, ti, unit.instance_id, mix_id) != null)
+                    effect.render_mix = .{ .saved = effect.mix };
+            },
             else => {},
         };
     }
@@ -538,6 +543,50 @@ test "bounce settles a pending bypass before measuring latency" {
         try std.testing.expectEqual(0.25, out[0]);
         try std.testing.expectEqual(-0.5, out[4]);
     }
+}
+
+fn checkAutomatedMix(comptime kind: @import("rack.zig").FxKind, mix_id: u32) !void {
+    const allocator = std.testing.allocator;
+    var session = try Session.initDefaultWithSampleRate(allocator, 48_000);
+    defer session.deinit();
+    const engine = session.engine;
+    const rack = session.racks.items[0];
+    const fx = try rack.fx.insert(allocator, 0, kind, 48_000);
+    const effect = &@field(fx.payload, @tagName(kind));
+    effect.mix = 0;
+    session.syncTrackChain(0, rack);
+    engine.setTrackSynthParam(0, 0, fx.instance_id, mix_id, &.{
+        .{ .beat = 0, .value = 0, .curve = .hold },
+        .{ .beat = 0.032, .value = 1, .curve = .hold },
+        .{ .beat = 0.064, .value = 0 },
+    });
+    var source = [_]types.Sample{0} ** 2305;
+    for ([_]usize{ 0, 767, 1024, 1536, source.len - 1 }) |i| source[i] = 0.25;
+    engine.trackAt(0).pan = -1;
+    engine.setTrackAudioRegions(0, &.{.{
+        .start_frame = 0,
+        .end_frame = source.len,
+        .source_start_frame = 0,
+        .source_length_frames = source.len,
+        .source_sample_rate = 48_000,
+        .channel_count = 1,
+        .samples = &source,
+    }});
+    var out: [source.len * engine_mod.channels]types.Sample = undefined;
+    render(&session, &out, 0);
+    for (source, 0..) |sample, i| {
+        if (i < 768 or i >= 1536) try std.testing.expectEqual(sample, out[2 * i]);
+    }
+    try std.testing.expect(out[2 * 1024] != source[1024]);
+    try std.testing.expectEqual(0, engine.trackLatencyFrames(0));
+}
+
+test "automated mix keeps dry tape frames aligned" {
+    try checkAutomatedMix(.tape, 4);
+}
+
+test "automated mix keeps dry saturator frames aligned" {
+    try checkAutomatedMix(.sat, 2);
 }
 
 test "range uses longest pattern and preserves loop selection" {

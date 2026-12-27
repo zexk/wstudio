@@ -23,6 +23,7 @@ pub const Tape = struct {
     /// 0 = dry only, 1 = wet only. Defaults full-wet: this colors the whole
     /// signal (like tape hiss) rather than blending a doubled copy.
     mix: f32 = 1.0,
+    render_mix: ?delay_line.RenderMix(center_frames) = null,
     lfo_wow: Lfo = .{},
     lfo_flutter: Lfo = .{},
     ring: [2][len]f32 = [_][len]f32{[_]f32{0.0} ** len} ** 2,
@@ -45,7 +46,7 @@ pub const Tape = struct {
     pub const device = dsp.deviceOf(@This());
 
     pub fn latencyFrames(self: *const Tape) u32 {
-        return if (dsp.sanitizeParam(self.mix, 0.0, 1.0, 1.0) == 0) 0 else center_frames;
+        return if (self.render_mix == null and dsp.sanitizeParam(self.mix, 0.0, 1.0, 1.0) == 0) 0 else center_frames;
     }
 
     pub fn processBlock(self: *Tape, buf: []Sample) void {
@@ -56,7 +57,7 @@ pub const Tape = struct {
         const wow_depth = dsp.sanitizeParam(self.wow_depth, 0.0, 1.0, 0.4);
         const flutter_rate = dsp.sanitizeParam(self.flutter_rate_hz, 3.0, 15.0, 8.0);
         const flutter_depth = dsp.sanitizeParam(self.flutter_depth, 0.0, 1.0, 0.25);
-        const mix = dsp.sanitizeParam(self.mix, 0.0, 1.0, 1.0);
+        const requested = dsp.sanitizeParam(self.mix, 0.0, 1.0, 1.0);
         self.lfo_wow.sanitize();
         self.lfo_flutter.sanitize();
         const wow_inc = wow_rate / self.sample_rate;
@@ -77,10 +78,11 @@ pub const Tape = struct {
             const flutter = self.lfo_flutter.sine(0.0);
             const delay = center + fit * (wow * wow_depth * max_wow_samples +
                 flutter * flutter_depth * max_flutter_samples);
+            const mix = if (self.render_mix) |*render| render.push(self.pos, requested) else requested;
             inline for (0..2) |ch| {
                 const tap = delay_line.readInterp(&self.ring[ch], self.pos, delay);
                 // Only the wobble should move the two voices apart.
-                const dry = if (mix == 0) buf[i + ch] else self.ring[ch][(self.pos + center_frames) % len];
+                const dry = if (mix == 0 and self.render_mix == null) buf[i + ch] else self.ring[ch][(self.pos + center_frames) % len];
                 self.ring[ch][self.pos] = buf[i + ch];
                 buf[i + ch] = dry * (1.0 - mix) + tap * mix;
             }
@@ -93,6 +95,8 @@ pub const Tape = struct {
     /// Clears the delay ring and phases, leaving sample_rate and the
     /// user-facing params untouched.
     pub fn reset(self: *Tape) void {
+        if (self.render_mix) |*render| self.mix = render.saved;
+        self.render_mix = null;
         self.ring = [_][len]f32{[_]f32{0.0} ** len} ** 2;
         self.pos = 0;
         self.lfo_wow.reset();
