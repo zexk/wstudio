@@ -1209,6 +1209,25 @@ test "recording places the same take on every armed audio track beyond 32" {
     }
 }
 
+test "master automation marks a recorded pass dirty while the manual fader stays temporary" {
+    var app = try testApp();
+    defer app.deinit();
+    app.session.setSongMode(true);
+    app.dirty = false;
+    app.apiSetMasterGainDb(-3);
+    try std.testing.expect(!app.dirty);
+    app.session.automation_record_mode = .write;
+    app.apiSetMasterGainDb(-4);
+    try std.testing.expect(!app.dirty);
+    try std.testing.expect(app.session.engine.send(.play));
+    var block: [256]types.Sample = undefined;
+    app.session.engine.process(&block);
+    app.apiSetMasterGainDb(-6);
+    try std.testing.expectEqual(1, app.session.mix_automation.items.len);
+    try std.testing.expectEqual(-6, app.session.mix_automation.items[0].points[0].value);
+    try std.testing.expect(app.dirty);
+}
+
 test "resample records the first playing block and excludes stopped callbacks" {
     var app = try testApp();
     defer app.deinit();
