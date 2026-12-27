@@ -1645,7 +1645,8 @@ pub const App = struct {
             self.setStatus("can't replay the register being recorded", .{});
             return;
         }
-        self.macro_last_played = reg;
+        // @@ repeats the last completed invocation, including its nested calls.
+        defer self.macro_last_played = reg;
         self.macro_replay_stack[self.macro_replay_depth] = reg;
         self.macro_replay_depth += 1;
         defer self.macro_replay_depth -= 1;

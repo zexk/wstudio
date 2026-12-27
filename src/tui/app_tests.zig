@@ -8226,6 +8226,18 @@ test "macros: q records, @ replays with a count, @@ repeats the last register" {
     try std.testing.expect(pp.noteAt(60, 1.0) != null);
 }
 
+test "macros: @@ repeats the outer replay after a nested call" {
+    var app = try pianoRollApp();
+    defer app.deinit();
+
+    typeKeys(&app, "qblqqa@blq");
+    app.piano_cursor_step = 0;
+    typeKeys(&app, "@a");
+    try std.testing.expectEqual(2, app.piano_cursor_step);
+    typeKeys(&app, "@@");
+    try std.testing.expectEqual(4, app.piano_cursor_step);
+}
+
 test "macros: q keeps its close-the-overlay meaning in picker views" {
     var app = try testApp();
     defer app.deinit();
