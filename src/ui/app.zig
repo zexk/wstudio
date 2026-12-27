@@ -5236,7 +5236,7 @@ pub const App = struct {
         // buffer, which drew uninitialized bytes on the status line.
         var w = std.Io.Writer.fixed(&self.status_buf);
         w.print(fmt, args) catch {};
-        self.status_len = w.buffered().len;
+        self.status_len = @import("format.zig").completeUtf8Prefix(w.buffered()).len;
         self.status_pending = true;
     }
 };

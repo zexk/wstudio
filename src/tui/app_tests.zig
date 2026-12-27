@@ -4527,6 +4527,13 @@ test "take command rejects a non-audio clip precisely" {
     try std.testing.expectEqualStrings("take: clip is not audio", app.status_buf[0..app.status_len]);
 }
 
+test "a long status message ends on a complete UTF-8 character" {
+    var app = try testApp();
+    defer app.deinit();
+    app.setStatus("{s}", .{"音" ** 100});
+    try std.testing.expectEqualStrings("音" ** 85, app.status_buf[0..app.status_len]);
+}
+
 test "an over-long status message truncates instead of drawing the buffer's tail" {
     var app = try testApp();
     defer app.deinit();
