@@ -121,6 +121,8 @@ pub const LoudnessMeter = struct {
     samples_per_block: usize,
     rolling_block: PowerBlock = .{},
     integrated_block: PowerBlock = .{},
+    gate_history: [3]f32 = @splat(0),
+    gate_len: usize = 0,
 
     /// Ring of the last 3s of 100ms block powers (linear K-weighted mean
     /// square). Momentary reads the last 4 slots (400ms), short-term all 30.
@@ -195,7 +197,17 @@ pub const LoudnessMeter = struct {
         return true;
     }
 
-    fn integrate(self: *LoudnessMeter, power: f32) void {
+    fn integrate(self: *LoudnessMeter, hop: f32) void {
+        // BS.1770 gates 400 ms of power every 100 ms. Gating each hop
+        // separately would discard the gaps between short notes.
+        if (self.gate_len < self.gate_history.len) {
+            self.gate_history[self.gate_len] = hop;
+            self.gate_len += 1;
+            return;
+        }
+        const a, const b, const c = self.gate_history;
+        const power = (a + b + c + hop) * 0.25;
+        self.gate_history = .{ b, c, hop };
         const block_lufs = powerToLufs(power);
         if (block_lufs >= abs_gate_lufs) {
             self.integrated_sum += @as(f64, power);
@@ -255,6 +267,7 @@ pub const LoudnessMeter = struct {
     /// history are left alone so those keep reading continuously across it.
     pub fn resetIntegrated(self: *LoudnessMeter) void {
         self.integrated_block = .{};
+        self.gate_len = 0;
         self.integrated_sum = 0.0;
         self.integrated_blocks = 0;
         @memset(&self.histogram, 0);
@@ -415,11 +428,15 @@ test "integrated reset partway through a loudness block starts a fresh window" {
     try std.testing.expectEqual(LoudnessMeter.floor_lufs, meter.integrated());
     try std.testing.expectEqual(continuous.momentary(), meter.momentary());
     try std.testing.expectEqual(continuous.shortTerm(), meter.shortTerm());
+    const silence = [_]Sample{0} ** (4800 * 2);
+    for (0..4) |_| meter.push(&silence);
+    try std.testing.expectEqual(LoudnessMeter.floor_lufs, meter.integrated());
 
     // A hit in the first 10 ms after a second reset must still count.
     meter.push(block[2..4]);
     meter.resetIntegrated();
     meter.push(block[0 .. block.len - 2]);
+    for (0..3) |_| meter.push(&silence);
     try std.testing.expectEqual(LoudnessMeter.floor_lufs, meter.integrated());
     meter.push(block[block.len - 2 ..]);
     try std.testing.expect(meter.integrated() > LoudnessMeter.floor_lufs);
@@ -463,4 +480,23 @@ test "a long quiet passage does not drag the integrated reading down" {
     try std.testing.expectApproxEqAbs(@as(f32, -20.2), meter.integrated(), 0.5);
     // Short-term follows the quiet tail, as it should.
     try std.testing.expect(meter.shortTerm() < -45.0);
+}
+
+test "integrated gating uses overlapping 400 ms windows on intermittent tones" {
+    var meter = LoudnessMeter.init(48_000);
+    var burst: [4800 * 2]Sample = undefined;
+    const quiet = [_]Sample{0} ** (4800 * 2);
+    for (0..4800) |i| {
+        const s = 0.1 * @sin(2 * std.math.pi * @as(f32, @floatFromInt(i)) / 48);
+        burst[2 * i] = s;
+        burst[2 * i + 1] = s;
+    }
+    for (0..10) |_| {
+        meter.push(&burst);
+        for (0..3) |_| meter.push(&quiet);
+    }
+    // Every sliding window contains one burst. libebur128 reads -26.014.
+    try std.testing.expectApproxEqAbs(meter.momentary(), meter.integrated(), 0.06);
+    try std.testing.expectApproxEqAbs(@as(f32, -26.014), meter.integrated(), 0.35);
+    try std.testing.expectEqual(@as(u64, 37), meter.integrated_blocks);
 }
