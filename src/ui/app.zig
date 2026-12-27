@@ -3447,10 +3447,7 @@ pub const App = struct {
         const intervals: f64 = @floatFromInt(self.tap_count - 1);
         const avg_s = @as(f64, @floatFromInt(span_ns)) / intervals / @as(f64, std.time.ns_per_s);
         const bpm = std.math.clamp(60.0 / avg_s, 20.0, 400.0);
-        self.session.project.tempo_bpm = bpm;
-        _ = self.session.engine.send(.{ .set_tempo = bpm });
-        self.session.syncLoop(); // loop region is stored in bars; its frame mirror just moved
-        self.dirty = true;
+        _ = self.apiSetTempo(bpm);
         self.setStatus("tap tempo: {d:.1} bpm ({d} taps)", .{ bpm, self.tap_count });
     }
 

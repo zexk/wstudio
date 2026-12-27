@@ -12516,6 +12516,35 @@ test "wstudio.api duplicates, reorders, and focuses tracks" {
     try std.testing.expectEqual(@as(usize, 2), app.cursor);
 }
 
+test "tap and Lua tempo edits retime song audio like the bpm command" {
+    var app = try testApp();
+    defer app.deinit();
+    var rt = try @import("../config.zig").Runtime.init(.tui);
+    defer rt.deinit();
+    rt.app = &app;
+    try app.session.setInstrument(0, .audio);
+    const source = try app.session.project.addAudioSource("pulse", 48_000, 1, &.{1});
+    try app.session.arrangement.lane(0).?.place(app.allocator, ws.Clip.initAudio(128, 32, .{
+        .source_id = source,
+        .source_start_frame = 0,
+        .source_length_frames = 1,
+    }));
+    app.session.setSongMode(true);
+    const track = app.session.engine.trackAt(0);
+    try std.testing.expectEqual(96_000, track.audio_lane.?.regions[0].start_frame);
+    commands.run(&app, "bpm 60");
+    const command = track.audio_lane.?.regions[0];
+    commands.run(&app, "bpm 120");
+    app.handleKey(.{ .char = 't' }, 0);
+    app.handleKey(.{ .char = 't' }, std.time.ns_per_s);
+    const tap = track.audio_lane.?.regions[0];
+    commands.run(&app, "bpm 120");
+    try rt.loadString("wstudio.api.set_tempo(60)");
+    const lua = track.audio_lane.?.regions[0];
+    try std.testing.expectEqualSlices(u64, &.{ 192_000, 192_000, 192_000 }, &.{ command.start_frame, tap.start_frame, lua.start_frame });
+    try std.testing.expectEqualSlices(u64, &.{ 240_000, 240_000, 240_000 }, &.{ command.end_frame, tap.end_frame, lua.end_frame });
+}
+
 test "wstudio.api transport snapshot and partial update" {
     var app = try testApp();
     defer app.deinit();

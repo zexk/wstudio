@@ -115,10 +115,11 @@ pub fn apiCurrentTrack(self: *App) ?usize {
 
 /// False when out of the :bpm command's 20-400 range (or not finite).
 pub fn apiSetTempo(self: *App, bpm: f64) bool {
-    if (!std.math.isFinite(bpm) or bpm < 20.0 or bpm > 400.0) return false;
+    if (bpm != ws.Project.clampTempo(bpm)) return false;
     self.session.project.tempo_bpm = bpm;
     _ = self.session.engine.send(.{ .set_tempo = bpm });
-    // The loop region is stored in bars; its frame mirror just moved.
+    // Both audio regions and the A/B loop cache absolute frame bounds.
+    if (self.session.song_mode) self.session.rebuildSongData();
     self.session.syncLoop();
     self.dirty = true;
     return true;

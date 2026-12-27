@@ -661,16 +661,10 @@ pub fn cmdBpm(app: *App, args: []const u8) void {
         app.setStatus("bpm: expected a number, e.g. :bpm 140", .{});
         return;
     };
-    if (bpm != ws.Project.clampTempo(bpm)) {
+    if (!app.apiSetTempo(bpm)) {
         app.setStatus("bpm: must be between 20 and 400", .{});
         return;
     }
-    app.session.project.tempo_bpm = bpm;
-    _ = app.session.engine.send(.{ .set_tempo = bpm });
-    if (app.session.song_mode) app.session.rebuildSongData();
-    // The loop region is stored in bars; its frame mirror just moved.
-    app.session.syncLoop();
-    app.dirty = true;
     app.setStatus("bpm: {d:.1}", .{bpm});
 }
 
