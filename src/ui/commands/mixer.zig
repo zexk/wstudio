@@ -280,8 +280,7 @@ fn startNextStem(app: *App, job: *StemJob) !bool {
         const i = job.track;
         job.track += 1;
         if (app.session.racks.items[i].instrument == .empty) continue;
-        for (0..tracks.len) |j|
-            _ = app.session.engine.send(.{ .set_track_solo = .{ .track = @intCast(j), .soloed = j == i } });
+        ws.bounce.soloStem(&app.session, i);
         var stem_buf: [64]u8 = undefined;
         var file_path_buf: [path_buf_len]u8 = undefined;
         const file_path = try std.fmt.bufPrint(&file_path_buf, "{s}/{s}.wav", .{ job.dir, ws.bounce.stemName(&stem_buf, tracks[i].name, i) });
@@ -311,8 +310,7 @@ fn endStems(app: *App) void {
     app.allocator.free(job.dir);
     app.stem_job = null;
     const engine = app.session.engine;
-    for (app.session.project.tracks.items, 0..) |t, i|
-        _ = engine.send(.{ .set_track_solo = .{ .track = @intCast(i), .soloed = t.soloed } });
+    ws.bounce.soloStem(&app.session, null);
     engine.bounce_active.store(false, .release);
     engine.bounce_parked.store(false, .release);
 }

@@ -49,6 +49,17 @@ pub fn stemName(buf: []u8, name: []const u8, index: usize) []const u8 {
     return buf[0..len];
 }
 
+/// The offline owner can switch all solos without overflowing the realtime
+/// command queue. A soloed bus would otherwise mix into every stem.
+pub fn soloStem(session: *Session, selected: ?usize) void {
+    const engine = session.engine;
+    engine.drainControls();
+    for (session.project.tracks.items, 0..) |track, i|
+        engine.trackAt(@intCast(i)).soloed = if (selected) |solo| i == solo else track.soloed;
+    for (&session.groups, &engine.groups) |group, *bus|
+        bus.soloed = selected == null and group != null and group.?.soloed;
+}
+
 pub fn contentBeats(session: *const Session) f64 {
     var max_beats: f64 = 0;
     for (0..session.racks.items.len) |track| max_beats = @max(max_beats, trackContentBeats(session, track));
