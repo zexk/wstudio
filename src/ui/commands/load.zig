@@ -707,7 +707,7 @@ pub fn cmdSlice(app: *App, args: []const u8) void {
     var words = std.mem.tokenizeScalar(u8, args, ' ');
     const n = std.fmt.parseInt(u16, words.next() orelse "", 10) catch 0;
     const beats: ?f64 = if (words.next()) |text| parseFiniteFloat(f64, text) catch 0 else null;
-    if (n == 0 or words.next() != null or (beats != null and beats.? <= 0)) {
+    if (n == 0 or n > Slicer.max_slices or words.next() != null or (beats != null and beats.? <= 0)) {
         app.setStatus("slice: usage :slice <1-{d}> [beats]", .{Slicer.max_slices});
         return;
     }
@@ -719,7 +719,7 @@ pub fn cmdSlice(app: *App, args: []const u8) void {
         return;
     };
     history.recordSlicerLayout(app, track);
-    sl.sliceSpan(@intCast(@min(n, Slicer.max_slices)), if (beats) |b| @floatCast(b / clip_beats) else 1.0);
+    sl.sliceSpan(@intCast(n), if (beats) |b| @floatCast(b / clip_beats) else 1.0);
     clampSlicerCursor(app, sl);
     app.dirty = true;
     if (beats) |b| app.setStatus("sliced the first {d} beats into {d}", .{ b, sl.slice_count }) else app.setStatus("sliced into {d}", .{sl.slice_count});

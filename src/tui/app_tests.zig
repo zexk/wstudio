@@ -857,6 +857,18 @@ test "command validation honors explicit bounce depth over a 24-bit default" {
     try std.testing.expectEqual(.pcm24, commands_mixer.parseBounceArgs(&app, "my mix.wav").bit_depth);
 }
 
+test "command validation rejects a slice count above the advertised maximum" {
+    var app = try slicerGridApp();
+    defer app.deinit();
+    try installSlicerTestClip(&app);
+    const sl = app.slicerInst();
+    sl.sliceInto(3);
+    commands.run(&app, "slice 65");
+    try std.testing.expectEqual(@as(u8, 3), sl.slice_count);
+    try std.testing.expect(!app.dirty);
+    try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], "usage") != null);
+}
+
 test ":export-midi protects project and failed-write destinations" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
