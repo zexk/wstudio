@@ -323,6 +323,7 @@ pub const SoundfontPlayer = struct {
         // audio callback must never wait for old font destruction.
         if (!self.font_lock.tryLock()) return;
         defer self.font_lock.unlock();
+        self.applyPendingReset();
         const font = self.font orelse return;
         if (self.preset_index >= font.presets.len) return;
         const preset = font.presets[self.preset_index];
@@ -446,9 +447,7 @@ pub const SoundfontPlayer = struct {
         // Skip block during font swap instead of stalling audio callback.
         if (!self.font_lock.tryLock()) return;
         defer self.font_lock.unlock();
-        if (self.reset_pending.swap(false, .acquire)) {
-            for (&self.voices) |*v| v.active = false;
-        }
+        self.applyPendingReset();
         const font = self.font orelse {
             for (&self.voices) |*v| v.active = false;
             return;
@@ -457,6 +456,14 @@ pub const SoundfontPlayer = struct {
         for (&self.voices) |*v| {
             if (!v.active) continue;
             renderVoice(v, font.sample_data, buf, channels, frames, sr, self.gain, self.pan);
+        }
+    }
+
+    /// Whichever audio callback gets the lock first must apply the reset
+    /// before a new strike can be added to the pool.
+    fn applyPendingReset(self: *SoundfontPlayer) void {
+        if (self.reset_pending.swap(false, .acquire)) {
+            for (&self.voices) |*v| v.active = false;
         }
     }
 
@@ -680,6 +687,25 @@ fn testPlayer() !SoundfontPlayer {
     defer std.testing.allocator.free(bytes);
     try player.loadSf2(bytes);
     return player;
+}
+
+test "a pending all-off clears earlier SoundFont notes before the next trigger" {
+    var p = try testPlayer();
+    defer p.deinit();
+    p.trigger(60, 1, 0);
+    try std.testing.expect(p.font_lock.tryLock());
+    p.resetAll();
+    p.font_lock.unlock();
+    p.trigger(64, 1, 0);
+    var buf = [_]Sample{0} ** 64;
+    p.processBlock(&buf);
+    var held: usize = 0;
+    for (p.voices) |v| {
+        if (!v.active) continue;
+        try std.testing.expectEqual(64, v.note);
+        held += 1;
+    }
+    try std.testing.expectEqual(1, held);
 }
 
 test "no font loaded: note-on produces silence, no crash" {
