@@ -104,6 +104,8 @@ pub const Gate = struct {
             self.sample_rate,
         );
         if (!shaping.active()) self.det_state.reset();
+        // Reset and a raised range can both leave the gain below the floor.
+        self.gain = @max(self.gain, shut);
         // zig fmt: off
         var i: usize = 0;
         while (i + 1 < buf.len) : (i += 2) {
@@ -285,4 +287,18 @@ test "gate falls shut after the input drops away" {
         gate.processBlock(&buf);
     }
     try std.testing.expect(gate.gain < 1e-3);
+}
+
+test "the range limits attenuation from the first frame and after reset" {
+    var gate = Gate.init(48_000);
+    gate.threshold_db = -6;
+    gate.attack_ms = 50;
+    for ([_]f32{ 0, -12 }) |range| {
+        gate.range_db = range;
+        gate.reset();
+        var buf = [_]Sample{ 0.125, -0.25 };
+        gate.processBlock(&buf);
+        try std.testing.expectEqual(0.125 * types.dbToGain(range), buf[0]);
+        try std.testing.expectEqual(-0.25 * types.dbToGain(range), buf[1]);
+    }
 }
