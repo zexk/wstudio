@@ -163,6 +163,10 @@ pub fn visibleWidth(raw: []const u8) usize {
 /// wrap onto a new row - which pushes the whole frame down by one line and
 /// scrolls the header off the top. This is the guard against that.
 pub fn writeClamped(w: *std.Io.Writer, raw: []const u8, max_cols: usize) !void {
+    _ = try writeClampedWidth(w, raw, max_cols);
+}
+
+fn writeClampedWidth(w: *std.Io.Writer, raw: []const u8, max_cols: usize) !usize {
     var i: usize = 0;
     var col: usize = 0;
     while (i < raw.len) {
@@ -176,6 +180,7 @@ pub fn writeClamped(w: *std.Io.Writer, raw: []const u8, max_cols: usize) !void {
         i += cell.len;
     }
     try w.writeAll(rst);
+    return col;
 }
 
 /// Writes `text` highlighting the bytes the `/` pattern fuzzy-matched (see
@@ -239,9 +244,8 @@ pub fn writeSplitRow(w: *std.Io.Writer, left: []const u8, right: []const u8, col
 /// columns - the building block for side-by-side column layouts (the synth
 /// editor's wide two-column mode zips lines through this).
 pub fn writePadded(w: *std.Io.Writer, raw: []const u8, width: usize) !void {
-    try writeClamped(w, raw, width);
-    const vw = visibleWidth(raw);
-    if (vw < width) try w.splatByteAll(' ', width - vw);
+    const written = try writeClampedWidth(w, raw, width);
+    try w.splatByteAll(' ', width - written);
 }
 
 test "wide glyphs cost two columns and never straddle the clamp" {

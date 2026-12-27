@@ -13382,6 +13382,24 @@ test "every view survives every terminal size it can be handed" {
     }
 }
 
+test "tracks view keeps its columns aligned when a wide glyph straddles the boundary" {
+    var app = try testApp();
+    defer app.deinit();
+    try app.session.project.renameTrack(0, "A" ++ ("音" ** 14));
+    var buf: [32 * 1024]u8 = undefined;
+    var w = std.Io.Writer.fixed(&buf);
+    try tui_mod.draw(&app, &w, .{ .cols = 120, .rows = 20 });
+    var lines = std.mem.splitSequence(u8, w.buffered(), "\r\n");
+    var synth_col: ?usize = null;
+    var drums_col: ?usize = null;
+    while (lines.next()) |line| {
+        if (std.mem.indexOf(u8, line, "[synth]")) |i| synth_col = style.visibleWidth(line[0..i]);
+        if (std.mem.indexOf(u8, line, "[drums]")) |i| drums_col = style.visibleWidth(line[0..i]);
+    }
+    try std.testing.expect(synth_col != null);
+    try std.testing.expectEqual(synth_col, drums_col);
+}
+
 test "tracks view keeps its columns aligned when one name is long" {
     var app = try testApp();
     defer app.deinit();
