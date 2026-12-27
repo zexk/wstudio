@@ -56,6 +56,7 @@ pub fn write(allocator: std.mem.Allocator, notes: []const Note, tempo_bpm: f64) 
 
 const WriteEvent = struct {
     tick: u64,
+    // At one tick, release old notes, configure the channel, attack, then apply poly pressure.
     order: u8,
     bytes: [3]u8,
     len: u2,
@@ -65,7 +66,7 @@ fn appendNoteEvents(allocator: std.mem.Allocator, events: *std.ArrayListUnmanage
     const tick = beatToTick(note.start_beat);
     const velocity = if (std.math.isFinite(note.velocity)) note.velocity else 1.0;
     const velocity7: u7 = @intFromFloat(std.math.clamp(velocity, 0.0, 1.0) * 127.0);
-    try events.append(allocator, .{ .tick = tick, .order = 1, .bytes = .{ 0x90 | @as(u8, note.channel), note.pitch, @max(velocity7, 1) }, .len = 3 });
+    try events.append(allocator, .{ .tick = tick, .order = 2, .bytes = .{ 0x90 | @as(u8, note.channel), note.pitch, @max(velocity7, 1) }, .len = 3 });
     try events.append(allocator, .{ .tick = tick +| @max(1, beatToTick(note.duration_beat)), .order = 0, .bytes = .{ 0x80 | @as(u8, note.channel), note.pitch, 0 }, .len = 3 });
 }
 
@@ -132,11 +133,11 @@ pub fn writeProject(allocator: std.mem.Allocator, notes: []const Note, midi_even
             if (event.midi_track != midi_track) continue;
             const status_channel: u8 = event.channel;
             const write_event: WriteEvent = switch (event.data) {
-                .cc => |cc| .{ .tick = beatToTick(event.beat), .order = 2, .bytes = .{ 0xB0 | status_channel, cc.controller, cc.value }, .len = 3 },
-                .program_change => |program| .{ .tick = beatToTick(event.beat), .order = 2, .bytes = .{ 0xC0 | status_channel, program, 0 }, .len = 2 },
-                .channel_pressure => |pressure| .{ .tick = beatToTick(event.beat), .order = 2, .bytes = .{ 0xD0 | status_channel, pressure, 0 }, .len = 2 },
-                .poly_pressure => |pressure| .{ .tick = beatToTick(event.beat), .order = 2, .bytes = .{ 0xA0 | status_channel, pressure.pitch, pressure.pressure }, .len = 3 },
-                .pitch_bend => |bend| .{ .tick = beatToTick(event.beat), .order = 2, .bytes = .{ 0xE0 | status_channel, @intCast(bend & 0x7F), @intCast(bend >> 7) }, .len = 3 },
+                .cc => |cc| .{ .tick = beatToTick(event.beat), .order = 1, .bytes = .{ 0xB0 | status_channel, cc.controller, cc.value }, .len = 3 },
+                .program_change => |program| .{ .tick = beatToTick(event.beat), .order = 1, .bytes = .{ 0xC0 | status_channel, program, 0 }, .len = 2 },
+                .channel_pressure => |pressure| .{ .tick = beatToTick(event.beat), .order = 1, .bytes = .{ 0xD0 | status_channel, pressure, 0 }, .len = 2 },
+                .poly_pressure => |pressure| .{ .tick = beatToTick(event.beat), .order = 3, .bytes = .{ 0xA0 | status_channel, pressure.pitch, pressure.pressure }, .len = 3 },
+                .pitch_bend => |bend| .{ .tick = beatToTick(event.beat), .order = 1, .bytes = .{ 0xE0 | status_channel, @intCast(bend & 0x7F), @intCast(bend >> 7) }, .len = 3 },
             };
             try events.append(allocator, write_event);
         }
@@ -647,6 +648,22 @@ test "MIDI export preserves exact tick positions and durations" {
     try std.testing.expectEqual(beat, result.notes[0].duration_beat);
     try std.testing.expectEqual(beat, result.events[0].beat);
     try std.testing.expectEqual(beat, result.tempo_points[1].beat);
+}
+
+test "format-1 sets bank, program and bend before the first note on the same tick" {
+    const allocator = std.testing.allocator;
+    const bytes = try writeProject(allocator, &.{
+        .{ .pitch = 60, .start_beat = 0, .duration_beat = 1, .velocity = 1, .channel = 2 },
+    }, &.{
+        .{ .beat = 0, .channel = 2, .data = .{ .cc = .{ .controller = 0, .value = 1 } } },
+        .{ .beat = 0, .channel = 2, .data = .{ .program_change = 42 } },
+        .{ .beat = 0, .channel = 2, .data = .{ .pitch_bend = 8192 } },
+        .{ .beat = 0, .channel = 2, .data = .{ .poly_pressure = .{ .pitch = 60, .pressure = 55 } } },
+    }, &.{}, 120);
+    defer allocator.free(bytes);
+    try std.testing.expect(std.mem.indexOf(u8, bytes, &.{
+        0, 0xB2, 0, 1, 0, 0xC2, 42, 0, 0xE2, 0, 64, 0, 0x92, 60, 127, 0, 0xA2, 60, 55,
+    }) != null);
 }
 
 test "format-1 export round-trips channels tracks events and tempo map" {
