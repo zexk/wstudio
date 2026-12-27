@@ -4222,6 +4222,36 @@ test "undo of a linked clip edit restores the clip too" {
     try std.testing.expectEqual(@as(usize, 2), lane.clipAt(0).?.content.melodic.notes.len);
 }
 
+test "redo of a linked clip edit survives reopening the live piano roll" {
+    var app = try arrangementApp();
+    defer app.deinit();
+    try stampArrangementTestClip(&app);
+    const pp = &app.session.racks.items[0].pattern_player.?;
+    pp.addNote(.{ .pitch = 72, .start_beat = 1, .duration_beat = 0.5 });
+    app.cursor = 0;
+    typeKeys(&app, "e");
+    app.piano_cursor_pitch = 64;
+    app.piano_cursor_step = 4;
+    app.handleKey(.enter, 0);
+    const clip = app.session.arrangement.lane(0).?.clipAt(0).?;
+    try std.testing.expectEqual(2, clip.content.melodic.notes.len);
+    app.handleKey(.escape, 0);
+    if (app.view == .piano_roll) app.handleKey(.escape, 0);
+    try std.testing.expectEqual(AppView.tracks, app.view);
+    typeKeys(&app, "p");
+    try std.testing.expectEqual(null, app.piano_clip_link);
+    for (0..2) |_| {
+        typeKeys(&app, "uu");
+        try std.testing.expectEqual(1, clip.content.melodic.notes.len);
+        try std.testing.expectEqual(2, pp.note_count);
+        try std.testing.expectEqual(72, pp.notes[1].pitch);
+        typeKeys(&app, "UU");
+        try std.testing.expectEqual(2, clip.content.melodic.notes.len);
+        try std.testing.expectEqual(64, clip.content.melodic.notes[1].pitch);
+        try std.testing.expectEqual(null, app.piano_clip_link);
+    }
+}
+
 test "arrangement e edits a melodic clip in place" {
     var app = try testApp();
     defer app.deinit();

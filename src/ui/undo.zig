@@ -19,17 +19,19 @@ const Section = ws.Section;
 /// Overridable per-session via `History.cap` (see `wstudio.o.undo_history_entries`).
 pub const max_entries: usize = 64;
 
-/// One track's live melodic pattern. When the piano roll was linked to an
-/// arrangement clip at capture time, `clip_start_tick` remembers it so the
-/// restore re-links and writes the notes back into that clip too.
+/// The editor link can change before undo. The edit still belongs to the
+/// original clip. Initially its notes match the live pattern. On a swap
+/// we keep the displaced clip separately from the current piano roll.
 pub const MelodicState = struct {
     track: u16,
     length_beats: f64,
     notes: []Note, // owned
     clip_start_tick: ?u32 = null,
+    clip: ?struct { tick: u32, displaced: ?Clip.Melodic = null } = null,
 
     pub fn deinit(self: *MelodicState, allocator: std.mem.Allocator) void {
         allocator.free(self.notes);
+        if (self.clip) |clip| if (clip.displaced) |m| allocator.free(m.notes);
     }
 };
 

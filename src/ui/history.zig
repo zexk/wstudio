@@ -7,7 +7,6 @@ const ws = @import("wstudio");
 const pattern_mod = ws.dsp.pattern;
 const undo_mod = @import("undo.zig");
 const App = @import("app.zig").App;
-const piano = @import("editors/piano.zig");
 const step_grid = @import("editors/step_grid.zig");
 const spectrum = @import("editors/fx_editor.zig");
 
@@ -37,6 +36,7 @@ pub fn captureMelodic(app: *App, track: u16) ?undo_mod.Entry {
         .length_beats = pp.length_beats,
         .notes = notes,
         .clip_start_tick = link_bar,
+        .clip = if (link_bar) |tick| .{ .tick = tick } else null,
     } };
 }
 
@@ -68,14 +68,29 @@ pub fn captureMidiImport(app: *App, track: u16) ?undo_mod.Entry {
     } };
 }
 
-fn restoreMelodic(app: *App, m: undo_mod.MelodicState) void {
+fn melodicClipAt(app: *App, track: u16, tick: u32) ?*ws.Clip.Melodic {
+    const lane = app.session.arrangement.lane(track) orelse return null;
+    const clip = lane.clipAt(tick) orelse return null;
+    if (clip.start_tick != tick or clip.content != .melodic) return null;
+    return &clip.content.melodic;
+}
+
+fn restoreMelodic(app: *App, m: undo_mod.MelodicState, displaced: *undo_mod.MelodicState) void {
     const pp = &app.session.racks.items[m.track].pattern_player.?;
     pp.setNotes(m.notes, m.length_beats);
-    app.allocator.free(m.notes);
+    displaced.clip = null;
+    if (m.clip) |clip| {
+        const content = clip.displaced orelse ws.Clip.Melodic{ .notes = m.notes, .length_beats = m.length_beats };
+        if (clip.displaced != null) app.allocator.free(m.notes);
+        if (melodicClipAt(app, m.track, clip.tick)) |live| {
+            displaced.clip = .{ .tick = clip.tick, .displaced = live.* };
+            live.* = content;
+            if (app.session.song_mode) app.session.rebuildSongData();
+        } else app.allocator.free(content.notes);
+    } else app.allocator.free(m.notes);
     if (m.clip_start_tick) |bar| {
         app.piano_track = m.track;
-        app.piano_clip_link = .{ .track = m.track, .start_tick = bar };
-        piano.syncLinkedClip(app);
+        app.piano_clip_link = if (melodicClipAt(app, m.track, bar) != null) .{ .track = m.track, .start_tick = bar } else null;
     } else if (app.piano_clip_link) |link| {
         if (link.track == m.track) app.piano_clip_link = null;
     }
@@ -580,19 +595,19 @@ pub fn dropGroupPending(app: *App, idx: u8) usize {
 fn applyEntry(app: *App, entry: undo_mod.Entry) ?undo_mod.Entry {
     switch (entry) {
         .melodic => |m| {
-            const displaced = captureMelodic(app, m.track) orelse return null;
-            restoreMelodic(app, m);
+            var displaced = captureMelodic(app, m.track) orelse return null;
+            restoreMelodic(app, m, &displaced.melodic);
             return displaced;
         },
         .midi_import => |m| {
-            const displaced = captureMidiImport(app, m.melodic.track) orelse return null;
+            var displaced = captureMidiImport(app, m.melodic.track) orelse return null;
             app.session.project.tempo_points.ensureTotalCapacity(app.allocator, m.tempo_points.len) catch {
                 var orphan = displaced;
                 orphan.deinit(app.allocator);
                 return null;
             };
             const pp = &app.session.racks.items[m.melodic.track].pattern_player.?;
-            restoreMelodic(app, m.melodic);
+            restoreMelodic(app, m.melodic, &displaced.midi_import.melodic);
             pp.setMidiEvents(m.midi_events);
             app.allocator.free(m.midi_events);
             app.session.replaceTempoMapAssumeCapacity(m.tempo_bpm, m.tempo_points);
