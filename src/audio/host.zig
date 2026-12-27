@@ -136,7 +136,7 @@ pub const AudioHost = struct {
             }
         }
         if (self.active == null) {
-            const explicit = self.config.output_device.len > 0 or (choice != .auto and choice != .none);
+            const explicit = choice != .none and (self.config.output_device.len > 0 or choice != .auto);
             if (explicit) return last_error orelse error.AudioBackendUnavailable;
             try self.fallback.start(io);
             self.active = .silent;
@@ -220,11 +220,13 @@ test "audio host honors the explicit none choice" {
     var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
     defer threaded.deinit();
 
-    var host = AudioHost.init(.{}, Silent.render, @ptrFromInt(16));
-    try host.start(threaded.io(), .none);
-    defer host.stop();
-    try std.testing.expectEqual(@as(?Active, .silent), host.active);
-    try std.testing.expectEqualStrings("none (silent)", host.label());
+    for ([_][]const u8{ "", "hw:USB,0" }) |device| {
+        var host = AudioHost.init(.{ .output_device = device }, Silent.render, @ptrFromInt(16));
+        try host.start(threaded.io(), .none);
+        defer host.stop();
+        try std.testing.expectEqual(@as(?Active, .silent), host.active);
+        try std.testing.expectEqualStrings("none (silent)", host.label());
+    }
 }
 
 test "audio host reports callback deadline misses and resets peak" {
