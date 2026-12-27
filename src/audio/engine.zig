@@ -1323,15 +1323,29 @@ pub const Engine = struct {
             self.firePreRoll(roll, roll_frames);
             self.renderMaster(roll, roll_frames);
         }
-        const rest = frames - roll_frames;
-        if (rest > 0) {
-            const tail = out[roll_frames * channels ..];
-            self.renderTracks(tail, rest, null);
-            if (self.metronome_enabled) self.fireMetronome(tail, rest);
-            self.renderMaster(tail, rest);
-            self.transport.advance(rest);
-        }
+        if (frames > roll_frames) self.renderPlayback(out[roll_frames * channels ..], frames - roll_frames, null);
         self.publishBlock(out, track_count);
+    }
+
+    fn renderPlayback(self: *Engine, out: []Sample, frames: u32, isolated_track: ?u16) void {
+        const t = &self.transport;
+        const looping = t.playing and t.loop_enabled and t.loop_end_frames > t.loop_start_frames;
+        if (looping) t.advance(0); // A seek may have landed at or beyond the loop end.
+        var offset: u32 = 0;
+        while (offset < frames) {
+            const count: u32 = if (looping) @intCast(@min(frames - offset, t.loop_end_frames - t.position_frames)) else frames - offset;
+            const span = out[offset * channels ..][0 .. count * channels];
+            if (isolated_track != null) @memset(self.resample_scratch[0..span.len], 0);
+            self.renderTracks(span, count, isolated_track);
+            if (isolated_track != null) {
+                @memcpy(span, self.resample_scratch[0..span.len]);
+            } else {
+                if (self.metronome_enabled) self.fireMetronome(span, count);
+                self.renderMaster(span, count);
+            }
+            t.advance(count);
+            offset += count;
+        }
     }
 
     fn renderMaster(self: *Engine, out: []Sample, frames: u32) void {
@@ -1409,10 +1423,7 @@ pub const Engine = struct {
         defer mode.restore();
 
         self.drainCommands();
-        @memset(self.resample_scratch[0 .. frames * channels], 0.0);
-        self.renderTracks(out, frames, track);
-        @memcpy(out, self.resample_scratch[0 .. frames * channels]);
-        self.transport.advance(frames);
+        self.renderPlayback(out, frames, track);
     }
 
     fn lockGraph(self: *Engine) void {
@@ -2789,6 +2800,46 @@ test "renderTracks pushes filter-cutoff automation into the synth before it proc
     synth.filter_cutoff = 1_000.0;
     engine.process(&block);
     try std.testing.expectApproxEqAbs(@as(f32, 1_000.0), synth.filter_cutoff, 1.0);
+}
+
+test "a mid-block loop wrap plays the first tick instead of the next bar" {
+    const engine = try testEngine();
+    defer destroyTestEngine(engine);
+    engine.trackAt(0).* = .{ .active = true, .pan = -1 };
+    const tick = 750; // 1/32 beat at 120 BPM
+    const start = 96_000;
+    const end = 2 * start;
+    var source = [_]Sample{0} ** (tick * 2 + 1);
+    source[0] = 0.125;
+    source[tick] = 0.25;
+    source[2 * tick] = 0.5;
+    const region: AudioRegion = .{
+        .start_frame = start,
+        .end_frame = start + source.len,
+        .source_start_frame = 0,
+        .source_length_frames = source.len,
+        .source_sample_rate = 48_000,
+        .channel_count = 1,
+        .samples = &source,
+    };
+    var next = region;
+    next.start_frame = end - tick;
+    next.end_frame = next.start_frame + source.len;
+    engine.setTrackAudioRegions(0, &.{ region, next });
+    _ = engine.send(.{ .set_loop = .{ .enabled = true, .start_frames = start, .end_frames = end } });
+    _ = engine.send(.play);
+    var block: [(tick * 2 + 1) * channels]Sample = undefined;
+    for ([_]bool{ false, true }) |isolated| {
+        _ = engine.send(.{ .seek_frames = end - tick });
+        if (isolated) engine.processTrack(0, &block) else engine.process(&block);
+        try std.testing.expectEqual(@as(Sample, 0.125), block[0]);
+        try std.testing.expectEqual(@as(Sample, 0.125), block[tick * channels]);
+        try std.testing.expectEqual(@as(Sample, 0.25), block[2 * tick * channels]);
+        try std.testing.expectEqual(@as(u64, start + tick + 1), engine.transport.position_frames);
+    }
+    _ = engine.send(.{ .seek_frames = end });
+    engine.process(&block);
+    try std.testing.expectEqual(@as(Sample, 0.125), block[0]);
 }
 
 test "a loop wrap selects the same automation a seek to that position selects" {
