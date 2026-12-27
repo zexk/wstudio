@@ -2840,11 +2840,6 @@ pub const PolySynth = struct {
         self.arp_phase = 0.0;
         self.arp_gate_open = false;
         self.arp_was_on = false;
-    }
-
-    pub fn resetAll(self: *PolySynth) void {
-        for (&self.voices) |*v| v.* = .{};
-        self.clearHeldNotes();
         self.arp_rand = 0x2545F491;
         self.controller_smooth = @splat(0.0);
         self.pitch_bend_semitones = 0.0;
@@ -5228,6 +5223,26 @@ test "time parameters nudge by ratio and glide keeps explicit zero" {
     synth.lfo_slew_ms = 0;
     synth.adjustParam(265, 1);
     try std.testing.expect(synth.lfo_slew_ms >= 0.05);
+}
+
+test "MIDI channel mode releases doubled voices and clears the arp latch" {
+    var synth = try PolySynth.init(std.testing.allocator, 48_000);
+    defer synth.deinit();
+    for (123..128) |cc| {
+        synth.resetAll();
+        synth.arp_on = false;
+        synth.noteOn(60, 1);
+        synth.noteOn(60, 1);
+        synth.applyCC(@intCast(cc), 0);
+        for (&synth.voices) |*v| try std.testing.expect(!v.active or v.stage == .release);
+
+        synth.arp_on = true;
+        synth.arp_hold = true;
+        synth.noteOn(64, 1);
+        synth.applyCC(@intCast(cc), 0);
+        try std.testing.expectEqual(0, synth.held_count);
+        try std.testing.expectEqual(0, synth.arp_latch_count);
+    }
 }
 
 test "applyCC: all notes off releases stacked strikes and a held arp without muting tails" {
