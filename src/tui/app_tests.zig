@@ -4527,6 +4527,18 @@ test "take command rejects a non-audio clip precisely" {
     try std.testing.expectEqualStrings("take: clip is not audio", app.status_buf[0..app.status_len]);
 }
 
+test "arrangement status still draws with a long UTF-8 track name" {
+    var app = try arrangementApp();
+    defer app.deinit();
+    try app.session.project.renameTrack(0, "音" ** 768);
+    app.setStatus("saved", .{});
+    var buf: [64 * 1024]u8 = undefined;
+    var w = std.Io.Writer.fixed(&buf);
+    try tui_mod.draw(&app, &w, .{ .cols = 160, .rows = 24 });
+    try std.testing.expect(std.unicode.utf8ValidateSlice(w.buffered()));
+    try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "saved") != null);
+}
+
 test "a long status message ends on a complete UTF-8 character" {
     var app = try testApp();
     defer app.deinit();

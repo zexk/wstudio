@@ -588,7 +588,12 @@ pub fn drawArrangementStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Wri
     try w.writeAll(dim ++ "  track " ++ rst);
     const p = &app.session.project;
     try w.print("{d}/{d}", .{ app.cursor + 1, p.tracks.items.len });
-    if (app.cursor < p.tracks.items.len) try w.print(" " ++ bold ++ "{s}" ++ rst, .{p.tracks.items[app.cursor].name});
+    if (app.cursor < p.tracks.items.len) {
+        // A Lua or project name can exceed the entire footer buffer.
+        const name = p.tracks.items[app.cursor].name;
+        const shown = format.completeUtf8Prefix(name[0..@min(name.len, 64)]);
+        try w.print(" " ++ bold ++ "{s}{s}" ++ rst, .{ shown, if (shown.len < name.len) "..." else "" });
+    }
 
     if (p.loop_enabled and p.loop_end_bar > p.loop_start_bar) {
         try w.writeAll(dim ++ "  " ++ rst ++ yel);
