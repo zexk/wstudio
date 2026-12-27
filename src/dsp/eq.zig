@@ -389,6 +389,7 @@ pub const ParametricEq = struct {
     sr: f32,
     bands: [num_eq_bands]EqBand,
     bypass: bool = false,
+    last_solo: ?usize = null,
     /// Estimates the combined curve's average dB offset across the audible
     /// range and applies its inverse as output makeup - see
     /// `recomputeAutoGain`. Recomputed on any band edit, not per-block, so
@@ -540,7 +541,14 @@ pub const ParametricEq = struct {
 
     pub fn processBlock(self: *ParametricEq, buf: []Sample) void {
         if (self.bypass) return;
-        if (self.anySolo()) |idx| {
+        const solo = self.anySolo();
+        if (solo != self.last_solo) {
+            // Solo borrows a stage for a different filter and pauses every
+            // other band. Neither history belongs in the next signal path.
+            self.reset();
+            self.last_solo = solo;
+        }
+        if (solo) |idx| {
             self.processSolo(idx, buf);
             return;
         }
@@ -604,6 +612,7 @@ pub const ParametricEq = struct {
     }
 
     pub fn reset(self: *ParametricEq) void {
+        self.last_solo = null;
         for (&self.bands) |*b| b.reset();
     }
 
@@ -1070,4 +1079,28 @@ test "a dynamic bass shelf keeps its poles inside the unit circle" {
     const band = &eq.bands[0];
     band.recomputeWithGain(eq.sr, band.gain_db + band.dyn_amount_db);
     try std.testing.expect(1 + band.coeffs.a1 + band.coeffs.a2 > 0);
+}
+
+test "leaving band solo cannot play audition audio through a flat EQ" {
+    var eq = ParametricEq.init(48_000);
+    eq.setSolo(0, true);
+    var hit = [_]Sample{ 1, -0.5 };
+    eq.processBlock(&hit);
+    eq.setSolo(0, false);
+    var silence = [_]Sample{0} ** 2048;
+    eq.processBlock(&silence);
+    for (silence) |s| try std.testing.expectEqual(@as(Sample, 0), s);
+}
+
+test "other bands do not replay old tails after a long solo" {
+    var eq = ParametricEq.init(48_000);
+    eq.setGain(0, 12);
+    var hit = [_]Sample{ 1, -0.5 };
+    eq.processBlock(&hit);
+    eq.setSolo(1, true);
+    var silence = [_]Sample{0} ** 8192;
+    eq.processBlock(&silence);
+    eq.setSolo(1, false);
+    eq.processBlock(&silence);
+    for (silence) |s| try std.testing.expectEqual(@as(Sample, 0), s);
 }
