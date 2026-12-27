@@ -1049,6 +1049,41 @@ test "recording keeps a partial recovery WAV and reports late write and sync fai
     }
 }
 
+test "API stop cancels a queued or running count-in and restores the punch loop" {
+    for ([_]bool{ true, false }) |started| {
+        var app = try testApp();
+        defer app.deinit();
+        try app.session.setInstrument(1, .audio);
+        app.session.toggleArm(1);
+        app.session.project.loop_start_bar = 1;
+        app.session.project.loop_end_bar = 2;
+        app.session.project.loop_enabled = true;
+        app.session.setSongMode(true);
+        try std.testing.expect(app.setPunch(true));
+        app.resample_source = .master;
+        const engine = app.session.engine;
+        var out: [8]f32 = undefined;
+        app.applyAction(.toggle_play, 0);
+        if (started) {
+            engine.process(&out);
+            try std.testing.expect(engine.uiSnapshot().pre_rolling);
+            try std.testing.expect(!engine.transport.loop_enabled);
+        }
+        try std.testing.expectEqual(1, app.recording_pending_len);
+        app.apiStop();
+        engine.process(&out);
+        app.tick(0);
+        try std.testing.expectEqual(0, app.recording_pending_len);
+        try std.testing.expect(app.recording_punch_start_bar == null);
+        try std.testing.expect(app.recording_punch_end_bar == null);
+        try std.testing.expect(engine.transport.loop_enabled);
+        app.apiPlay();
+        engine.process(&out);
+        app.tick(1);
+        try std.testing.expectEqual(0, app.recording_active_len);
+    }
+}
+
 test "resample records the first playing block and excludes stopped callbacks" {
     var app = try testApp();
     defer app.deinit();

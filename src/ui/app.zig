@@ -3966,19 +3966,7 @@ pub const App = struct {
             .toggle_play => {
                 const snap = self.session.engine.uiSnapshot();
                 if (snap.pre_rolling) {
-                    // A second press while the count-in is clicking cancels
-                    // it instead of arming another one on top. The transport
-                    // never reaches `playing`, so `tick`'s edge-detector
-                    // would never consume `recording_pending` on its own -
-                    // clear it here so a later, unrelated plain `.play`
-                    // can't pick up this canceled attempt's stale targets.
-                    _ = self.session.engine.send(.stop);
-                    self.recording_pending_len = 0;
-                    if (self.recording_punch_start_bar != null) self.session.syncLoop();
-                    self.recording_punch_start_bar = null;
-                    self.recording_punch_end_bar = null;
-                    self.recording_loop_start_bar = null;
-                    self.recording_loop_end_bar = null;
+                    self.apiStop();
                     self.setStatus("count-in cancelled", .{});
                 } else if (!snap.playing and (self.hasArmedAudioTarget() or
                     (self.modal.mode == .insert and (self.view == .piano_roll or self.view == .drum_grid or self.view == .slicer_grid))))
@@ -4016,9 +4004,7 @@ pub const App = struct {
                     }
                     if (self.count_in_bars > 0) self.setStatus("count-in...", .{});
                 } else {
-                    const cmd: engine_mod.Command = if (snap.playing) .stop else .play;
-                    _ = self.session.engine.send(cmd);
-                    if (snap.playing and self.recording_punch_start_bar != null) self.session.syncLoop();
+                    if (snap.playing) self.apiStop() else self.apiPlay();
                 }
             },
             .toggle_mute => {
