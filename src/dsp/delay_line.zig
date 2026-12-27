@@ -15,6 +15,33 @@
 const types = @import("../core/types.zig");
 const Sample = types.Sample;
 
+/// Interpolation smooths fractional positions, but a jump to another part
+/// of the ring needs two taps. Finish each 5 ms fade before taking the
+/// latest target so even automation faster than the fade stays continuous.
+pub const TapFade = struct {
+    from: f32 = 0,
+    to: f32 = 0,
+    remaining: u32 = 0,
+    started: bool = false,
+
+    /// Advance once per stereo frame and return the weight of the old tap.
+    pub fn advance(self: *TapFade, target: f32, sample_rate: u32) f32 {
+        if (!self.started) {
+            self.to = target;
+            self.started = true;
+        }
+        const frames = @max(1, sample_rate / 200);
+        if (self.remaining == 0) {
+            if (self.to == target) return 0;
+            self.from = self.to;
+            self.to = target;
+            self.remaining = frames;
+        }
+        self.remaining -= 1;
+        return @as(f32, @floatFromInt(self.remaining)) / @as(f32, @floatFromInt(frames));
+    }
+};
+
 /// A pole at 1 holds the last sample as DC forever. Stop at 20 Hz,
 /// the bottom of the audible range, even at maximum damping.
 pub fn maxDamping(sample_rate: u32) f32 {
