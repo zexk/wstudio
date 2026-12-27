@@ -765,5 +765,7 @@ pub fn drawPresetPickerStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Wr
         .soundfont, .acoustic => try w.writeAll("  a audition"),
         .drum => {},
     }
-    try w.writeAll("  enter apply  / filter  d delete  esc close");
+    try w.writeAll("  enter apply  / filter");
+    if (app.preset_picker_kind == .drum or app.preset_picker_kind == .synth) try w.writeAll("  d delete save");
+    try w.writeAll("  esc close");
 }

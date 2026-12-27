@@ -5487,6 +5487,17 @@ test "blank track row shows the empty hint" {
     try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "? help") != null);
 }
 
+test "picker footer offers deletion only for saved patch and kit lists" {
+    var app = try testApp();
+    defer app.deinit();
+    app.view = .preset_picker;
+    for ([_]preset_ed.Kind{ .acoustic, .soundfont, .drum_hit, .drum, .synth }) |kind| {
+        app.preset_picker_kind = kind;
+        const text = footerText(&app, status_view.drawPresetPickerStatus);
+        try std.testing.expectEqual(kind == .drum or kind == .synth, std.mem.indexOf(u8, text, "d delete") != null);
+    }
+}
+
 test "picker footers preserve mode, view identity, and live feedback" {
     var app = try testApp();
     defer app.deinit();
