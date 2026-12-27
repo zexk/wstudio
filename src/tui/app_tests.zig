@@ -4932,6 +4932,9 @@ test "commands reject non-finite numbers, malformed signatures, and overflowing 
     commands.run(&app, "signature 3/4/4");
     try std.testing.expectEqual(signature, app.session.project.beats_per_bar);
 
+    commands.run(&app, "signature 4/0");
+    try std.testing.expectEqual(@as(u8, 4), app.session.project.meter_denominator);
+
     commands.run(&app, "seek 18446744073709551615");
     try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], "too large") != null);
 
@@ -8766,6 +8769,20 @@ test "piano roll visual transpose refuses to clamp at the MIDI range edge" {
     try std.testing.expect(pp.noteAt(120, 0.0) != null);
     try std.testing.expect(pp.noteAt(121, 0.0) == null);
     app.handleKey(.escape, 0);
+}
+
+test ":transpose refuses a count far outside the pitch range" {
+    var app = try pianoRollApp();
+    defer app.deinit();
+    const pp = &app.session.racks.items[0].pattern_player.?;
+    pp.addNote(.{ .pitch = 60, .start_beat = 0.0, .duration_beat = 0.5 });
+
+    for ([_][]const u8{ "transpose 2147483647", "transpose -2147483648" }) |line| {
+        commands.run(&app, line);
+        try std.testing.expect(pp.noteAt(60, 0.0) != null);
+    }
+    commands.run(&app, "transpose 12");
+    try std.testing.expect(pp.noteAt(72, 0.0) != null);
 }
 
 test "piano roll blockwise visual bounds the selection to the pitch band j/k grows" {
@@ -13214,6 +13231,11 @@ test "every command survives hostile arguments" {
         "..",
         "1 -1 nan",
         "0 0 0 0 0",
+        "4/0",
+        "1 0",
+        "2147483647",
+        "-2147483648",
+        "1 4294967295",
         "a" ** 400,
     };
     for (hostile) |arg| {

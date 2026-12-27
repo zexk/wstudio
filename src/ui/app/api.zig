@@ -214,11 +214,20 @@ pub fn apiTrackDuplicate(self: *App, idx: usize) ?usize {
     return if (self.session.project.tracks.items.len > before) self.cursor else null;
 }
 
-pub fn apiTrackMove(self: *App, idx: usize, target: usize) usize {
+pub fn apiTrackMove(self: *App, idx: usize, target: usize) ?usize {
+    // TrackMove callbacks can move the cursor, remove the destination or
+    // even replace the track being moved between adjacent swaps.
+    const rack = self.session.racks.items[idx];
+    var at = idx;
     self.cursor = idx;
-    while (self.cursor < target) self.doTrackMove(1);
-    while (self.cursor > target) self.doTrackMove(-1);
-    return self.cursor;
+    while (at != target) {
+        if (at < target and at + 1 >= self.session.racks.items.len) break;
+        self.cursor = at;
+        self.doTrackMove(if (at < target) 1 else -1);
+        at = if (at < target) at + 1 else at - 1;
+        if (at >= self.session.racks.items.len or self.session.racks.items[at] != rack) return null;
+    }
+    return at;
 }
 
 // ------------------------------------------------------------------

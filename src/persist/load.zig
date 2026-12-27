@@ -368,12 +368,12 @@ pub fn buildSession(allocator: std.mem.Allocator, snap: *const Snapshot) !Sessio
     // A hand-edited cents value has to be finite or every note it touches
     // renders silence; ±1200 (an octave either way) is far past any real
     // temperament but still lets someone use the table as a transposer.
-    project.tuning.root = snap.tuning.root;
+    project.tuning.root = if (snap.tuning.root < 12) snap.tuning.root else 0;
     for (snap.tuning.cents, &project.tuning.cents) |in, *out| {
         out.* = finiteClamp(f32, in, -1200.0, 1200.0, 0.0);
     }
     project.beats_per_bar = beats_per_bar;
-    if (!std.math.isPowerOfTwo(snap.meter_denominator) or snap.meter_denominator > 32) return error.MalformedProject;
+    if (!@import("../time_map.zig").isMeterDenominator(snap.meter_denominator)) return error.MalformedProject;
     project.meter_denominator = snap.meter_denominator;
     for (snap.meter_points) |point| project.setMeterPoint(point) catch return error.MalformedProject;
     project.loop_start_bar = snap.loop_start_bar;

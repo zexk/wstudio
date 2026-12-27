@@ -2965,6 +2965,24 @@ test "a file from another format version is refused, not half-read" {
     try testing.expectError(error.UnsupportedVersion, load(testing.allocator, testing.io, wsj_path));
 }
 
+test "buildSession: a zero meter denominator is refused and a stray tuning root falls back to C" {
+    const testing = std.testing;
+    const tracks = [_]TrackSnap{.{ .name = "A" }};
+    const racks = [_]RackSnap{.{ .label = "Empty", .content = .empty }};
+    var snap: Snapshot = .{ .tracks = &tracks, .racks = &racks, .meter_denominator = 0 };
+    try testing.expectError(error.MalformedProject, buildSession(testing.allocator, &snap));
+
+    snap.meter_denominator = 4;
+    snap.meter_points = &.{.{ .beat = 0, .numerator = 4, .denominator = 0 }};
+    try testing.expectError(error.MalformedProject, buildSession(testing.allocator, &snap));
+
+    snap.meter_points = &.{};
+    snap.tuning.root = 15;
+    var session = try buildSession(testing.allocator, &snap);
+    defer session.deinit();
+    try testing.expectEqual(@as(u4, 0), session.project.tuning.root);
+}
+
 test "a truncated or bit-rotted project file is refused" {
     const testing = std.testing;
     var project_path = TestProjectPath.init();

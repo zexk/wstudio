@@ -24,7 +24,7 @@ pub fn shiftNotesInRange(self: *PatternPlayer, sel: Sel, dpitch: i32, dbeat: f64
     defer self.notes_lock.unlock();
     for (self.notes[0..self.note_count]) |n| {
         if (!sel.contains(n)) continue;
-        const p = @as(i32, n.pitch) + dpitch;
+        const p = @as(i64, n.pitch) + dpitch;
         if (p < 0 or p > 127) return null;
         const b = n.start_beat + dbeat;
         if (b < -1e-9 or b >= self.length_beats - 1e-9) return null;
