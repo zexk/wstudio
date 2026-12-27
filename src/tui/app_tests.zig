@@ -505,6 +505,39 @@ test "renderBounce honors a nonzero start_frame and restores transport position"
     try std.testing.expectEqual(@as(u64, 12345), app.session.engine.transport.position_frames);
 }
 
+test "transport end and bounce include every frame of a rendered pattern" {
+    var app = try App.init(std.testing.allocator, std.Io.failing);
+    defer app.deinit();
+    try app.session.setInstrument(0, .audio);
+    app.session.racks.items[0].rendered_loop = true;
+    const samples = try app.allocator.alloc(f32, 96_001);
+    defer app.allocator.free(samples);
+    @memset(samples, 0.25);
+    const id = try app.session.project.addAudioSource("flattened", 48_000, 1, samples);
+    try app.session.arrangement.lane(0).?.place(app.allocator, ws.Clip.initAudio(0, 128, .{
+        .source_id = id,
+        .source_start_frame = 0,
+        .source_length_frames = samples.len,
+    }));
+    app.session.syncTrackAudio(0);
+    try std.testing.expectEqual(samples.len, ws.bounce.range(&app.session, 0).content_frames);
+    try std.testing.expectEqual(17, app.displayPositionFrames(samples.len + 17));
+    app.applyAction(.goto_end, 0);
+    app.session.engine.drainControls();
+    try std.testing.expectEqual(samples.len, app.session.engine.transport.position_frames);
+}
+
+test "transport end follows song clips and pending tempo edits" {
+    var app = try testApp();
+    defer app.deinit();
+    try app.session.arrangement.lane(0).?.place(app.allocator, try ws.Clip.initMelodic(app.allocator, 256, 32, &.{}, 1));
+    app.session.setSongMode(true);
+    try std.testing.expect(app.apiSetTempo(60));
+    app.applyAction(.goto_end, 0);
+    app.session.engine.drainControls();
+    try std.testing.expectEqual(9 * 48_000, app.session.engine.transport.position_frames);
+}
+
 test "pattern-mode transport position readout wraps at the content length" {
     var app = try testApp();
     defer app.deinit();

@@ -77,17 +77,27 @@ pub fn trackContentBeats(session: *const Session, track: usize) f64 {
     };
 }
 
+pub fn contentFrames(session: *const Session) u64 {
+    const beats = if (session.song_mode) time_grid.tickToBeat(session.arrangement.lengthTicks()) else contentBeats(session);
+    var end = session.project.framesAtBeat(beats);
+    // Frozen and flattened loops play to the source boundary. Going through
+    // ticks or even fractional beats can lose their last frame.
+    for (session.racks.items, 0..) |rack, i| {
+        if (!rack.rendered_loop) continue;
+        const lane = session.engine.trackAt(@intCast(i)).audio_lane orelse continue;
+        for (lane.regions) |region| end = @max(end, region.end_frame);
+    }
+    return end;
+}
+
 pub fn range(session: *const Session, tail_seconds: f32) Range {
     const loop = session.engine.loopSelection();
     const has_loop_region = loop.enabled and loop.end_frames > loop.start_frames;
     const start_frame: u64 = if (has_loop_region) loop.start_frames else 0;
-    const content_frames: u64 = if (has_loop_region) loop.end_frames - loop.start_frames else blk: {
-        const max_beats = if (session.song_mode)
-            @max(1.0, time_grid.tickToBeat(session.arrangement.lengthTicks()))
-        else
-            @max(1.0, contentBeats(session));
-        break :blk session.project.framesAtBeat(max_beats);
-    };
+    const content_frames: u64 = if (has_loop_region)
+        loop.end_frames - loop.start_frames
+    else
+        @max(session.project.framesAtBeat(1), contentFrames(session));
     return .{
         .start_frame = start_frame,
         .total_frames = content_frames +| types.secondsToFrames(tail_seconds, session.project.sample_rate),

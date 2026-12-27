@@ -1307,9 +1307,7 @@ pub const App = struct {
     /// uses the arrangement timeline and keeps the absolute position.
     pub fn displayPositionFrames(self: *App, position_frames: u64) u64 {
         if (self.session.song_mode) return position_frames;
-        const len_beats = self.contentBeats();
-        if (len_beats <= 0) return position_frames;
-        const loop_frames = self.session.engine.transport.framesAtBeats(len_beats);
+        const loop_frames = ws.bounce.contentFrames(&self.session);
         return if (loop_frames > 0) position_frames % loop_frames else position_frames;
     }
 
@@ -3945,7 +3943,7 @@ pub const App = struct {
         switch (action) {
             .none, .octave_up, .octave_down => {},
             .goto_end => {
-                const end_frames = self.session.engine.transport.framesAtBeats(self.contentBeats());
+                const end_frames = ws.bounce.contentFrames(&self.session);
                 _ = self.session.engine.send(.{ .seek_frames = end_frames });
             },
             .volume_delta => |delta| self.apiSetMasterGainDb(self.master_gain_db + @as(f32, @floatFromInt(delta))),
