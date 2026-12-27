@@ -585,13 +585,12 @@ pub const PatternPlayer = struct {
     pub const remapPitch = pattern_transforms.remapPitch;
     pub const setLengths = pattern_transforms.setLengths;
 
-    /// How many `step_beats` pieces `duration_beat` chops into: always at
-    /// least one, and capped at the pattern's own capacity so an absurdly
-    /// small step can't produce a piece count no pattern could hold anyway.
+    /// Count one past capacity so a single long note can overflow the
+    /// pattern even after discarding pieces beyond the loop end.
     pub fn pieceCount(duration_beat: f64, step_beats: f64) usize {
         if (duration_beat <= step_beats + 1e-9) return 1;
         const n = @ceil(duration_beat / step_beats - 1e-9);
-        return @intFromFloat(@max(1.0, @min(n, @as(f64, @floatFromInt(max_notes)))));
+        return @intFromFloat(@max(1.0, @min(n, @as(f64, @floatFromInt(max_notes + 1)))));
     }
 
     pub fn queueNoteOff(self: *PatternPlayer, pitch: u7) void {
@@ -1317,6 +1316,25 @@ test "chop splits notes into grid pieces, refuses when it would overflow" {
     for (0..300) |i| pp.addNote(.{ .pitch = 60, .start_beat = @as(f64, @floatFromInt(i)) * 0.01, .duration_beat = 1.0 });
     try std.testing.expectEqual(@as(?u16, null), pp.chop(.{ .lo_beat = 0.0, .hi_beat = 4.0 }, 0.25));
     try std.testing.expectEqual(@as(u16, 300), pp.note_count);
+}
+
+test "chop refuses a single note longer than the pattern capacity" {
+    var synth = try testSynth();
+    defer synth.deinit();
+    var transport: Transport = .{ .sample_rate = 48_000 };
+    var pp = PatternPlayer.init(synth.device(), &transport);
+    pp.length_beats = 20;
+    const whole: Sel = .{ .lo_beat = 0, .hi_beat = 20 };
+    pp.addNote(.{ .pitch = 60, .start_beat = 0, .duration_beat = 20 });
+
+    try std.testing.expectEqual(@as(?u16, null), pp.chop(whole, 1.0 / 32.0));
+    try std.testing.expectEqual(1, pp.note_count);
+    try std.testing.expectEqual(20, pp.notes[0].duration_beat);
+
+    pp.length_beats = 16;
+    try std.testing.expectEqual(max_notes - 1, pp.chop(whole, 1.0 / 32.0).?);
+    try std.testing.expectEqual(max_notes, pp.note_count);
+    try std.testing.expectEqual(16, pp.contentEndBeat());
 }
 
 test "limitPitch folds notes into range by octaves, clamps a sub-octave range" {
