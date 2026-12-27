@@ -544,6 +544,7 @@ pub const Engine = struct {
     scratch: [types.max_block_frames * channels]Sample = undefined,
     route_scratch: [types.max_block_frames * channels]Sample = undefined,
     resample_scratch: [types.max_block_frames * channels]Sample = undefined,
+    automation_beats: [types.max_block_frames]f64 = undefined,
     automation_gain: [types.max_block_frames]f32 = undefined,
     automation_pan: [types.max_block_frames]f32 = undefined,
     automation_bus: [types.max_block_frames]f32 = undefined,
@@ -1350,6 +1351,7 @@ pub const Engine = struct {
         const roll_frames: u32 = @intCast(@min(self.pre_roll_frames_remaining, frames));
         if (roll_frames > 0) {
             const roll = out[0 .. roll_frames * channels];
+            @memset(self.automation_beats[0..roll_frames], self.transport.positionBeats());
             for (&self.sidechain_captures) |*c| c.captured = false;
             self.firePreRoll(roll, roll_frames);
             self.renderMaster(roll, roll_frames, true);
@@ -1398,7 +1400,7 @@ pub const Engine = struct {
         }
 
         const master_gains = self.automation_bus[0..frames];
-        const master_automated = self.master_gain_automation.fillValues(master_gains, self.transport.positionBeats(), 1.0 / self.transport.framesPerBeat(), self.master_gain);
+        const master_automated = self.master_gain_automation.fillAtBeats(master_gains, self.automation_beats[0..frames], 1, self.master_gain);
         for (0..frames) |frame| {
             const gain = if (master_automated) master_gains[frame] else self.master_gain;
             out[frame * channels] *= gain;
@@ -1954,11 +1956,10 @@ pub const Engine = struct {
             const points_per_lane = max_parameter_events / lane_count;
             const spacing: u32 = @max(1, std.math.divCeil(u32, frames, @intCast(points_per_lane)) catch 1);
             const point_count: usize = @intCast(std.math.divCeil(u32, frames, spacing) catch 1);
-            const beat_step = @as(f64, @floatFromInt(spacing)) / self.transport.framesPerBeat();
             var lane_points: [max_sample_accurate_lanes]usize = @splat(0);
             for (lanes[0..lane_count], 0..) |slot, lane| {
                 const values = lane_values[lane][0..point_count];
-                if (!slot.curve.fillValues(values, beat_pos, beat_step, 0)) continue;
+                if (!slot.curve.fillAtBeats(values, self.automation_beats[0..frames], spacing, 0)) continue;
                 // Repeating a held value splits the synth's block and changes
                 // the update rate of its LFOs even when the knob never moves.
                 lane_points[lane] = if (values.len > 1 and std.mem.allEqual(f32, values[1..], values[0])) 1 else values.len;
@@ -2087,11 +2088,11 @@ pub const Engine = struct {
             break :blk delayed;
         } else scratch;
 
-        const beat_step = 1.0 / self.transport.framesPerBeat();
+        const beats = self.automation_beats[0..frames];
         const gains = self.automation_gain[0..frames];
         const pans = self.automation_pan[0..frames];
-        const gain_automated = auto.gain.fillValues(gains, beat_pos, beat_step, track.gain);
-        const pan_automated = auto.pan.fillValues(pans, beat_pos, beat_step, track.pan);
+        const gain_automated = auto.gain.fillAtBeats(gains, beats, 1, track.gain);
+        const pan_automated = auto.pan.fillAtBeats(pans, beats, 1, track.pan);
         const automated = gain_automated or pan_automated;
         const base_angle = (track.pan + 1.0) * std.math.pi / 4.0;
         const base_gain_l = track.gain * @cos(base_angle);
@@ -2164,7 +2165,7 @@ pub const Engine = struct {
             // at 0 to let the lane ride it up is the ordinary way to automate
             // one - gating on the manual level alone made those sends silent.
             const send_levels = self.automation_bus[0..frames];
-            const send_automated = auto.sends[slot].fillValues(send_levels, beat_pos, beat_step, snd.level);
+            const send_automated = auto.sends[slot].fillAtBeats(send_levels, beats, 1, snd.level);
             if (!send_automated and snd.level <= 0.0) continue;
             const send_dest: []Sample = switch (snd.target) {
                 .master => out,
@@ -2297,10 +2298,16 @@ pub const Engine = struct {
             }
         };
 
-        // Block-start beat position, for gain/pan automation below. One
-        // evaluation per block (not per sample) - plenty of resolution for a
-        // parameter curve, same granularity the metronome's beat math uses.
-        const beat_pos = self.transport.positionBeats();
+        // Share one map walk across all lanes, including the buses.
+        const transport = &self.transport;
+        const beats = self.automation_beats[0..frames];
+        if (transport.playing) {
+            var cursor = time_map.BeatCursor.init(transport.tempoPoints(), transport.tempo_bpm);
+            const rate: f64 = @floatFromInt(@max(transport.sample_rate, 1));
+            for (beats, 0..) |*beat, i|
+                beat.* = cursor.at(@as(f64, @floatFromInt(transport.position_frames +| i)) / rate);
+        } else @memset(beats, transport.positionBeats());
+        const beat_pos = beats[0];
         const max_route_latency = self.maxGraphRouteLatency();
 
         // Zero every active group's submix accumulator before tracks sum
@@ -2415,7 +2422,7 @@ pub const Engine = struct {
             }
 
             const group_gains = self.automation_bus[0..frames];
-            const group_automated = self.group_gain_automation[gi].fillValues(group_gains, beat_pos, 1.0 / self.transport.framesPerBeat(), g.gain);
+            const group_automated = self.group_gain_automation[gi].fillAtBeats(group_gains, beats, 1, g.gain);
             // Post-fader submix peak, the group's own meter - kept here (in
             // locals, written back once) for the reason `renderOneTrack`'s
             // track peak gives.
@@ -2945,6 +2952,76 @@ test "a mid-block loop wrap plays the first tick instead of the next bar" {
     _ = engine.send(.{ .seek_frames = end });
     engine.process(&block);
     try std.testing.expectEqual(@as(Sample, 0.125), block[0]);
+}
+
+test "automation crosses a tempo change at the same sample for large and small blocks" {
+    const engine = try testEngine();
+    defer destroyTestEngine(engine);
+    engine.trackAt(0).* = .{ .active = true, .pan = -1 };
+    engine.setTrackAudioRegions(0, &.{.{
+        .start_frame = 0,
+        .end_frame = 1,
+        .source_start_frame = 0,
+        .source_length_frames = 1,
+        .source_sample_rate = 48_000,
+        .channel_count = 1,
+        .loop = true,
+        .samples = &.{0.5},
+    }});
+    const t = &engine.transport;
+    t.setTempoPoint(.{ .beat = 1, .bpm = 60 });
+    t.play();
+    var whole: [4096 * channels]Sample = undefined;
+    var split: [whole.len]Sample = undefined;
+    for ([_]bool{ false, true }) |ramp| {
+        t.setTempoPoint(.{ .beat = 0, .bpm = 120, .ramp_to_next = ramp });
+        const start = t.framesAtBeats(1) - 750;
+        const change = 1 + 1.0 / 32.0;
+        engine.setTrackAutomation(0, .gain, &.{
+            .{ .beat = 0, .value = 0, .curve = .hold },
+            .{ .beat = change, .value = 1 },
+        });
+        t.seekFrames(start);
+        engine.process(&whole);
+        t.seekFrames(start);
+        for (0..16) |i| engine.process(split[i * 256 * channels ..][0 .. 256 * channels]);
+        const onset = std.mem.indexOfScalar(Sample, &whole, 0.5).? / channels;
+        if (!ramp) try std.testing.expectEqual(2250, onset);
+        try std.testing.expect(t.beatsAtFrames(start + onset - 1) < change);
+        try std.testing.expect(t.beatsAtFrames(start + onset) >= change);
+        try std.testing.expectEqualSlices(Sample, &whole, &split);
+    }
+}
+
+test "master automation follows the tempo ramp within a block" {
+    const engine = try testEngine();
+    defer destroyTestEngine(engine);
+    const t = &engine.transport;
+    t.setTempoPoint(.{ .beat = 0, .bpm = 120, .ramp_to_next = true });
+    t.setTempoPoint(.{ .beat = 1, .bpm = 60 });
+    engine.setMixAutomation(.master_gain, &.{ .{ .beat = 0, .value = 0 }, .{ .beat = 1, .value = 1 } });
+    t.play();
+    engine.monitorInput(&@as([4096]Sample, @splat(0.5)));
+    var out: [4096 * channels]Sample = undefined;
+    engine.process(&out);
+    for (0..4096) |i| {
+        const gain: Sample = @floatCast(t.beatsAtFrames(i));
+        try std.testing.expectApproxEqAbs(gain * 0.5, out[i * channels], 1e-6);
+    }
+}
+
+test "stopped automation holds the playhead value through the whole block" {
+    const engine = try testEngine();
+    defer destroyTestEngine(engine);
+    engine.setMixAutomation(.master_gain, &.{
+        .{ .beat = 0, .value = 1, .curve = .hold },
+        .{ .beat = 1, .value = 0 },
+    });
+    engine.transport.seekFrames(24_000 - 16);
+    engine.monitorInput(&@as([64]Sample, @splat(0.5)));
+    var out: [64 * channels]Sample = undefined;
+    engine.process(&out);
+    try std.testing.expect(std.mem.allEqual(Sample, &out, 0.5));
 }
 
 test "a loop wrap selects the same automation a seek to that position selects" {

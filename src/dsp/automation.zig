@@ -203,6 +203,19 @@ pub const AutomationCurve = struct {
     /// Fill one audio block at frame resolution while holding the curve lock
     /// once. Returns false, and fills `fallback`, when no curve is available.
     pub fn fillValues(self: *AutomationCurve, out: []f32, start_beat: f64, beat_step: f64, fallback: f32) bool {
+        return self.fill(out, .{ .linear = .{ .start = start_beat, .step = beat_step } }, fallback);
+    }
+
+    pub fn fillAtBeats(self: *AutomationCurve, out: []f32, beats: []const f64, stride: usize, fallback: f32) bool {
+        return self.fill(out, .{ .mapped = .{ .beats = beats, .stride = stride } }, fallback);
+    }
+
+    const Timing = union(enum) {
+        linear: struct { start: f64, step: f64 },
+        mapped: struct { beats: []const f64, stride: usize },
+    };
+
+    fn fill(self: *AutomationCurve, out: []f32, timing: Timing, fallback: f32) bool {
         @memset(out, fallback);
         if (!self.lock.tryLock()) return false;
         defer self.lock.unlock();
@@ -210,7 +223,10 @@ pub const AutomationCurve = struct {
 
         var segment: usize = 0;
         for (out, 0..) |*value, frame| {
-            const beat = start_beat + @as(f64, @floatFromInt(frame)) * beat_step;
+            const beat = switch (timing) {
+                .linear => |t| t.start + @as(f64, @floatFromInt(frame)) * t.step,
+                .mapped => |t| t.beats[frame * t.stride],
+            };
             while (segment + 1 < self.points.len and self.points[segment + 1].beat < beat) segment += 1;
             value.* = interpolate(self.points[segment..@min(segment + 2, self.points.len)], beat).?;
         }

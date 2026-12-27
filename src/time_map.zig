@@ -54,35 +54,49 @@ pub fn secondsAtBeat(points: []const TempoPoint, default_bpm: f64, target_beat: 
 }
 
 pub fn beatAtSeconds(points: []const TempoPoint, default_bpm: f64, target_seconds: f64) f64 {
-    const target = if (std.math.isNan(target_seconds) or target_seconds <= 0) 0 else target_seconds;
-    var beat: f64 = 0;
-    var bpm = safeTempo(default_bpm);
-    var seconds: f64 = 0;
-    for (points, 0..) |point, i| {
-        if (point.beat > beat) {
-            const duration = (point.beat - beat) * 60.0 / bpm;
-            if (seconds + duration >= target) return beat + (target - seconds) * bpm / 60.0;
-            seconds += duration;
-        }
-        beat = point.beat;
-        bpm = safeTempo(point.bpm);
-        if (i + 1 >= points.len) break;
-        const next = points[i + 1];
-        if (next.beat <= beat) continue;
-        const next_bpm = safeTempo(next.bpm);
-        const duration = segmentSeconds(bpm, next_bpm, next.beat - beat, next.beat - beat, point.ramp_to_next);
-        if (seconds + duration >= target) {
-            const elapsed = target - seconds;
-            if (!point.ramp_to_next or bpm == next_bpm) return beat + elapsed * bpm / 60.0;
-            const slope = (next_bpm - bpm) / (next.beat - beat);
-            return beat + bpm * std.math.expm1(elapsed * slope / 60.0) / slope;
-        }
-        seconds += duration;
-        beat = next.beat;
-        bpm = next_bpm;
-    }
-    return beat + (target - seconds) * bpm / 60.0;
+    var cursor = BeatCursor.init(points, default_bpm);
+    return cursor.at(target_seconds);
 }
+
+/// Increasing times within one block share the same tempo-map walk.
+pub const BeatCursor = struct {
+    points: []const TempoPoint,
+    beat: f64 = 0,
+    bpm: f64,
+    seconds: f64 = 0,
+    next_seconds: f64,
+    slope: f64 = 0,
+
+    pub fn init(points: []const TempoPoint, default_bpm: f64) BeatCursor {
+        const bpm = safeTempo(default_bpm);
+        return .{
+            .points = points,
+            .bpm = bpm,
+            .next_seconds = if (points.len == 0) 0 else points[0].beat * 60.0 / bpm,
+        };
+    }
+
+    pub fn at(self: *BeatCursor, target_seconds: f64) f64 {
+        const target = if (std.math.isNan(target_seconds) or target_seconds <= 0) 0 else target_seconds;
+        while (self.points.len > 0 and target >= self.next_seconds) {
+            const point = self.points[0];
+            self.points = self.points[1..];
+            self.seconds = self.next_seconds;
+            self.beat = point.beat;
+            self.bpm = safeTempo(point.bpm);
+            self.slope = 0;
+            if (self.points.len == 0) break;
+            const beats = self.points[0].beat - point.beat;
+            if (beats <= 0) continue;
+            const next_bpm = safeTempo(self.points[0].bpm);
+            self.next_seconds += segmentSeconds(self.bpm, next_bpm, beats, beats, point.ramp_to_next);
+            if (point.ramp_to_next) self.slope = (next_bpm - self.bpm) / beats;
+        }
+        const elapsed = target - self.seconds;
+        if (self.slope == 0) return self.beat + elapsed * self.bpm / 60.0;
+        return self.beat + self.bpm * std.math.expm1(elapsed * self.slope / 60.0) / self.slope;
+    }
+};
 
 /// Meter changes open a new bar, even when they cut the previous bar short.
 pub fn beatAtBar(points: []const MeterPoint, default_meter: MeterPoint, target_bar: u64) f64 {
