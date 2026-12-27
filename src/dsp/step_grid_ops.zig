@@ -240,8 +240,9 @@ pub fn humanizeVelocity(midi: []const []?MidiNote, amount_pct: f64, seed: u64) v
     for (midi) |row| {
         for (row) |*slot| {
             if (slot.*) |*note| {
-                const dv = (rand.float(f32) * 2.0 - 1.0) * frac * @as(f32, vel_full);
-                const v: f32 = @as(f32, @floatFromInt(note.velocity)) + dv;
+                if (note.velocity == 0) continue;
+                const dv = (rand.float(f32) * 2.0 - 1.0) * frac;
+                const v = @as(f32, @floatFromInt(note.velocity)) * (1.0 + dv);
                 note.velocity = @intFromFloat(std.math.clamp(@round(v), 1.0, vel_full));
             }
         }
@@ -322,25 +323,9 @@ pub fn velocityRampLane(midi: []const []?MidiNote, lane: u8, v0: u8, v1: u8) u16
 /// Time-mirror (retrograde) the whole grid: every hit's span
 /// [step, step+duration) maps to [N-step-duration, N-step), so 1-step hits
 /// land on the mirrored slot and longer notes end where they used to begin.
-/// Rows rebuild through one scratch row (two notes sharing an end step would
-/// collide mirrored - the later source step wins); a failed scratch
-/// allocation leaves the pattern untouched.
-pub fn reverseGrid(allocator: std.mem.Allocator, midi: []const []?MidiNote, step_count: u16) void {
-    const n: u32 = step_count;
-    if (n == 0) return;
-    const scratch = allocator.alloc(?MidiNote, n) catch return;
-    defer allocator.free(scratch);
-    for (midi) |row| {
-        @memset(scratch, null);
-        for (row) |slot| {
-            const note = slot orelse continue;
-            const end = @as(u32, note.step) + @max(1, note.duration_steps);
-            const dst: u16 = @intCast(n - @min(end, n));
-            scratch[dst] = note;
-            scratch[dst].?.step = dst;
-        }
-        @memcpy(row, scratch);
-    }
+pub fn reverseGrid(midi: []const []?MidiNote, step_count: u16) void {
+    if (step_count == 0 or midi.len == 0) return;
+    _ = reverseRange(midi, 0, @intCast(midi.len - 1), 0, step_count - 1);
 }
 
 /// Rotate one lane's row `delta` steps later in time (negative = earlier),
@@ -400,16 +385,18 @@ pub fn reverseRange(midi: []const []?MidiNote, row_lo: u8, row_hi: u8, step_lo: 
     for (row_lo..@as(usize, row_hi) + 1) |row| {
         const cells = midi[row][step_lo .. @as(usize, step_hi) + 1];
         std.mem.reverse(?MidiNote, cells);
-        // Heads now mark mirrored ends. Move each back to its start,
-        // keeping distinct attacks even when imported notes overlap.
+        // A nested hit can belong before an earlier mirrored head. Only
+        // move it later on collision. The first slot past all placed heads
+        // is at most i, so we never overwrite an unprocessed attack.
         var next: usize = 0;
         for (cells, 0..) |*cell, i| {
             var note = cell.* orelse continue;
-            const dst = @max(next, i + 1 -| @max(1, note.duration_steps));
-            note.step = @intCast(step_lo + dst);
             cell.* = null;
+            const start = i + 1 -| @max(1, note.duration_steps);
+            const dst = if (cells[start] == null) start else next;
+            note.step = @intCast(step_lo + dst);
             cells[dst] = note;
-            next = dst + 1;
+            next = @max(next, dst + 1);
             moved += 1;
         }
     }
@@ -483,7 +470,7 @@ const Mix = struct {
     fn through(self: *Mix, grid: anytype, lane: u8, end: u32) void {
         const start = self.rendered[lane];
         if (start >= end) return;
-        grid.renderLane(lane, self.buf[start * 2 .. end * 2], start * 2, self.frame_offset == 0 and start == 0);
+        grid.renderLane(lane, self.buf[start * 2 .. end * 2], start * 2);
         self.rendered[lane] = end;
     }
 };
@@ -798,6 +785,31 @@ test "step edits clamp to their range and cycles wrap" {
     toggleStep(&grid, 4, 9, 0);
     toggleStep(&grid, 4, 0, 99);
     try std.testing.expect(!stepActive(&grid, 4, 0, 0));
+}
+
+test "reverseGrid keeps attacks that share an end step" {
+    var row = [_]?MidiNote{null} ** 8;
+    var grid = [_][]?MidiNote{&row};
+    row[1] = .{ .pitch = 0, .step = 1, .duration_steps = 5, .tune = -3 };
+    row[4] = .{ .pitch = 0, .step = 4, .duration_steps = 2, .retrig = 3 };
+    reverseGrid(&grid, 8);
+    try std.testing.expectEqual(3, row[2].?.retrig);
+    try std.testing.expect(row[3] != null);
+    try std.testing.expectEqual(-3, row[3].?.tune);
+    try std.testing.expectEqual(3, row[3].?.step);
+}
+
+test "reverseRange mirrors nested hits at their distinct ends" {
+    var row = [_]?MidiNote{null} ** 10;
+    var grid = [_][]?MidiNote{&row};
+    row[1] = .{ .pitch = 0, .step = 1, .duration_steps = 8 };
+    row[3] = .{ .pitch = 0, .step = 3 };
+    const original = row;
+    try std.testing.expectEqual(2, reverseRange(&grid, 0, 0, 1, 8));
+    try std.testing.expect(row[1] != null);
+    try std.testing.expectEqual(6, row[6].?.step);
+    try std.testing.expectEqual(2, reverseRange(&grid, 0, 0, 1, 8));
+    try std.testing.expectEqualDeep(original, row);
 }
 
 test "range shift skips blank cells whose destination is outside the grid" {

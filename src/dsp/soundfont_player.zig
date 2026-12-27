@@ -323,6 +323,7 @@ pub const SoundfontPlayer = struct {
         // audio callback must never wait for old font destruction.
         if (!self.font_lock.tryLock()) return;
         defer self.font_lock.unlock();
+        self.applyPendingReset();
         const font = self.font orelse return;
         if (self.preset_index >= font.presets.len) return;
         const preset = font.presets[self.preset_index];
@@ -361,6 +362,8 @@ pub const SoundfontPlayer = struct {
             }
             self.spawnVoice(region, note, gain, block_start);
         }
+        // Stereo and layered regions belong to one key strike.
+        self.next_age +%= 1;
     }
 
     fn spawnVoice(self: *SoundfontPlayer, region: Region, note: u7, vel: f32, block_start: u32) void {
@@ -405,8 +408,8 @@ pub const SoundfontPlayer = struct {
             .vel = std.math.clamp(vel, 0.0, 1.0),
             .age = self.next_age,
             .block_start = block_start,
-            .steal_tail_l = if (stolen.active) stolen.prev_l else 0.0,
-            .steal_tail_r = if (stolen.active) stolen.prev_r else 0.0,
+            .steal_tail_l = if (stolen.active) stolen.prev_l + stolen.steal_tail_l * stolen.steal_fade else 0.0,
+            .steal_tail_r = if (stolen.active) stolen.prev_r + stolen.steal_tail_r * stolen.steal_fade else 0.0,
             .steal_fade = if (stolen.active) 1.0 else 0.0,
             .region = region,
             .read_pos = @floatFromInt(region.start),
@@ -417,17 +420,17 @@ pub const SoundfontPlayer = struct {
             else
                 .{},
         };
-        self.next_age +%= 1;
     }
 
-    /// Start the release phase for every active, not-yet-releasing voice at
-    /// `note` - a note may be several voices (layered/stereo regions), all
-    /// release together. Doesn't touch `font`, so no lock needed (only the
-    /// audio thread ever mutates `voices`).
+    /// Release every layer of the oldest held strike on this key.
     fn noteOff(self: *SoundfontPlayer, note: u7) void {
         const sr: f64 = @floatFromInt(self.sample_rate);
+        var oldest: u64 = std.math.maxInt(u64);
         for (&self.voices) |*v| {
-            if (v.active and v.note == note and !v.releasing) {
+            if (v.active and v.note == note and !v.releasing) oldest = @min(oldest, v.age);
+        }
+        for (&self.voices) |*v| {
+            if (v.active and v.note == note and !v.releasing and v.age == oldest) {
                 const t = v.elapsed_frames / sr;
                 v.release_level = volEnvLevel(t, v.region);
                 v.release_start_frames = v.elapsed_frames;
@@ -444,9 +447,7 @@ pub const SoundfontPlayer = struct {
         // Skip block during font swap instead of stalling audio callback.
         if (!self.font_lock.tryLock()) return;
         defer self.font_lock.unlock();
-        if (self.reset_pending.swap(false, .acquire)) {
-            for (&self.voices) |*v| v.active = false;
-        }
+        self.applyPendingReset();
         const font = self.font orelse {
             for (&self.voices) |*v| v.active = false;
             return;
@@ -455,6 +456,14 @@ pub const SoundfontPlayer = struct {
         for (&self.voices) |*v| {
             if (!v.active) continue;
             renderVoice(v, font.sample_data, buf, channels, frames, sr, self.gain, self.pan);
+        }
+    }
+
+    /// Whichever audio callback gets the lock first must apply the reset
+    /// before a new strike can be added to the pool.
+    fn applyPendingReset(self: *SoundfontPlayer) void {
+        if (self.reset_pending.swap(false, .acquire)) {
+            for (&self.voices) |*v| v.active = false;
         }
     }
 
@@ -537,10 +546,13 @@ fn renderVoice(
     master_pan: f32,
 ) void {
     const region = &v.region;
+    const start_f: f64 = @floatFromInt(region.start);
     const end_f: f64 = @floatFromInt(region.end);
     const loop_start_f: f64 = @floatFromInt(region.loop_start);
     const loop_end_f: f64 = @floatFromInt(region.loop_end);
     const can_loop = region.loops and loop_end_f > loop_start_f;
+    const body = samples[region.start..if (can_loop) region.loop_end else region.end];
+    const loop = if (can_loop) samples[region.loop_start..region.loop_end] else &.{};
 
     const pan = std.math.clamp(region.pan + master_pan, -1.0, 1.0);
     const level: f32 = master_gain * region.attenuation_gain * v.vel;
@@ -569,7 +581,15 @@ fn renderVoice(
             break;
         }
 
-        var s = pad_dsp.sampleAtCubic(samples, v.read_pos);
+        // Cubic taps must not reach into the next sample in the bank.
+        // On the seam the next tap is the first frame of the loop.
+        var s = if (can_loop and v.read_pos >= loop_start_f) blk: {
+            if (v.read_pos > loop_end_f - 1) {
+                const t: f32 = @floatCast(v.read_pos - (loop_end_f - 1));
+                break :blk loop[loop.len - 1] * (1 - t) + loop[0] * t;
+            }
+            break :blk pad_dsp.sampleAtCubic(loop, v.read_pos - loop_start_f);
+        } else pad_dsp.sampleAtCubic(body, v.read_pos - start_f);
         if (v.use_filter) s = v.filt.process(s, &v.filt_state);
 
         const env: f32 = blk: {
@@ -593,8 +613,17 @@ fn renderVoice(
         v.read_pos += v.playback_rate;
         v.elapsed_frames += 1.0;
         if (can_loop and v.read_pos >= loop_end_f) {
-            v.read_pos = loop_start_f + (v.read_pos - loop_end_f);
+            v.read_pos = loop_start_f + @mod(v.read_pos - loop_end_f, loop_end_f - loop_start_f);
         }
+    }
+    // A block shorter than the fade can leave just the interrupted voice
+    // audible. Keep mixing that tail without consuming another key-up.
+    if (!v.active and v.steal_fade > 0) {
+        v.active = true;
+        v.releasing = true;
+        v.read_pos = end_f;
+        v.prev_l = 0;
+        v.prev_r = 0;
     }
     v.block_start = 0;
 }
@@ -660,6 +689,25 @@ fn testPlayer() !SoundfontPlayer {
     return player;
 }
 
+test "a pending all-off clears earlier SoundFont notes before the next trigger" {
+    var p = try testPlayer();
+    defer p.deinit();
+    p.trigger(60, 1, 0);
+    try std.testing.expect(p.font_lock.tryLock());
+    p.resetAll();
+    p.font_lock.unlock();
+    p.trigger(64, 1, 0);
+    var buf = [_]Sample{0} ** 64;
+    p.processBlock(&buf);
+    var held: usize = 0;
+    for (p.voices) |v| {
+        if (!v.active) continue;
+        try std.testing.expectEqual(64, v.note);
+        held += 1;
+    }
+    try std.testing.expectEqual(1, held);
+}
+
 test "no font loaded: note-on produces silence, no crash" {
     var p = SoundfontPlayer.init(std.testing.allocator, 48_000);
     defer p.deinit();
@@ -697,6 +745,57 @@ test "loaded soundfont is audible at the mapped note and silent for note-off aft
     var any_active = false;
     for (p.voices) |v| any_active = any_active or v.active;
     try std.testing.expect(!any_active);
+}
+
+test "fractional SoundFont reads stay inside the selected region" {
+    var p = try testPlayer();
+    defer p.deinit();
+    var region = p.font.?.presets[0].regions[0];
+    region.start = 1;
+    region.end = 6;
+    const pool = [_]f32{ 1, 0, 0, 0, 0, 0, 1, 1 };
+    var v = SoundfontPlayer.Voice{ .active = true, .region = region, .read_pos = 1.5, .playback_rate = 0.5, .elapsed_frames = 44100 };
+    var buf = [_]Sample{0} ** 20;
+    renderVoice(&v, &pool, &buf, 2, 10, 44_100, 1, 0);
+    for (buf) |s| try std.testing.expectEqual(0, s);
+}
+
+test "fractional SoundFont loop reads wrap between the two loop endpoints" {
+    var p = try testPlayer();
+    defer p.deinit();
+    var region = p.font.?.presets[0].regions[0];
+    region.start = 0;
+    region.end = 6;
+    region.loops = true;
+    region.loop_start = 2;
+    region.loop_end = 5;
+    region.attenuation_gain = 1;
+    region.sustain = 1;
+    const pool = [_]f32{ 1, 1, 0, 0, 1, 1 };
+    var v = SoundfontPlayer.Voice{ .active = true, .region = region, .read_pos = 4.5, .playback_rate = 1, .elapsed_frames = 44100 };
+    var buf = [_]Sample{0} ** 4;
+    renderVoice(&v, &pool, &buf, 2, 2, 44_100, 1, 0);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), buf[0], 1e-6);
+    try std.testing.expectEqual(0, buf[2]);
+}
+
+test "a high SoundFont key can jump several short loop lengths per frame" {
+    var p = try testPlayer();
+    defer p.deinit();
+    var region = p.font.?.presets[0].regions[0];
+    region.start = 2;
+    region.end = 6;
+    region.loops = true;
+    region.loop_start = 2;
+    region.loop_end = 5;
+    region.attenuation_gain = 1;
+    region.sustain = 1;
+    const pool = [_]f32{ 0, 0, 1, 2, 3, 0 };
+    var v = SoundfontPlayer.Voice{ .active = true, .region = region, .read_pos = 2, .playback_rate = 8, .elapsed_frames = 44100 };
+    var buf = [_]Sample{0} ** 8;
+    renderVoice(&v, &pool, &buf, 2, 4, 44_100, 1, 0);
+    try std.testing.expect(v.active);
+    try std.testing.expectEqualSlices(Sample, &.{ 1, 1, 3, 3, 2, 2, 1, 1 }, &buf);
 }
 
 test "higher note plays back faster (chromatic transpose from the region's root key)" {
@@ -803,6 +902,23 @@ test "one note-on's layered regions sharing an exclusive class don't choke each 
     for (p.voices) |v| {
         if (v.active) try std.testing.expectEqual(@as(u7, 64), v.note);
     }
+}
+
+test "note-off releases both layers of the oldest strike without cutting a retrigger" {
+    var p = try testPlayer();
+    defer p.deinit();
+    try installRoundRobinPair(&p);
+    for (p.font.?.presets[0].regions) |*r| {
+        r.seq_length = 1;
+        r.seq_position = 1;
+    }
+    p.trigger(60, 1, 0);
+    p.trigger(60, 1, 0);
+    for (p.voices[0..4]) |v| try std.testing.expect(v.active);
+    p.device().sendEvent(.{ .note_off = .{ .note = 60 } });
+    for (p.voices[0..4], 0..) |v, i| try std.testing.expectEqual(i < 2, v.releasing);
+    p.device().sendEvent(.{ .note_off = .{ .note = 60 } });
+    for (p.voices[0..4]) |v| try std.testing.expect(v.releasing);
 }
 
 test "voice stealing takes a released voice before a still-held older one" {
@@ -930,6 +1046,36 @@ test "round-robin regions alternate takes across repeated note-ons" {
         // Member 1 (pan 0) on even note-ons, member 2 (pan 1) on odd ones.
         try std.testing.expectEqual(@as(f32, if (i % 2 == 0) -1.0 else 1.0), pan);
     }
+}
+
+test "a SoundFont steal fade continues across short blocks after the replacement ends" {
+    var p = try testPlayer();
+    defer p.deinit();
+    const region = p.font.?.presets[0].regions[0];
+    p.voices[0] = .{
+        .active = true,
+        .region = region,
+        .read_pos = @floatFromInt(region.end),
+        .steal_tail_l = 0.5,
+        .steal_fade = 1,
+    };
+    var buf = [_]Sample{0} ** 128;
+    p.processBlock(buf[0..16]);
+    p.processBlock(buf[16..]);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5 * (1 - 8.0 / 44.1)), buf[16], 1e-5);
+    try std.testing.expect(!p.voices[0].active);
+    try std.testing.expectEqual(0, p.voices[0].steal_fade);
+}
+
+test "stealing a SoundFont slot again carries the unfinished fade" {
+    var p = try testPlayer();
+    defer p.deinit();
+    for (0..SoundfontPlayer.max_voices) |_| p.trigger(60, 1, 0);
+    p.voices[0].prev_l = 0.25;
+    p.voices[0].steal_tail_l = 0.5;
+    p.voices[0].steal_fade = 0.5;
+    p.trigger(61, 1, 0);
+    try std.testing.expectEqual(0.5, p.voices[0].steal_tail_l);
 }
 
 test "a steal tail still fades out when the voice that took the slot dies immediately" {

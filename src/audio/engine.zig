@@ -3226,8 +3226,8 @@ test "FX automation preserves a slicer hit inside the block" {
         .{ .beat = 1, .value = 8000 },
     });
     try expectGridOnset(engine);
-    // The slice LFO ticks once per block, independent of the number of splits.
-    try std.testing.expectApproxEqAbs(2 * slicer.slices[0].mod_rate_hz / 48_000, slicer.slices[0].mod_lfo.phase, 1e-8);
+    // The slice LFO advances through both 512-frame blocks, independent of the splits.
+    try std.testing.expectApproxEqAbs(2 * 512 * slicer.slices[0].mod_rate_hz / 48_000, slicer.slices[0].mod_lfo.phase, 1e-8);
 }
 
 test "pad automation preserves a drum hit inside the block" {

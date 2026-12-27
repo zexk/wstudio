@@ -879,7 +879,7 @@ pub const DrumMachine = struct {
     /// Time-mirror (retrograde) the whole live pattern - see
     /// `step_grid_ops.reverseGrid`.
     pub fn reversePattern(self: *DrumMachine) void {
-        step_grid_ops.reverseGrid(self.allocator, &self.midi, self.step_count);
+        step_grid_ops.reverseGrid(&self.midi, self.step_count);
     }
 
     /// Rotate one pad's row `delta` steps later in time - see
@@ -1244,7 +1244,7 @@ pub const DrumMachine = struct {
         step_grid_ops.scanBlock(self, &self.pad_len, max_pads, buf, frame_offset);
     }
 
-    pub fn renderLane(self: *DrumMachine, pad_idx: u8, buf: []Sample, sample_offset: usize, first: bool) void {
+    pub fn renderLane(self: *DrumMachine, pad_idx: u8, buf: []Sample, sample_offset: usize) void {
         const s = if (self.pads[pad_idx]) |*sm| sm else return;
         for (&self.pad_captures) |*c| {
             const cap = c.* orelse continue;
@@ -1255,11 +1255,11 @@ pub const DrumMachine = struct {
             // each voice advances once without a full-block scratch copy.
             const dest = cap.buf[sample_offset..][0..buf.len];
             @memset(dest, 0);
-            s.processSlice(dest, first);
+            s.processBlock(dest);
             for (buf, dest) |*out, sample| out.* += sample;
             return;
         }
-        s.processSlice(buf, first);
+        s.processBlock(buf);
     }
 
     /// Schedule `note` on pad `p` - see `step_grid_ops.scheduleNote`.
@@ -1588,6 +1588,25 @@ test "humanizeVelocity jitters active hits within bounds; 0% is a no-op" {
 
     // At least one of the two hits actually moved.
     try std.testing.expect(dm.stepVel(0, 0) != 100 or dm.stepVel(1, 4) != 60);
+}
+
+test "humanizeVelocity scales jitter to each hit and keeps silent hits silent" {
+    var transport: Transport = .{ .sample_rate = 48_000 };
+    var dm = try testBlankMachine(&transport);
+    defer dm.deinit();
+    dm.setStepCount(8);
+    dm.fillPad(0);
+    for (0..8) |i| dm.setStepVel(0, @intCast(i), 20);
+    dm.setStepVel(0, 0, 0);
+
+    dm.humanizeVelocity(0, 1);
+    try std.testing.expectEqual(0, dm.stepVel(0, 0));
+    dm.humanizeVelocity(20, 42);
+    try std.testing.expectEqual(0, dm.stepVel(0, 0));
+    for (1..8) |i| {
+        const vel = dm.stepVel(0, @intCast(i));
+        try std.testing.expect(vel >= 16 and vel <= 24);
+    }
 }
 
 test "humanizeVelocity ignores non-finite amounts" {

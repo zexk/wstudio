@@ -292,6 +292,7 @@ pub fn dedupe(self: *PatternPlayer, sel: Sel) u16 {
                     (@abs(b.duration_beat - a.duration_beat) < 1e-9 and b.velocity > a.velocity) or
                     (tie and j > i);
                 if (!better) continue;
+                self.queueNoteOff(a.pitch);
                 self.notes[i] = self.notes[self.note_count - 1];
                 self.note_count -= 1;
                 removed += 1;
@@ -351,14 +352,10 @@ pub fn chop(self: *PatternPlayer, sel: Sel, step_beats: f64) ?u16 {
         self.notes[i].duration_beat = step_beats;
         for (1..pieces) |p| {
             const start = n.start_beat + @as(f64, @floatFromInt(p)) * step_beats;
-            self.notes[self.note_count] = .{
-                .pitch = n.pitch,
-                .start_beat = start,
-                .duration_beat = @min(step_beats, end - start),
-                .velocity = n.velocity,
-                .art = n.art,
-                .pitch_bend = n.pitch_bend,
-            };
+            var piece = n;
+            piece.start_beat = start;
+            piece.duration_beat = @min(step_beats, end - start);
+            self.notes[self.note_count] = piece;
             self.note_count += 1;
         }
     }
@@ -378,36 +375,29 @@ pub fn flam(self: *PatternPlayer, sel: Sel, offset_beats: f64, repeats: u8) ?u16
     if (!std.math.isFinite(offset_beats) or offset_beats == 0.0 or repeats == 0) return 0;
     while (!self.notes_lock.tryLock()) std.atomic.spinLoopHint();
     defer self.notes_lock.unlock();
-    var in_range: usize = 0;
-    for (self.notes[0..self.note_count]) |n| {
-        if (sel.contains(n)) in_range += 1;
-    }
-    if (in_range == 0) return 0;
-    if (self.note_count + in_range * repeats > max_notes) return null;
-
+    // Stage only in-bounds echoes in the unused tail. Publish the new
+    // length once they all fit, so overflow leaves the pattern intact.
     const step = @abs(offset_beats);
     const original = self.note_count;
-    var added: u16 = 0;
+    var count = original;
     for (self.notes[0..original]) |n| {
         if (!sel.contains(n)) continue;
         for (1..@as(usize, repeats) + 1) |r| {
             const delta = @as(f64, @floatFromInt(r)) * step;
             const start = if (offset_beats > 0.0) n.start_beat + delta else n.start_beat - delta;
             if (start < 0.0 or start >= self.length_beats) continue;
+            if (count == max_notes) return null;
             const fade = 1.0 - 0.25 * @as(f32, @floatFromInt(r));
-            self.notes[self.note_count] = PatternPlayer.sanitizeNote(.{
-                .pitch = n.pitch,
-                .start_beat = start,
-                .duration_beat = @min(n.duration_beat, step),
-                .velocity = @max(0.05, n.velocity * fade),
-                .art = n.art,
-                .pitch_bend = n.pitch_bend,
-            });
-            self.note_count += 1;
-            added += 1;
+            var echo = n;
+            echo.start_beat = start;
+            echo.duration_beat = @min(n.duration_beat, step);
+            echo.velocity = @max(0.05, n.velocity * fade);
+            self.notes[count] = PatternPlayer.sanitizeNote(echo);
+            count += 1;
         }
     }
-    return added;
+    self.note_count = count;
+    return count - original;
 }
 
 /// Spread every chord `sel` covers into an arpeggio: the notes sharing a

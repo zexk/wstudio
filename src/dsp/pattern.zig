@@ -585,13 +585,12 @@ pub const PatternPlayer = struct {
     pub const remapPitch = pattern_transforms.remapPitch;
     pub const setLengths = pattern_transforms.setLengths;
 
-    /// How many `step_beats` pieces `duration_beat` chops into: always at
-    /// least one, and capped at the pattern's own capacity so an absurdly
-    /// small step can't produce a piece count no pattern could hold anyway.
+    /// Count one past capacity so a single long note can overflow the
+    /// pattern even after discarding pieces beyond the loop end.
     pub fn pieceCount(duration_beat: f64, step_beats: f64) usize {
         if (duration_beat <= step_beats + 1e-9) return 1;
         const n = @ceil(duration_beat / step_beats - 1e-9);
-        return @intFromFloat(@max(1.0, @min(n, @as(f64, @floatFromInt(max_notes)))));
+        return @intFromFloat(@max(1.0, @min(n, @as(f64, @floatFromInt(max_notes + 1)))));
     }
 
     pub fn queueNoteOff(self: *PatternPlayer, pitch: u7) void {
@@ -612,12 +611,13 @@ pub const PatternPlayer = struct {
         var prng = std.Random.DefaultPrng.init(seed);
         const rand = prng.random();
         const frac = std.math.clamp(amount_pct, 0.0, 100.0) / 100.0;
-        const max_start = @max(0.0, self.length_beats - step_beats);
+        const max_start = std.math.nextAfter(f64, self.length_beats, 0);
         for (self.notes[0..self.note_count]) |*n| {
             const dt = (rand.float(f64) * 2.0 - 1.0) * frac * step_beats;
             n.start_beat = std.math.clamp(n.start_beat + dt, 0.0, max_start);
             const dv = (rand.float(f32) * 2.0 - 1.0) * @as(f32, @floatCast(frac));
-            n.velocity = std.math.clamp(n.velocity + dv, 0.05, 1.0);
+            // Imported velocities can sit below the editor's minimum.
+            n.velocity = std.math.clamp(n.velocity * (1.0 + dv), @min(n.velocity, 0.05), 1.0);
         }
     }
 
@@ -750,16 +750,27 @@ pub const PatternPlayer = struct {
         hi: f64,
         swing_pct: f32,
     ) void {
-        // note_offs first so same-pitch re-triggers work correctly
+        // A live timing edit can move a note-off behind the playhead.
+        // Count tails crossing this block so only surplus voices release
+        // before any same-pitch retriggers.
+        var held: [128]u16 = @splat(0);
         for (notes) |n| {
             if (self.sounding[n.pitch] == 0) continue;
             const swung = swungBeat(n.start_beat, swing_pct);
             const off = self.blockBeat(swung + n.duration_beat, loop_beats, lo);
+            const start = self.blockBeat(swung, loop_beats, lo);
             if (off >= lo and off < hi) {
-                const start = self.blockBeat(swung, loop_beats, lo);
                 if (start >= lo and start + n.duration_beat < hi) continue;
                 self.target.sendEvent(.{ .note_off = .{ .note = n.pitch } });
                 self.sounding[n.pitch] -= 1;
+            } else if (!self.song_mode and (off < start or n.duration_beat >= loop_beats)) {
+                held[n.pitch] += 1;
+            }
+        }
+        if (!self.song_mode) {
+            for (&self.sounding, held, 0..) |*count, keep, pitch| {
+                while (count.* > keep) : (count.* -= 1)
+                    self.target.sendEvent(.{ .note_off = .{ .note = @intCast(pitch) } });
             }
         }
         for (notes) |n| {
@@ -1291,7 +1302,7 @@ test "chop splits notes into grid pieces, refuses when it would overflow" {
     var transport: Transport = .{ .sample_rate = 48_000 };
     var pp = PatternPlayer.init(synth.device(), &transport);
     pp.length_beats = 4.0;
-    pp.addNote(.{ .pitch = 60, .start_beat = 0.0, .duration_beat = 1.0, .velocity = 0.4 });
+    pp.addNote(.{ .pitch = 60, .start_beat = 0.0, .duration_beat = 1.0, .velocity = 0.4, .channel = 9, .midi_track = 3 });
     pp.addNote(.{ .pitch = 64, .start_beat = 2.0, .duration_beat = 0.25 }); // already one piece
 
     try std.testing.expectEqual(@as(?u16, 3), pp.chop(.{ .lo_beat = 0.0, .hi_beat = 4.0 }, 0.25));
@@ -1300,6 +1311,8 @@ test "chop splits notes into grid pieces, refuses when it would overflow" {
         const piece = pp.noteAt(60, start) orelse return error.MissingPiece;
         try std.testing.expectApproxEqAbs(@as(f64, 0.25), piece.duration_beat, 1e-9);
         try std.testing.expectApproxEqAbs(@as(f32, 0.4), piece.velocity, 1e-6); // velocity rides along
+        try std.testing.expectEqual(9, piece.channel);
+        try std.testing.expectEqual(3, piece.midi_track);
     }
 
     // A ragged tail keeps its remainder instead of overshooting the end.
@@ -1317,6 +1330,25 @@ test "chop splits notes into grid pieces, refuses when it would overflow" {
     for (0..300) |i| pp.addNote(.{ .pitch = 60, .start_beat = @as(f64, @floatFromInt(i)) * 0.01, .duration_beat = 1.0 });
     try std.testing.expectEqual(@as(?u16, null), pp.chop(.{ .lo_beat = 0.0, .hi_beat = 4.0 }, 0.25));
     try std.testing.expectEqual(@as(u16, 300), pp.note_count);
+}
+
+test "chop refuses a single note longer than the pattern capacity" {
+    var synth = try testSynth();
+    defer synth.deinit();
+    var transport: Transport = .{ .sample_rate = 48_000 };
+    var pp = PatternPlayer.init(synth.device(), &transport);
+    pp.length_beats = 20;
+    const whole: Sel = .{ .lo_beat = 0, .hi_beat = 20 };
+    pp.addNote(.{ .pitch = 60, .start_beat = 0, .duration_beat = 20 });
+
+    try std.testing.expectEqual(@as(?u16, null), pp.chop(whole, 1.0 / 32.0));
+    try std.testing.expectEqual(1, pp.note_count);
+    try std.testing.expectEqual(20, pp.notes[0].duration_beat);
+
+    pp.length_beats = 16;
+    try std.testing.expectEqual(max_notes - 1, pp.chop(whole, 1.0 / 32.0).?);
+    try std.testing.expectEqual(max_notes, pp.note_count);
+    try std.testing.expectEqual(16, pp.contentEndBeat());
 }
 
 test "limitPitch folds notes into range by octaves, clamps a sub-octave range" {
@@ -1392,12 +1424,14 @@ test "flam echoes notes at fading velocity, either side of the beat" {
     var transport: Transport = .{ .sample_rate = 48_000 };
     var pp = PatternPlayer.init(synth.device(), &transport);
     pp.length_beats = 4.0;
-    pp.addNote(.{ .pitch = 60, .start_beat = 1.0, .duration_beat = 1.0, .velocity = 0.8 });
+    pp.addNote(.{ .pitch = 60, .start_beat = 1.0, .duration_beat = 1.0, .velocity = 0.8, .channel = 7, .midi_track = 2 });
 
     try std.testing.expectEqual(@as(?u16, 2), pp.flam(.{ .lo_beat = 0.0, .hi_beat = 4.0 }, 0.25, 2));
     try std.testing.expectEqual(@as(u16, 3), pp.note_count);
     const first = pp.noteAt(60, 1.25).?;
     const second = pp.noteAt(60, 1.5).?;
+    try std.testing.expectEqual(7, first.channel);
+    try std.testing.expectEqual(2, second.midi_track);
     try std.testing.expectApproxEqAbs(@as(f32, 0.6), first.velocity, 1e-6); // 0.8 * 0.75
     try std.testing.expectApproxEqAbs(@as(f32, 0.4), second.velocity, 1e-6); // 0.8 * 0.5
     // Copies are clipped to the offset so they don't swallow the beat.
@@ -1418,6 +1452,22 @@ test "flam echoes notes at fading velocity, either side of the beat" {
     for (0..300) |i| pp.addNote(.{ .pitch = 60, .start_beat = @as(f64, @floatFromInt(i)) * 0.01, .duration_beat = 0.1 });
     try std.testing.expectEqual(@as(?u16, null), pp.flam(.{ .lo_beat = 0.0, .hi_beat = 4.0 }, 0.25, 1));
     try std.testing.expectEqual(@as(u16, 300), pp.note_count);
+}
+
+test "flam counts only echoes inside the loop against capacity" {
+    var synth = try testSynth();
+    defer synth.deinit();
+    var transport: Transport = .{ .sample_rate = 48_000 };
+    var pp = PatternPlayer.init(synth.device(), &transport);
+    pp.length_beats = 8;
+    const whole: Sel = .{ .lo_beat = 0, .hi_beat = 8 };
+    for (0..172) |i| pp.addNote(.{ .pitch = 60, .start_beat = @as(f64, @floatFromInt(i)) / 32, .duration_beat = 0.02 });
+
+    try std.testing.expectEqual(@as(?u16, null), pp.flam(whole, 0.0625, 2));
+    try std.testing.expectEqual(172, pp.note_count);
+    // Two first echoes and four second echoes fall before beat zero.
+    try std.testing.expectEqual(@as(?u16, 338), pp.flam(whole, -0.0625, 2));
+    try std.testing.expectEqual(510, pp.note_count);
 }
 
 test "arpeggiate deals chords out one step per note, up and down" {
@@ -1541,6 +1591,35 @@ test "humanize jitters timing/velocity within bounds; 0% is a no-op" {
         pp.notes[0].velocity != 0.8 or pp.notes[1].velocity != 0.5,
         // zig fmt: on
     );
+}
+
+test "humanize respects the timing amount inside the last grid step" {
+    var synth = try testSynth();
+    defer synth.deinit();
+    var transport: Transport = .{ .sample_rate = 48_000 };
+    var pp = PatternPlayer.init(synth.device(), &transport);
+    pp.addNote(.{ .pitch = 60, .start_beat = 3.99, .duration_beat = 0.01 });
+    const original = pp.notes[0];
+    pp.humanize(0, 0.25, 1);
+    try std.testing.expectEqualDeep(original, pp.notes[0]);
+
+    pp.humanize(10, 0.25, 42);
+    try std.testing.expect(@abs(pp.notes[0].start_beat - original.start_beat) <= 0.025);
+    try std.testing.expect(pp.notes[0].start_beat < pp.length_beats);
+}
+
+test "humanize scales velocity jitter to the original note" {
+    var synth = try testSynth();
+    defer synth.deinit();
+    var transport: Transport = .{ .sample_rate = 48_000 };
+    var pp = PatternPlayer.init(synth.device(), &transport);
+    for (0..8) |i| pp.addNote(.{ .pitch = @intCast(i + 60), .start_beat = 1, .duration_beat = 1, .velocity = 0.1 });
+    pp.addNote(.{ .pitch = 70, .start_beat = 2, .duration_beat = 1, .velocity = 0.02 });
+    pp.humanize(0, 0.25, 1);
+    try std.testing.expectEqual(@as(f32, 0.02), pp.notes[8].velocity);
+    pp.humanize(20, 0.25, 42);
+    try std.testing.expect(@abs(pp.notes[8].velocity - 0.02) <= 0.004001);
+    for (pp.notes[0..8]) |n| try std.testing.expect(@abs(n.velocity - 0.1) <= 0.020001);
 }
 
 test "humanize ignores invalid parameters" {
@@ -1690,6 +1769,51 @@ test "clearing notes releases a sounding note" {
     try std.testing.expectEqual(@as(u16, 0), pp.note_count);
 }
 
+test "live timing edits release notes moved past the playhead and keep overlapping tails" {
+    var synth = try testSynth();
+    defer synth.deinit();
+    var transport: Transport = .{ .sample_rate = 48_000, .playing = true, .position_frames = 7200 };
+    var pp = PatternPlayer.init(synth.device(), &transport);
+    pp.addNote(.{ .pitch = 60, .start_beat = 0.3, .duration_beat = 0.04 });
+    pp.addNote(.{ .pitch = 60, .start_beat = 0.3, .duration_beat = 1 });
+    var buf = [_]types.Sample{0} ** 512;
+    pp.processBlock(&buf);
+    try std.testing.expectEqual(2, pp.sounding[60]);
+
+    // The short note now ends at beat 0.29, behind the playhead.
+    pp.quantize(0.25, 100);
+    transport.advance(256);
+    pp.processBlock(&buf);
+    try std.testing.expectEqual(1, pp.sounding[60]);
+
+    pp.notes[1].duration_beat = 0.05;
+    transport.advance(256);
+    pp.processBlock(&buf);
+    try std.testing.expectEqual(0, pp.sounding[60]);
+}
+
+test "changing swing mid-note cannot double the next attack" {
+    var synth = try testSynth();
+    defer synth.deinit();
+    var transport: Transport = .{ .sample_rate = 48_000, .playing = true, .position_frames = 6000 };
+    var pp = PatternPlayer.init(synth.device(), &transport);
+    pp.addNote(.{ .pitch = 60, .start_beat = 0.25, .duration_beat = 0.25 });
+    var buf = [_]types.Sample{0} ** 512;
+    pp.processBlock(&buf);
+    try std.testing.expectEqual(1, pp.sounding[60]);
+    pp.setSwing(75);
+    for (0..12) |_| {
+        transport.advance(256);
+        pp.processBlock(&buf);
+    }
+    try std.testing.expectEqual(1, pp.sounding[60]);
+    for (0..24) |_| {
+        transport.advance(256);
+        pp.processBlock(&buf);
+    }
+    try std.testing.expectEqual(0, pp.sounding[60]);
+}
+
 test "time-sliding a sounding note chokes it instead of stranding its note_off" {
     var synth = try testSynth();
     defer synth.deinit();
@@ -1729,6 +1853,27 @@ test "doubleLength copies the pattern after itself and doubles the loop" {
     pp.note_count = max_notes / 2 + 1;
     try std.testing.expect(!pp.doubleLength());
     try std.testing.expectApproxEqAbs(@as(f64, 8.0), pp.length_beats, 1e-9);
+}
+
+test "dedupe cannot strand a sounding duplicate past the surviving note" {
+    var synth = try testSynth();
+    defer synth.deinit();
+    var transport: Transport = .{ .sample_rate = 48_000, .playing = true };
+    var pp = PatternPlayer.init(synth.device(), &transport);
+    pp.addNote(.{ .pitch = 60, .start_beat = 0, .duration_beat = 0.125 });
+    pp.addNote(.{ .pitch = 60, .start_beat = 0, .duration_beat = 0.25 });
+    pp.addNote(.{ .pitch = 64, .start_beat = 0, .duration_beat = 1 });
+
+    var buf = [_]types.Sample{0} ** 512;
+    pp.processBlock(&buf);
+    try std.testing.expectEqual(2, pp.sounding[60]);
+    try std.testing.expectEqual(1, pp.dedupe(.{ .lo_beat = 0, .hi_beat = 4 }));
+    for (0..24) |_| {
+        transport.advance(256);
+        pp.processBlock(&buf);
+    }
+    try std.testing.expectEqual(0, pp.sounding[60]);
+    try std.testing.expectEqual(1, pp.sounding[64]);
 }
 
 test "dedupe keeps the longest of each stacked pile" {

@@ -113,13 +113,10 @@ pub const Pad = struct {
     /// both are set - see `playMode`.
     retrig: bool = false,
 
-    /// Free-running per-pad LFO (see `dsp/lfo.zig`). Ticked once per block
-    /// by the owning engine's `processBlock` (mutable access - `renderVoice`
-    /// only ever borrows `*const Pad`), then read here by `renderVoice` to
-    /// offset whichever field `mod_dest` names. Phase alone, not persisted
-    /// as meaningful state - a reload resumes at phase 0, same as any FX
-    /// unit's own `Lfo` on project load.
+    /// Free-running phase shared by every voice on this pad. ModSlices
+    /// keeps its control interval aligned across hits and buffer splits.
     mod_lfo: Lfo = .{},
+    mod_frames: u32 = 0,
     /// LFO rate in Hz (0.02..20).
     mod_rate_hz: f32 = 2.0,
     /// LFO depth (0..1), scales the bipolar sample before it's added to
@@ -487,6 +484,8 @@ pub const Voice = struct {
     /// advances by the pitch rate each output frame. Read position within the
     /// clip is derived from this plus the pad's region start (or end, reversed).
     played: f64 = 0,
+    /// Gate and envelope time must survive pitch and stretch changes.
+    out_played: f64 = 0,
     /// Frame offset within the current block where this voice starts.
     /// 0 for voices continuing from a previous block.
     block_start: u32 = 0,
@@ -544,8 +543,9 @@ pub fn release(voice: *Voice) void {
 /// level the stolen voice was mid-cycle. No-op for a free slot, and for a
 /// voice that never wrote a sample.
 pub fn carryStealTail(fresh: *Voice, stolen: Voice) void {
-    if (!stolen.active) return;
-    carryTailPair(fresh, stolen.prev_l, stolen.prev_r);
+    var tail: ChokeTail = .{};
+    tail.add(&stolen);
+    tail.carry(fresh);
 }
 
 /// A choke can interrupt several voices, even in the middle of a fade.
@@ -553,12 +553,19 @@ pub const ChokeTail = struct {
     left: f32 = 0,
     right: f32 = 0,
 
+    fn add(self: *ChokeTail, v: *const Voice) void {
+        if (v.active) {
+            self.left += v.prev_l;
+            self.right += v.prev_r;
+        }
+        self.left += v.steal_tail_l * v.steal_fade;
+        self.right += v.steal_tail_r * v.steal_fade;
+    }
+
     pub fn cut(self: *ChokeTail, voices: anytype) void {
         for (voices) |*voice| {
-            if (!voice.active) continue;
-            const v = &voice.v;
-            self.left += v.prev_l + v.steal_tail_l * v.steal_fade;
-            self.right += v.prev_r + v.steal_tail_r * v.steal_fade;
+            if (!voice.active and voice.v.steal_fade == 0) continue;
+            self.add(&voice.v);
             voice.* = .{};
         }
     }
@@ -579,9 +586,8 @@ pub fn carryTailPair(fresh: *Voice, l: f32, r: f32) void {
 }
 
 /// Release a gated voice that has held for its own `hold_frames`.
-/// `out_played` is output frames rendered since the trigger.
-fn releaseAtHold(voice: *Voice, out_played: f64) void {
-    if (voice.hold_frames >= 0.0 and out_played >= voice.hold_frames) release(voice);
+fn releaseAtHold(voice: *Voice) void {
+    if (voice.hold_frames >= 0.0 and voice.out_played >= voice.hold_frames) release(voice);
 }
 
 const FilterState = struct {
@@ -647,27 +653,44 @@ fn gateLevel(release_frames: f64, sr: f64, release_s: f32, curve: f32) f32 {
 
 const StretchState = struct {
     active: bool = false,
-    /// Current grain's source-frame anchor.
+    /// Current grain's next source frame.
     cur_src: f64 = 0,
-    /// Requested-ratio anchor. Correlation searches around this timeline so
+    /// Requested-ratio cursor. Correlation searches around this timeline so
     /// alignment offsets cannot accumulate into duration drift.
     ideal_src: f64 = 0,
-    /// Outgoing grain's natural (no-jump) continuation anchor.
+    /// Outgoing grain's next source frame during the crossfade.
     prev_src: f64 = 0,
     has_prev: bool = false,
     /// Output frames produced since the last grain hop.
     out_in_grain: u32 = 0,
-    /// Literal output-frame counter since trigger, for envelope timing.
-    out_played: f64 = 0,
 };
 
-/// Advance a pad's shared per-block LFO phase, gated on `mod_dest != .off`
-/// exactly like `renderVoice`'s `mod_val` gate. Call once per block, not per
-/// voice - see the callers in Sampler.processBlock/Slicer.processBlock for
-/// why (keeps simultaneous voices on the same pad in phase).
-pub fn tickModLfo(pad: *Pad, sr: f64) void {
-    if (pad.mod_dest != .off) pad.mod_lfo.tick(pad.mod_rate_hz / @as(f32, @floatCast(sr)));
-}
+/// Sample modulation on a fixed clock so a different buffer size or a
+/// retrigger doesn't change the rate. Each span shares pitch and filter
+/// coefficients, keeping their calculation out of the sample loop.
+pub const ModSlices = struct {
+    pad: *Pad,
+    buf: []Sample,
+    sr: f64,
+
+    pub fn next(self: *ModSlices) ?[]Sample {
+        const interval = 32;
+        const pad = self.pad;
+        if (pad.mod_frames == interval) {
+            pad.mod_lfo.tick(interval * pad.mod_rate_hz / @as(f32, @floatCast(@max(self.sr, 1))));
+            pad.mod_frames = 0;
+        }
+        if (self.buf.len < 2) return null;
+        var frames: u32 = @intCast(self.buf.len / 2);
+        if (pad.mod_dest != .off) {
+            frames = @min(frames, interval - pad.mod_frames);
+            pad.mod_frames += frames;
+        }
+        const span = self.buf[0 .. frames * 2];
+        self.buf = self.buf[span.len..];
+        return span;
+    }
+};
 
 /// Play one pad voice into `buf`: fractional pitched read with linear
 /// interpolation, region trim, optional reverse, amp ADSR + release fade,
@@ -681,6 +704,12 @@ pub fn renderVoice(
     sr: f64,
 ) void {
     const sample_rate = @max(sr, 1.0);
+    if (voice.block_start >= frames) {
+        voice.block_start -= frames;
+        return;
+    }
+
+    defer voice.block_start = 0;
 
     // ~1ms declick for the waveform this voice interrupted by stealing its
     // slot (see `carryStealTail`). Ahead of every early return below, since a
@@ -695,24 +724,21 @@ pub fn renderVoice(
         }
         if (voice.steal_fade < 0.0) voice.steal_fade = 0.0;
     }
+    // A very short replacement can finish before the stolen voice's fade.
+    if (!voice.active) return;
     const len = pad.samples.len;
     // zig fmt: off
     if (len == 0) { voice.active = false; return; }
     const len_f: f64 = @floatFromInt(len);
 
-    // Resolve the play region in source frames. Guard against an inverted
-    // or empty selection.
-    const lo = std.math.clamp(@as(f64, pad.start_norm), 0.0, 1.0) * len_f;
-    const hi = std.math.clamp(@as(f64, pad.end_norm), 0.0, 1.0) * len_f;
+    // Adjacent slices must agree on which frame owns a fractional cut.
+    const lo = @round(std.math.clamp(@as(f64, pad.start_norm), 0.0, 1.0) * len_f);
+    const hi = @round(std.math.clamp(@as(f64, pad.end_norm), 0.0, 1.0) * len_f);
     const region_len = hi - lo;
-    if (region_len <= 1.0) { voice.active = false; return; }
+    if (region_len <= 0.0) { voice.active = false; return; }
     // zig fmt: on
 
-    // The per-pad LFO offsets exactly one of pitch/gain/pan/filter - `.off`
-    // (every pad's default) keeps `mod_val` at 0, so every line below is
-    // byte-identical to before this modulation existed. `mod_lfo.phase` was
-    // already advanced for this block by the owning engine's `processBlock`
-    // (mutable access `renderVoice` doesn't have); this only reads it.
+    // Every voice uses the pad's phase at the start of this span.
     const mod_val: f32 = if (pad.mod_dest == .off) 0.0 else pad.mod_lfo.sample(pad.mod_shape) * pad.mod_depth;
 
     const semis: f64 = @as(f64, pad.pitch_semitones) + @as(f64, @floatFromInt(voice.tune)) +
@@ -730,6 +756,9 @@ pub fn renderVoice(
     const gl: f32 = pad.gain * mod_gain_mult * voice.vel * @min(1.0, 1.0 - mod_pan);
     const gr: f32 = pad.gain * mod_gain_mult * voice.vel * @min(1.0, 1.0 + mod_pan);
 
+    const mod_filter: f32 = if (pad.mod_dest == .filter) std.math.clamp(pad.filter + mod_val, -1.0, 1.0) else pad.filter;
+    const fc = filterCoef(mod_filter, sample_rate);
+
     // WSOLA time-stretch: only when requested and the region holds at least
     // two grains' worth of material - otherwise fall through to the plain
     // path below unchanged (byte-for-byte identical at stretch_ratio == 1.0).
@@ -739,18 +768,13 @@ pub fn renderVoice(
                 .active = true,
                 .cur_src = if (pad.reverse) hi - 1.0 - voice.played else lo + voice.played,
                 .ideal_src = if (pad.reverse) hi - 1.0 - voice.played else lo + voice.played,
-                .out_played = voice.played / rate,
             };
         }
-        renderVoiceStretched(voice, pad, buf, channels, frames, sample_rate, lo, hi, rate, gl, gr);
+        renderVoiceStretched(voice, pad, buf, channels, frames, sample_rate, lo, hi, rate, gl, gr, fc);
         return;
     }
     voice.stretch.active = false;
 
-    // Stretched playback (above) never reaches this filter application - a
-    // pre-existing gap this modulation inherits rather than fixes.
-    const mod_filter: f32 = if (pad.mod_dest == .filter) std.math.clamp(pad.filter + mod_val, -1.0, 1.0) else pad.filter;
-    const fc = filterCoef(mod_filter, sample_rate);
     // A loop needs something to end the voice: a note-off (gate play mode) or
     // the sequenced step's own length. A latched one-shot has neither, so it
     // ignores the loop mode rather than ringing forever and hogging a voice
@@ -765,16 +789,18 @@ pub fn renderVoice(
         // zig fmt: off
         if (loop == .off and voice.played >= region_len) { voice.active = false; break; }
         // zig fmt: on
-        if (gated) releaseAtHold(voice, voice.played / rate);
+        if (gated) releaseAtHold(voice);
         const gate_g = if (gated) gateLevel(voice.release_frames, sample_rate, pad.release_s * voice.art.release_scale, pad.env_curve) else 1.0;
         // zig fmt: off
         if (gate_g <= 0.0) { voice.active = false; break; }
         // zig fmt: on
 
-        // Read position within the clip for this voice's progress.
-        const pos = loopPos(voice.played, region_len, loop);
-        const rp: f64 = if (pad.reverse) (hi - 1.0 - pos) else (lo + pos);
-        const s = sampleAt(pad.samples, rp);
+        // Reflect sample centres so each endpoint gets equal time. Keep
+        // both interpolation taps inside the cut even at fractional rates.
+        const centre: f64 = if (loop == .ping_pong) 0.5 else 0;
+        const pos = loopPos(voice.played + centre, region_len, loop) - centre;
+        const rp = if (pad.reverse) hi - 1.0 - pos else lo + pos;
+        const s = sampleAt(pad.samples, std.math.clamp(rp, lo, hi - 1.0));
 
         // Envelope (output time): attack/decay/sustain on the body, a
         // release fade over the final `release_s` of the region, and the
@@ -784,7 +810,7 @@ pub fn renderVoice(
         // voice skips them: it has no region end to fade at (and `left_out`
         // goes negative past the first pass). Its fade-out is `gate_g`, from
         // the note-off that actually ends it.
-        const t_out = voice.played / rate / sample_rate;
+        const t_out = voice.out_played / sample_rate;
         const left_out = (region_len - voice.played) / rate / sample_rate;
         const env = adsrLevel(t_out, pad.attack_s, pad.decay_s, pad.sustain, pad.env_curve) *
             curvedRamp(t_out, pad.fade_in_s, pad.fade_curve) *
@@ -797,9 +823,9 @@ pub fn renderVoice(
         buf[i * channels + 1] += voice.prev_r;
 
         voice.played += rate;
+        voice.out_played += 1.0;
         if (voice.release_frames >= 0.0) voice.release_frames += 1.0;
     }
-    voice.block_start = 0;
 }
 
 fn grainFrames(sr: f64, method: WarpMethod) f64 {
@@ -840,88 +866,73 @@ fn renderVoiceStretched(
     rate: f64,
     gl: f32,
     gr: f32,
+    fc: FilterCoef,
 ) void {
     const dir: f64 = if (pad.reverse) -1.0 else 1.0;
     const ha = hopFrames(sr, pad.warp_method);
     const ha_i: u32 = @intFromFloat(@max(1.0, @round(ha)));
     const search_r = searchRadiusFrames(sr, pad.warp_method);
     const stretch_ratio: f64 = @max(0.01, @as(f64, pad.stretch_ratio));
+    const step = dir * rate;
+    const ideal_step = step / stretch_ratio;
 
     const st = &voice.stretch;
-    if (st.out_played == 0.0) {
-        st.cur_src = if (pad.reverse) hi - 1.0 else lo;
-        st.ideal_src = st.cur_src;
-    }
 
-    const fc = filterCoef(pad.filter, sr);
     // Same "a loop needs an ending" rule the plain path applies - see
     // `renderVoice`. Ping-pong degrades to a forward loop here: reversing
     // `dir` mid-stream would also have to re-anchor the correlation search
-    // against a window it has never seen, the same class of gap this path
-    // already has for the tone filter.
+    // against a window it has never seen.
     const loop: LoopMode = if (pad.gate or voice.hold_frames >= 0.0) pad.loop else .off;
     const gated = pad.gate or loop != .off;
 
     const start = voice.block_start;
     var i: usize = start;
     while (i < frames) : (i += 1) {
-        // Start a new grain once the current one has played out its hop.
-        if (st.out_in_grain >= ha_i) {
-            const advance = dir * ha * rate;
-            const prev_src = st.cur_src + advance;
-            st.ideal_src += advance / stretch_ratio;
-            const nominal_src = st.ideal_src;
-            st.prev_src = prev_src;
-            st.cur_src = searchBestAlign(pad.samples, prev_src, nominal_src, search_r, ha, dir, lo, hi, pad.warp_method, sr);
-            st.has_prev = true;
-            st.out_in_grain = 0;
-        }
-
-        const grain_off = dir * @as(f64, @floatFromInt(st.out_in_grain)) * rate;
-        var cur_read = st.cur_src + grain_off;
-
-        // Region exhaustion, derived from the actual read position rather
-        // than an accumulated counter - naturally absorbs a grain hop that
-        // overshoots the region end.
-        var remaining_src: f64 = if (pad.reverse) (cur_read - lo) else (hi - cur_read);
-        if (remaining_src <= 0.0) {
+        // A correlation match may lead or lag the requested timeline.
+        // Only the latter determines the release fade and loop boundary.
+        var remaining_src = if (pad.reverse) st.ideal_src - lo + 1 else hi - st.ideal_src;
+        // A non-binary increment (e.g. 1/3) can leave a fraction of a
+        // millionth of an output frame at an otherwise exact boundary.
+        if (remaining_src <= @abs(ideal_step) * 1e-6) {
             if (loop == .off) {
                 voice.active = false;
                 break;
             }
-            // Restart the region as a fresh grain rather than crossfading
-            // across the seam - `prev_src` points past the region end, so
-            // the outgoing grain has nothing left to fade from.
-            st.cur_src = if (pad.reverse) hi - 1.0 else lo;
-            st.ideal_src = st.cur_src;
+            // Keep fractional overshoot so successive loops stay in time.
+            remaining_src = hi - lo - @mod(@max(0, -remaining_src), hi - lo);
+            st.ideal_src = if (pad.reverse) lo - 1 + remaining_src else hi - remaining_src;
+            st.cur_src = st.ideal_src;
             st.has_prev = false;
             st.out_in_grain = 0;
-            cur_read = st.cur_src;
-            remaining_src = if (pad.reverse) (cur_read - lo) else (hi - cur_read);
+        } else if (st.out_in_grain >= ha_i) {
+            st.prev_src = st.cur_src;
+            const match = searchBestAlign(pad.samples, st.prev_src, st.ideal_src, search_r, ha, dir, lo, hi, pad.warp_method, sr);
+            // Leave material for the next overlap, or just enough to play
+            // out the final partial grain without freezing on the last tap.
+            const span = @min(hi - lo, 2 * ha * rate, remaining_src * stretch_ratio);
+            st.cur_src = if (pad.reverse) @max(match, lo + span - 1) else @min(match, hi - span);
+            st.has_prev = true;
+            st.out_in_grain = 0;
         }
-        if (gated) releaseAtHold(voice, st.out_played);
+        if (gated) releaseAtHold(voice);
         const gate_g = if (gated) gateLevel(voice.release_frames, sr, pad.release_s * voice.art.release_scale, pad.env_curve) else 1.0;
         if (gate_g <= 0.0) {
             voice.active = false;
             break;
         }
 
-        var s = sampleAt(pad.samples, std.math.clamp(cur_read, lo, hi - 1.0));
+        var s = sampleAt(pad.samples, std.math.clamp(st.cur_src, lo, hi - 1.0));
         if (st.has_prev and st.out_in_grain < ha_i) {
-            const prev_read = st.prev_src + grain_off;
-            const old = sampleAt(pad.samples, std.math.clamp(prev_read, lo, hi - 1.0));
+            const old = sampleAt(pad.samples, std.math.clamp(st.prev_src, lo, hi - 1.0));
             const frac: f32 = @floatCast(@as(f64, @floatFromInt(st.out_in_grain)) / ha);
             s = old * (1.0 - frac) + s * frac;
         }
 
-        // Envelope (output time): `out_played` counts real output frames
-        // directly (stretch already folded in, unlike the plain path's
-        // `played/rate`), and `left_out` converts the remaining *source*
-        // frames back to output seconds via the same stretch factor.
+        // Convert remaining source frames to output seconds for the fades.
         // A looping voice skips the two remaining-time ramps for the reason
         // the plain path's envelope spells out - they fade a region end this
         // voice keeps passing straight through.
-        const t_out = st.out_played / sr;
+        const t_out = voice.out_played / sr;
         const left_out = remaining_src * stretch_ratio / rate / sr;
         const env = adsrLevel(t_out, pad.attack_s, pad.decay_s, pad.sustain, pad.env_curve) *
             curvedRamp(t_out, pad.fade_in_s, pad.fade_curve) *
@@ -934,12 +945,15 @@ fn renderVoiceStretched(
         buf[i * channels + 1] += voice.prev_r;
 
         st.out_in_grain += 1;
-        st.out_played += 1.0;
+        voice.out_played += 1.0;
         if (voice.release_frames >= 0.0) voice.release_frames += 1.0;
-        const next_read = st.cur_src + dir * @as(f64, @floatFromInt(st.out_in_grain)) * rate;
-        voice.played = if (pad.reverse) hi - 1.0 - next_read else next_read - lo;
+        // A pitch change affects only subsequent frames, including during
+        // a crossfade. Both grains have already travelled at the old rate.
+        st.cur_src += step;
+        st.prev_src += step;
+        st.ideal_src += ideal_step;
+        voice.played = if (pad.reverse) hi - 1.0 - st.cur_src else st.cur_src - lo;
     }
-    voice.block_start = 0;
 }
 
 /// Search `[-search_r, +search_r]` source frames around `nominal_src` for the
@@ -1315,6 +1329,57 @@ test "renderVoice applies fade-in and fade-out ramps on top of the ADSR" {
     try testing.expectApproxEqAbs(@as(f32, 1.0), flat_buf[900 * 2], 0.02);
 }
 
+test "renderVoice keeps fractional reads and ping-pong turns inside a slice" {
+    var samples = [_]f32{ 1, 1, 0, 0, 0, 0, 1, 1 };
+    var p = Pad{
+        .samples = &samples,
+        .start_norm = 0.25,
+        .end_norm = 0.75,
+        .pitch_semitones = -12,
+        .attack_s = 0,
+        .gate = true,
+    };
+    for ([_]LoopMode{ .off, .forward, .ping_pong }) |loop| {
+        p.loop = loop;
+        for ([_]bool{ false, true }) |reverse| {
+            p.reverse = reverse;
+            var voice = Voice{ .active = true };
+            var buf = [_]Sample{0} ** 64;
+            renderVoice(&voice, &p, &buf, 2, 32, 48_000);
+            for (buf) |sample| try std.testing.expectEqual(0, sample);
+        }
+    }
+}
+
+test "renderVoice rounds a shared cut to one source frame" {
+    var samples = [_]f32{ 0, 0, 0, 1, 1, 1, 1, 1, 1 };
+    const p = Pad{ .samples = &samples, .end_norm = 1.0 / 3.0, .attack_s = 0, .gate = true, .loop = .forward };
+    var voice = Voice{ .active = true };
+    var buf = [_]Sample{0} ** 12;
+    renderVoice(&voice, &p, &buf, 2, 6, 48_000);
+    for (buf) |sample| try std.testing.expectEqual(0, sample);
+}
+
+test "renderVoice ping-pong reflects both ends of a cut symmetrically" {
+    var samples = [_]f32{ 1, 2, 3, 4 };
+    const p = Pad{ .samples = &samples, .attack_s = 0, .gate = true, .loop = .ping_pong };
+    var voice = Voice{ .active = true };
+    var buf = [_]Sample{0} ** 16;
+    renderVoice(&voice, &p, &buf, 2, 8, 48_000);
+    for ([_]f32{ 1, 2, 3, 4, 4, 3, 2, 1 }, 0..) |want, i| try std.testing.expectEqual(want, buf[i * 2]);
+}
+
+test "renderVoice plays a one-frame cut at the clip end" {
+    var samples = [_]f32{ 0, 0, 0, 1 };
+    const p = Pad{ .samples = &samples, .start_norm = 0.75, .attack_s = 0 };
+    var voice = Voice{ .active = true };
+    var buf = [_]Sample{0} ** 4;
+    renderVoice(&voice, &p, &buf, 2, 2, 48_000);
+    try std.testing.expect(buf[0] > 0);
+    try std.testing.expectEqual(0, buf[2]);
+    try std.testing.expect(!voice.active);
+}
+
 test "renderVoice keeps zero-rate plain and stretched output finite" {
     var samples = [_]f32{1.0} ** 64;
     for ([_]f32{ 1.0, 2.0 }) |stretch_ratio| {
@@ -1323,6 +1388,28 @@ test "renderVoice keeps zero-rate plain and stretched output finite" {
         var buf = [_]Sample{0.0} ** 32;
         renderVoice(&voice, &p, &buf, 2, 16, 0.0);
         for (buf) |sample| try std.testing.expect(std.math.isFinite(sample));
+    }
+}
+
+test "pad pitch and stretch changes leave attack and gated hold on output time" {
+    var samples = [_]f32{1} ** 1000;
+    for ([_]f32{ 1, 2 }) |stretch| {
+        var p = Pad{ .samples = &samples, .attack_s = 0.1, .gate = true, .release_s = 0.005 };
+        var voice = Voice{ .active = true, .hold_frames = 100 };
+        var buf = [_]Sample{0} ** 128;
+        renderVoice(&voice, &p, &buf, 2, 50, 1000);
+        p.pitch_semitones = 12;
+        p.stretch_ratio = stretch;
+        @memset(&buf, 0);
+        renderVoice(&voice, &p, &buf, 2, 50, 1000);
+        try std.testing.expectApproxEqAbs(@as(f32, 0.5), buf[0], 1e-6);
+        try std.testing.expect(voice.release_frames < 0);
+
+        p.stretch_ratio = 1;
+        @memset(&buf, 0);
+        renderVoice(&voice, &p, &buf, 2, 10, 1000);
+        try std.testing.expectApproxEqAbs(@as(f32, 1), buf[0], 1e-6);
+        try std.testing.expect(!voice.active);
     }
 }
 
@@ -1344,10 +1431,91 @@ test "renderVoice keeps its cursor when stretch changes during playback" {
     try std.testing.expectApproxEqAbs(@as(f32, 10.0), buf[0], 1e-6);
 }
 
+test "retuning a stretched pad changes the next increment without jumping in the grain" {
+    var samples: [200]f32 = undefined;
+    for (&samples, 0..) |*s, i| s.* = @floatFromInt(i);
+    var p = Pad{ .samples = &samples, .attack_s = 0, .stretch_ratio = 2 };
+    var voice = Voice{ .active = true };
+    var buf = [_]Sample{0} ** 20;
+    renderVoice(&voice, &p, &buf, 2, 10, 1000);
+    try std.testing.expect(voice.stretch.active);
+
+    p.pitch_semitones = 12;
+    @memset(&buf, 0);
+    renderVoice(&voice, &p, &buf, 2, 10, 1000);
+    try std.testing.expectEqual(10, buf[0]);
+    try std.testing.expectEqual(12, buf[2]);
+    p.stretch_ratio = 1;
+    @memset(&buf, 0);
+    renderVoice(&voice, &p, &buf, 2, 10, 1000);
+    try std.testing.expectEqual(30, buf[0]);
+}
+
+test "stretched regions end on the requested frame in both directions" {
+    var samples = [_]f32{1} ** 120;
+    for ([_]bool{ false, true }) |reverse| {
+        for ([_]f32{ 2, 0.5, 3, 4 }) |ratio| {
+            const p = Pad{ .samples = &samples, .attack_s = 0, .release_s = 0.01, .stretch_ratio = ratio, .reverse = reverse };
+            var voice = Voice{ .active = true };
+            var buf = [_]Sample{0} ** 1024;
+            renderVoice(&voice, &p, &buf, 2, 512, 1000);
+            const end: usize = @intFromFloat(120 * ratio);
+            try std.testing.expectEqual(@as(f64, @floatFromInt(end)), voice.out_played);
+            try std.testing.expectApproxEqAbs(@as(f32, 0.1), buf[(end - 1) * 2], 1e-5);
+            try std.testing.expectEqual(0, buf[end * 2]);
+            try std.testing.expect(!voice.active);
+        }
+    }
+}
+
+test "stretched loops restart on the requested beat" {
+    var samples = [_]f32{0} ** 120;
+    samples[0] = 1;
+    const p = Pad{ .samples = &samples, .attack_s = 0, .gate = true, .loop = .forward, .stretch_ratio = 2 };
+    var voice = Voice{ .active = true };
+    var buf = [_]Sample{0} ** 1024;
+    renderVoice(&voice, &p, &buf, 2, 512, 1000);
+    for (0..512) |i| try std.testing.expectEqual(@as(f32, if (i % 240 == 0) 1 else 0), buf[2 * i]);
+}
+
+test "the final stretch grain plays the tail instead of holding the end sample" {
+    var samples = [_]f32{0} ** 120;
+    samples[119] = 1;
+    const p = Pad{ .samples = &samples, .attack_s = 0, .release_s = 0, .stretch_ratio = 2 };
+    var voice = Voice{ .active = true };
+    var buf = [_]Sample{0} ** 480;
+    renderVoice(&voice, &p, &buf, 2, 240, 1000);
+    try std.testing.expectEqual(0, buf[238 * 2]);
+    try std.testing.expectEqual(1, buf[239 * 2]);
+}
+
 test "WSOLA alignment stays inside the trimmed sample region" {
     const samples = [_]f32{0.0} ** 100;
     try std.testing.expectEqual(@as(f64, 20.0), searchBestAlign(&samples, 30.0, -10.0, 2.0, 10.0, 1.0, 20.0, 80.0, .tones, 48_000.0));
     try std.testing.expectEqual(@as(f64, 79.0), searchBestAlign(&samples, 30.0, 100.0, 2.0, 10.0, 1.0, 20.0, 80.0, .tones, 48_000.0));
+}
+
+test "a stretched pad applies the filter LFO to each grain" {
+    var samples = [_]f32{1} ** 200;
+    var pad = Pad{
+        .samples = &samples,
+        .stretch_ratio = 2,
+        .attack_s = 0,
+        .mod_dest = .filter,
+        .mod_depth = 1,
+        .mod_lfo = .{ .phase = 0.25 },
+    };
+    var voice = Voice{ .active = true };
+    var modulated = [_]Sample{0} ** 200;
+    renderVoice(&voice, &pad, &modulated, 2, 100, 1000);
+
+    pad.mod_dest = .off;
+    pad.filter = 1;
+    voice = .{ .active = true };
+    var filtered = [_]Sample{0} ** 200;
+    renderVoice(&voice, &pad, &filtered, 2, 100, 1000);
+    try std.testing.expect(@abs(modulated[190]) < 0.5);
+    try std.testing.expectEqualSlices(Sample, &filtered, &modulated);
 }
 
 test "the per-pad LFO offsets exactly the field mod_dest names; .off changes nothing" {

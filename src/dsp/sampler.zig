@@ -335,20 +335,13 @@ pub const Sampler = struct {
     pub fn releaseNote(self: *Sampler, note: u7) void {
         var oldest: ?*NoteVoice = null;
         for (&self.voices) |*nv| {
-            if (!nv.active or nv.note != note or nv.v.release_frames >= 0.0) continue;
+            if (!nv.active or nv.note != note or nv.v.hold_frames >= 0 or nv.v.release_frames >= 0) continue;
             if (oldest == null or nv.age < oldest.?.age) oldest = nv;
         }
         if (oldest) |nv| pad_dsp.release(&nv.v);
     }
 
     pub fn processBlock(self: *Sampler, buf: []Sample) void {
-        self.processSlice(buf, true);
-    }
-
-    /// The drum grid can split a block at several hits on the same pad.
-    pub fn processSlice(self: *Sampler, buf: []Sample, first: bool) void {
-        const channels = 2;
-        const frames: u32 = @intCast(buf.len / channels);
         const sr: f64 = @floatFromInt(self.sample_rate);
 
         // Sample swaps run on control thread. Missing one render block is
@@ -356,21 +349,16 @@ pub const Sampler = struct {
         if (!self.pad_lock.tryLock()) return;
         defer self.pad_lock.unlock();
 
-        // One shared LFO phase per block, read by every simultaneously
-        // active voice below (each copies it into its own `eff` snapshot) -
-        // ticking once here, not per-voice, is what keeps polyphonic notes
-        // on this pad in phase with each other.
-        if (first) pad_dsp.tickModLfo(&self.pad, sr);
-
-        for (&self.voices) |*nv| {
-            if (!nv.active) continue;
+        var spans = pad_dsp.ModSlices{ .pad = &self.pad, .buf = buf, .sr = sr };
+        while (spans.next()) |span| for (&self.voices) |*nv| {
+            if (!nv.active and nv.v.steal_fade == 0) continue;
             // Effective pad: pad params + this voice's chromatic transpose.
             // The value copy shares the `samples` slice (no allocation).
             var eff = self.pad;
             eff.pitch_semitones = std.math.clamp(self.pad.pitch_semitones + nv.semis, -60.0, 60.0);
-            pad_dsp.renderVoice(&nv.v, &eff, buf, channels, frames, sr);
+            pad_dsp.renderVoice(&nv.v, &eff, span, 2, @intCast(span.len / 2), sr);
             if (!nv.v.active) nv.active = false;
-        }
+        };
     }
 
     pub fn resetAll(self: *Sampler) void {
@@ -453,6 +441,39 @@ test "loaded sampler is audible at root note" {
     var peak: f32 = 0;
     for (buf) |x| peak = @max(peak, @abs(x));
     try std.testing.expect(peak > 0.01);
+}
+
+test "pad LFO follows elapsed audio across buffer sizes, silence and overlapping hits" {
+    const Run = struct {
+        fn render(buf: []Sample, frames: usize) !void {
+            var s = try Sampler.init(std.testing.allocator, 48_000);
+            defer s.deinit();
+            const samples = try std.testing.allocator.alloc(f32, 4096);
+            @memset(samples, 0.5);
+            s.setSamples(samples, "DC");
+            s.pad.attack_s = 0;
+            s.pad.mod_dest = .gain;
+            s.pad.mod_depth = 1;
+            s.pad.mod_rate_hz = 12.5;
+
+            // Start the pair one quarter cycle into a free-running LFO.
+            var silence = [_]Sample{0} ** (960 * 2);
+            s.processBlock(&silence);
+            s.trigger(s.root_note, 1, 0);
+            s.trigger(s.root_note, 1, 35);
+            var i: usize = 0;
+            while (i < buf.len) : (i += frames * 2) s.processBlock(buf[i..@min(i + frames * 2, buf.len)]);
+        }
+    };
+    var a = [_]Sample{0} ** (2048 * 2);
+    var b = a;
+    try Run.render(&a, 512);
+    try Run.render(&b, 37);
+    try std.testing.expectApproxEqAbs(@as(f32, 1), a[0], 1e-4);
+    try std.testing.expectApproxEqAbs(2 * a[34 * 2], a[35 * 2], 1e-4);
+    try std.testing.expectApproxEqAbs(@as(f32, 1), a[960 * 2], 1e-4);
+    try std.testing.expectApproxEqAbs(@as(f32, 0), a[1920 * 2], 1e-4);
+    try std.testing.expectEqualSlices(Sample, &a, &b);
 }
 
 test "higher note plays back faster (chromatic transpose)" {
@@ -600,6 +621,18 @@ test "mono mode chokes a still-ringing voice on retrigger" {
     try std.testing.expectEqual(@as(usize, 1), active_count);
 }
 
+test "live note-off skips a sequenced hit on the same pad" {
+    var s = try Sampler.init(std.testing.allocator, 48_000);
+    defer s.deinit();
+    pad_dsp.setPlayMode(&s.pad, .gate);
+    s.pad.loop = .forward;
+    s.triggerHeld(60, 1, 0, 1000);
+    s.trigger(60, 1, 0);
+    s.releaseNote(60);
+    try std.testing.expect(s.voices[0].v.release_frames < 0);
+    try std.testing.expectEqual(0, s.voices[1].v.release_frames);
+}
+
 test "note-off releases only oldest same-pitch voice" {
     var s = try Sampler.init(std.testing.allocator, 48_000);
     defer s.deinit();
@@ -725,6 +758,44 @@ test "a mid-block trigger renders from its block_start offset, not the block top
     var head: f32 = 0.0;
     for (buf[0..16]) |x| head = @max(head, @abs(x));
     try std.testing.expect(head > 0.0001);
+}
+
+test "a pad steal tail outlives a short replacement across buffers" {
+    var s = try Sampler.init(std.testing.allocator, 48_000);
+    defer s.deinit();
+    const samples = try std.testing.allocator.alloc(f32, 32);
+    @memset(samples, 1);
+    s.setSamples(samples, "DC");
+    s.pad.attack_s = 0;
+    s.pad.release_s = 0;
+    s.mono = true;
+    s.trigger(60, 1, 0);
+    var buf = [_]Sample{0} ** 128;
+    s.processBlock(buf[0..16]);
+
+    // At +4 octaves the replacement is done in two frames. The fade
+    // should still be audible in the second buffer, then end at 1 ms.
+    @memset(&buf, 0);
+    s.trigger(108, 0.5, 0);
+    s.processBlock(buf[0..16]);
+    try std.testing.expect(!s.voices[0].active);
+    s.processBlock(buf[16..]);
+    try std.testing.expectApproxEqAbs(@as(f32, 1 - 8.0 / 48.0), buf[16], 1e-5);
+    try std.testing.expectEqual(0, buf[100]);
+}
+
+test "stealing a pad slot twice before rendering preserves the interrupted sound" {
+    var s = try Sampler.init(std.testing.allocator, 48_000);
+    defer s.deinit();
+    const samples = try std.testing.allocator.alloc(f32, 256);
+    @memset(samples, 1);
+    s.setSamples(samples, "DC");
+    s.pad.attack_s = 0;
+    for (0..Sampler.max_voices) |_| s.trigger(60, 0.125, 0);
+    var buf = [_]Sample{0} ** 16;
+    s.processBlock(&buf);
+    for (0..Sampler.max_voices + 1) |_| s.trigger(60, 0.125, 0);
+    try std.testing.expectEqual(0.125, s.voices[0].v.steal_tail_l);
 }
 
 test "a mono retrigger ramps the cut voices out instead of stepping to the new one" {
