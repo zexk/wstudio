@@ -70,6 +70,41 @@ history lives in [FORMAT.md](FORMAT.md).
 - Drum clip labels no longer run over the next clip, and audio clips show
   their length in seconds instead of frames.
 - Empty-state panels no longer cut off their button.
+- Exports start on the first beat. Effects with latency used to push the whole
+  file late by that amount.
+- Some songs will sound slightly different. Mono and legato synths no longer
+  restart the current note when an earlier key is released, Tape no longer lags
+  the other tracks, and LFOs on pads and slices run at the rate shown instead
+  of far slower.
+- Releasing one of two overlapping presses of a key no longer cuts the other,
+  in the synth, the arpeggiator and SoundFont instruments.
+- Saturator, Pitch Shift, Tape, multiband and OTT no longer cancel or double
+  the dry signal at partial mix.
+- Moving an EQ band or crossover quickly no longer causes a loud burst, and
+  bass bands stay accurate at high sample rates.
+- Delay and reverb tails always decay, and short fractional delays no longer
+  run away. The limiter holds its ceiling when the ceiling or lookahead changes.
+- Effects stop replaying old audio after a bypass, copy or mode change.
+- Pad, slice and SoundFont playback stays inside its cut and loop points, and
+  stolen voices fade out fully.
+- Playback, loops and punch-in land on the exact frame. The metronome keeps
+  every click and follows meter changes.
+- MIDI key releases reach the track that played them, and a full input queue no
+  longer leaves notes stuck.
+- Saving reports disk errors before replacing the project, and keeps short
+  trims, slice envelopes, rendered loops and paths over 1,024 bytes.
+- Songs that use a missing instrument bank open with a warning and keep the
+  bank selection when saved.
+- Undo restores linked clips, group routes, sidechains, choke groups and
+  effect settings that it used to lose.
+- `.` repeats a cut at its original width, `dw` leaves the next downbeat alone,
+  `@@` repeats a whole nested macro, and recursive macros stop.
+- Chop, flam, humanize, quantize and grid reverse no longer drop notes, move
+  them too far or leave them held.
+- Extreme `:transpose` amounts, a damaged time signature or tuning in a
+  project, and copying after a switch to a shorter grid no longer crash.
+- Panels fit short terminals, clicks reach the control under the pointer, and
+  wide characters no longer shift columns.
 
 ## v1.0.0-beta.11
 
