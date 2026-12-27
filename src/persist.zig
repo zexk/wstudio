@@ -1328,6 +1328,79 @@ test "parameter sweep: instrument controls, notes and clip automation survive re
     }
 }
 
+test "parameter sweep: mixer, audio clips, takes and automation survive reload and JSON" {
+    const testing = std.testing;
+    const aa = testing.allocator;
+    var path = TestProjectPath.init();
+    defer path.deinit();
+    for (param_positions, 0..) |pos, pass| {
+        var session = try Session.initDefault(aa);
+        defer session.deinit();
+        const project = &session.project;
+        project.tempo_bpm = paramAt(.{ 20, 400 }, pos);
+        project.beats_per_bar = @intFromFloat(1 + 31 * pos);
+        project.meter_denominator = ([_]u8{ 1, 8, 32 })[pass];
+        try project.setSection(27, "Coda / ③");
+        try project.setTempoPoint(.{ .beat = 5.125, .bpm = project.tempo_bpm, .ramp_to_next = pos > 0 });
+        try project.setMeterPoint(.{ .beat = 8.375, .numerator = project.beats_per_bar, .denominator = project.meter_denominator });
+        try session.setInstrument(0, .audio);
+        const g = try session.addGroup("Bus");
+        const group = &session.groups[g].?;
+        const gain = paramAt(.{ -60, 12 }, pos);
+        session.setGroupGain(g, gain);
+        group.folded = pos != 0;
+        group.muted = pos == 1;
+        group.soloed = pos == 0;
+        session.assignTrackGroup(0, g);
+        const track = &project.tracks.items[0];
+        track.gain_db = gain;
+        track.pan = pos * 2 - 1;
+        track.muted = pos == 0;
+        track.soloed = pos == 1;
+        track.color = @intFromFloat(pos * track_color_count);
+        for (0..project_mod.max_sends_per_track) |i| {
+            session.setTrackSend(0, @intCast(i), if (i % 2 == 0) .master else .{ .group = g }, gain, pos != 0);
+        }
+        const source = try project.addAudioSource("lead", 48_000, 2, &.{ 0.125, -0.5, 0.25, 0.125, -0.375, 0.25 });
+        const alt = try project.addAudioSource("take", 44_100, 1, &.{ 0.125, -0.125 });
+        var clip = ws_arrangement.Clip.initAudio(13, 159, .{
+            .source_id = source,
+            .source_start_frame = @intFromFloat(@round(pos * 2)),
+            .source_length_frames = @intFromFloat(3 - @round(pos * 2)),
+            .gain_db = paramAt(.{ -60, 24 }, pos),
+            .fade_in_frames = @intFromFloat(pos * 207),
+            .fade_out_frames = @intFromFloat(pos * 349),
+            .fade_curve = if (pos == 0) .linear else .equal_power,
+            .stretch_ratio = paramAt(.{ 0.125, 8 }, pos),
+            .reverse = pos > 0,
+        });
+        clip.layer = @intFromFloat(pos * 255);
+        try testing.expect(clip.addAudioTake(.{ .source_id = alt, .source_start_frame = 0, .source_length_frames = 2, .length_ticks = 19 }));
+        const lane = session.arrangement.lane(0).?;
+        try lane.place(aa, clip);
+        const live = &lane.clips.items[0];
+        try testCurve(&live.automation.gain, .{ -60, 12 });
+        try testCurve(&live.automation.pan, .{ -1, 1 });
+        for ([_]automation_mod.MixTarget{ .master_gain, .{ .group_gain = g }, .{ .send_level = .{ .track = 0, .slot = 7 } } }) |target| {
+            for (live.automation.gain) |point| try session.setMixAutomationPoint(target, point);
+        }
+        session.setSongMode(pos > 0);
+
+        const file = try path.get();
+        var loaded = try testRoundTrip(&session, file);
+        defer loaded.deinit();
+        try testing.expectEqualDeep(track.*, loaded.project.tracks.items[0]);
+        try testing.expectEqualDeep(live.content, loaded.arrangement.lane(0).?.clips.items[0].content);
+        try testing.expectEqualDeep(session.mix_automation.items, loaded.mix_automation.items);
+        try testing.expectEqual(group.gain_db, loaded.groups[g].?.gain_db);
+        try testing.expectEqual(group.muted, loaded.groups[g].?.muted);
+        try testing.expectEqual(group.soloed, loaded.groups[g].?.soloed);
+        try testing.expectEqual(group.folded, loaded.groups[g].?.folded);
+        try expectDemoConversion(file);
+        try expectDemoResave(file);
+    }
+}
+
 test "save/load round-trip persists master FX" {
     const testing = std.testing;
     var project_path = TestProjectPath.init();
