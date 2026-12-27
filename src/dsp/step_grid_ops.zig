@@ -240,8 +240,9 @@ pub fn humanizeVelocity(midi: []const []?MidiNote, amount_pct: f64, seed: u64) v
     for (midi) |row| {
         for (row) |*slot| {
             if (slot.*) |*note| {
-                const dv = (rand.float(f32) * 2.0 - 1.0) * frac * @as(f32, vel_full);
-                const v: f32 = @as(f32, @floatFromInt(note.velocity)) + dv;
+                if (note.velocity == 0) continue;
+                const dv = (rand.float(f32) * 2.0 - 1.0) * frac;
+                const v = @as(f32, @floatFromInt(note.velocity)) * (1.0 + dv);
                 note.velocity = @intFromFloat(std.math.clamp(@round(v), 1.0, vel_full));
             }
         }

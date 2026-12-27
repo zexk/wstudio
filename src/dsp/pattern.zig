@@ -616,7 +616,8 @@ pub const PatternPlayer = struct {
             const dt = (rand.float(f64) * 2.0 - 1.0) * frac * step_beats;
             n.start_beat = std.math.clamp(n.start_beat + dt, 0.0, max_start);
             const dv = (rand.float(f32) * 2.0 - 1.0) * @as(f32, @floatCast(frac));
-            n.velocity = std.math.clamp(n.velocity + dv, 0.05, 1.0);
+            // Imported velocities can sit below the editor's minimum.
+            n.velocity = std.math.clamp(n.velocity * (1.0 + dv), @min(n.velocity, 0.05), 1.0);
         }
     }
 
@@ -1594,6 +1595,20 @@ test "humanize respects the timing amount inside the last grid step" {
     pp.humanize(10, 0.25, 42);
     try std.testing.expect(@abs(pp.notes[0].start_beat - original.start_beat) <= 0.025);
     try std.testing.expect(pp.notes[0].start_beat < pp.length_beats);
+}
+
+test "humanize scales velocity jitter to the original note" {
+    var synth = try testSynth();
+    defer synth.deinit();
+    var transport: Transport = .{ .sample_rate = 48_000 };
+    var pp = PatternPlayer.init(synth.device(), &transport);
+    for (0..8) |i| pp.addNote(.{ .pitch = @intCast(i + 60), .start_beat = 1, .duration_beat = 1, .velocity = 0.1 });
+    pp.addNote(.{ .pitch = 70, .start_beat = 2, .duration_beat = 1, .velocity = 0.02 });
+    pp.humanize(0, 0.25, 1);
+    try std.testing.expectEqual(@as(f32, 0.02), pp.notes[8].velocity);
+    pp.humanize(20, 0.25, 42);
+    try std.testing.expect(@abs(pp.notes[8].velocity - 0.02) <= 0.004001);
+    for (pp.notes[0..8]) |n| try std.testing.expect(@abs(n.velocity - 0.1) <= 0.020001);
 }
 
 test "humanize ignores invalid parameters" {

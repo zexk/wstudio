@@ -1590,6 +1590,25 @@ test "humanizeVelocity jitters active hits within bounds; 0% is a no-op" {
     try std.testing.expect(dm.stepVel(0, 0) != 100 or dm.stepVel(1, 4) != 60);
 }
 
+test "humanizeVelocity scales jitter to each hit and keeps silent hits silent" {
+    var transport: Transport = .{ .sample_rate = 48_000 };
+    var dm = try testBlankMachine(&transport);
+    defer dm.deinit();
+    dm.setStepCount(8);
+    dm.fillPad(0);
+    for (0..8) |i| dm.setStepVel(0, @intCast(i), 20);
+    dm.setStepVel(0, 0, 0);
+
+    dm.humanizeVelocity(0, 1);
+    try std.testing.expectEqual(0, dm.stepVel(0, 0));
+    dm.humanizeVelocity(20, 42);
+    try std.testing.expectEqual(0, dm.stepVel(0, 0));
+    for (1..8) |i| {
+        const vel = dm.stepVel(0, @intCast(i));
+        try std.testing.expect(vel >= 16 and vel <= 24);
+    }
+}
+
 test "humanizeVelocity ignores non-finite amounts" {
     var transport: Transport = .{ .sample_rate = 48_000 };
     var dm = try testBlankMachine(&transport);
