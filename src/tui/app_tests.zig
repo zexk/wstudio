@@ -8141,6 +8141,24 @@ test "arrangement V cuts a bar range across every lane and undoes in one step" {
     try std.testing.expect(app.session.arrangement.lane(1).?.clipAt(0) == null);
 }
 
+test "arrangement visual time edits undo and redo sections on a single track" {
+    for ([_]bool{ false, true }) |insert| {
+        var app = try App.init(std.testing.allocator, std.Io.failing);
+        defer app.deinit();
+        try app.session.setInstrument(0, .poly_synth);
+        try app.session.stampClip(0, 0);
+        try app.session.project.setSection(0, "intro");
+        try app.session.project.setSection(640, "outro");
+        app.view = .arrangement;
+        const before = try savedProject(&app);
+        defer std.testing.allocator.free(before);
+        typeKeys(&app, if (insert) "V3lyP" else "V3lD");
+        const sections = app.session.project.sections.items;
+        try std.testing.expectEqual(@as(u32, if (insert) 768 else 512), sections[sections.len - 1].tick);
+        try expectUndoRedo(&app, before);
+    }
+}
+
 test "arrangement visual time edits remove, insert, and loop selected time" {
     var app = try testApp();
     defer app.deinit();

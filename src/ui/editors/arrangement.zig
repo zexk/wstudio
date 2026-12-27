@@ -627,7 +627,8 @@ fn deleteSelection(app: *App) void {
 /// Delete selected time and shift later clips left.
 fn removeTimeSelection(app: *App) void {
     const lanes = laneRange(app);
-    if (lanes.height() > 1) history.recordLanes(app, lanes.lo, lanes.hi) else history.recordLane(app, @intCast(lanes.lo));
+    const whole_song = lanes.height() == app.session.project.tracks.items.len;
+    if (whole_song or lanes.height() > 1) history.recordLanes(app, lanes.lo, lanes.hi) else history.recordLane(app, @intCast(lanes.lo));
     const r = selectionRange(app);
     const hi = r.hi +| app.arr_grid.ticks();
     for (lanes.lo..lanes.hi + 1) |track| {
@@ -637,7 +638,7 @@ fn removeTimeSelection(app: *App) void {
             return;
         };
     }
-    if (lanes.height() == app.session.project.tracks.items.len) app.session.project.removeTime(r.lo, hi);
+    if (whole_song) app.session.project.removeTime(r.lo, hi);
     app.arr_cursor_bar = r.lo / app.arr_grid.ticks();
     if (app.session.song_mode) app.session.rebuildSongData();
     app.setStatus("removed {d} bar(s) across {d} lane(s)", .{ barsSpanned(&app.session.project, r.lo, hi - r.lo), lanes.height() });
@@ -735,7 +736,8 @@ fn pasteSelection(app: *App, insert: bool) void {
         return;
     }
     const hi_lane = @min(lane_count - 1, base_lane + clip.lane_span - 1);
-    if (hi_lane > base_lane) {
+    const shift_sections = insert and clip.lane_span >= lane_count;
+    if (shift_sections or hi_lane > base_lane) {
         history.recordLanes(app, base_lane, hi_lane);
     } else history.recordLane(app, @intCast(base_lane));
     var pasted: u32 = 0;
@@ -748,7 +750,7 @@ fn pasteSelection(app: *App, insert: bool) void {
                 return;
             };
         }
-        if (clip.lane_span >= lane_count) app.session.project.insertTime(cursor_tick, clip.width_ticks);
+        if (shift_sections) app.session.project.insertTime(cursor_tick, clip.width_ticks);
     }
     var end_bar = cursor_tick;
     for (clip.clips, clip.lane_offsets) |c, off| {
