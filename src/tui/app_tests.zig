@@ -1357,22 +1357,29 @@ test "slicer grid: q/Q chop shortcuts and A switches playback mode" {
     defer app.deinit();
 
     commands.run(&app, "slice 8");
-    for ("qQA") |c| _ = slicer_ed.handleKey(&app, .{ .char = c });
+    typeKeys(&app, "qQA");
+    try std.testing.expectEqual(app_mod.MacroPending.none, app.macro_pending);
     try std.testing.expectEqual(@as(u8, 0), app.slicerInst().slice_count);
     try std.testing.expect(!app.dirty);
 
     try installSlicerTestClip(&app);
 
-    _ = slicer_ed.handleKey(&app, .{ .char = 'Q' });
+    typeKeys(&app, "Q");
     try std.testing.expectEqual(@as(u8, 8), app.slicerInst().slice_count);
     // A fresh chop is retrigger; A walks the cycle on to one-shot.
-    _ = slicer_ed.handleKey(&app, .{ .char = 'A' });
+    typeKeys(&app, "A");
     for (app.slicerInst().slices[0..8]) |slice| {
         try std.testing.expectEqual(ws.dsp.pad.PlayMode.one_shot, ws.dsp.pad.playMode(&slice));
     }
-    _ = slicer_ed.handleKey(&app, .{ .char = 'q' });
+    typeKeys(&app, "q");
     try std.testing.expectEqual(@as(u8, 1), app.slicerInst().slice_count);
     try std.testing.expectEqual(ws.dsp.pad.PlayMode.retrigger, ws.dsp.pad.playMode(&app.slicerInst().slices[0]));
+
+    app.handleKey(.escape, 0);
+    typeKeys(&app, "qapQq");
+    try std.testing.expectEqual(AppView.slicer_grid, app.view);
+    try std.testing.expect(app.macro_recording == null);
+    try std.testing.expectEqual(@as(u8, 8), app.slicerInst().slice_count);
 }
 
 test "slicer grid: velocity cycle + fine nudge on an active step only" {

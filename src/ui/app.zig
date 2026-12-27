@@ -1595,7 +1595,9 @@ pub const App = struct {
             }
         }
         if (self.modal.mode == .normal and key == .char and workspaceView(self.view)) {
-            if (key.char == 'q' and self.macro_recording == null and !replaying) {
+            // The slicer owns q for transient chopping. A running
+            // recording still stops on q in every normal-mode view.
+            if (key.char == 'q' and self.view != .slicer_grid and self.macro_recording == null and !replaying) {
                 self.cancelPendingCommand();
                 self.macro_pending = .record;
                 self.setStatus("record macro: name it a-z", .{});
