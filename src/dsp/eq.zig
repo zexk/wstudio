@@ -142,6 +142,8 @@ const EqBand = struct {
     /// attack/release-smoothed 0..1 openness factor it drives.
     dyn_env: f32 = 0.0,
     dyn_factor: f32 = 0.0,
+    dyn_peak: f32 = 0,
+    dyn_frames: usize = 0,
     detector_state: BiquadState = .{},
 
     /// Primary filter coefficients - the whole shape for every kind except
@@ -221,27 +223,60 @@ const EqBand = struct {
         return s;
     }
 
-    /// Scans this block through the band's detector bandpass to update the
-    /// peak-with-decay envelope and the attack/release-smoothed openness
-    /// factor - same recipe `Gate.processBlock` uses for its own detector,
-    /// except the smoothing runs once per block instead of per sample (a
-    /// dynamic band's coefficients only get recomputed block-rate anyway),
-    /// so the coefficients are scaled by this block's frame count rather
-    /// than 1 sample - otherwise a bigger block would converge that many
-    /// times slower.
-    fn updateDynamicEnvelope(band: *EqBand, sr: f32, buf: []const Sample) void {
-        const frames: f32 = @floatFromInt(buf.len / 2);
+    fn processSamples(band: *EqBand, buf: []Sample) void {
+        if (band.stereo_mode == .stereo) {
+            var i: usize = 0;
+            while (i + 1 < buf.len) : (i += 2) {
+                inline for (0..2) |ch| buf[i + ch] = band.applySample(ch, buf[i + ch]);
+            }
+        } else {
+            var i: usize = 0;
+            while (i + 1 < buf.len) : (i += 2) {
+                const l = buf[i];
+                const r = buf[i + 1];
+                const mid = (l + r) * 0.5;
+                const side = (l - r) * 0.5;
+                const target_in = if (band.stereo_mode == .mid) mid else side;
+                const target_out = band.applySample(0, target_in);
+                const new_mid = if (band.stereo_mode == .mid) target_out else mid;
+                const new_side = if (band.stereo_mode == .side) target_out else side;
+                buf[i] = new_mid + new_side;
+                buf[i + 1] = new_mid - new_side;
+            }
+        }
+    }
+
+    /// Keep a one-millisecond detector window across host calls. Only the
+    /// next window can use its gain, so a late hit cannot duck earlier audio.
+    fn processDynamic(band: *EqBand, sr: f32, buf: []Sample) void {
+        const window = @max(1, @as(usize, @intFromFloat(@round(sr * 0.001))));
+        var offset: usize = 0;
+        while (offset + 1 < buf.len) {
+            const n = @min(window - band.dyn_frames, (buf.len - offset) / 2);
+            const chunk = buf[offset..][0 .. n * 2];
+            band.recomputeWithGain(sr, band.gain_db + band.dyn_amount_db * band.dyn_factor);
+            for (0..n) |i| {
+                const l = chunk[2 * i];
+                const r = chunk[2 * i + 1];
+                const input = if (band.stereo_mode == .side) l - r else l + r;
+                const y = biquadStep(&band.bp, &band.detector_state, input * 0.5);
+                band.dyn_peak = @max(band.dyn_peak, @abs(y));
+            }
+            band.processSamples(chunk);
+            offset += n * 2;
+            band.dyn_frames += n;
+            if (band.dyn_frames == window) band.updateDynamicEnvelope(sr);
+        }
+    }
+
+    fn updateDynamicEnvelope(band: *EqBand, sr: f32) void {
+        const frames: f32 = @floatFromInt(band.dyn_frames);
         const det_decay = @exp(-frames / (0.050 * sr));
         const attack = @exp(-frames / (dyn_attack_ms * 0.001 * sr));
         const release = @exp(-frames / (dyn_release_ms * 0.001 * sr));
-        var peak: f32 = 0.0;
-        var i: usize = 0;
-        while (i + 1 < buf.len) : (i += 2) {
-            const input = if (band.stereo_mode == .side) buf[i] - buf[i + 1] else buf[i] + buf[i + 1];
-            const y = biquadStep(&band.bp, &band.detector_state, input * 0.5);
-            peak = @max(peak, @abs(y));
-        }
-        band.dyn_env = @max(peak, band.dyn_env * det_decay);
+        band.dyn_env = @max(band.dyn_peak, band.dyn_env * det_decay);
+        band.dyn_frames = 0;
+        band.dyn_peak = 0;
         const env_db = types.gainToDb(band.dyn_env);
         const target: f32 = if (env_db >= band.dyn_threshold_db) 1.0 else 0.0;
         const coef = if (target > band.dyn_factor) attack else release;
@@ -259,6 +294,8 @@ const EqBand = struct {
         band.detector_state = .{};
         band.dyn_env = 0.0;
         band.dyn_factor = 0.0;
+        band.dyn_peak = 0;
+        band.dyn_frames = 0;
     }
 };
 
@@ -590,31 +627,11 @@ pub const ParametricEq = struct {
             if (stages < band.state_stages) @memset(band.state[stages..], @splat(.{}));
             band.state_stages = stages;
             if (band.dyn_enabled and usesGain(band.kind)) {
-                band.updateDynamicEnvelope(self.sr, buf);
-                band.recomputeWithGain(self.sr, band.gain_db + band.dyn_amount_db * band.dyn_factor);
+                band.processDynamic(self.sr, buf);
             } else {
                 // Both the switch and a change of kind can bypass the detector.
                 band.resetDetector();
-            }
-            if (band.stereo_mode == .stereo) {
-                var i: usize = 0;
-                while (i + 1 < buf.len) : (i += 2) {
-                    inline for (0..2) |ch| buf[i + ch] = band.applySample(ch, buf[i + ch]);
-                }
-            } else {
-                var i: usize = 0;
-                while (i + 1 < buf.len) : (i += 2) {
-                    const l = buf[i];
-                    const r = buf[i + 1];
-                    const mid = (l + r) * 0.5;
-                    const side = (l - r) * 0.5;
-                    const target_in = if (band.stereo_mode == .mid) mid else side;
-                    const target_out = band.applySample(0, target_in);
-                    const new_mid = if (band.stereo_mode == .mid) target_out else mid;
-                    const new_side = if (band.stereo_mode == .side) target_out else side;
-                    buf[i] = new_mid + new_side;
-                    buf[i + 1] = new_mid - new_side;
-                }
+                band.processSamples(buf);
             }
         }
         if (self.auto_gain and self.auto_gain_db != 0.0) {
@@ -1248,4 +1265,27 @@ test "unused slope stages cannot replay old audio when brought back" {
     @memset(&silence, 0);
     eq.processBlock(&silence);
     for (silence) |x| try std.testing.expect(@abs(x) < 1e-6);
+}
+
+test "dynamic EQ does not anticipate a hit or depend on host block size" {
+    var whole = ParametricEq.init(48_000);
+    whole.setDynEnabled(3, true);
+    whole.setDynThreshold(3, -20);
+    whole.setDynAmount(3, -18);
+    var split = whole;
+    var a: [4096 * 2]Sample = undefined;
+    for (0..4096) |i| {
+        const level: f32 = if (i < 2048) 0.01 else 0.75;
+        const x = level * @sin(2 * std.math.pi * @as(f32, @floatFromInt(i)) / 48);
+        a[2 * i] = x;
+        a[2 * i + 1] = x;
+    }
+    const original = a;
+    var b = a;
+    whole.processBlock(&a);
+    var start: usize = 0;
+    while (start < b.len) : (start += 2 * 73) split.processBlock(b[start..@min(b.len, start + 2 * 73)]);
+    try std.testing.expectApproxEqAbs(original[2000], a[2000], 1e-6);
+    try std.testing.expect(whole.bands[3].dyn_factor > 0.95);
+    try std.testing.expectEqualSlices(Sample, &a, &b);
 }
