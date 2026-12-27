@@ -2011,8 +2011,18 @@ pub const Engine = struct {
         // tracks with no synth-param automation pay nothing extra.
         var lanes: [max_sample_accurate_lanes]*SynthAutomationSlot = undefined;
         var lane_count: usize = 0;
-        for (&auto.synth_slots) |*slot| {
+        slots: for (&auto.synth_slots) |*slot| {
             if (!slot.active.load(.acquire)) continue;
+            // Sample-offset events run inside the chain, after controllers.
+            // Leave a bound parameter to its controller for the whole block.
+            for (&self.controllers) |maybe| {
+                const ctrl = maybe orelse continue;
+                for (ctrl.targets) |entry| {
+                    const target = entry orelse continue;
+                    if (target.track == ti and target.instance_id == slot.instance_id.load(.acquire) and
+                        target.param_id == slot.param_id.load(.acquire)) continue :slots;
+                }
+            }
             if (lane_count < lanes.len) {
                 lanes[lane_count] = slot;
                 lane_count += 1;
@@ -2058,12 +2068,7 @@ pub const Engine = struct {
             }
         }
 
-        // Modulation controllers ride the same event path, evaluated after
-        // the curves above so a controller wired to a param that also has an
-        // automation lane visibly does something - a silent no-op because
-        // some clip still holds a stale lane would be the harder behaviour
-        // to explain. Stateless (phase comes from `beat_pos`), so this is a
-        // read of the bank plus one event per bound target.
+        // Controller phase comes from the block's starting beat.
         for (&self.controllers) |maybe| {
             const ctrl = maybe orelse continue;
             const level = ctrl.valueAt(beat_pos);
@@ -4773,6 +4778,7 @@ test "a controller drives a synth param on whatever track its target names" {
     engine.setControllers(bank);
 
     var block: [512]Sample = undefined;
+    engine.setTrackSynthParam(1, 0, 0, 21, &.{.{ .beat = 0, .value = 5_000 }});
     // Beat 0: a sine is at zero, so the param sits at its centre.
     engine.process(&block);
     try std.testing.expectApproxEqAbs(@as(f32, 1_000.0), synth.filter_cutoff, 1.0);
@@ -4788,10 +4794,11 @@ test "a controller drives a synth param on whatever track its target names" {
     engine.setControllers(bank);
     synth.filter_cutoff = 1_000.0;
     engine.process(&block);
-    try std.testing.expectApproxEqAbs(@as(f32, 1_000.0), synth.filter_cutoff, 1.0);
+    try std.testing.expectApproxEqAbs(@as(f32, 5_000.0), synth.filter_cutoff, 1.0);
 
     // Clearing the bank stops driving it too.
     engine.setControllers(@splat(null));
+    engine.clearTrackSynthParams(1);
     synth.filter_cutoff = 1_000.0;
     engine.process(&block);
     try std.testing.expectApproxEqAbs(@as(f32, 1_000.0), synth.filter_cutoff, 1.0);
