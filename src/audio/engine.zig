@@ -1162,9 +1162,13 @@ pub const Engine = struct {
 
     pub fn trackLatencyFrames(self: *const Engine, track: u16) u32 {
         if (track >= max_tracks) return 0;
-        var total: u32 = 0;
-        for (self.tracks[track].chain.slice()) |device| total +|= device.latencyFrames();
-        return total;
+        return chainLatencyRaw(self.tracks[track].load(.acquire).chain.slice());
+    }
+
+    /// Offline mixes and soloed stems take the same compensated route
+    /// through the master chain and final output limiter.
+    pub fn mixLatencyFrames(self: *Engine) u64 {
+        return @as(u64, self.maxGraphRouteLatency()) + chainLatencyRaw(self.master_chain.slice()) + self.limiter.latencyFrames();
     }
 
     /// Same shape as `setTrackChain` but for the master bus - no instrument
