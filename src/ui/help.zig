@@ -139,7 +139,7 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.key("[ / ]",        "master volume down / up where the active view does not claim this pair");
     t.key("space",        "play / pause");
     t.key("home",         "seek playhead to start (grid and parameter editors use gg for cursor start)");
-    t.key("G / end",      "seek playhead to end of content (visual G and gG move the active view's cursor)");
+    t.key("G / end",      "seek to end (in arrangement use end, G moves the cursor)");
     t.key("i",            "enter INSERT mode in tracks and pattern editors (play notes)");
     t.key("esc",          "back / return to NORMAL mode");
     t.key(":",            "open command prompt");
@@ -176,7 +176,7 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.key("ctrl+drag",    "arrangement only: resize the clip's right edge instead of moving it");
     t.key("shift+drag",   "arrangement only: leave a clone behind - lay one clip down, then strew copies");
     t.key("",             "  across the bar. Most terminals keep shift+drag for their own text selection,");
-    t.key("",             "  so the TUI may never see it (y then p instead); the GUI always gets it)");
+    t.key("",             "  so the TUI may never see it (use yy then p to copy a lane)");
 
     t.taggedSection(.tracks, "TRACKS");
     t.group("BASICS");
@@ -469,18 +469,20 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.key("w / b",        "jump to next / previous bar line");
     t.key("B / W",        "jump to previous / next clip edge on current lane");
     t.key("0",            "jump cursor to bar 0 (a count first makes it a digit instead: 10l)");
-    t.key("gG",           "jump to the song's end (gg = bar 0; a count first is dropped)");
+    t.key("G / gG",       "jump to song end (gg = start, 3G = start of bar 3)");
     t.key("j / k",        "move between track lanes");
     t.key("enter",        "stamp the live pattern as a clip - HOLD it and h/l resize the new clip");
     t.key("e",            "edit the clip: melodic in the piano roll, a drum or slicer stamp in its grid (edits save into it); on an empty bar, start a new phrase");
     t.key(":load",        "[file.wav]  stamp a sampler clip, or drop audio straight on any other cursor lane");
     t.key("[ / ]",        "cycle drum/slicer pattern variant to stamp");
-    t.key("x",            "delete clip at cursor");
-    t.key("y / p",        "yank / paste clip (matching track kind)");
-    t.key("v / V",        "visual: lane block / every lane - y/d delete, D remove time, p/P overwrite/insert");
+    t.key("x",            "cut one grid cell from the clip at the cursor");
+    t.key("d / y",        "add a motion to cut / yank a range on the current lane");
+    t.key("dd / yy",      "clear / yank the entire lane");
+    t.key("p / P",        "paste over existing clips / insert time and paste");
+    t.key("v / V",        "lane block / all lanes. y yank, d cut, D remove time, p/P paste");
     t.key("(visual) =",   "set the A/B loop from selected time");
-    t.key("< / >",        "move clip left / right by a bar");
-    t.key("- / +",        "edge-resize clip length by a bar (content loops to fill it)");
+    t.key("< / >",        "move clip left / right by one grid cell");
+    t.key("- / +",        "shorten / extend clip by one grid cell");
     t.key(".",            "repeat the last clip move / resize or visual range delete/paste");
     t.key("( / )",        "set loop start / end at cursor bar");
     t.key("=",            "toggle A/B loop on/off");
@@ -493,7 +495,7 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.key(":audio-to-sampler", "turn cursor audio clip and its edits into a sampler track");
     t.key(":audio-to-slicer", "turn cursor audio clip and its edits into a slicer track");
     t.key(":resample", "<track:n|group:n|master|off>  set internal recording source for cursor Audio track");
-    t.key("gs",           "play from cursor bar");
+    t.key("gs",           "play from cursor");
     t.key("T",            "toggle song / pattern mode (manual override; view switches while the");
     t.key("",             "  transport is stopped set it for you: arrangement = song, tracks (or a");
     t.key("",             "  pattern editor from tracks) = pattern; playback is never interrupted)");
@@ -658,6 +660,23 @@ test "help distinguishes snap cells from beats in coarse cursor motions" {
     }
     try expectBinding(&t, .automation, "H / L", "one beat");
     try expectBinding(&t, .piano_roll, "H / L", "one beat");
+}
+
+test "help describes arrangement edits in grid cells" {
+    var t = HelpText{};
+    buildHelp(&t, &.{}, &.{});
+    try expectBinding(&t, .arrangement, "x", "grid cell");
+    try expectBinding(&t, .arrangement, "< / >", "grid cell");
+    try expectBinding(&t, .arrangement, "- / +", "grid cell");
+}
+
+test "help names the arrangement yank operator and counted bar jump" {
+    var t = HelpText{};
+    buildHelp(&t, &.{}, &.{});
+    try expectBinding(&t, .arrangement, "d / y", "motion");
+    try expectBinding(&t, .arrangement, "dd / yy", "lane");
+    try expectBinding(&t, .arrangement, "v / V", "yank");
+    try expectBinding(&t, .arrangement, "G / gG", "3G");
 }
 
 test "help section jumps land on each section's spacer line" {
