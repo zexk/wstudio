@@ -43,6 +43,7 @@ pub const Utility = struct {
     side_hp2_y: f32 = 0,
     loudness: LoudnessMeter,
     autogain_db: f32 = 0,
+    autogain_active: bool = false,
     sample_rate: u32,
 
     pub const device = dsp.deviceOf(@This());
@@ -79,6 +80,7 @@ pub const Utility = struct {
         self.clearSideHistory();
         self.loudness = LoudnessMeter.init(self.sample_rate);
         self.autogain_db = 0;
+        self.autogain_active = false;
     }
 
     fn clearSideHistory(self: *Utility) void {
@@ -123,8 +125,10 @@ pub const Utility = struct {
                 self.autogain_db += std.math.clamp(wanted - self.autogain_db, -step, step);
             }
         } else {
+            if (self.autogain_active) self.loudness = LoudnessMeter.init(self.sample_rate);
             self.autogain_db = 0;
         }
+        self.autogain_active = autogain_on;
         // The autogain move is one figure for the whole block, but applying
         // it as one gain for the whole block is a step, not a ride: falling
         // at 24 dB/s that is a 2 dB jump at every block edge on a 4096-frame
@@ -266,6 +270,26 @@ test "utility generates deterministic colored noise" {
     var second = [_]types.Sample{0} ** 16;
     utility.processBlock(&second);
     try std.testing.expectEqualSlices(types.Sample, &first, &second);
+}
+
+test "re-enabling utility autogain starts a new loudness measurement" {
+    var u = try Utility.init(std.testing.allocator, 48_000);
+    defer u.deinit(std.testing.allocator);
+    u.autogain_on = 1;
+    var buf: [1024]types.Sample = undefined;
+    for (0..20) |_| {
+        for (&buf, 0..) |*x, i| x.* = if (i % 48 < 24) 0.8 else -0.8;
+        u.processBlock(&buf);
+    }
+    try std.testing.expect(u.autogain_db < 0);
+    u.autogain_on = 0;
+    @memset(&buf, 0);
+    for (0..300) |_| u.processBlock(&buf);
+    u.autogain_on = 1;
+    @memset(&buf, 0.01);
+    u.processBlock(&buf);
+    try std.testing.expectEqual(@as(f32, 0), u.autogain_db);
+    try std.testing.expectEqual(@as(f32, 0.01), buf[buf.len - 1]);
 }
 
 test "utility autogain moves sustained audio toward target" {
