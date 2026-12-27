@@ -840,15 +840,13 @@ pub const Engine = struct {
         self.automation[a].swapContent(&self.automation[b]);
     }
 
-    /// Fires `self.metronome.trigger` at every beat boundary inside
-    /// [pos_f, pos_f+frames), starting from `beat_k`, and returns the first
-    /// beat not yet fired - shared beat-boundary-crossing loop between
-    /// `fireMetronome` (real transport position, resyncs on discontinuity
-    /// before calling this) and `firePreRoll` (a virtual clock that's always
-    /// contiguous, so it skips the resync). Same technique as
-    /// DrumMachine.processBlock's step firing, one level up: beats instead
-    /// of steps.
-    fn fireBeatBoundaries(self: *Engine, beat_k: u64, fpb: f64, bpb: u64, pos_f: f64, frames: u32) u64 {
+    fn clickAt(self: *Engine, out: []Sample, accent: bool, offset: u32) void {
+        // Mix the previous click up to this beat before reusing its voice.
+        self.metronome.render(out, channels, offset);
+        self.metronome.trigger(accent, offset);
+    }
+
+    fn fireBeatBoundaries(self: *Engine, out: []Sample, beat_k: u64, fpb: f64, bpb: u64, pos_f: f64, frames: u32) u64 {
         var bk = beat_k;
         while (true) {
             const fire_pos = @as(f64, @floatFromInt(bk)) * fpb;
@@ -862,7 +860,7 @@ pub const Engine = struct {
                     @as(u64, frames - 1),
                 ));
 
-            self.metronome.trigger(bk % bpb == 0, fire_frame);
+            self.clickAt(out, bk % bpb == 0, fire_frame);
             bk += 1;
         }
         return bk;
@@ -899,7 +897,7 @@ pub const Engine = struct {
                     const click = self.transport.framesAtBeats(beat);
                     if (click >= end) break :outer;
                     if (click < position) continue;
-                    self.metronome.trigger(i == 0, @intCast(click - position));
+                    self.clickAt(out, i == 0, @intCast(click - position));
                 }
             }
         }
@@ -924,7 +922,7 @@ pub const Engine = struct {
         const bpb: u64 = @max(meter.numerator, 1);
         const pos_f: f64 = @floatFromInt(self.pre_roll_elapsed);
 
-        self.pre_roll_next_beat = self.fireBeatBoundaries(self.pre_roll_next_beat, fpb, bpb, pos_f, frames);
+        self.pre_roll_next_beat = self.fireBeatBoundaries(out, self.pre_roll_next_beat, fpb, bpb, pos_f, frames);
         self.metronome.render(out, channels, frames);
 
         if (frames >= self.pre_roll_frames_remaining) {
@@ -3396,6 +3394,28 @@ test "metronome accents a meter change that cuts a beat short inside a block" {
     engine.process(&block);
     try std.testing.expect(std.mem.allEqual(Sample, block[0 .. 16 * channels], 0));
     try std.testing.expectEqual(engine.metronome.accent_click[1], block[17 * channels]);
+}
+
+test "metronome and count-in keep every click across block sizes" {
+    const engine = try testEngine();
+    defer destroyTestEngine(engine);
+    engine.transport.tempo_bpm = 300;
+    engine.transport.time_signature = .{ .beats_per_bar = 8, .beat_unit = 32 };
+    engine.metronome_enabled = true;
+    var whole: [4096 * channels]Sample = undefined;
+    var split: [whole.len]Sample = undefined;
+    for ([_]Command{ .{ .record = 1 }, .play }) |start| {
+        for ([_]usize{ 4096, 256 }, [_][]Sample{ &whole, &split }) |frames, out| {
+            _ = engine.send(.stop);
+            _ = engine.send(.{ .seek_frames = 0 });
+            _ = engine.send(start);
+            var offset: usize = 0;
+            while (offset < out.len) : (offset += frames * channels)
+                engine.process(out[offset..][0 .. frames * channels]);
+        }
+        try std.testing.expect(split[2] > 0);
+        try std.testing.expectEqualSlices(Sample, &split, &whole);
+    }
 }
 
 test "metronome tolerates an invalid zero-beat time signature" {
