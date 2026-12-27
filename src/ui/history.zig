@@ -760,18 +760,14 @@ fn applyEntry(app: *App, entry: undo_mod.Entry) ?undo_mod.Entry {
             };
             return .{ .mixer = .{ .target = m.target, .field = m.field, .value = displaced } };
         },
-        .track_insert => |state| {
-            var s = state;
+        .track_insert => |s| {
             app.session.restoreTrack(s.track, s.name, .{
                 // zig fmt: off
                 .gain_db = s.gain_db, .pan = s.pan, .muted = s.muted,
                 .soloed = s.soloed, .color = s.color, .group = s.group,
                 .sends = s.sends,
                 // zig fmt: on
-            }, s.rack, s.clips) catch {
-                s.deinit(app.allocator);
-                return null;
-            };
+            }, s.rack, s.clips) catch return null;
             app.allocator.free(s.name);
             const remap: undo_mod.TrackRemap = .{ .insert = s.track };
             app.remapTrackFields(remap);
@@ -805,8 +801,6 @@ fn applyEntry(app: *App, entry: undo_mod.Entry) ?undo_mod.Entry {
             app.session.restoreRackAt(state.track, state.rack, state.clips) catch {
                 var d = displaced;
                 d.deinit(app.allocator);
-                var owned = state;
-                owned.deinit(app.allocator);
                 return null;
             };
             app.exitStaleEditors();

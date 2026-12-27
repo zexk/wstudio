@@ -5618,6 +5618,33 @@ test ":track-instrument <n> <kind> targets track n, leaving the cursor track alo
     try std.testing.expectEqual(@as(usize, 0), app.cursor);
 }
 
+test "failed undo of a track delete frees the snapshot just once" {
+    var app = try testApp();
+    defer app.deinit();
+    app.doTrackDel(1);
+    var failing = std.testing.FailingAllocator.init(app.allocator, .{ .fail_index = 0 });
+    app.session.project.allocator = failing.allocator();
+    defer app.session.project.allocator = app.allocator;
+    history.doUndo(&app);
+    try std.testing.expect(failing.has_induced_failure);
+    try std.testing.expectEqual(2, app.session.project.tracks.items.len);
+    try std.testing.expectEqual(2, app.session.racks.items.len);
+    try std.testing.expectEqual(0, app.history.redo_stack.items.len);
+}
+
+test "failed undo of a track instrument change frees the snapshot just once" {
+    var app = try App.init(std.testing.allocator, std.Io.failing);
+    defer app.deinit();
+    history.push(&app, history.captureTrackKindSwap(&app, 0));
+    var failing = std.testing.FailingAllocator.init(app.allocator, .{ .fail_index = 0 });
+    app.session.allocator = failing.allocator();
+    defer app.session.allocator = app.allocator;
+    history.doUndo(&app);
+    try std.testing.expect(failing.has_induced_failure);
+    try std.testing.expectEqual(1, app.session.racks.items.len);
+    try std.testing.expectEqual(0, app.history.redo_stack.items.len);
+}
+
 test "track delete pushes its own undo entry that fully restores the track" {
     var app = try testApp();
     defer app.deinit();
