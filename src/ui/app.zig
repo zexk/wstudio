@@ -1308,7 +1308,19 @@ pub const App = struct {
     pub fn displayPositionFrames(self: *App, position_frames: u64) u64 {
         if (self.session.song_mode) return position_frames;
         const loop_frames = ws.bounce.contentFrames(&self.session);
-        return if (loop_frames > 0) position_frames % loop_frames else position_frames;
+        if (loop_frames == 0 or position_frames < loop_frames) return position_frames;
+        const project = &self.session.project;
+        if (project.tempo_points.items.len != 0) {
+            const length = self.contentBeats();
+            // Sequencers repeat in beats. Rendered audio repeats in frames.
+            if (length > 0 and project.framesAtBeat(length) == loop_frames) {
+                const beat = project.beatAtFrames(position_frames);
+                // A fractional boundary falls in the frame just before its beat.
+                if (project.framesAtBeat(@ceil(beat / length) * length) == position_frames) return 0;
+                return project.framesAtBeat(@mod(beat, length));
+            }
+        }
+        return position_frames % loop_frames;
     }
 
     pub fn displayTransport(self: *App, position_frames: u64) Transport {

@@ -538,6 +538,18 @@ test "transport end follows song clips and pending tempo edits" {
     try std.testing.expectEqual(9 * 48_000, app.session.engine.transport.position_frames);
 }
 
+test "pattern-mode transport position readout wraps in beats across tempo changes" {
+    var app = try testApp();
+    defer app.deinit();
+    commands.run(&app, "tempo-point 1 60");
+    app.session.engine.drainControls();
+    const length = app.contentBeats();
+    const project = &app.session.project;
+    try std.testing.expectEqual(0, app.displayPositionFrames(project.framesAtBeat(length * 2)));
+    try std.testing.expectEqual(24_000, app.displayPositionFrames(project.framesAtBeat(length + 1)));
+    try std.testing.expectEqual(72_000, app.displayPositionFrames(project.framesAtBeat(length * 2 + 2)));
+}
+
 test "pattern-mode transport position readout wraps at the content length" {
     var app = try testApp();
     defer app.deinit();
