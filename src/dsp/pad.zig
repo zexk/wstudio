@@ -645,12 +645,12 @@ fn gateLevel(release_frames: f64, sr: f64, release_s: f32, curve: f32) f32 {
 
 const StretchState = struct {
     active: bool = false,
-    /// Current grain's source-frame anchor.
+    /// Current grain's next source frame.
     cur_src: f64 = 0,
-    /// Requested-ratio anchor. Correlation searches around this timeline so
+    /// Requested-ratio cursor. Correlation searches around this timeline so
     /// alignment offsets cannot accumulate into duration drift.
     ideal_src: f64 = 0,
-    /// Outgoing grain's natural (no-jump) continuation anchor.
+    /// Outgoing grain's next source frame during the crossfade.
     prev_src: f64 = 0,
     has_prev: bool = false,
     /// Output frames produced since the last grain hop.
@@ -862,6 +862,8 @@ fn renderVoiceStretched(
     const ha_i: u32 = @intFromFloat(@max(1.0, @round(ha)));
     const search_r = searchRadiusFrames(sr, pad.warp_method);
     const stretch_ratio: f64 = @max(0.01, @as(f64, pad.stretch_ratio));
+    const step = dir * rate;
+    const ideal_step = step / stretch_ratio;
 
     const st = &voice.stretch;
 
@@ -877,18 +879,13 @@ fn renderVoiceStretched(
     while (i < frames) : (i += 1) {
         // Start a new grain once the current one has played out its hop.
         if (st.out_in_grain >= ha_i) {
-            const advance = dir * ha * rate;
-            const prev_src = st.cur_src + advance;
-            st.ideal_src += advance / stretch_ratio;
-            const nominal_src = st.ideal_src;
-            st.prev_src = prev_src;
-            st.cur_src = searchBestAlign(pad.samples, prev_src, nominal_src, search_r, ha, dir, lo, hi, pad.warp_method, sr);
+            st.prev_src = st.cur_src;
+            st.cur_src = searchBestAlign(pad.samples, st.prev_src, st.ideal_src, search_r, ha, dir, lo, hi, pad.warp_method, sr);
             st.has_prev = true;
             st.out_in_grain = 0;
         }
 
-        const grain_off = dir * @as(f64, @floatFromInt(st.out_in_grain)) * rate;
-        var cur_read = st.cur_src + grain_off;
+        var cur_read = st.cur_src;
 
         // Region exhaustion, derived from the actual read position rather
         // than an accumulated counter - naturally absorbs a grain hop that
@@ -918,8 +915,7 @@ fn renderVoiceStretched(
 
         var s = sampleAt(pad.samples, std.math.clamp(cur_read, lo, hi - 1.0));
         if (st.has_prev and st.out_in_grain < ha_i) {
-            const prev_read = st.prev_src + grain_off;
-            const old = sampleAt(pad.samples, std.math.clamp(prev_read, lo, hi - 1.0));
+            const old = sampleAt(pad.samples, std.math.clamp(st.prev_src, lo, hi - 1.0));
             const frac: f32 = @floatCast(@as(f64, @floatFromInt(st.out_in_grain)) / ha);
             s = old * (1.0 - frac) + s * frac;
         }
@@ -943,8 +939,12 @@ fn renderVoiceStretched(
         st.out_in_grain += 1;
         voice.out_played += 1.0;
         if (voice.release_frames >= 0.0) voice.release_frames += 1.0;
-        const next_read = st.cur_src + dir * @as(f64, @floatFromInt(st.out_in_grain)) * rate;
-        voice.played = if (pad.reverse) hi - 1.0 - next_read else next_read - lo;
+        // A pitch change affects only subsequent frames, including during
+        // a crossfade. Both grains have already travelled at the old rate.
+        st.cur_src += step;
+        st.prev_src += step;
+        st.ideal_src += ideal_step;
+        voice.played = if (pad.reverse) hi - 1.0 - st.cur_src else st.cur_src - lo;
     }
     voice.block_start = 0;
 }
@@ -1422,6 +1422,26 @@ test "renderVoice keeps its cursor when stretch changes during playback" {
     p.stretch_ratio = 1.0;
     renderVoice(&voice, &p, &buf, 2, 5, 1000.0);
     try std.testing.expectApproxEqAbs(@as(f32, 10.0), buf[0], 1e-6);
+}
+
+test "retuning a stretched pad changes the next increment without jumping in the grain" {
+    var samples: [200]f32 = undefined;
+    for (&samples, 0..) |*s, i| s.* = @floatFromInt(i);
+    var p = Pad{ .samples = &samples, .attack_s = 0, .stretch_ratio = 2 };
+    var voice = Voice{ .active = true };
+    var buf = [_]Sample{0} ** 20;
+    renderVoice(&voice, &p, &buf, 2, 10, 1000);
+    try std.testing.expect(voice.stretch.active);
+
+    p.pitch_semitones = 12;
+    @memset(&buf, 0);
+    renderVoice(&voice, &p, &buf, 2, 10, 1000);
+    try std.testing.expectEqual(10, buf[0]);
+    try std.testing.expectEqual(12, buf[2]);
+    p.stretch_ratio = 1;
+    @memset(&buf, 0);
+    renderVoice(&voice, &p, &buf, 2, 10, 1000);
+    try std.testing.expectEqual(30, buf[0]);
 }
 
 test "WSOLA alignment stays inside the trimmed sample region" {
