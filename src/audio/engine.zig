@@ -1088,6 +1088,9 @@ pub const Engine = struct {
         self.lockGraph();
         const state = self.trackAt(track);
         const old = state.audio_lane;
+        // Audio-only tracks can start rendering without ever installing
+        // a device chain, after the other routes have been prepared.
+        if (replacement != null) self.ensureDelay(&state.pdc);
         state.audio_lane = replacement;
         self.unlockGraph();
         self.freeAudioLane(old);
@@ -4858,4 +4861,28 @@ test "the metronome clicks the signature's own beat unit, like the count-in does
     const six = countClicks(eighths, 3 * 48_000 / 2);
     try std.testing.expectEqual(@as(u32, 6), six.count);
     try std.testing.expect(six.first_accent);
+}
+
+test "plugin delay compensation covers a new audio lane with no devices" {
+    const engine = try testEngine();
+    defer destroyTestEngine(engine);
+    var latent = LatentImpulse{ .latency = 2 };
+    engine.trackAt(0).* = .{ .active = true };
+    engine.setTrackChain(0, &.{latent.device()});
+    engine.applyInsertTrack(1, 1, 1, 0, false);
+    engine.setTrackAudioRegions(1, &.{.{
+        .start_frame = 0,
+        .end_frame = 2,
+        .source_start_frame = 0,
+        .source_length_frames = 2,
+        .source_sample_rate = 48_000,
+        .channel_count = 1,
+        .samples = &.{ 0.25, 0 },
+    }});
+
+    var out: [8]Sample = undefined;
+    engine.transport.play();
+    engine.process(&out);
+    try std.testing.expectEqual(@as(Sample, 0), out[0]);
+    try std.testing.expect(out[4] > 0.3);
 }
