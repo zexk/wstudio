@@ -481,13 +481,22 @@ fn paramRelRow(idx: u8) usize {
     return 0;
 }
 
+/// Center the selected control when the whole list cannot fit between
+/// the waveform and the transport. The KEY section's trailing gap can go.
+pub fn paramScroll(app: *App, view_rows: usize) usize {
+    const visible = (view_rows -| 4) -| (prefixRows(app) + waveRows(app, view_rows));
+    const standalone = app.sampler_target == .sampler;
+    const total = paramLineCount(!standalone) - @intFromBool(standalone);
+    return @min(paramRelRow(app.sampler_param) -| (visible / 2), total -| visible);
+}
+
 /// The param row (in view-content-relative rows) at `row`, or null for the
 /// title/waveform rows or a section-header line.
 fn paramAtRow(app: *App, row: usize, view_rows: usize) ?u8 {
     const prefix = prefixRows(app);
     const w_rows = waveRows(app, view_rows);
-    if (row < prefix + w_rows) return null;
-    const rel = row - (prefix + w_rows);
+    if (row < prefix + w_rows or row >= view_rows -| 4) return null;
+    const rel = row - (prefix + w_rows) + paramScroll(app, view_rows);
     const count: u8 = paramCount(app);
     var i: u8 = 0;
     while (i < count) : (i += 1) {

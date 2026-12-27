@@ -5118,6 +5118,24 @@ fn renderedRow(frame: []const u8, label: []const u8) !u16 {
     return @intCast(std.mem.count(u8, frame[0..at], "\r\n"));
 }
 
+test "sampler panel: the last controls stay visible and clickable after resizing" {
+    var app = try testApp();
+    defer app.deinit();
+    app.sampler_target = .{ .sampler = 1 };
+    app.view = .sampler_editor;
+    var buf: [64 * 1024]u8 = undefined;
+    for ([_]u16{ 34, 24, 14, 36, 48 }) |rows| {
+        typeKeys(&app, "gG");
+        var w = std.Io.Writer.fixed(&buf);
+        try tui_mod.draw(&app, &w, .{ .cols = 80, .rows = rows });
+        try std.testing.expectEqual(rows, std.mem.count(u8, w.buffered(), "\r\n") + 1);
+        try std.testing.expect(try renderedRow(w.buffered(), "voice") < rows - 3);
+        const root = try renderedRow(w.buffered(), "root");
+        app.handleMouse(.{ .x = 10, .y = root, .button = .left, .kind = .press }, 80, rows, 0);
+        try std.testing.expectEqual(ws.dsp.Sampler.root_note_id, app.sampler_param);
+    }
+}
+
 test "sampler panel: the pad waveform and mouse agree on the start row" {
     var app = try testApp();
     defer app.deinit();

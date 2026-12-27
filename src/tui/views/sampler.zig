@@ -42,7 +42,6 @@ pub fn drawSamplerEditor(
     snap: engine_mod.UiSnapshot,
 ) !void {
     _ = snap;
-    const c = app.sampler_param;
     const is_drum = app.sampler_target == .drum;
     const is_slice = app.sampler_target == .slice;
     // Drum pads and slices share the compact 10-param layout (no KEY
@@ -141,13 +140,27 @@ pub fn drawSamplerEditor(
         written += wave_rows;
     }
 
+    var param_buf: [8192]u8 = undefined;
+    var params = std.Io.Writer.fixed(&param_buf);
+    try drawParams(app, &params, pad, pad_target);
+    var lines = std.mem.tokenizeSequence(u8, params.buffered(), "\r\n");
+    for (0..sampler_ed.paramScroll(app, rows)) |_| _ = lines.next();
+    while (written < body) : (written += 1) {
+        const line = lines.next() orelse break;
+        try w.writeAll(line);
+        try w.writeAll("\r\n");
+    }
+    while (written < body) : (written += 1) try endLine(w);
+}
+
+fn drawParams(app: anytype, w: *std.Io.Writer, pad: *const ws.dsp.Pad, pad_target: bool) !void {
+    const c = app.sampler_param;
     var buf: [40]u8 = undefined;
     const duration = @max(ws.dsp.pad.playDurationSeconds(pad, app.session.project.sample_rate), 0.001);
 
     // zig fmt: off
     // ── SAMPLE ───────────────────────────────────
     try padSection(w, sampler_ed.pad_sections[0], acc);
-    written += 1;
     try barRow(w, c == 0, false, acc, "start", pad.start_norm, 1.0,
         try std.fmt.bufPrint(&buf, "{d:.3} s", .{pad.seconds(pad.start_norm, app.session.project.sample_rate)}));
     try barRow(w, c == 1, false, acc, "end", pad.end_norm, 1.0,
@@ -164,11 +177,9 @@ pub fn drawSamplerEditor(
         try enumRow(w, c == 14, false, acc, "play", &ws.dsp.pad.play_mode_names, @intFromEnum(ws.dsp.pad.playMode(pad)));
         try enumRow(w, c == 19, false, acc, "loop", &ws.dsp.pad.loop_mode_names, @intFromEnum(pad.loop));
     }
-    written += 7;
 
     // ── AMP ENV ──────────────────────────────────
     try padSection(w, sampler_ed.pad_sections[1], grn);
-    written += 1;
     try barRow(w, c == 3, false, grn, "attack", pad.attack_s, duration,
         try std.fmt.bufPrint(&buf, "{d:.3} s", .{pad.attack_s}));
     try barRow(w, c == 4, false, grn, "decay", pad.decay_s, duration,
@@ -177,11 +188,9 @@ pub fn drawSamplerEditor(
         try std.fmt.bufPrint(&buf, "{d:.3}", .{pad.sustain}));
     try barRow(w, c == 6, false, grn, "release", pad.release_s, duration,
         try std.fmt.bufPrint(&buf, "{d:.3} s", .{pad.release_s}));
-    written += 4;
 
     // ── OUT ──────────────────────────────────────
     try padSection(w, sampler_ed.pad_sections[2], bcyn);
-    written += 1;
     try barRow(w, c == 7, false, bcyn, "gain", pad.gain, 2.0,
         try std.fmt.bufPrint(&buf, "{d:.2}", .{pad.gain}));
     {
@@ -199,45 +208,35 @@ pub fn drawSamplerEditor(
     }
     try barRow(w, c == 13, false, bcyn, "filter", pad.filter + 1.0, 2.0,
         format.filterLabel(&buf, pad.filter));
-    written += 4;
 
     // ── FADE: edit fades multiplied on top of the amp envelope ───────────────
     try padSection(w, sampler_ed.pad_sections[3], acc);
-    written += 1;
     try barRow(w, c == 10, false, acc, "fade in", pad.fade_in_s, duration,
         try std.fmt.bufPrint(&buf, "{d:.3} s", .{pad.fade_in_s}));
     try barRow(w, c == 11, false, acc, "fade out", pad.fade_out_s, duration,
         try std.fmt.bufPrint(&buf, "{d:.3} s", .{pad.fade_out_s}));
-    written += 2;
 
     // ── MOD: per-pad LFO offsetting one of pitch/gain/pan/filter ─────────────
     try padSection(w, sampler_ed.pad_sections[4], bcyn);
-    written += 1;
     try barRow(w, c == 15, false, bcyn, "rate", pad.mod_rate_hz, 20.0,
         try std.fmt.bufPrint(&buf, "{d:.2} Hz", .{pad.mod_rate_hz}));
     try barRow(w, c == 16, false, bcyn, "depth", pad.mod_depth, 1.0,
         try std.fmt.bufPrint(&buf, "{d:.2}", .{pad.mod_depth}));
     try enumRow(w, c == 17, false, bcyn, "shape", &ws.dsp.lfo.shape_names, @intFromEnum(pad.mod_shape));
     try enumRow(w, c == 18, false, bcyn, "dest", &ws.dsp.pad.mod_dest_names, @intFromEnum(pad.mod_dest));
-    written += 4;
 
     // ── KEY (standalone sampler only): the root note ─────────────────────────
     if (!pad_target) {
         try padSection(w, sampler_ed.key_section, grn);
-        written += 1;
         const root: u7 = if (app.editingSampler()) |s| s.root_note else 60;
         var nbuf: [5]u8 = undefined;
         try barRow(w, c == Sampler.root_note_id, false, grn, "root", @floatFromInt(root), 127.0,
             try std.fmt.bufPrint(&buf, "{s} ({d})", .{ midi.noteName(root, &nbuf), root }));
-        written += 1;
         const mono = if (app.editingSampler()) |s| s.mono else false;
         const voice_names = [_][]const u8{ "poly", "mono" };
         try enumRow(w, c == Sampler.mono_id, false, grn, "voice", &voice_names, if (mono) 1 else 0);
-        written += 1;
     }
     // zig fmt: on
-
-    while (written < body) : (written += 1) try endLine(w);
 }
 
 /// A sampler section divider, headed with the glyph the editor tables map
