@@ -12,69 +12,37 @@
 
 const std = @import("std");
 
-/// One RBJ-cookbook lowpass/highpass biquad stage, fixed at Butterworth Q
-/// (1/sqrt(2)) - run twice in series (see `Lr4`) for a 24 dB/oct
-/// Linkwitz-Riley slope. Its own small copy of the coefficient math
-/// `dsp/eq.zig`'s `EqBand` also has: that type carries a band's gain, kind,
-/// slope, dynamics and solo state, none of which a crossover leg wants, and
-/// it is not exported.
+/// A bilinear Butterworth section in state-variable form. Its integrators
+/// keep their meaning as the cutoff moves. Reusing the last two outputs at
+/// a much lower cutoff instead amplifies their difference into a loud thump.
 const Biquad = struct {
-    b0: f32 = 1.0,
-    b1: f32 = 0.0,
-    b2: f32 = 0.0,
-    a1: f32 = 0.0,
-    a2: f32 = 0.0,
-    x1: f32 = 0.0,
-    x2: f32 = 0.0,
-    y1: f32 = 0.0,
-    y2: f32 = 0.0,
+    kind: Kind = .lowpass,
+    g: f32 = 0,
+    h: f32 = 1,
+    band_state: f32 = 0,
+    low_state: f32 = 0,
 
-    const q: f32 = 0.70710678;
-
+    const damping: f32 = std.math.sqrt2;
     pub const Kind = enum { lowpass, highpass };
 
-    // RBJ cookbook LP/HP - identical denominators, the numerator flips
-    // sign with the passband.
     fn set(self: *Biquad, sr: f32, freq: f32, kind: Kind) void {
-        const w0 = 2.0 * std.math.pi * freq / sr;
-        const cos_w0 = std.math.cos(w0);
-        const alpha = std.math.sin(w0) / (2.0 * q);
-        const b0r = switch (kind) {
-            .lowpass => (1.0 - cos_w0) / 2.0,
-            .highpass => (1.0 + cos_w0) / 2.0,
-        };
-        const b1r = switch (kind) {
-            .lowpass => 1.0 - cos_w0,
-            .highpass => -(1.0 + cos_w0),
-        };
-        const a0r = 1.0 + alpha;
-        const a1r = -2.0 * cos_w0;
-        const a2r = 1.0 - alpha;
-        const inv = 1.0 / a0r;
-        self.b0 = b0r * inv;
-        self.b1 = b1r * inv;
-        self.b2 = b0r * inv;
-        self.a1 = a1r * inv;
-        self.a2 = a2r * inv;
+        self.kind = kind;
+        self.g = @tan(std.math.pi * freq / sr);
+        self.h = 1 / (1 + self.g * (damping + self.g));
     }
 
     fn process(self: *Biquad, x: f32) f32 {
-        // zig fmt: off
-        const y = self.b0 * x + self.b1 * self.x1 + self.b2 * self.x2
-            - self.a1 * self.y1 - self.a2 * self.y2;
-            // zig fmt: on
-        self.x2 = self.x1;
-        self.x1 = x;
-        self.y2 = self.y1;
-        self.y1 = y;
-        return y;
+        const high = (x - (damping + self.g) * self.band_state - self.low_state) * self.h;
+        const band = self.band_state + self.g * high;
+        const low = self.low_state + self.g * band;
+        self.band_state = band + self.g * high;
+        self.low_state = low + self.g * band;
+        return if (self.kind == .lowpass) low else high;
     }
 
     fn reset(self: *Biquad) void {
-        self.x1 = 0.0;
-        self.x2 = 0.0;
-        self.y1 = 0.0;
-        self.y2 = 0.0;
+        self.band_state = 0;
+        self.low_state = 0;
     }
 };
 
@@ -145,12 +113,8 @@ pub fn Splitter(comptime bands: usize) type {
         /// `freqs` must be ascending; callers clamp their own params (see
         /// `MultibandComp.setXovers`) rather than have this reorder them.
         pub fn setFreqs(self: *Self, sr: f32, freqs: [splits]f32) void {
-            // An RBJ biquad is only well behaved below Nyquist: past it `w0`
-            // wraps, `alpha` can come out negative, and the stage turns into
-            // an oscillator that runs away to inf within a block. Callers
-            // clamp their crossover knobs to 20 kHz, which is already above
-            // Nyquist on any device under 44.1k, so the guard belongs here
-            // where all of them pass through rather than in each of them.
+            // Past Nyquist the tangent turns negative and the filter is
+            // unstable. A 20 kHz knob can go that high at low sample rates.
             var safe: [splits]f32 = undefined;
             const ceiling = @max(20.0, sr * 0.45);
             for (&safe, freqs) |*out, f| out.* = std.math.clamp(f, 20.0, ceiling);
@@ -239,4 +203,33 @@ test "each band keeps its own part of the spectrum" {
         }
         sp.reset();
     }
+}
+
+test "automating a crossover down to the bass does not amplify its history" {
+    var sp: Splitter(3) = .{};
+    sp.setFreqs(48_000, .{ 1800, 2000 });
+    for (0..512) |i| {
+        const t = @as(f32, @floatFromInt(i)) / 48_000;
+        _ = sp.split(@sin(2 * std.math.pi * 1800 * t));
+    }
+    sp.setFreqs(48_000, .{ 20, 2000 });
+    var peak: f32 = 0;
+    for (0..4096) |_| {
+        for (sp.split(0)) |band| peak = @max(peak, @abs(band));
+    }
+    try std.testing.expect(peak < 2.0);
+}
+
+test "a bass crossover at 192 kHz still splits equally at its cutoff" {
+    var sp: Splitter(2) = .{};
+    sp.setFreqs(192_000, .{20});
+    var peak = [_]f32{ 0, 0 };
+    for (0..48_000) |i| {
+        const t = @as(f32, @floatFromInt(i)) / 192_000;
+        const split = sp.split(@sin(2 * std.math.pi * 20 * t));
+        if (i >= 38_400) {
+            for (&peak, split) |*p, x| p.* = @max(p.*, @abs(x));
+        }
+    }
+    for (peak) |p| try std.testing.expectApproxEqAbs(@as(f32, 0.5), p, 0.01);
 }
