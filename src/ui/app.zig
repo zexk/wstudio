@@ -1679,8 +1679,8 @@ pub const App = struct {
         if (self.modal.mode == .visual) {
             const width: ?u64 = switch (self.view) {
                 .piano_roll => spanOf(self.piano_visual_anchor, self.piano_cursor_step),
-                .drum_grid => spanOf(self.drum_visual_anchor, self.drum_cursor[1]),
-                .slicer_grid => spanOf(self.slicer_visual_anchor, self.slicer_cursor[1]),
+                .drum_grid => gridSpan(self.drum_visual_anchor, self.drum_cursor[1], self.drum_grid.ticks()),
+                .slicer_grid => gridSpan(self.slicer_visual_anchor, self.slicer_cursor[1], self.slicer_grid.ticks()),
                 .arrangement => spanOf(self.arr_visual_anchor, self.arr_cursor_bar),
                 .automation => spanOf(self.automation_visual_anchor, self.automation_cursor_step),
                 .tracks => spanOf(self.tracks_visual_anchor, self.track_row),
@@ -1748,6 +1748,11 @@ pub const App = struct {
             if (!e.is_dir) n += 1;
         }
         return n;
+    }
+
+    fn gridSpan(anchor: ?u16, cursor: u16, stride: u32) ?u64 {
+        const a = anchor orelse return null;
+        return spanOf(@as(?u32, a / stride), cursor / stride);
     }
 
     fn spanOf(anchor: anytype, cursor: anytype) ?u64 {

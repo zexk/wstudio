@@ -112,6 +112,10 @@ pub fn gridSelectionRange(comptime T: type, anchor: ?T, cursor: T, stride: usize
     return .{ .lo = r.lo, .hi = @intCast(@min(count - 1, @as(usize, r.hi) + stride - 1)) };
 }
 
+pub fn cellCount(ticks: u32, stride: u32) u32 {
+    return std.math.divCeil(u32, ticks, stride) catch unreachable;
+}
+
 /// The row half of a 2D grid selection - the other axis to `StepRange`.
 pub const RowRange = struct {
     lo: usize,

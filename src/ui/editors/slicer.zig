@@ -537,7 +537,7 @@ fn doublePattern(app: *App) void {
     }
     history.recordSlicer(app, app.slicer_track);
     _ = step_grid.doublePattern(sl, Slicer.max_slices, Slicer.max_steps);
-    app.setStatus("doubled loop to {d} steps", .{sl.step_count});
+    app.setStatus("doubled loop to {d} cells", .{step_grid.cellCount(sl.step_count, app.slicer_grid.ticks())});
 }
 
 /// Rebuild the grid as the source-order staircase produced by conventional
@@ -627,7 +627,7 @@ fn yankWholePattern(app: *App) void {
     app.slicer_cursor[1] = sl.step_count -| 1;
     yankSelection(app);
     app.slicer_cursor[1] = save_cursor;
-    app.setStatus("yanked the whole pattern ({d} steps)", .{sl.step_count});
+    app.setStatus("yanked the whole pattern ({d} cells)", .{step_grid.cellCount(sl.step_count, app.slicer_grid.ticks())});
 }
 
 /// Visual mode's reduced key set - same shape as the drum grid's.
@@ -789,7 +789,7 @@ fn yankSelection(app: *App) void {
     };
     if (app.slicer_range_clip) |*old| old.deinit(app.allocator);
     app.slicer_range_clip = clip;
-    app.setStatus("yanked {d} steps x {d} slice(s)", .{ clip.width, rows.height() });
+    app.setStatus("yanked {d} cells x {d} slice(s)", .{ step_grid.cellCount(clip.width, app.slicer_grid.ticks()), rows.height() });
     exitVisual(app);
 }
 
@@ -807,7 +807,7 @@ fn deleteSelection(app: *App) void {
 fn deleteRange(app: *App, r: step_grid.StepRange(u16)) void {
     history.recordSlicer(app, app.slicer_track);
     step_grid.clearRange(app.slicerInst(), sliceRange(app), r);
-    app.setStatus("cleared {d} steps", .{r.hi - r.lo + 1});
+    app.setStatus("cleared {d} cells", .{step_grid.cellCount(r.hi - r.lo + 1, app.slicer_grid.ticks())});
     exitVisual(app);
 }
 
@@ -827,9 +827,9 @@ fn pasteSelection(app: *App) void {
     const n = step_grid.pasteRangeDyn(sl, Slicer.max_slices, clip, app.slicer_cursor[1], base_row);
     app.last_edit = .slicer_range_paste;
     if (n < clip.width)
-        app.setStatus("pasted {d} of {d} steps - ran out of pattern", .{ n, clip.width })
+        app.setStatus("pasted {d} of {d} ticks - ran out of pattern", .{ n, clip.width })
     else
-        app.setStatus("pasted {d} steps", .{n});
+        app.setStatus("pasted {d} cells", .{step_grid.cellCount(n, app.slicer_grid.ticks())});
     exitVisual(app);
 }
 

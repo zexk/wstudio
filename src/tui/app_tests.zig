@@ -3992,6 +3992,21 @@ test "drum grid operator+motion: d3l / y3l act on a range without entering visua
     try std.testing.expect(!dm.stepActive(3, 40));
 }
 
+test "step grids: visual width and yank messages count visible cells at each snap" {
+    inline for (.{ drumGridApp, slicerGridApp }) |makeApp| {
+        var app = try makeApp();
+        defer app.deinit();
+        if (makeApp == slicerGridApp) app.slicerInst().sliceInto(2);
+        var buf: [16]u8 = undefined;
+        for ([_][]const u8{ "vl", "0zgvl", "0zGzGvl" }) |keys| {
+            typeKeys(&app, keys);
+            try std.testing.expectEqualStrings("v2", app.pendingCmdText(&buf));
+            typeKeys(&app, "y");
+            try std.testing.expectStringStartsWith(app.status_buf[0..app.status_len], "yanked 2 cell");
+        }
+    }
+}
+
 test "step grids: jumping past the last beat stays on the last cell" {
     inline for (.{ drumGridApp, slicerGridApp }) |makeApp| {
         var app = try makeApp();

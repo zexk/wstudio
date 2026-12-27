@@ -441,7 +441,7 @@ fn doublePattern(app: *App) void {
     }
     history.recordDrum(app, app.drum_track);
     _ = step_grid.doublePattern(dm, DrumMachine.max_pads, DrumMachine.max_steps);
-    app.setStatus("doubled loop to {d} steps", .{dm.step_count});
+    app.setStatus("doubled loop to {d} cells", .{step_grid.cellCount(dm.step_count, app.drum_grid.ticks())});
 }
 
 fn zoom(app: *App, delta: i8) void {
@@ -764,7 +764,7 @@ fn yankSelection(app: *App) void {
     if (app.drum_range_clip) |*old| old.deinit(app.allocator);
     app.drum_range_clip = clip;
     app.drum_last_yank = .range;
-    app.setStatus("yanked {d} steps x {d} pad(s)", .{ clip.width, rows.height() });
+    app.setStatus("yanked {d} cells x {d} pad(s)", .{ step_grid.cellCount(clip.width, app.drum_grid.ticks()), rows.height() });
     exitVisual(app);
 }
 
@@ -782,7 +782,7 @@ fn deleteSelection(app: *App) void {
 fn deleteRange(app: *App, r: step_grid.StepRange(u16)) void {
     history.recordDrum(app, app.drum_track);
     step_grid.clearRange(app.drumMachine(), padRange(app), r);
-    app.setStatus("cleared {d} steps", .{r.hi - r.lo + 1});
+    app.setStatus("cleared {d} cells", .{step_grid.cellCount(r.hi - r.lo + 1, app.drum_grid.ticks())});
     exitVisual(app);
 }
 
@@ -802,9 +802,9 @@ fn pasteSelection(app: *App) void {
     const n = step_grid.pasteRangeDyn(dm, DrumMachine.max_pads, clip, app.drum_cursor[1], base_row);
     app.last_edit = .drum_range_paste;
     if (n < clip.width)
-        app.setStatus("pasted {d} of {d} steps - ran out of pattern", .{ n, clip.width })
+        app.setStatus("pasted {d} of {d} ticks - ran out of pattern", .{ n, clip.width })
     else
-        app.setStatus("pasted {d} steps", .{n});
+        app.setStatus("pasted {d} cells", .{step_grid.cellCount(n, app.drum_grid.ticks())});
     exitVisual(app);
 }
 
