@@ -276,13 +276,11 @@ fn convertProject(allocator: std.mem.Allocator, io: std.Io, input_path: []const 
 
     // Through a sibling and a rename, so converting a file onto itself
     // cannot leave it half written.
-    const tmp_path = try std.fmt.allocPrint(arena.allocator(), "{s}.tmp", .{output_path});
-    errdefer std.Io.Dir.cwd().deleteFile(io, tmp_path) catch {};
+    var output = try std.Io.Dir.cwd().createFileAtomic(io, output_path, .{ .replace = true });
+    defer output.deinit(io);
     {
-        const file = try std.Io.Dir.cwd().createFile(io, tmp_path, .{});
-        defer file.close(io);
         var buf: [8192]u8 = undefined;
-        var fw = file.writer(io, &buf);
+        var fw = output.file.writer(io, &buf);
         if (ws.persist.convert.isWsj(input)) {
             ws.persist.convert.toJson(allocator, input, &fw.interface) catch |err| {
                 try stderr.print("wstudio: {s}: {t} (this build reads file_version {d}; export with the build that wrote it)\n", .{ input_path, err, ws.persist.file_version });
@@ -300,7 +298,20 @@ fn convertProject(allocator: std.mem.Allocator, io: std.Io, input_path: []const 
         }
         try fw.interface.flush();
     }
-    try std.Io.Dir.cwd().rename(tmp_path, std.Io.Dir.cwd(), output_path, io);
+    try output.replace(io);
+}
+
+test "convert leaves an existing .tmp sibling intact when it is the input" {
+    const testing = std.testing;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [128]u8 = undefined;
+    const input = try std.fmt.bufPrint(&buf, ".zig-cache/tmp/{s}/song.json.tmp", .{&tmp.sub_path});
+    var session = try ws.Session.initDefault(testing.allocator);
+    defer session.deinit();
+    try ws.persist.save(testing.allocator, &session, testing.io, input);
+    try convertProject(testing.allocator, testing.io, input, input[0 .. input.len - ".tmp".len]);
+    try testing.expect(try ws.persist.isProjectFile(testing.io, input));
 }
 
 fn loadCliProject(allocator: std.mem.Allocator, io: std.Io, path: []const u8) !ws.Session {

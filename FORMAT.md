@@ -66,7 +66,7 @@ straight out of the file buffer.
 
 ## Saving
 
-`persist.save` writes to `<path>.tmp` and renames it over the target, so a
+`persist.save` writes to a unique temporary sibling and renames it over the target, so a
 crash or power loss mid-write can never corrupt an existing project file:
 the rename is the only step that touches the real path, it's atomic on
 every platform wstudio targets, and it covers the project and every sample

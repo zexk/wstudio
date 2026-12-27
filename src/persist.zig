@@ -599,6 +599,20 @@ test "load clamps a hand-edited tuning offset instead of rendering silence" {
     try testing.expectApproxEqAbs(@as(f32, 1200.0), session.project.tuning.cents[4], 1e-6);
 }
 
+test "project save leaves an existing .tmp sibling intact" {
+    const testing = std.testing;
+    var path = TestProjectPath.init();
+    defer path.deinit();
+    var session = try Session.initDefault(testing.allocator);
+    defer session.deinit();
+
+    try path.tmp.dir.writeFile(testing.io, .{ .sub_path = "proj.wsj.tmp", .data = "another writer" });
+    try save(testing.allocator, &session, testing.io, try path.get());
+    const original = try path.tmp.dir.readFileAlloc(testing.io, "proj.wsj.tmp", testing.allocator, .limited(32));
+    defer testing.allocator.free(original);
+    try testing.expectEqualStrings("another writer", original);
+}
+
 test "failed save removes temporary project file" {
     const testing = std.testing;
     var project_path = TestProjectPath.init();

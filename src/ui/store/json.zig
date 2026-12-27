@@ -133,17 +133,10 @@ pub fn save(
     try std.Io.Dir.cwd().createDirPath(io, std.fs.path.dirname(path).?);
     const json_bytes = try std.json.Stringify.valueAlloc(aa, snapshot, .{ .whitespace = .indent_2 });
 
-    const tmp_path = try std.fmt.allocPrint(aa, "{s}.tmp", .{path});
-    errdefer std.Io.Dir.cwd().deleteFile(io, tmp_path) catch {};
-    {
-        const file = try std.Io.Dir.cwd().createFile(io, tmp_path, .{});
-        defer file.close(io);
-        var buf: [8192]u8 = undefined;
-        var fw = file.writer(io, &buf);
-        try fw.interface.writeAll(json_bytes);
-        try fw.interface.flush();
-    }
-    try std.Io.Dir.cwd().rename(tmp_path, std.Io.Dir.cwd(), path, io);
+    var output = try std.Io.Dir.cwd().createFileAtomic(io, path, .{ .replace = true });
+    defer output.deinit(io);
+    try output.file.writeStreamingAll(io, json_bytes);
+    try output.replace(io);
 }
 
 // ---------------------------------------------------------------------------
@@ -279,6 +272,19 @@ test "quarantine preserves an earlier corrupt file" {
     const numbered = try std.fmt.bufPrint(&numbered_buf, "{s}.1", .{corrupt});
     var second = try std.Io.Dir.cwd().openFile(std.testing.io, numbered, .{});
     second.close(std.testing.io);
+}
+
+test "config save leaves an existing .tmp sibling intact on failure" {
+    const testing = std.testing;
+    var tmp = try testTempHome();
+    defer tmp.cleanup();
+    var buf: [path_buf_len]u8 = undefined;
+    const sibling = try testWriteCorrupt(testing.io, &buf, "blocked.json.tmp");
+    try std.Io.Dir.cwd().createDirPath(testing.io, sibling[0 .. sibling.len - ".tmp".len]);
+    try testing.expectError(error.IsDir, save(testing.allocator, testing.io, "blocked.json", .{}));
+    const original = try std.Io.Dir.cwd().readFileAlloc(testing.io, sibling, testing.allocator, .limited(32));
+    defer testing.allocator.free(original);
+    try testing.expectEqualStrings("not json", original);
 }
 
 test "failed save removes temporary file" {

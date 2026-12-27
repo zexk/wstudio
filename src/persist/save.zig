@@ -100,7 +100,7 @@ const SectionSnap = persist_types.SectionSnap;
 const Snapshot = persist_types.Snapshot;
 /// Serialise `session` to `path` as a .wsj container: header, audio cache,
 /// then the binary snapshot (see `persist_types.bundle_magic`
-/// and `exportSamples`). Writes to `<path>.tmp` and renames over the target
+/// and `exportSamples`). Writes to a unique sibling and renames over the target
 /// so a crash mid-write never corrupts an existing project file - one
 /// rename covers the project and every user sample it holds.
 /// Safe to call while the audio thread is running.
@@ -219,11 +219,10 @@ pub fn save(
     const mix_automation = try aa.alloc(MixAutomationSnap, session.mix_automation.items.len);
     for (session.mix_automation.items, mix_automation) |lane, *snap_lane| snap_lane.* = .{ .target = lane.target, .points = try automationToSnap(aa, lane.points) };
 
-    const tmp_path = try std.fmt.allocPrint(aa, "{s}.tmp", .{path});
-    errdefer std.Io.Dir.cwd().deleteFile(io, tmp_path) catch {};
+    var output = try std.Io.Dir.cwd().createFileAtomic(io, path, .{ .replace = true });
+    defer output.deinit(io);
     {
-        const file = try std.Io.Dir.cwd().createFile(io, tmp_path, .{});
-        defer file.close(io);
+        const file = output.file;
         var buf: [8192]u8 = undefined;
         var fw = file.writer(io, &buf);
 
@@ -273,7 +272,7 @@ pub fn save(
         std.mem.writeInt(u64, &offset_bytes, snap_offset, .little);
         try file.writePositionalAll(io, &offset_bytes, persist_types.bundle_magic.len);
     }
-    try std.Io.Dir.cwd().rename(tmp_path, std.Io.Dir.cwd(), path, io);
+    try output.replace(io);
 }
 
 /// Build a v23 sparse note-list snapshot from a live/borrowed `midi` array
