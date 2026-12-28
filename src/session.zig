@@ -1026,16 +1026,15 @@ pub const Session = struct {
         if (on) {
             self.rebuildSongData();
         } else {
-            // Automation is meaningless off the arrangement timeline - leave
-            // it armed and a stray transport position from live jamming
-            // could yank a track's gain/pan. Clearing falls back to the
-            // manual value, same as before automation existed.
+            // Clip lanes belong to the arrangement. Independent mixer
+            // lanes can also be recorded and saved in pattern mode.
             for (0..self.racks.items.len) |i| {
                 self.engine.setTrackAutomation(@intCast(i), .gain, &.{});
                 self.engine.setTrackAutomation(@intCast(i), .pan, &.{});
                 self.engine.clearTrackSynthParams(@intCast(i));
                 self.syncPatternAudio(@intCast(i));
             }
+            self.syncMixAutomation();
         }
         _ = self.engine.send(.all_notes_off);
         for (self.racks.items) |rack| setRackSongMode(rack, on);
