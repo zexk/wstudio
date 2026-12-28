@@ -201,9 +201,8 @@ fn drawEditor(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit) void
     if (removed) spectrum_ed.removeFocused(&app.core, target);
     zgui.popStyleColor(.{});
     if (removed) return;
-    widgets.rule();
-
     if (unit.kind() == .eq) {
+        widgets.rule();
         const eq = &unit.payload.eq;
         if (widgets.choiceButton("auto gain", eq.auto_gain, accent, .{})) spectrum_ed.toggleAutoGain(&app.core, target);
         zgui.sameLine(.{ .spacing = 5 });
@@ -220,15 +219,17 @@ fn drawEditor(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit) void
         if (unit.kind() == .filter) fx_eq.ensureEqAnalyzer(app, target, unit);
         const param_count = spectrum_ed.visibleParamCount(&app.core, unit.kind(), &unit.payload);
         const grouped = spectrum_ed.paramGroups(unit.kind()).len > 0;
-        const plan = planGroups(unit.kind(), param_count);
+        const area = zgui.getContentRegionAvail();
+        const plan = planGroups(unit.kind(), param_count, area[0], widgets.knobCellW());
         const grid = paramGrid(param_count);
         const rows = if (grouped) plan.len else grid.rows;
-        // Plus the `spacing()` below, which costs an item spacing twice over
-        // (once for the pane itself, once for the spacer) - unreserved, the
-        // grid came up exactly that short and clipped its last row.
-        drawEffectDisplay(app, target, unit, gridCeiling(rows, grouped) + 2 * zgui.getStyle().item_spacing[1]);
-        zgui.spacing();
-        if (grouped) drawGroupedGrid(app, target, unit, plan, param_count) else drawParamGrid(app, target, unit, grid);
+        const spacing = zgui.getStyle().item_spacing[1];
+        const reserve = gridCeiling(rows, grouped) + 2 * spacing;
+        const compact = grouped and rows > 1 and needsCompactGrid(area[1], rows, zgui.getTextLineHeight(), spacing);
+        if (compact) zgui.separator() else widgets.rule();
+        drawEffectDisplay(app, target, unit, reserve, compact);
+        if (!compact) zgui.spacing();
+        if (grouped) drawGroupedGrid(app, target, unit, plan, param_count, compact) else drawParamGrid(app, target, unit, grid);
     }
 }
 
@@ -236,7 +237,7 @@ fn drawEditor(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit) void
 /// rounded corners.
 const display_pad: f32 = 12;
 
-fn drawEffectDisplay(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, grid_reserve: f32) void {
+fn drawEffectDisplay(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, grid_reserve: f32, compact: bool) void {
     const size = zgui.getContentRegionAvail();
     // The pane is one box with at most two stacked regions: a plot on top and
     // a strip of live meters under it. They are laid out from the same height
@@ -246,8 +247,9 @@ fn drawEffectDisplay(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUni
     var text_buf: [3][20]u8 = undefined;
     var row_buf: [3]MeterRow = undefined;
     const rows = meterRows(unit, &row_buf, &text_buf);
-    const title_h = zgui.getTextLineHeight() + 2 * display_pad;
-    const meter_h: f32 = if (rows.len == 0) 0 else display_pad + @as(f32, @floatFromInt(rows.len)) * meter_row_h;
+    const display = DisplayLayout.init(zgui.getTextLineHeight(), rows.len, compact);
+    const title_h = display.title_h;
+    const meter_h = display.meter_h;
 
     // The cards below are a unit: whatever they need at their tallest is
     // theirs, and the display keeps the rest instead of taking a fixed share
@@ -256,25 +258,24 @@ fn drawEffectDisplay(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUni
     // Only a plot has any use for the leftover: meters and a lone caption are
     // content-sized, and stretching the box around them just floats them in
     // the middle of an empty rectangle.
-    const room: f32 = @max(size[1] - grid_reserve, 100);
+    const room = size[1] - grid_reserve;
     // A window too short for a readable curve keeps the meters alone.
     const has_plot = showsEffectCurve(unit.kind()) and room >= title_h + meter_h + 72;
-    const body_h: f32 = if (rows.len > 0) meter_h else 0;
-    const height: f32 = if (has_plot) room else @min(room, title_h + body_h);
+    const height = if (has_plot) room else title_h + meter_h;
     const origin = zgui.getCursorScreenPos();
     _ = zgui.invisibleButton("fx-effect-display", .{ .w = size[0], .h = height });
     const draw_list = zgui.getWindowDrawList();
     const accent = kindAccent(unit.kind());
     draw_list.addRectFilled(.{ .pmin = origin, .pmax = .{ origin[0] + size[0], origin[1] + height }, .col = color(theme.bg0), .rounding = style.panel_rounding });
 
-    draw_list.addText(.{ origin[0] + display_pad, origin[1] + display_pad }, color(theme.fg2), "{s}", .{if (has_plot or rows.len > 0) spectrum_ed.effectSpec(unit.kind()).display_label else spectrum_ed.effectSpec(unit.kind()).description});
+    draw_list.addText(.{ origin[0] + display_pad, origin[1] + display.pad_y }, color(theme.fg2), "{s}", .{if (has_plot or rows.len > 0) spectrum_ed.effectSpec(unit.kind()).display_label else spectrum_ed.effectSpec(unit.kind()).description});
     // The vertical axis is named on the title row rather than inside the plot:
     // a corner label lands on the curve itself for half the shapes drawn here
     // (a compressor's knee ends top-right, a reverb tail starts there).
     if (has_plot) {
         const y_label = plotAxes(unit.kind()).y;
         const y_w = zgui.calcTextSize(y_label, .{})[0];
-        draw_list.addText(.{ origin[0] + size[0] - display_pad - y_w, origin[1] + display_pad }, color(theme.fg3), "{s}", .{y_label});
+        draw_list.addText(.{ origin[0] + size[0] - display_pad - y_w, origin[1] + display.pad_y }, color(theme.fg3), "{s}", .{y_label});
         const plot = Rect{
             .x = origin[0] + display_pad,
             .y = origin[1] + title_h,
@@ -284,17 +285,13 @@ fn drawEffectDisplay(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUni
         if (plot.h > 0 and plot.w > 0) drawEffectPlot(app, target, draw_list, plot, unit, accent);
     }
     if (rows.len > 0) {
-        // Meters get the whole pane under the title when there is no plot, so
-        // a lone readout sits in the middle of the box instead of hugging the
-        // bottom edge of a region that was reserved for a curve that is not
-        // there.
         const box = Rect{
             .x = origin[0] + display_pad,
-            .y = if (has_plot) origin[1] + height - meter_h else origin[1] + title_h,
+            .y = origin[1] + height - meter_h,
             .w = size[0] - 2 * display_pad,
-            .h = if (has_plot) meter_h else height - title_h,
+            .h = meter_h,
         };
-        drawMeterStack(draw_list, box, rows, accent);
+        drawMeterStack(draw_list, box, rows, display.row_h, accent);
     }
 }
 
@@ -599,16 +596,35 @@ const MeterRow = struct {
 
 const meter_row_h: f32 = 24;
 const meter_bar_h: f32 = 12;
+
+const DisplayLayout = struct {
+    pad_y: f32,
+    title_h: f32,
+    meter_h: f32,
+    row_h: f32,
+
+    fn init(line: f32, rows: usize, compact: bool) DisplayLayout {
+        const pad_y = if (compact) style.space_sm else display_pad;
+        const row_h = @max(line, if (compact) @as(f32, 20) else meter_row_h);
+        return .{
+            .pad_y = pad_y,
+            .title_h = line + 2 * pad_y,
+            .meter_h = if (rows == 0) 0 else pad_y + @as(f32, @floatFromInt(rows)) * row_h,
+            .row_h = row_h,
+        };
+    }
+};
+
 /// Room for the widest row label ("HIGH", "GAIN RED.") and the widest readout
 /// ("-12.0 dB"), so every bar in a stack starts and ends on the same x.
 const meter_label_w: f32 = 76;
 const meter_value_w: f32 = 62;
 
-fn drawMeterStack(draw_list: zgui.DrawList, box: Rect, rows: []const MeterRow, accent: [4]f32) void {
+fn drawMeterStack(draw_list: zgui.DrawList, box: Rect, rows: []const MeterRow, row_h: f32, accent: [4]f32) void {
     const lo = box.x + meter_label_w;
     const hi = box.x + box.w - meter_value_w;
     if (hi <= lo) return;
-    const stack_h = @as(f32, @floatFromInt(rows.len)) * meter_row_h - (meter_row_h - meter_bar_h);
+    const stack_h = @as(f32, @floatFromInt(rows.len - 1)) * row_h + meter_bar_h;
     const text_offset = (meter_bar_h - zgui.getTextLineHeight()) * 0.5;
     var y = box.y + @max(0, (box.h - stack_h) * 0.5);
     for (rows) |row| {
@@ -618,7 +634,7 @@ fn drawMeterStack(draw_list: zgui.DrawList, box: Rect, rows: []const MeterRow, a
         meters.bar(draw_list, lo, y, hi - lo, meter_bar_h, from, to, accent);
         if (row.bipolar) meters.centreTick(draw_list, lo, y, hi - lo, meter_bar_h);
         draw_list.addText(.{ hi + 10, y + text_offset }, color(theme.fg3), "{s}", .{row.text});
-        y += meter_row_h;
+        y += row_h;
     }
 }
 
@@ -746,18 +762,23 @@ fn gridCeiling(rows: usize, grouped: bool) f32 {
     if (rows == 0) return 0;
     const count: f32 = @floatFromInt(rows);
     const row_h: f32 = if (grouped) group_panel_max else param_row_max;
-    return count * row_h + (count - 1) * rowGapCost();
+    const gap = if (grouped) zgui.getStyle().item_spacing[1] else rowGapCost();
+    return count * row_h + (count - 1) * gap;
 }
 
 /// A grouped kind draws each `spectrum_ed.ParamGroup` as one titled panel
 /// with its params as cells inside, and packs panels into rows by width. The
 /// title line is what a panel costs over a bare row of cards.
-const group_title_h: f32 = 26;
+const compact_panel_min: f32 = 116;
 const group_panel_min: f32 = 132;
 const group_panel_max: f32 = 152;
 
-fn groupCellMinW() f32 {
-    return widgets.knobCellW() + style.space_md;
+// Keep the card spacing steady when switching between one and three
+// meters. Allow for the rule above the display and the spacer below it.
+fn needsCompactGrid(room: f32, rows: usize, line: f32, spacing: f32) bool {
+    const stack = DisplayLayout.init(line, 3, false);
+    const cards = @as(f32, @floatFromInt(rows)) * (group_panel_min + spacing) - spacing;
+    return room < cards + stack.title_h + stack.meter_h + 4 * spacing + style.space_xs;
 }
 
 const GroupRow = struct { first: usize, end: usize, cells: usize };
@@ -782,10 +803,11 @@ fn visibleInGroup(group: spectrum_ed.ParamGroup, count: usize) usize {
     return n;
 }
 
-fn planGroups(k: ws.FxKind, count: usize) GroupPlan {
+fn planGroups(k: ws.FxKind, count: usize, available: f32, knob_w: f32) GroupPlan {
     const groups = spectrum_ed.paramGroups(k);
-    const available = zgui.getContentRegionAvail()[0];
-    const max_cells: usize = @intFromFloat(@max(1, @floor((available + param_row_gap) / groupCellMinW())));
+    // Cells in a card share its two insets. Charging both to each knob
+    // wraps the three multiband sections onto a third row at 960 px.
+    const max_cells: usize = @intFromFloat(@max(1, @floor((available + param_row_gap) / (knob_w + style.space_sm))));
     // The fewest rows that fit, then the narrowest cap that still gives that
     // many, so the last row is not one panel stretched across the window.
     const widest = packGroups(groups, count, max_cells);
@@ -817,17 +839,17 @@ fn packGroups(groups: []const spectrum_ed.ParamGroup, count: usize, max_cells: u
     return plan;
 }
 
-fn drawGroupedGrid(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, plan: GroupPlan, count: usize) void {
+fn drawGroupedGrid(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, plan: GroupPlan, count: usize, compact: bool) void {
     const groups = spectrum_ed.paramGroups(unit.kind());
     const rows = plan.slice();
     const gap: f32 = param_row_gap;
-    const available_height = zgui.getContentRegionAvail()[1] - rowGapCost() * @as(f32, @floatFromInt(rows.len -| 1));
+    const available_height = zgui.getContentRegionAvail()[1] - zgui.getStyle().item_spacing[1] * @as(f32, @floatFromInt(rows.len -| 1));
     const panel_h = std.math.clamp(
         available_height / @as(f32, @floatFromInt(@max(rows.len, 1))),
-        group_panel_min,
+        if (compact) compact_panel_min else group_panel_min,
         group_panel_max,
     );
-    for (rows, 0..) |row, ri| {
+    for (rows) |row| {
         const available = zgui.getContentRegionAvail()[0];
         const panels: f32 = @floatFromInt(row.end - row.first);
         const cell_w = (available - gap * (panels - 1)) / @as(f32, @floatFromInt(row.cells));
@@ -837,17 +859,18 @@ fn drawGroupedGrid(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit,
             if (gi > row.first) zgui.sameLine(.{ .spacing = gap });
             var id_buf: [40]u8 = undefined;
             const id = std.fmt.bufPrintZ(&id_buf, "fx-group-{d}", .{gi}) catch continue;
-            zgui.pushStyleVar2f(.{ .idx = .window_padding, .v = .{ style.space_sm, style.space_sm } });
+            zgui.pushStyleVar2f(.{ .idx = .window_padding, .v = .{ style.space_sm, if (compact) style.space_xs else style.space_sm } });
             const panel_w = cell_w * @as(f32, @floatFromInt(n));
             if (widgets.beginCard(id, panel_w, panel_h)) {
                 zgui.setCursorPosX(zgui.getCursorPosX() + style.space_xs);
+                if (compact) zgui.pushStyleVar2f(.{ .idx = .item_spacing, .v = .{ style.space_sm, style.space_xs } });
                 widgets.sectionTitle(group.title, kindAccent(unit.kind()));
+                if (compact) zgui.popStyleVar(.{});
                 drawGroupCells(app, target, unit, group, count, n);
             }
             widgets.endCard();
             zgui.popStyleVar(.{ .count = 1 });
         }
-        if (ri + 1 < rows.len) zgui.dummy(.{ .w = 0, .h = gap });
     }
 }
 
@@ -856,7 +879,7 @@ fn drawGroupCells(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, 
     const cell_w = area[0] / @as(f32, @floatFromInt(n));
     const spacing = widgets.cell_line_gap;
     const line = zgui.getTextLineHeight();
-    const knob_diameter = std.math.clamp(area[1] - 2 * (line + spacing) - style.space_sm, 36, 52);
+    const knob_diameter = std.math.clamp(area[1] - 2 * (line + spacing) - style.space_sm, 32, 52);
     const band = knob_diameter + spacing + line;
     var first = true;
     for (group.params) |index| {
@@ -1223,7 +1246,24 @@ test "effect display uses truthful curve types" {
     try std.testing.expectApproxEqAbs(@as(f32, 0.25), crushDisplayValue(&crush, 0.3), 1e-6);
 }
 
+test "effect panels keep three meters and two rows above the 600 px status bar" {
+    try std.testing.expect(needsCompactGrid(373, 2, 17, 8));
+    try std.testing.expect(!needsCompactGrid(473, 2, 17, 8));
+    // The full chain also takes a 12 px horizontal scrollbar.
+    const space = 600 - 76 - 34 - 2 * style.space_md - (slot_h + 12 + 16) - (25 + 2 * style.space_sm);
+    for (0..4) |n| {
+        const display = DisplayLayout.init(17, n, true);
+        try std.testing.expect(display.title_h + display.meter_h + 2 * (compact_panel_min + style.space_sm) <= space);
+        if (n != 0) try std.testing.expect(display.meter_h >= @as(f32, @floatFromInt(n)) * 17 + display.pad_y);
+    }
+}
+
 test "effect panels wrap into even rows" {
+    const width = 960 - 2 * style.space_md;
+    const cell = 17 * 5.2;
+    try std.testing.expectEqual(@as(usize, 1), planGroups(.gate, 9, width, cell).len);
+    try std.testing.expectEqual(@as(usize, 1), planGroups(.expander, 9, width, cell).len);
+    try std.testing.expectEqual(@as(usize, 2), planGroups(.mb_comp, 16, width, cell).len);
     const groups = spectrum_ed.paramGroups(.mb_comp);
     try std.testing.expectEqual(@as(usize, 2), packGroups(groups, 16, 13).len);
     try std.testing.expectEqual(@as(usize, 2), packGroups(groups, 16, 9).len);
