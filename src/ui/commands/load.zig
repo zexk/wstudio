@@ -579,6 +579,10 @@ pub fn cmdSfPreset(app: *App, args: []const u8) void {
         app.setStatus("usage: sf-preset <bank> <program>", .{});
         return;
     };
+    if (it.next() != null) {
+        app.setStatus("usage: sf-preset <bank> <program>", .{});
+        return;
+    }
     const bank = std.fmt.parseInt(u16, bank_s, 10) catch {
         app.setStatus("sf-preset: bank must be a number", .{});
         return;

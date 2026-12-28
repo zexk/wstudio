@@ -913,6 +913,16 @@ test "argument audit rejects surplus pattern arguments" {
     try std.testing.expect(!app.dirty);
 }
 
+test "argument audit checks both SoundFont preset spellings" {
+    var app = try testApp();
+    defer app.deinit();
+    try app.session.setInstrument(0, .soundfont);
+    for ([_][]const u8{ "sf-preset 0 1 junk", "preset 0 1 junk" }) |line| {
+        commands.run(&app, line);
+        try std.testing.expect(std.mem.startsWith(u8, app.status_buf[0..app.status_len], "usage:"));
+    }
+}
+
 test ":export-midi protects project and failed-write destinations" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
