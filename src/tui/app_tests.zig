@@ -1317,8 +1317,11 @@ test ":flatten replaces a MIDI rack with its rendered audio and remains undoable
         .velocity = 1,
     });
 
+    app.view = .piano_roll;
+    app.piano_track = 0;
     commands.run(&app, "flatten");
 
+    try std.testing.expectEqual(.tracks, app.view);
     try std.testing.expect(app.session.racks.items[0].instrument == .audio);
     try std.testing.expectEqual(@as(usize, 0), app.session.racks.items[0].fx.units.items.len);
     const clips = app.session.arrangement.lane(0).?.clips.items;

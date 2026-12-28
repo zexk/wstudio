@@ -620,6 +620,7 @@ pub fn cmdFlatten(app: *App, _: []const u8) void {
         app.setStatus("flatten: failed to replace track", .{});
         return;
     };
+    app.exitStaleEditors();
     app.session.racks.items[track].rendered_loop = !app.session.song_mode;
     const start_tick = ws.Project.tickAtBeat(app.session.project.beatAtFrames(rendered.range.start_frame));
     const end_tick = ws.Project.tickAtBeat(app.session.project.beatAtFrames(rendered.range.start_frame +| rendered.range.total_frames));
