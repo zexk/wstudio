@@ -219,10 +219,16 @@ fn focusTop(ordinal: usize, row_y: f32, panel_y: f32, offset: f32) f32 {
     return if (ordinal == 0 and row_y < panel_y) panel_y - offset else row_y;
 }
 
+pub fn noteFocusRow(ordinal: usize, row_y: f32, height: f32) void {
+    const top = focusTop(ordinal, row_y, zgui.getWindowPos()[1], zgui.getScrollY());
+    scroll.noteFocusRow(true, top, row_y + height - top);
+}
+
 test "picker jumps include the heading only above the first off-screen result" {
     try std.testing.expectEqual(@as(f32, -480), focusTop(0, -360, 120, 600));
     try std.testing.expectEqual(@as(f32, -360), focusTop(1, -360, 120, 600));
     try std.testing.expectEqual(@as(f32, 180), focusTop(0, 180, 120, 60));
+    try std.testing.expectEqual(@as(f32, 38), focusTop(0, 118, 119, 81));
 }
 
 pub fn drawInstrument(app: anytype) void {
@@ -385,10 +391,7 @@ fn drawCard(id: [:0]const u8, label: []const u8, desc: ?[]const u8, accent: [4]f
     // Every card offers its label to the clipboard, not just the plugin rows
     // that used to ask for it at the call site.
     widgets.copyContext(label);
-    if (selected) {
-        const top = focusTop(ordinal, origin[1], zgui.getWindowPos()[1], zgui.getScrollY());
-        scroll.noteFocusRow(true, top, origin[1] + height - top);
-    }
+    if (selected) noteFocusRow(ordinal, origin[1], height);
     if (!zgui.isItemVisible()) return clicked;
     const hovered = zgui.isItemHovered(.{});
     const draw_list = zgui.getWindowDrawList();

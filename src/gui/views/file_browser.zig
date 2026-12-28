@@ -8,7 +8,6 @@ const std = @import("std");
 const zgui = @import("zgui");
 const picker = @import("picker.zig");
 const style = @import("../style.zig");
-const scroll = @import("../scroll.zig");
 const widgets = @import("../widgets.zig");
 const icons = @import("../../ui/icons.zig");
 
@@ -151,9 +150,7 @@ fn drawEntry(name: []const u8, is_dir: bool, selected: bool, in_visual: bool, in
     var id_buf: [48]u8 = undefined;
     const id = std.fmt.bufPrintZ(&id_buf, "browser-entry-{d}", .{index}) catch return false;
     const clicked = zgui.invisibleButton(id, .{ .w = width, .h = height });
-    // Pager-style, not `setScrollHereY`: re-centring every frame would pin
-    // the list to the cursor and leave the wheel with nothing to do.
-    scroll.noteFocusRow(selected, origin[1], height);
+    if (selected) picker.noteFocusRow(index, origin[1], height);
     const hovered = zgui.isItemHovered(.{});
     const draw_list = zgui.getWindowDrawList();
     picker.rowSurface(draw_list, origin, .{ width, height }, selected, hovered or in_visual, theme.focus);
