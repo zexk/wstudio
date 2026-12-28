@@ -502,6 +502,13 @@ fn knobText(buf: []u8, args: Knob) []const u8 {
     return setNumber(buf, args.display orelse knobFormatValue(&raw_buf, args.cfmt, args.v.*));
 }
 
+fn knobEditFormat(cfmt: [:0]const u8) [:0]const u8 {
+    // Display sentinels must never reach InputFloat's printf format.
+    if (std.mem.eql(u8, cfmt, format.note_cfmt)) return "%.0f";
+    if (std.mem.eql(u8, cfmt, format.pan_cfmt) or std.mem.eql(u8, cfmt, format.filter_cfmt)) return "%.2f";
+    return cfmt;
+}
+
 fn knobFormatValue(buf: []u8, cfmt: [:0]const u8, value: f32) []const u8 {
     if (std.mem.eql(u8, cfmt, format.pan_cfmt)) return format.panLabel(buf, value);
     if (std.mem.eql(u8, cfmt, format.filter_cfmt)) return format.filterLabel(buf, value);
@@ -605,9 +612,7 @@ pub fn knob(label: [:0]const u8, args: Knob) KnobResult {
         var edit = args.v.*;
         zgui.setNextItemWidth(90);
         zgui.setKeyboardFocusHere(0);
-        const sentinel_cfmt = std.mem.eql(u8, args.cfmt, format.pan_cfmt) or
-            std.mem.eql(u8, args.cfmt, format.filter_cfmt);
-        const edit_cfmt: [:0]const u8 = if (sentinel_cfmt) "%.2f" else args.cfmt;
+        const edit_cfmt = knobEditFormat(args.cfmt);
         _ = zgui.inputFloat("##value", .{ .v = &edit, .cfmt = edit_cfmt });
         if (zgui.isItemDeactivatedAfterEdit()) {
             const next = std.math.clamp(edit, args.min, args.max);
@@ -1470,6 +1475,13 @@ pub fn curveEditor(label: [:0]const u8, args: Curve) CurveResult {
 
     zgui.setCursorScreenPos(.{ origin[0], origin[1] + height });
     return result;
+}
+
+test "GUI knob entry uses numeric formats for custom display labels" {
+    try std.testing.expectEqualStrings("%.0f", knobEditFormat(format.note_cfmt));
+    try std.testing.expectEqualStrings("%.2f", knobEditFormat(format.pan_cfmt));
+    try std.testing.expectEqualStrings("%.2f", knobEditFormat(format.filter_cfmt));
+    try std.testing.expectEqualStrings("%.1f dB", knobEditFormat("%.1f dB"));
 }
 
 test "setNumber typesets the minus and the unit gap only" {
