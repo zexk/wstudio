@@ -348,6 +348,30 @@ test "enter on a blank track opens the instrument picker" {
     try std.testing.expectEqual(AppView.instrument_picker, app.view);
 }
 
+test "instrument picker replaces the requested track regardless of the previous row" {
+    var app = try testApp();
+    defer app.deinit();
+    app.tracksRowSync();
+    app.setTrackRow(0);
+
+    // Ctrl-right-click does not pass through the normal left-click selection.
+    app.openInstrumentPicker(2, true);
+    app.clickInstrumentPickerItem(2, 0);
+    try std.testing.expect(app.session.racks.items[0].instrument == .poly_synth);
+    try std.testing.expect(app.session.racks.items[2].instrument == .sampler);
+
+    app.view = .tracks;
+    app.tracksRowSync();
+    app.setTrackRow(app.track_rows_len);
+    app.openInstrumentPicker(1, true);
+    try std.testing.expectEqual(1, app.cursor);
+    app.clickInstrumentPickerItem(1, 0);
+    try std.testing.expect(app.session.racks.items[1].instrument == .poly_synth);
+    app.view = .tracks;
+    app.openInstrumentPicker(app.session.racks.items.len, true);
+    try std.testing.expectEqual(AppView.tracks, app.view);
+}
+
 test "picker inserts the highlighted instrument and opens its editor" {
     var app = try App.init(std.testing.allocator, std.Io.failing);
     defer app.deinit();

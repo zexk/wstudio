@@ -3525,15 +3525,15 @@ pub const App = struct {
     /// track, `I`). Preselects the cursor at the track's current kind when
     /// replacing, so opening the picker shows what's already there.
     pub fn openInstrumentPicker(self: *App, cursor: usize, replace: bool) void {
+        if (cursor >= self.session.racks.items.len) return;
+        self.cursor = cursor;
         self.picker_replace = replace;
         self.picker_cursor = 0;
         self.picker_scroll = 0;
         self.instrument_picker_filter_len = 0;
-        if (cursor < self.session.racks.items.len) {
-            const kind = std.meta.activeTag(self.session.racks.items[cursor].instrument);
-            for (instrument_picker_items, 0..) |item, i| {
-                if (item.kind == kind) { self.picker_cursor = @intCast(i); break; }
-            }
+        const kind = std.meta.activeTag(self.session.racks.items[cursor].instrument);
+        for (instrument_picker_items, 0..) |item, i| {
+            if (item.kind == kind) { self.picker_cursor = @intCast(i); break; }
         }
         self.view = .instrument_picker;
     }
