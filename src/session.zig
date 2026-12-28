@@ -22,6 +22,7 @@ const Note = pattern_mod.Note;
 const DrumMachine = @import("dsp/drum_sampler.zig").DrumMachine;
 const drum_kit = @import("dsp/drum_kit.zig");
 const Slicer = @import("dsp/slicer.zig").Slicer;
+const builtin_library = @import("dsp/builtin_library.zig");
 const SoundfontPlayer = @import("dsp/soundfont_player.zig").SoundfontPlayer;
 const Compressor = @import("dsp/compressor.zig").Compressor;
 const sidechain_node_count: usize = @as(usize, engine_mod.max_tracks) + engine_mod.max_groups + 1;
@@ -155,6 +156,24 @@ pub const Session = struct {
             self.fx.deinit(allocator);
         }
     };
+
+    /// Missing bundled banks in stable order, once per bank across all tracks.
+    pub fn missingBankNames(self: *const Session, buf: *[builtin_library.id_names.len]u8) []const u8 {
+        var missing = std.EnumSet(builtin_library.Id).initEmpty();
+        for (self.racks.items) |rack| switch (rack.instrument) {
+            .soundfont, .acoustic => |*sf| if (sf.font == null) {
+                if (sf.builtin) |id| missing.insert(id);
+            },
+            else => {},
+        };
+        var names = std.Io.Writer.fixed(buf);
+        var it = missing.iterator();
+        while (it.next()) |id| {
+            if (names.end > 0) names.writeByte(',') catch unreachable;
+            names.writeAll(@tagName(id)) catch unreachable;
+        }
+        return names.buffered();
+    }
 
     /// Build the default session: a single blank track. Instruments are added
     /// per-track via `setInstrument`; `demos/night-ferry.wsj` is a finished
@@ -1121,18 +1140,23 @@ pub const Session = struct {
         self.engine.setTrackSends(idx, self.project.tracks.items[idx].sends);
     }
 
+    pub fn clampSendDb(db: f32) f32 {
+        return std.math.clamp(db, -60.0, 12.0);
+    }
+
     /// Set aux-send slot `slot` on track `idx` to target `target` at
     /// `level_db`, and push the change. Clamped to the same -60..+12 dB
     /// range track gain uses.
     pub fn setTrackSend(self: *Session, idx: u16, slot: u8, target: project_mod.SendTarget, level_db: f32, pre_fader: bool) void {
         if (idx >= self.project.tracks.items.len or slot >= project_mod.max_sends_per_track) return;
+        const db = clampSendDb(level_db);
         self.project.tracks.items[idx].sends[slot] = .{
             .target = target,
-            .level = types.dbToGain(std.math.clamp(level_db, -60.0, 12.0)),
+            .level = types.dbToGain(db),
             .pre_fader = pre_fader,
         };
         self.pushTrackSends(idx);
-        _ = self.captureMixAutomation(.{ .send_level = .{ .track = idx, .slot = slot } }, level_db);
+        _ = self.captureMixAutomation(.{ .send_level = .{ .track = idx, .slot = slot } }, db);
     }
 
     /// Clear aux-send slot `slot` on track `idx` and push the change.

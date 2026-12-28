@@ -360,7 +360,7 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.key("j / k",        "select parameter");
     t.key("gg / gG",       "jump to first / last parameter");
     t.key("h / l",        "adjust value (fine), count-scaled (64l)");
-    t.key("H / L",        "adjust curve on attack/decay/release/fade params; coarse ×10 elsewhere");
+    t.key("H / L",        "adjust envelope/fade curves, step named choices by one, other values by ×10");
     t.key("[ / ]",        "previous / next pad or slice");
     t.key("gt",           "next pad or slice; with a count, that one (12gt = slot 12)");
     t.key("J / K",        "jump a whole bank of 8 pads/slices (same slot, next/prev bank)");
@@ -479,7 +479,7 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.key("x",            "cut one grid cell from the clip at the cursor");
     t.key("d / y",        "add a motion to cut / yank a range on the current lane");
     t.key("dd / yy",      "clear / yank the entire lane");
-    t.key("p / P",        "paste over existing clips / insert time and paste");
+    t.key("p / P",        "paste over existing clips / insert time and paste. Counts repeat the full range");
     t.key("v / V",        "lane block / all lanes. y yank, d cut, D remove time, p/P paste");
     t.key("(visual) =",   "set the A/B loop from selected time");
     t.key("< / >",        "move clip left / right by one grid cell");
@@ -525,7 +525,7 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.key(".",            "repeat the last nudge or visual range delete/paste");
     t.key("tab",          "cycle gain -> pan -> instrument params already on this clip -> gain");
     t.key("p",            "choose a parameter for the instrument, pad or slice");
-    t.key("P",            "paste the latest range yank at the cursor (p is taken by the param picker above)");
+    t.key("P",            "paste the yanked range at the cursor. A count repeats it. Visual p also pastes");
     t.key("",             "  the curve runs across clips: in / out in the status row are this clip's edge levels");
     t.key("",             "  on one track, 'a' on another clip reopens the last parameter");
     t.key("esc",          "back to the arrangement");
@@ -535,7 +535,7 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.key("a",            "insert an effect after the focused slot (opens the FX picker); / filters it by name, g/G jumps first/last");
     t.key("A",            "track FX only, automate the selected parameter if supported");
     t.key("x",            "remove the focused unit");
-    t.key("y / P",        "yank / paste the focused unit (works across track, group, and master chains)");
+    t.key("y / P",        "yank / paste the focused unit across tracks, groups or master. A count repeats paste");
     t.key("< / >",        "move the focused unit one slot left / right along the chain");
     t.key("b",            "bypass toggle: the unit keeps its settings but the audio skips it");
     t.key("tab / ] / [",  "walk slot focus along the chain (an EQ unit's editor doubles as the spectrum analyzer)");

@@ -81,35 +81,21 @@ test "save paths default to wsj extension" {
 }
 
 pub fn cmdSave(app: *App, args: []const u8) void {
-    var path_buf: [path_buf_len]u8 = undefined;
-    const path = savePath(app, args, &path_buf);
-    app.emitEvent(.{ .ProjectSavePre = .{ .path = path } });
-    ws.persist.save(app.allocator, &app.session, app.io, path) catch |e| {
-        app.setStatus("save: {s}: {s}", .{ path, @errorName(e) });
-        return;
-    };
-    app.deleteBackupIfPresent(); // stale for the path we just moved off of
-    app.setProjectPath(path);
-    app.dirty = false;
-    app.setStatus("saved: {s}", .{path});
-    app.emitEvent(.{ .ProjectSavePost = .{ .path = path } });
+    saveProject(app, args, false);
 }
 
-/// Vim-style write-and-quit: save the project, then exit. Only quits when
-/// the save succeeds so a failed write leaves the session intact.
 pub fn cmdWriteQuit(app: *App, args: []const u8) void {
+    saveProject(app, args, true);
+}
+
+fn saveProject(app: *App, args: []const u8, quit: bool) void {
     var path_buf: [path_buf_len]u8 = undefined;
     const path = savePath(app, args, &path_buf);
-    app.emitEvent(.{ .ProjectSavePre = .{ .path = path } });
-    ws.persist.save(app.allocator, &app.session, app.io, path) catch |e| {
+    app.apiProjectSave(path) catch |e| {
         app.setStatus("save: {s}: {s}", .{ path, @errorName(e) });
         return;
     };
-    app.deleteBackupIfPresent(); // stale for the path we just moved off of
-    app.setProjectPath(path);
-    app.dirty = false;
-    app.emitEvent(.{ .ProjectSavePost = .{ .path = path } });
-    app.should_quit = true;
+    if (quit) app.should_quit = true;
 }
 
 /// Splits a `:bounce`-family arg string into the leading path/dir (possibly
@@ -124,12 +110,14 @@ pub fn parseBounceArgs(app: *App, args: []const u8) struct { path: []const u8, b
             bit_depth = .pcm24;
             trimmed = std.mem.trim(u8, trimmed[0..sp], " ");
         } else if (std.mem.eql(u8, tail, "16")) {
+            bit_depth = .pcm16;
             trimmed = std.mem.trim(u8, trimmed[0..sp], " ");
         }
     } else if (std.mem.eql(u8, trimmed, "24")) {
         bit_depth = .pcm24;
         trimmed = "";
     } else if (std.mem.eql(u8, trimmed, "16")) {
+        bit_depth = .pcm16;
         trimmed = "";
     }
     return .{ .path = trimmed, .bit_depth = bit_depth };
@@ -421,49 +409,6 @@ fn renderCursorTrack(app: *App, command: []const u8) ?RenderedTrack {
     return .{ .samples = rendered, .range = output_range };
 }
 
-fn captureFreezeState(app: *App) ?[]u8 {
-    var nonce: [16]u8 = undefined;
-    app.io.random(&nonce);
-    const path = ".wstudio-freeze-" ++ std.fmt.bytesToHex(nonce, .lower) ++ ".wsj";
-    // save replaces its destination. Reserve a private path first.
-    const file = std.Io.Dir.cwd().createFile(app.io, path, .{ .exclusive = true }) catch |err| {
-        app.setStatus("freeze: cannot create temporary file: {s}", .{@errorName(err)});
-        return null;
-    };
-    file.close(app.io);
-    defer std.Io.Dir.cwd().deleteFile(app.io, path) catch {};
-    ws.persist.save(app.allocator, &app.session, app.io, path) catch |err| {
-        app.setStatus("freeze: could not save source state: {s}", .{@errorName(err)});
-        return null;
-    };
-    return std.Io.Dir.cwd().readFileAlloc(app.io, path, app.allocator, .limited(2 * 1024 * 1024 * 1024)) catch |err| {
-        app.setStatus("freeze: could not read source state: {s}", .{@errorName(err)});
-        return null;
-    };
-}
-
-test "freeze snapshot leaves a pre-existing source path intact" {
-    var app = try App.init(std.testing.allocator, std.Io.failing);
-    defer app.deinit();
-    app.io = std.testing.io;
-    var buf: [128]u8 = undefined;
-    const path = try std.fmt.bufPrint(&buf, ".zig-cache/freeze-{x}-0.wsj", .{@intFromPtr(&app)});
-    const dir = std.Io.Dir.cwd();
-    const existing = try dir.createFile(app.io, path, .{ .exclusive = true });
-    defer dir.deleteFile(app.io, path) catch {};
-    {
-        defer existing.close(app.io);
-        try existing.writeStreamingAll(app.io, "saved session");
-    }
-    const bytes = captureFreezeState(&app) orelse return error.MissingSnapshot;
-    defer app.allocator.free(bytes);
-    var restored = try ws.persist.loadBytes(app.allocator, app.io, bytes);
-    defer restored.deinit();
-    const data = try dir.readFileAlloc(app.io, path, app.allocator, .limited(32));
-    defer app.allocator.free(data);
-    try std.testing.expectEqualStrings("saved session", data);
-}
-
 fn freeClips(allocator: std.mem.Allocator, clips: []ws.Clip) void {
     for (clips) |*clip| clip.deinit(allocator);
     allocator.free(clips);
@@ -500,7 +445,10 @@ pub fn cmdFreeze(app: *App, _: []const u8) void {
         },
         else => {},
     }
-    const frozen_state = captureFreezeState(app) orelse return;
+    const frozen_state = ws.persist.saveBytes(app.allocator, &app.session) catch |err| {
+        app.setStatus("freeze: could not save source state: {s}", .{@errorName(err)});
+        return;
+    };
     var state_owned = true;
     defer if (state_owned) app.allocator.free(frozen_state);
     const rendered = renderCursorTrack(app, "freeze") orelse return;
@@ -674,6 +622,7 @@ pub fn cmdFlatten(app: *App, _: []const u8) void {
         app.setStatus("flatten: failed to replace track", .{});
         return;
     };
+    app.exitStaleEditors();
     app.session.racks.items[track].rendered_loop = !app.session.song_mode;
     const start_tick = ws.Project.tickAtBeat(app.session.project.beatAtFrames(rendered.range.start_frame));
     const end_tick = ws.Project.tickAtBeat(app.session.project.beatAtFrames(rendered.range.start_frame +| rendered.range.total_frames));
@@ -761,7 +710,11 @@ pub fn cmdTempoPoint(app: *App, args: []const u8) void {
         return;
     };
     const shape = words.next() orelse "step";
-    if (words.next() != null or (!std.mem.eql(u8, shape, "step") and !std.mem.eql(u8, shape, "ramp"))) {
+    if (words.next() != null) {
+        app.setStatus("tempo-point: expected <beat> <bpm> [step|ramp]", .{});
+        return;
+    }
+    if (!std.mem.eql(u8, shape, "step") and !std.mem.eql(u8, shape, "ramp")) {
         app.setStatus("tempo-point: shape must be step or ramp", .{});
         return;
     }
@@ -1128,7 +1081,7 @@ pub fn cmdClipFade(app: *App, args: []const u8) void {
     }
     var it = std.mem.tokenizeScalar(u8, arg, ' ');
     const in_s = parseFiniteFloat(f64, it.next() orelse "") catch {
-        app.setStatus("clip-fade: expected <in-seconds> <out-seconds>", .{});
+        app.setStatus("clip-fade: expected <in-seconds> <out-seconds> [linear|equal_power]", .{});
         return;
     };
     const out_s = parseFiniteFloat(f64, it.next() orelse "") catch {
@@ -1139,7 +1092,11 @@ pub fn cmdClipFade(app: *App, args: []const u8) void {
         app.setStatus("clip-fade: curve must be linear or equal_power", .{});
         return;
     } else audio.fade_curve;
-    if (it.next() != null or in_s < 0 or out_s < 0 or in_s > 3600 or out_s > 3600) {
+    if (it.next() != null) {
+        app.setStatus("clip-fade: expected <in-seconds> <out-seconds> [linear|equal_power]", .{});
+        return;
+    }
+    if (in_s < 0 or out_s < 0 or in_s > 3600 or out_s > 3600) {
         app.setStatus("clip-fade: seconds must be between 0 and 3600", .{});
         return;
     }

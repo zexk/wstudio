@@ -379,7 +379,12 @@ test "modified sampler params select envelope and fade curves" {
 fn adjustModifiedParam(app: *App, steps: i32) void {
     const original = app.sampler_param;
     app.sampler_param = curveParam(original) orelse {
-        adjustParam(app, steps * 10);
+        const pad = ws.dsp.pad;
+        const scale: i32 = switch (original) {
+            pad.gate_id, pad.mod_shape_id, pad.mod_dest_id, pad.loop_id => 1,
+            else => 10,
+        };
+        adjustParam(app, steps * scale);
         return;
     };
     adjustParam(app, steps);

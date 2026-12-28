@@ -43,19 +43,24 @@ fn currentPatternPlayer(app: *App) ?*pattern_mod.PatternPlayer {
     return &app.session.racks.items[app.piano_track].pattern_player.?;
 }
 
+/// Expression handles follow the onset highlighted in the grid, even when
+/// an earlier note still covers the cell's left edge.
+pub fn noteStartingInStep(app: *App, pp: *pattern_mod.PatternPlayer, pitch: u7, step: u16) ?*pattern_mod.Note {
+    if (pp.noteAt(pitch, stepToBeat(app, step))) |exact| return exact;
+    const spb = stepsPerBeatF(app);
+    for (pp.notes[0..pp.note_count]) |*note| {
+        if (note.pitch == pitch and pattern_mod.clampStep(@floor(note.start_beat * spb)) == step) return note;
+    }
+    return null;
+}
+
 /// Resolve any occupied cell on the cursor row to its note onset. Piano-roll
 /// actions should target the visible note body, not require finding its left
 /// edge first.
 fn noteAtCursor(app: *App, pp: *pattern_mod.PatternPlayer) ?*pattern_mod.Note {
     const cursor_beat = stepToBeat(app, app.piano_cursor_step);
-    const note = pp.noteCovering(app.piano_cursor_pitch, cursor_beat) orelse blk: {
-        for (pp.notes[0..pp.note_count]) |*candidate| {
-            if (candidate.pitch == app.piano_cursor_pitch and
-                pattern_mod.clampStep(@floor(candidate.start_beat * stepsPerBeatF(app))) == app.piano_cursor_step)
-                break :blk candidate.*;
-        }
-        return null;
-    };
+    const note = pp.noteCovering(app.piano_cursor_pitch, cursor_beat) orelse
+        return noteStartingInStep(app, pp, app.piano_cursor_pitch, app.piano_cursor_step);
     app.piano_cursor_step = pattern_mod.clampStep(@floor(note.start_beat * stepsPerBeatF(app)));
     return pp.noteAt(note.pitch, note.start_beat);
 }
@@ -79,7 +84,7 @@ pub fn switchTo(app: *App, track: u16) void {
             for (pp.notes[1..pp.note_count]) |note| {
                 if (note.start_beat < first.start_beat) first = note;
             }
-            app.piano_cursor_step = pattern_mod.clampStep(@round(first.start_beat * stepsPerBeatF(app)));
+            app.piano_cursor_step = pattern_mod.clampStep(@floor(first.start_beat * stepsPerBeatF(app)));
             app.piano_cursor_pitch = first.pitch;
         }
     }
@@ -91,6 +96,7 @@ pub fn switchTo(app: *App, track: u16) void {
     app.piano_stamp = false;
     app.piano_visual_edit = false;
     app.view = .piano_roll;
+    clampCursor(app);
 }
 
 fn cursorChord(app: *App, quality: theory.ChordQuality, inversion: u3) theory.Scale.Chord {
@@ -299,16 +305,16 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
             'w' => { jumpBar(app, max_step, app.takeCount()); return true; },
             'b' => { jumpBar(app, max_step, -app.takeCount()); return true; },
             'M', 'Y' => {
-                if (noteAtCursor(app, pp) == null) {
+                const note = noteAtCursor(app, pp) orelse {
                     app.setStatus("no note under cursor", .{});
                     return true;
-                }
+                };
                 const clone = c == 'Y';
                 if (clone and !canClone(app, pp)) return true;
                 history.recordMelodic(app, app.piano_track);
                 app.piano_clone_source = if (clone) .{ .pitch = app.piano_cursor_pitch, .step = app.piano_cursor_step } else null;
                 app.piano_grab = true;
-                app.piano_grab_delta = .{};
+                app.piano_grab_delta = .{ .onset = note.start_beat };
                 app.setStatus("{s} note - h/l step, H/L beat, j/k pitch, J/K octave", .{if (clone) "cloning" else "moving"});
                 return true;
             },
@@ -406,6 +412,7 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
                 const bar: f64 = app.session.project.quarterBeatsPerBar();
                 history.push(app, history.captureMelodic(app, app.piano_track));
                 pp.length_beats = @max(bar, pp.length_beats - bar);
+                clampCursor(app);
                 app.setStatus("loop: {d:.0} beats", .{pp.length_beats});
                 syncLinkedClip(app);
                 return true;
@@ -445,6 +452,7 @@ pub fn nudgeOnset(app: *App, pp: *pattern_mod.PatternPlayer, note: pattern_mod.N
     var replacement = note;
     replacement.start_beat = wanted;
     if (!pp.tryAddNote(replacement)) return;
+    app.last_edit = .{ .piano_nudge_onset = ticks };
     app.piano_cursor_pitch = note.pitch;
     app.piano_cursor_step = pattern_mod.clampStep(@floor(wanted * stepsPerBeatF(app)));
     app.setStatus("note offset: {d:.3} beats", .{wanted - stepToBeat(app, app.piano_cursor_step)});
@@ -458,7 +466,7 @@ pub fn nudgeOnset(app: *App, pp: *pattern_mod.PatternPlayer, note: pattern_mod.N
 /// Accumulates the session's total offset in `piano_grab_delta` so `.` can
 /// repeat the whole drag (as one transformation) once it's dropped.
 fn dragNote(app: *App, pp: *pattern_mod.PatternPlayer, max_step: u16, dstep: i32, dpitch: i32) void {
-    const start_beat = stepToBeat(app, app.piano_cursor_step);
+    const start_beat = app.piano_grab_delta.onset orelse stepToBeat(app, app.piano_cursor_step);
     const n = pp.noteAt(app.piano_cursor_pitch, start_beat) orelse {
         app.piano_grab = false;
         app.setStatus("no note under cursor", .{});
@@ -467,17 +475,23 @@ fn dragNote(app: *App, pp: *pattern_mod.PatternPlayer, max_step: u16, dstep: i32
     const top = @max(@as(i32, max_step) - 1, 0);
     const new_step: u16 = @intCast(std.math.clamp(@as(i32, app.piano_cursor_step) + dstep, 0, top));
     const new_pitch: u7 = @intCast(std.math.clamp(@as(i32, app.piano_cursor_pitch) + dpitch, 0, 127));
-    n.start_beat = stepToBeat(app, new_step);
-    n.pitch = new_pitch;
+    const onset = n.start_beat + (stepToBeat(app, new_step) - stepToBeat(app, app.piano_cursor_step));
+    if (onset >= pp.length_beats or pp.noteStartsAt(new_pitch, onset)) return;
+    var moved = n.*;
+    moved.start_beat = @max(0, onset);
+    moved.pitch = new_pitch;
+    pp.removeNote(n.pitch, n.start_beat);
+    pp.addNote(moved);
     // Every pitch shift of a held note (stamp draw or M grab) previews the
     // pitch being drawn - one preview per shift, so a J/K octave jump stays
     // a single note. Unconditional, unlike the cursor's own `:audition`
     // opt-in: this is a note being placed, not the cursor passing over one.
     if (new_pitch != app.piano_cursor_pitch) app.playNote(app.piano_track, new_pitch, app.now_ns);
+    app.piano_grab_delta.dstep += @as(i32, new_step) - app.piano_cursor_step;
+    app.piano_grab_delta.dpitch += @as(i32, new_pitch) - app.piano_cursor_pitch;
+    app.piano_grab_delta.onset = moved.start_beat;
     app.piano_cursor_step = new_step;
     app.piano_cursor_pitch = new_pitch;
-    app.piano_grab_delta.dstep += dstep;
-    app.piano_grab_delta.dpitch += dpitch;
     ensureVisible(app);
     var nbuf: [5]u8 = undefined;
     app.setStatus("moving {s} @ step {d}", .{ midi.noteName(new_pitch, &nbuf), new_step + 1 });
@@ -507,17 +521,14 @@ fn repeatDrag(app: *App, pp: *pattern_mod.PatternPlayer, max_step: u16, dstep: i
         app.setStatus("no note under cursor to repeat the move on", .{});
         return;
     };
-    history.push(app, history.captureMelodic(app, app.piano_track));
     const top = @max(@as(i32, max_step) - 1, 0);
     const new_step: u16 = @intCast(std.math.clamp(@as(i32, app.piano_cursor_step) + dstep, 0, top));
     const new_pitch: u7 = @intCast(std.math.clamp(@as(i32, app.piano_cursor_pitch) + dpitch, 0, 127));
-    n.start_beat = stepToBeat(app, new_step);
-    n.pitch = new_pitch;
-    app.piano_cursor_step = new_step;
-    app.piano_cursor_pitch = new_pitch;
-    ensureVisible(app);
-    syncLinkedClip(app);
-    app.setStatus("repeated move", .{});
+    if (moveNoteTo(app, n.pitch, n.start_beat, new_pitch, new_step, false)) {
+        // A clamped move at a boundary must not shrink the next repeat.
+        app.last_edit = .{ .piano_drag = .{ .dstep = dstep, .dpitch = dpitch } };
+        app.setStatus("repeated move", .{});
+    }
 }
 
 /// `.`: replay the last compound edit (nudge, resize, drag, or a visual
@@ -525,6 +536,7 @@ fn repeatDrag(app: *App, pp: *pattern_mod.PatternPlayer, max_step: u16, dstep: i
 /// if the last edit came from a different editor or there wasn't one.
 fn repeatLastEdit(app: *App, pp: *pattern_mod.PatternPlayer, max_step: u16) void {
     switch (app.last_edit) {
+        .piano_nudge_onset => |ticks| nudgeNoteMicro(app, ticks),
         .piano_nudge_note_field => |v| nudgeNoteField(app, v.field, v.delta),
         .piano_resize => |v| resizeOrLen(app, v.delta),
         .piano_drag => |v| repeatDrag(app, pp, max_step, v.dstep, v.dpitch),
@@ -532,11 +544,16 @@ fn repeatLastEdit(app: *App, pp: *pattern_mod.PatternPlayer, max_step: u16) void
             const hi: u16 = @min(max_step -| 1, app.piano_cursor_step +| (v.width -| 1));
             app.piano_visual_anchor = hi;
             app.piano_visual_pitch_anchor = step_grid.repeatRow(u7, v.row_offset, app.piano_cursor_pitch, 128);
-            deleteSelection(app, pp);
+            deleteRange(app, pp);
         },
         .piano_range_paste => |reps| pasteSelection(app, pp, reps),
         else => app.setStatus("nothing to repeat", .{}),
     }
+}
+
+pub fn clampCursor(app: *App) void {
+    const pp = currentPatternPlayer(app) orelse return;
+    moveStep(app, pattern_mod.clampStep(pp.length_beats * stepsPerBeatF(app)), 0);
 }
 
 /// Move the step cursor by `delta` steps, clamped to the loop.
@@ -570,7 +587,7 @@ fn toggleGrid(app: *App) void {
     app.piano_grid = if (app.piano_grid == .straight) .triplet else .straight;
     app.piano_cursor_step = pattern_mod.clampStep(@round(old_beat * stepsPerBeatF(app)));
     app.piano_note_len = 1.0 / stepsPerBeatF(app);
-    ensureVisible(app);
+    clampCursor(app);
     app.setStatus("grid: {s}", .{app.pianoGridLabel()});
 }
 
@@ -581,7 +598,7 @@ fn zoom(app: *App, delta: i8) void {
     app.piano_division = if (delta > 0) app.piano_division.finer() else app.piano_division.coarser();
     app.piano_cursor_step = pattern_mod.clampStep(@round(old_beat * stepsPerBeatF(app)));
     app.piano_note_len = 1.0 / stepsPerBeatF(app);
-    ensureVisible(app);
+    clampCursor(app);
     app.setStatus("grid: {s}", .{app.pianoGridLabel()});
 }
 
@@ -930,8 +947,9 @@ pub fn eraseNoteAt(app: *App, pitch: u7, start_beat: f64) bool {
 /// source under the same undo entry.
 pub fn cloneNoteBack(app: *App, source_pitch: u7, source_step: u16, target_pitch: u7, target_step: u16) bool {
     const pp = currentPatternPlayer(app) orelse return false;
-    const moved = pp.noteAt(target_pitch, stepToBeat(app, target_step)) orelse return false;
-    const start_beat = stepToBeat(app, source_step);
+    const onset = app.piano_grab_delta.onset orelse stepToBeat(app, target_step);
+    const moved = pp.noteAt(target_pitch, onset) orelse return false;
+    const start_beat = @max(0, onset + (stepToBeat(app, source_step) - stepToBeat(app, target_step)));
     if (pp.noteStartsAt(source_pitch, start_beat)) return false;
     var original = moved.*;
     original.pitch = source_pitch;
@@ -956,10 +974,14 @@ pub fn setVelocity(app: *App, pitch: u7, start_step: u16, velocity: f32) bool {
 /// `setVelocity` for any per-note field - what the GUI lane writes once it
 /// can draw more than velocity. Same no-undo contract.
 pub fn setNoteField(app: *App, field: ws.dsp.pattern.NoteField, pitch: u7, start_step: u16, value: f32) bool {
+    return setNoteFieldAtBeat(app, field, pitch, stepToBeat(app, start_step), value);
+}
+
+pub fn setNoteFieldAtBeat(app: *App, field: ws.dsp.pattern.NoteField, pitch: u7, start_beat: f64, value: f32) bool {
     const pp = currentPatternPlayer(app) orelse return false;
+    const note = pp.noteAt(pitch, start_beat) orelse return false;
     app.piano_cursor_pitch = pitch;
-    app.piano_cursor_step = start_step;
-    const note = pp.noteAt(pitch, stepToBeat(app, start_step)) orelse return false;
+    app.piano_cursor_step = pattern_mod.clampStep(@floor(start_beat * stepsPerBeatF(app)));
     const r = field.range();
     const wanted = std.math.clamp(value, r[0], r[1]);
     if (@abs(wanted - field.get(note.*)) < 1e-4) return false;
@@ -974,7 +996,7 @@ pub fn setNoteField(app: *App, field: ws.dsp.pattern.NoteField, pitch: u7, start
 /// dragged breakpoint reports one update per frame, matching `setNoteField`.
 pub fn setPitchBendPoint(app: *App, pitch: u7, start_step: u16, beat: f64, semitones: f32) bool {
     const pp = currentPatternPlayer(app) orelse return false;
-    const note = pp.noteAt(pitch, stepToBeat(app, start_step)) orelse return false;
+    const note = noteStartingInStep(app, pp, pitch, start_step) orelse return false;
     if (note.duration_beat <= 0.0) return false;
     const position: f32 = @floatCast(std.math.clamp(beat / note.duration_beat, 0.0, 1.0));
     if (!note.pitch_bend.setPoint(position, semitones)) {
@@ -989,7 +1011,7 @@ pub fn setPitchBendPoint(app: *App, pitch: u7, start_step: u16, beat: f64, semit
 
 pub fn movePitchBendPoint(app: *App, pitch: u7, start_step: u16, index: usize, beat: f64, semitones: f32) bool {
     const pp = currentPatternPlayer(app) orelse return false;
-    const note = pp.noteAt(pitch, stepToBeat(app, start_step)) orelse return false;
+    const note = noteStartingInStep(app, pp, pitch, start_step) orelse return false;
     if (note.duration_beat <= 0.0) return false;
     const position: f32 = @floatCast(std.math.clamp(beat / note.duration_beat, 0.0, 1.0));
     if (!note.pitch_bend.movePoint(index, position, semitones)) return false;
@@ -999,7 +1021,7 @@ pub fn movePitchBendPoint(app: *App, pitch: u7, start_step: u16, index: usize, b
 
 pub fn removePitchBendPoint(app: *App, pitch: u7, start_step: u16, beat: f64) bool {
     const pp = currentPatternPlayer(app) orelse return false;
-    const note = pp.noteAt(pitch, stepToBeat(app, start_step)) orelse return false;
+    const note = noteStartingInStep(app, pp, pitch, start_step) orelse return false;
     if (note.duration_beat <= 0.0) return false;
     const position: f32 = @floatCast(std.math.clamp(beat / note.duration_beat, 0.0, 1.0));
     if (!note.pitch_bend.removePoint(position)) return false;
@@ -1451,12 +1473,16 @@ fn yankSelection(app: *App, pp: *pattern_mod.PatternPlayer) void {
 /// Delete every note the selection covers.
 fn deleteSelection(app: *App, pp: *pattern_mod.PatternPlayer) void {
     const r = selectionRange(app);
-    history.push(app, history.captureMelodic(app, app.piano_track));
-    const removed = pp.removeNotesInRange(selection(app));
     app.last_edit = .{ .piano_range_delete = .{
         .width = r.hi - r.lo + 1,
         .row_offset = step_grid.rowOffset(app.piano_visual_pitch_anchor, app.piano_cursor_pitch),
     } };
+    deleteRange(app, pp);
+}
+
+fn deleteRange(app: *App, pp: *pattern_mod.PatternPlayer) void {
+    history.push(app, history.captureMelodic(app, app.piano_track));
+    const removed = pp.removeNotesInRange(selection(app));
     app.setStatus("deleted {d} notes", .{removed});
     syncLinkedClip(app);
     exitVisual(app);
@@ -1518,6 +1544,7 @@ fn paste(app: *App) void {
     if (app.piano_clip) |*clip| {
         history.push(app, history.captureMelodic(app, app.piano_track));
         pp.setNotes(clip.notes[0..clip.count], clip.length_beats);
+        clampCursor(app);
         app.setStatus("pasted {d} notes ({d:.0} beats)", .{ clip.count, clip.length_beats });
         syncLinkedClip(app);
     } else app.setStatus("nothing yanked - y copies the pattern", .{});
@@ -1634,14 +1661,12 @@ pub fn handleMouse(app: *App, ev: modal_mod.MouseEvent, row: usize, cols: u16) v
             app.piano_clone_source = null;
             app.piano_cursor_step = step;
             app.piano_cursor_pitch = pitch;
-            const start_beat = stepToBeat(app, step);
-            if (pp.noteCovering(pitch, start_beat)) |note| {
+            if (noteAtCursor(app, pp)) |note| {
                 if (ev.shift and !canClone(app, pp)) return;
-                const note_step = pattern_mod.clampStep(@round(note.start_beat * stepsPerBeatF(app)));
-                app.piano_mouse_grab_offset = step - note_step;
-                app.piano_cursor_step = note_step;
+                const note_step = app.piano_cursor_step;
+                app.piano_mouse_grab_offset = step -| note_step;
                 app.piano_grab = true;
-                app.piano_grab_delta = .{};
+                app.piano_grab_delta = .{ .onset = note.start_beat };
                 if (ev.shift) app.piano_clone_source = .{ .pitch = pitch, .step = note_step };
             } else if (insertNoteAt(app, pitch, step, 1)) {
                 app.piano_mouse_draw = true;
@@ -1675,8 +1700,7 @@ pub fn handleMouse(app: *App, ev: modal_mod.MouseEvent, row: usize, cols: u16) v
                 dropGrab(app);
             } else {
                 app.piano_grab = false;
-                const start_beat = stepToBeat(app, app.piano_cursor_step);
-                if (pp.noteStartsAt(app.piano_cursor_pitch, start_beat)) deleteNote(app);
+                deleteNote(app);
             }
             app.piano_clone_source = null;
         },

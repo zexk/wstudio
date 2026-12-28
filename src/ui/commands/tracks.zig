@@ -17,6 +17,7 @@ const App = app_mod.App;
 const history = @import("../history.zig");
 const piano_ed = @import("../editors/piano.zig");
 const preset_ed = @import("../editors/preset_picker.zig");
+const sampler_ed = @import("../editors/sampler.zig");
 const spectrum_ed = @import("../editors/fx_editor.zig");
 const theory = ws.theory;
 const pattern_mod = ws.dsp.pattern;
@@ -40,11 +41,12 @@ pub fn cmdSplitDrums(app: *App, args: []const u8) void {
         app.setStatus("split-drums: takes no arguments", .{});
         return;
     }
-    if (app.cursor >= app.session.racks.items.len) {
+    const track = app.currentTrack();
+    if (track >= app.session.racks.items.len) {
         app.setStatus("split-drums: select a drum track", .{});
         return;
     }
-    const count = history.splitDrums(app, @intCast(app.cursor)) catch |err| {
+    const count = history.splitDrums(app, track) catch |err| {
         app.setStatus("split-drums: {s}", .{@errorName(err)});
         return;
     };
@@ -257,6 +259,7 @@ pub fn cmdGroupAdd(app: *App, args: []const u8) void {
         }
         return;
     };
+    app.invalidateTrackRow();
     app.dirty = true;
     app.setStatus("group {d} \"{s}\" created", .{ idx + 1, name });
 }
@@ -341,6 +344,7 @@ pub fn cmdGroupDel(app: *App, args: []const u8) void {
     // silently retarget onto the new group's chain.
     app.prepareGroupDelete(idx);
     app.session.deleteGroup(idx);
+    app.invalidateTrackRow();
     app.dirty = true;
     app.setStatus("group {d} deleted", .{idx + 1});
 }
@@ -390,7 +394,7 @@ pub fn cmdTrackGroup(app: *App, args: []const u8) void {
 /// tap alongside the track's one primary route (`:track-group`/ungrouped).
 /// Slot is 1-based, same convention as track/group numbers throughout.
 pub fn cmdTrackSend(app: *App, args: []const u8) void {
-    var it = std.mem.splitScalar(u8, std.mem.trim(u8, args, " "), ' ');
+    var it = std.mem.tokenizeScalar(u8, args, ' ');
     const track_str = it.next() orelse "";
     const slot_str = it.next() orelse "";
     const target_str = it.next() orelse "";
@@ -420,26 +424,30 @@ pub fn cmdTrackSend(app: *App, args: []const u8) void {
     const before = history.captureRouting(app, track_idx);
 
     if (std.ascii.eqlIgnoreCase(target_str, "none")) {
+        if (it.next() != null) {
+            app.setStatus("track-send: too many arguments", .{});
+            return;
+        }
         app.session.clearTrackSend(track_idx, slot);
         history.recordRoutingChange(app, before);
         app.setStatus("track {d} send {d}: cleared", .{ track_1, slot_1 });
         return;
     }
 
-    var rest = std.mem.tokenizeScalar(u8, it.rest(), ' ');
-    const first = rest.next();
+    const first = it.next();
     const pre_fader = if (first) |word| std.ascii.eqlIgnoreCase(word, "pre") else false;
     const post_fader = if (first) |word| std.ascii.eqlIgnoreCase(word, "post") else false;
-    const level_str = if (pre_fader or post_fader) rest.next() else first;
-    if (rest.next() != null) {
+    const level_str = if (pre_fader or post_fader) it.next() else first;
+    if (it.next() != null) {
         app.setStatus("track-send: too many arguments", .{});
         return;
     }
-    const level_db = if (level_str == null) -6.0 else parseFiniteFloat(f32, level_str.?) catch {
+    const requested_db = if (level_str == null) -6.0 else parseFiniteFloat(f32, level_str.?) catch {
         app.setStatus("track-send: bad level '{s}'", .{level_str.?});
         return;
     };
 
+    const level_db = ws.Session.clampSendDb(requested_db);
     if (std.ascii.eqlIgnoreCase(target_str, "master")) {
         app.session.setTrackSend(track_idx, slot, .master, level_db, pre_fader);
         history.recordRoutingChange(app, before);
@@ -541,15 +549,25 @@ fn focusedControllerTarget(app: *App, cmd: []const u8) ?controller_mod.Target {
         },
         .synth_editor, .sampler_editor => {
             const track = if (app.view == .synth_editor) app.synth_track else app.sampler_target.track();
-            const id: u16 = if (app.view == .synth_editor)
-                @intCast(app.synth_cursor)
-            else
-                @intCast(app.sampler_param);
             if (track >= app.session.racks.items.len) {
                 app.setStatus("{s}: no track for this editor", .{cmd});
                 return null;
             }
-            const params = app.session.racks.items[track].instrument.automatableParams();
+            const index: u8 = if (app.view == .synth_editor) 0 else switch (app.sampler_target) {
+                .drum => @intCast(app.drum_cursor[0]),
+                .slice => @intCast(app.slicer_cursor[0]),
+                .sampler => 0,
+            };
+            const id = if (app.view == .synth_editor)
+                app.synth_cursor
+            else
+                sampler_ed.engineParamId(app.sampler_target, index, app.sampler_param);
+            const inst = &app.session.racks.items[track].instrument;
+            const params = switch (inst.*) {
+                .drum_machine => DrumMachine.automatableParams(index),
+                .slicer => Slicer.automatableParams(index),
+                else => inst.automatableParams(),
+            };
             for (params) |p| {
                 if (p.id != id) continue;
                 if (!(p.range[1] > p.range[0])) {
@@ -559,7 +577,10 @@ fn focusedControllerTarget(app: *App, cmd: []const u8) ?controller_mod.Target {
                 return .{
                     .track = track,
                     .param_id = id,
-                    .center = history.liveParamValue(app, track, id) orelse p.range[0],
+                    .center = history.liveParamValue(app, track, id) orelse {
+                        app.setStatus("{s}: no parameter at this slot", .{cmd});
+                        return null;
+                    },
                     .lo = p.range[0],
                     .hi = p.range[1],
                 };
@@ -597,51 +618,47 @@ pub fn cmdController(app: *App, args: []const u8) void {
         listControllers(app);
         return;
     }
-    var it = std.mem.splitScalar(u8, trimmed, ' ');
+    var it = std.mem.tokenizeScalar(u8, trimmed, ' ');
     const idx = controllerArg(app, "ctrl", it.next() orelse "") orelse return;
     const slot = &app.session.project.controllers[idx];
     var c: controller_mod.Controller = slot.* orelse .{};
 
     if (it.next()) |shape_str| {
-        if (shape_str.len > 0) {
-            c.shape = std.meta.stringToEnum(lfo_mod.Shape, shape_str) orelse {
-                app.setStatus("ctrl: shape must be one of sine, triangle, saw, square", .{});
-                return;
-            };
-        }
+        c.shape = std.meta.stringToEnum(lfo_mod.Shape, shape_str) orelse {
+            app.setStatus("ctrl: shape must be one of sine, triangle, saw, square", .{});
+            return;
+        };
     }
     if (it.next()) |beats_str| {
-        if (beats_str.len > 0) {
-            const beats = parseFiniteFloat(f32, beats_str) catch {
-                app.setStatus("ctrl: bad cycle length '{s}'", .{beats_str});
-                return;
-            };
-            if (beats < 0.01 or beats > 128.0) {
-                app.setStatus("ctrl: cycle length must be 0.01-128 beats", .{});
-                return;
-            }
-            c.beats = beats;
+        const beats = parseFiniteFloat(f32, beats_str) catch {
+            app.setStatus("ctrl: bad cycle length '{s}'", .{beats_str});
+            return;
+        };
+        if (beats < 0.01 or beats > 128.0) {
+            app.setStatus("ctrl: cycle length must be 0.01-128 beats", .{});
+            return;
         }
+        c.beats = beats;
     }
     if (it.next()) |depth_str| {
-        if (depth_str.len > 0) {
-            const depth = parseFiniteFloat(f32, depth_str) catch {
-                app.setStatus("ctrl: bad depth '{s}'", .{depth_str});
-                return;
-            };
-            c.depth = std.math.clamp(depth, 0.0, 1.0);
-        }
+        const depth = parseFiniteFloat(f32, depth_str) catch {
+            app.setStatus("ctrl: bad depth '{s}'", .{depth_str});
+            return;
+        };
+        c.depth = std.math.clamp(depth, 0.0, 1.0);
     }
     if (it.next()) |phase_str| {
-        if (phase_str.len > 0) {
-            const phase = parseFiniteFloat(f32, phase_str) catch {
-                app.setStatus("ctrl: bad phase '{s}'", .{phase_str});
-                return;
-            };
-            c.phase = std.math.clamp(phase, 0.0, 1.0);
-        }
+        const phase = parseFiniteFloat(f32, phase_str) catch {
+            app.setStatus("ctrl: bad phase '{s}'", .{phase_str});
+            return;
+        };
+        c.phase = std.math.clamp(phase, 0.0, 1.0);
     }
 
+    if (it.next() != null) {
+        app.setStatus("usage: :ctrl <n> [shape] [beats] [depth] [phase]", .{});
+        return;
+    }
     setModulation(app, slot, c);
     app.setStatus("ctrl {d}: {s}, {d:.2} beats, depth {d:.2}, phase {d:.2}", .{
         idx + 1, @tagName(c.shape), c.beats, c.depth, c.phase,
@@ -830,6 +847,10 @@ pub fn cmdCcClear(app: *App, args: []const u8) void {
         app.setStatus("cc-clear: bad controller number '{s}'", .{trimmed});
         return;
     };
+    if (cc > 127) {
+        app.setStatus("cc-clear: controller number must be 0-127", .{});
+        return;
+    }
     for (&app.session.project.cc_bindings) |*slot| {
         const b = slot.* orelse continue;
         if (b.cc != cc) continue;

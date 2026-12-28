@@ -336,16 +336,71 @@ test "convert leaves an existing .tmp sibling intact when it is the input" {
     try testing.expect(try ws.persist.isProjectFile(testing.io, input));
 }
 
+test "CLI rendering warns once per unavailable bank and still loads" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buf: [96]u8 = undefined;
+    const path = try std.fmt.bufPrint(&path_buf, ".zig-cache/tmp/{s}/bank.wsj", .{&tmp.sub_path});
+    {
+        var session = try ws.Session.initDefault(std.testing.allocator);
+        defer session.deinit();
+        try session.setInstrument(0, .acoustic);
+        try session.racks.items[0].instrument.acoustic.loadBuiltin(std.testing.io, .harpsichord);
+        const other = try session.addTrack("second");
+        try session.setInstrument(other, .acoustic);
+        try session.racks.items[other].instrument.acoustic.loadBuiltin(std.testing.io, .harpsichord);
+        try ws.persist.save(std.testing.allocator, &session, std.testing.io, path);
+    }
+
+    // Hide only the library from the CLI, leaving the project and cwd alone.
+    var io = std.testing.io;
+    var vtable = io.vtable.*;
+    vtable.dirOpenDir = struct {
+        fn open(ctx: ?*anyopaque, dir: std.Io.Dir, name: []const u8, opts: std.Io.Dir.OpenOptions) std.Io.Dir.OpenError!std.Io.Dir {
+            if (std.mem.eql(u8, std.fs.path.basename(name), "library")) return error.FileNotFound;
+            return std.testing.io.vtable.dirOpenDir(ctx, dir, name, opts);
+        }
+    }.open;
+    const Capture = struct {
+        var buf: [1024]u8 = undefined;
+        var len: usize = 0;
+
+        fn write(ctx: ?*anyopaque, file: std.Io.File, header: []const u8, data: []const []const u8, splat: usize, offset: u64) std.Io.File.WritePositionalError!usize {
+            if (file.handle != std.Io.File.stderr().handle)
+                return std.testing.io.vtable.fileWritePositional(ctx, file, header, data, splat, offset);
+            const bytes = if (header.len > 0) header else data[0];
+            const n = @min(buf.len - len, bytes.len);
+            @memcpy(buf[len..][0..n], bytes[0..n]);
+            len += n;
+            return bytes.len;
+        }
+    };
+    vtable.fileWritePositional = Capture.write;
+    io.vtable = &vtable;
+    Capture.len = 0;
+    var loaded = try loadCliProject(std.testing.allocator, io, path);
+    defer loaded.deinit();
+    try std.testing.expectEqual(0, loaded.racks.items[0].instrument.acoustic.presetCount());
+    try std.testing.expectEqualStrings("wstudio: missing acoustic banks: harpsichord\n", Capture.buf[0..Capture.len]);
+}
+
 fn loadCliProject(allocator: std.mem.Allocator, io: std.Io, path: []const u8) !ws.Session {
-    return ws.persist.load(allocator, io, path) catch |err| {
-        var stderr_buffer: [512]u8 = undefined;
-        var stderr_writer = std.Io.File.stderr().writer(io, &stderr_buffer);
+    var stderr_buffer: [512]u8 = undefined;
+    var stderr_writer = std.Io.File.stderr().writer(io, &stderr_buffer);
+    const session = ws.persist.load(allocator, io, path) catch |err| {
         stderr_writer.interface.writeAll("wstudio: ") catch {};
         ws.project_load_error.write(&stderr_writer.interface, path, err) catch {};
         stderr_writer.interface.writeByte('\n') catch {};
         stderr_writer.interface.flush() catch {};
         return error.CliReported;
     };
+    var buf: [ws.dsp.builtin_library.id_names.len]u8 = undefined;
+    const names = session.missingBankNames(&buf);
+    if (names.len != 0) {
+        stderr_writer.interface.print("wstudio: missing acoustic banks: {s}\n", .{names}) catch {};
+        stderr_writer.interface.flush() catch {};
+    }
+    return session;
 }
 
 fn renderProject(allocator: std.mem.Allocator, io: std.Io, project_path: []const u8, output_path: []const u8) !void {

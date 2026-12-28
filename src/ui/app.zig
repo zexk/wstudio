@@ -329,9 +329,8 @@ pub const ArrRangeClip = struct {
     clips: []ws.Clip,
     lane_offsets: []u16,
     width_ticks: u32,
-    /// Topmost lane the yank came from, and how many lanes it spanned.
-    lane_lo: u16 = 0,
     lane_span: u16 = 1,
+    linewise: bool,
 
     pub fn deinit(self: *const ArrRangeClip, allocator: std.mem.Allocator) void {
         for (self.clips) |*c| c.deinit(allocator);
@@ -345,6 +344,7 @@ pub const ArrRangeClip = struct {
 /// so the selection's first step becomes beat 0. Paste places them on the
 /// curve active at paste time, which may differ if `tab` was pressed since.
 pub const AutomationRangeClip = struct {
+    width_steps: u32,
     points: []ws.dsp.automation.AutomationPoint,
 };
 
@@ -357,6 +357,7 @@ pub const AutomationRangeClip = struct {
 /// arrangement}.zig's repeatLastEdit.
 pub const RepeatOp = union(enum) {
     none,
+    piano_nudge_onset: i32,
     piano_nudge_note_field: struct { field: ws.dsp.pattern.NoteField, delta: f32 },
     piano_resize: struct { delta: f64 },
     piano_drag: struct { dstep: i32, dpitch: i32 },
@@ -368,10 +369,10 @@ pub const RepeatOp = union(enum) {
     slicer_range_paste: u32,
     arr_move_clip: struct { delta: i32 },
     arr_resize_clip: struct { delta: i32 },
-    arr_range_delete: struct { width: u32, row_offset: ?i32 },
-    arr_range_paste: struct { insert: bool },
+    arr_range_delete: struct { width: u32, row_offset: ?i32, remove_time: bool },
+    arr_range_paste: struct { insert: bool, reps: u32 },
     automation_range_delete: struct { width: u32 },
-    automation_range_paste,
+    automation_range_paste: u32,
     automation_nudge: struct { delta: i32 },
 };
 
@@ -919,7 +920,7 @@ pub const App = struct {
     /// `last_edit` when it drops. `moved` distinguishes a mouse drag that
     /// never actually left its starting cell (a plain click) from one that
     /// did - see editors/piano.zig's handleMouse.
-    piano_grab_delta: struct { dstep: i32 = 0, dpitch: i32 = 0, moved: bool = false } = .{},
+    piano_grab_delta: struct { dstep: i32 = 0, dpitch: i32 = 0, moved: bool = false, onset: ?f64 = null } = .{},
     /// In-progress piano-roll mouse gestures, shared by both frontends the
     /// way `drum_paint_state` is. `piano_mouse_draw`: the note the press
     /// just placed is being sized by the drag that follows (FL's draw-drag).
@@ -1614,7 +1615,9 @@ pub const App = struct {
                 }
                 // ctrl-c (quit) and mouse events (coordinates are not a
                 // repeatable edit) execute but stay out of the register.
-                if (key != .ctrl_c and key != .mouse) self.macroAppend(key);
+                if (key == .ctrl_c) {
+                    if (self.modal.mode == .command or self.modal.mode == .search) self.macroAppend(.escape);
+                } else if (key != .mouse) self.macroAppend(key);
             }
         }
         if (self.modal.mode == .normal and key == .char and workspaceView(self.view)) {
@@ -1711,7 +1714,10 @@ pub const App = struct {
             };
             if (width) |wd| w.print("v{d}", .{wd}) catch {};
         } else if (self.modal.mode == .normal) {
-            if (self.pending_prefix) |p| w.print("{c}", .{p}) catch {};
+            if (self.pending_prefix) |p| {
+                if (self.pending_prefix_count > 0) w.print("{d}", .{self.pending_prefix_count}) catch {};
+                w.print("{c}", .{p}) catch {};
+            }
             const op: ?u8 = switch (self.view) {
                 .piano_roll => self.piano_op_pending,
                 .drum_grid => self.drum_op_pending,
@@ -1722,6 +1728,7 @@ pub const App = struct {
             };
             if (op) |o| w.print("{c}", .{o}) catch {};
         } else return "";
+        if (self.view == .tracks and self.tracks_del_pending) w.writeByte('d') catch {};
         if (self.modal.count > 0) w.print("{d}", .{self.modal.count}) catch {};
         return w.buffered();
     }
@@ -2157,7 +2164,7 @@ pub const App = struct {
             self.setStatus("unsaved changes - :write to save, :quit! to discard", .{});
             return false;
         }
-        self.deleteBackupIfPresent();
+        self.deleteBackupIfPresent(null);
         self.should_quit = true;
         return true;
     }
@@ -2265,6 +2272,19 @@ pub const App = struct {
         self.now_ns = now_ns;
         // A second key can close the grid or save before the next tick.
         defer step_grid.syncLinkedStamp(self);
+        const browser_search = self.view == .file_browser and self.modal.mode == .search;
+        defer if (browser_search and self.view == .file_browser and self.modal.mode == .normal and self.browser_visual_anchor != null) {
+            self.modal.mode = .visual;
+        };
+        // Once the prompt changes, retyping an earlier candidate must
+        // not resume its cycle or keep a reference to a saved preset.
+        if (self.modal.mode == .command) switch (key_in) {
+            .tab, .backtab, .ctrl_p, .ctrl_n, .ctrl_e, .ctrl_y => {},
+            else => {
+                self.tab_cycle = null;
+                self.suggest_popup_open = false;
+            },
+        };
         if (key_in == .ctrl_c) {
             if (self.modal.mode == .command or self.modal.mode == .search) {
                 self.applyAction(self.modal.handle(key_in), now_ns);
@@ -2602,6 +2622,8 @@ pub const App = struct {
     /// but never truncates), so a mute/solo column click zone can't be
     /// derived reliably from the track index alone.
     fn tracksMouse(self: *App, ev: modal_mod.MouseEvent, row: usize) void {
+        if (ev.kind == .press or ev.kind == .scroll_up or ev.kind == .scroll_down) self.cancelPendingCommand();
+        defer if (self.view != .tracks and self.tracks_visual_anchor != null) self.exitTracksVisual();
         switch (ev.kind) {
             .press => {
                 self.tracksRowSync();
@@ -2844,7 +2866,15 @@ pub const App = struct {
         self.setStatus("group {d} deleted (members back on the master mix)", .{g + 1});
     }
 
+    fn copiedSidechain(self: *App) ?*ws.dsp.Compressor {
+        const unit = self.fx_clip orelse return null;
+        return if (unit.payload == .sidechain) &unit.payload.sidechain else null;
+    }
+
     pub fn prepareGroupDelete(self: *App, g: u8) void {
+        if (self.copiedSidechain()) |c| if (c.sidechain_source) |sc| {
+            if (sc.is_group and sc.track == g) c.sidechain_source = null;
+        };
         self.eq_spectrum_frozen_snap = null;
         if (self.view == .group_spectrum and self.eq_group == g) self.view = .tracks;
         _ = history.dropGroupPending(self, g);
@@ -3135,9 +3165,13 @@ pub const App = struct {
         var sel = self.takeVisualTrackSelection() orelse return;
         defer sel.deinit(self.allocator);
 
-        const count = sel.items.len;
+        const before = self.session.racks.items.len;
         for (sel.items) |t| self.doTrackDup(t);
-        self.setStatus("duplicated {d} tracks", .{count});
+        const count = self.session.racks.items.len -| before;
+        if (count == sel.items.len)
+            self.setStatus("duplicated {d} tracks", .{count})
+        else if (count != 0)
+            self.setStatus("duplicated {d} of {d} tracks", .{ count, sel.items.len });
     }
 
     /// `dd` in tracks-view visual mode: delete every selected track. Reuses
@@ -3149,9 +3183,13 @@ pub const App = struct {
         defer sel.deinit(self.allocator);
 
         std.mem.sort(u16, sel.items, {}, std.sort.desc(u16));
-        const count = sel.items.len;
+        const before = self.session.racks.items.len;
         for (sel.items) |t| self.doTrackDel(t);
-        self.setStatus("deleted {d} tracks", .{count});
+        const count = before -| self.session.racks.items.len;
+        if (count == sel.items.len)
+            self.setStatus("deleted {d} tracks", .{count})
+        else if (count != 0)
+            self.setStatus("deleted {d} of {d} tracks", .{ count, sel.items.len });
     }
 
     /// Same prefill pattern as `startRenamePrompt`, targeting a group row.
@@ -3580,15 +3618,15 @@ pub const App = struct {
     /// track, `I`). Preselects the cursor at the track's current kind when
     /// replacing, so opening the picker shows what's already there.
     pub fn openInstrumentPicker(self: *App, cursor: usize, replace: bool) void {
+        if (cursor >= self.session.racks.items.len) return;
+        self.cursor = cursor;
         self.picker_replace = replace;
         self.picker_cursor = 0;
         self.picker_scroll = 0;
         self.instrument_picker_filter_len = 0;
-        if (cursor < self.session.racks.items.len) {
-            const kind = std.meta.activeTag(self.session.racks.items[cursor].instrument);
-            for (instrument_picker_items, 0..) |item, i| {
-                if (item.kind == kind) { self.picker_cursor = @intCast(i); break; }
-            }
+        const kind = std.meta.activeTag(self.session.racks.items[cursor].instrument);
+        for (instrument_picker_items, 0..) |item, i| {
+            if (item.kind == kind) { self.picker_cursor = @intCast(i); break; }
         }
         self.view = .instrument_picker;
     }
@@ -3974,7 +4012,9 @@ pub const App = struct {
     /// missing a view here means mute/solo/preview silently hit the wrong
     /// track whenever that view's own track diverges from `self.cursor`.
     pub fn currentTrack(self: *App) u16 {
-        return switch (self.view) {
+        // A browser action still belongs to the editor that opened it.
+        const view = if (self.view == .file_browser) self.prev_view else self.view;
+        return switch (view) {
             .synth_editor   => self.synth_track,
             .piano_roll     => self.piano_track,
             .drum_grid      => self.drum_track,
@@ -4003,6 +4043,7 @@ pub const App = struct {
                 // Fresh entry into the prompt starts recall from the newest.
                 if (m == .command) {
                     self.cmd_history_pos = self.cmd_history.items.len;
+                    self.tab_cycle = null;
                     self.suggest_popup_open = false;
                 }
                 if (m == .search) self.search_history_pos = self.search_history.items.len;
@@ -4393,22 +4434,22 @@ pub const App = struct {
     /// (`stem` - the text the user actually typed, *not* whatever
     /// candidate is currently sitting in cmd_buf), where the completed
     /// value starts (`insert_at`), and the exact candidate text last
-    /// written there (`last_written`, always a static string from a
-    /// command/preset/kit table, so storing the slice directly rather than
-    /// copying it is safe across calls). `cycleCompletion` only continues
-    /// the cycle - advancing `index` and reusing `stem` - when cmd_buf
-    /// still holds exactly `last_written`; any other edit (typing more,
-    /// backspacing, moving to a different command) makes the next Tab
-    /// press start fresh instead.
+    /// written there. Both strings belong to the cycle, since a preset
+    /// or user command can be replaced while its name is on screen.
     pub const TabCycle = struct {
         insert_at: usize,
         stem_buf: [modal_mod.ModalInput.max_cmd_len]u8 = undefined,
         stem_len: usize,
         source: Source,
         index: usize,
-        last_written: []const u8,
+        candidate_buf: [modal_mod.ModalInput.max_cmd_len]u8 = undefined,
+        candidate_len: usize,
 
-        pub const Source = enum { command_name, drum_kit, synth_preset, euclid, metronome, take, comp_take, scale, colorscheme };
+        pub fn candidate(self: *const TabCycle) []const u8 {
+            return self.candidate_buf[0..self.candidate_len];
+        }
+
+        pub const Source = enum { command_name, drum_kit, synth_preset, library, euclid, keyword, take, comp_take, scale, colorscheme };
 
         pub fn stem(self: *const TabCycle) []const u8 {
             return self.stem_buf[0..self.stem_len];
@@ -4659,6 +4700,12 @@ pub const App = struct {
     /// exitStaleEditors always treat it as gone. A field already sitting at
     /// that sentinel names no track at all, so no later op disturbs it.
     pub fn remapTrackFields(self: *App, op: undo_mod.TrackRemap) void {
+        if (self.copiedSidechain()) |c| if (c.sidechain_source) |sc| {
+            if (!sc.is_group) c.sidechain_source = if (op.apply(sc.track)) |t|
+                .{ .track = t, .pad = sc.pad }
+            else
+                null;
+        };
         self.retrospective_midi_len = 0;
         self.eq_spectrum_frozen_snap = null;
         const remapField = struct {
@@ -5140,6 +5187,7 @@ pub const App = struct {
         self.stamp_link = null;
         if (self.arr_range_clip) |clip| clip.deinit(self.allocator);
         self.arr_range_clip = null;
+        if (self.copiedSidechain()) |c| c.sidechain_source = null;
         self.last_edit = .none;
         self.piano_grab = false;
         self.piano_stamp = false;
@@ -5252,23 +5300,9 @@ pub const App = struct {
     }
 
     fn warnMissingBanks(self: *App, prefix: []const u8) void {
-        const library = ws.dsp.builtin_library;
-        var missing = std.EnumSet(library.Id).initEmpty();
-        for (self.session.racks.items) |rack| switch (rack.instrument) {
-            .soundfont, .acoustic => |*sf| if (sf.font == null) {
-                if (sf.builtin) |id| missing.insert(id);
-            },
-            else => {},
-        };
-        if (missing.count() == 0) return;
-        var buf: [library.id_names.len]u8 = undefined;
-        var names = std.Io.Writer.fixed(&buf);
-        var it = missing.iterator();
-        while (it.next()) |id| {
-            if (names.end > 0) names.writeByte(',') catch unreachable;
-            names.writeAll(@tagName(id)) catch unreachable;
-        }
-        self.setStatus("{s}missing acoustic banks: {s}", .{ prefix, names.buffered() });
+        var buf: [ws.dsp.builtin_library.id_names.len]u8 = undefined;
+        const names = self.session.missingBankNames(&buf);
+        if (names.len > 0) self.setStatus("{s}missing acoustic banks: {s}", .{ prefix, names });
     }
 
     pub fn installPreparedReload(self: *App, prepared: PreparedReload) void {
@@ -5318,9 +5352,15 @@ pub const App = struct {
     /// Delete the `<path>~` autosave backup now that it's stale: either its
     /// content just got saved for real, or the session cleanly matched disk
     /// already. Best-effort - a missing or unremovable backup is a no-op.
-    pub fn deleteBackupIfPresent(self: *App) void {
+    pub fn deleteBackupIfPresent(self: *App, saved_path: ?[]const u8) void {
         var buf: [reload_path_buf_len]u8 = undefined;
         const backup = self.backupPath(&buf) orelse return;
+        // A Save As target can be the backup itself, under a different spelling.
+        if (saved_path) |path| {
+            const stale = std.Io.Dir.cwd().statFile(self.io, backup, .{}) catch return;
+            const saved = std.Io.Dir.cwd().statFile(self.io, path, .{}) catch return;
+            if (stale.inode == saved.inode) return;
+        }
         std.Io.Dir.cwd().deleteFile(self.io, backup) catch {};
     }
 

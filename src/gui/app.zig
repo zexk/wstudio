@@ -541,6 +541,33 @@ test "GUI analyzer cache distinguishes FX units on one chain" {
     fx_eq.ensureEqAnalyzer(&app, .track, second);
     app.core.session.engine.process(&block);
     try std.testing.expectEqual(@as(?*anyopaque, second), app.core.session.engine.active_spectrum_target);
+
+    // Non-EQ focus parks the shared analyzer. A return to the same filter
+    // needs a new request even if no other GUI graph was drawn in between.
+    _ = try fx.insert(app.core.session.allocator, 2, .comp, app.core.session.project.sample_rate);
+    const editor = @import("../ui/editors/fx_editor.zig");
+    editor.setFocus(&app.core, .track, 2);
+    app.core.session.engine.process(&block);
+    try std.testing.expect(app.core.session.engine.active_spectrum_target == null);
+    editor.setFocus(&app.core, .track, 1);
+    fx_eq.ensureEqAnalyzer(&app, .track, second);
+    app.core.session.engine.process(&block);
+    try std.testing.expectEqual(@as(?*anyopaque, second), app.core.session.engine.active_spectrum_target);
+}
+
+test "GUI analyzer cache retries a rejected request" {
+    var app: App = .{ .core = try app_mod.App.init(std.testing.allocator, std.Io.failing) };
+    defer app.deinit();
+    const fx_eq = @import("views/fx_eq.zig");
+    const engine = app.core.session.engine;
+    while (engine.send(.{ .set_spectrum_pre = false })) {}
+    fx_eq.ensureEqAnalyzer(&app, .master, null);
+    try std.testing.expect(app.eq_analyzer_key == null);
+    var block: [64]ws.types.Sample = undefined;
+    engine.process(&block);
+    fx_eq.ensureEqAnalyzer(&app, .master, null);
+    engine.process(&block);
+    try std.testing.expectEqual(.master, engine.active_spectrum_source);
 }
 
 test "GUI session reset clears old selections and gestures" {

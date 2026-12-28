@@ -41,17 +41,19 @@ const cursorSlicer = cu.cursorSlicer;
 
 /// The standalone Sampler on the cursor's track, or null.
 pub fn cursorSampler(app: *App) ?*Sampler {
-    if (app.cursor >= app.session.racks.items.len) return null;
+    const track = resolveTrack(app);
+    if (track >= app.session.racks.items.len) return null;
     // zig fmt: off
-    return switch (app.session.racks.items[app.cursor].instrument) {
+    return switch (app.session.racks.items[track].instrument) {
         .sampler => |*s| s, else => null,
     };
 }
 
 /// The PolySynth on the cursor's track, or null.
 pub fn cursorSynth(app: *App) ?*ws.dsp.PolySynth {
-    if (app.cursor >= app.session.racks.items.len) return null;
-    return switch (app.session.racks.items[app.cursor].instrument) {
+    const track = resolveTrack(app);
+    if (track >= app.session.racks.items.len) return null;
+    return switch (app.session.racks.items[track].instrument) {
         .poly_synth => |*s| s, else => null,
         // zig fmt: on
     };
@@ -59,7 +61,6 @@ pub fn cursorSynth(app: *App) ?*ws.dsp.PolySynth {
 
 /// The SoundfontPlayer on the cursor's track, or - if the soundfont editor
 /// is open - the one being edited. Null when neither is a soundfont track.
-/// Mirrors `cursorDrumMachine`'s two-fallback shape.
 pub fn cursorSoundfont(app: *App) ?*ws.dsp.SoundfontPlayer {
     const t = cursorSoundfontTrack(app) orelse return null;
     return switch (app.session.racks.items[t].instrument) {
@@ -72,34 +73,28 @@ pub fn cursorSoundfont(app: *App) ?*ws.dsp.SoundfontPlayer {
 /// player and one editor, so the lookup is shared too; only `activeScope`
 /// below cares which of the two it landed on.
 pub fn cursorSoundfontTrack(app: *App) ?usize {
-    if (app.cursor < app.session.racks.items.len) {
-        switch (app.session.racks.items[app.cursor].instrument) {
-            .soundfont, .acoustic => return app.cursor,
-            else => {},
-        }
-    }
-    if (app.view == .soundfont_editor and app.soundfont_track < app.session.racks.items.len) {
-        switch (app.session.racks.items[app.soundfont_track].instrument) {
-            .soundfont, .acoustic => return app.soundfont_track,
-            else => {},
-        }
-    }
-    return null;
+    const track = resolveTrack(app);
+    if (track >= app.session.racks.items.len) return null;
+    return switch (app.session.racks.items[track].instrument) {
+        .soundfont, .acoustic => track,
+        else => null,
+    };
 }
 
-/// The command-line Tab-completion gate (see cmd.Scope): reuses the exact
-/// same track lookups the scoped commands themselves check at run time
-/// (cursorDrumMachine/cursorSampler/cursorSynth), so what gets offered in
-/// the popup always matches what would actually work if typed in full.
+/// Offer commands for the same instrument the handlers will edit.
 pub fn activeScope(app: *App) cmd_mod.Scope {
-    if (cursorDrumMachine(app) != null) return .drum;
-    if (cursorSampler(app) != null) return .sampler;
-    if (cursorSynth(app) != null) return .synth;
-    if (cursorSlicer(app) != null) return .slicer;
-    if (cursorSoundfontTrack(app)) |t| {
-        return if (app.session.racks.items[t].instrument == .acoustic) .acoustic else .soundfont;
-    }
-    return .any;
+    const track = resolveTrack(app);
+    if (track >= app.session.racks.items.len) return .any;
+    return switch (app.session.racks.items[track].instrument) {
+        .drum_machine => .drum,
+        .sampler => .sampler,
+        .poly_synth => .synth,
+        .slicer => .slicer,
+        .soundfont => .soundfont,
+        .acoustic => .acoustic,
+        .clap, .vst3 => .plugin,
+        .empty, .audio => .any,
+    };
 }
 
 /// Appends " (genre1/genre2)" for the genre tags in `tags` (everything past
@@ -146,10 +141,11 @@ pub fn cmdSynthPreset(app: *App, args: []const u8) void {
         app.setStatus("synth-preset: select a synth track first", .{});
         return;
     };
-    const rack = app.session.racks.items[app.cursor];
+    const track = resolveTrack(app);
+    const rack = app.session.racks.items[track];
     // Replaces the patch and the whole FX chain - same full-rack backup the
     // sample load below takes, so an audition can be undone.
-    var backup = history.captureTrackKindSwap(app, app.cursor) orelse {
+    var backup = history.captureTrackKindSwap(app, track) orelse {
         app.setStatus("synth-preset: out of memory", .{});
         return;
     };
@@ -166,7 +162,7 @@ pub fn cmdSynthPreset(app: *App, args: []const u8) void {
             return;
         };
     history.push(app, backup);
-    app.session.syncTrackChain(@intCast(app.cursor), rack);
+    app.session.syncTrackChain(@intCast(track), rack);
     app.session.retireFxChain(displaced);
     app.dirty = true;
     app.setStatus("synth preset: {s}", .{trimmed});
@@ -185,7 +181,8 @@ pub fn cmdSynthPresetSave(app: *App, args: []const u8) void {
         app.setStatus("synth-preset-save: select a synth track first", .{});
         return;
     };
-    const rack = app.session.racks.items[app.cursor];
+    const track = resolveTrack(app);
+    const rack = app.session.racks.items[track];
     user_presets.upsert(app.allocator, app.io, &app.user_synth_presets, name, s.toPatch(), &rack.fx, app.session.project.sample_rate) catch |e| {
         app.setStatus("synth-preset-save: failed to save ({s})", .{@errorName(e)});
         return;
@@ -343,7 +340,7 @@ pub fn cmdLoad(app: *App, args: []const u8) void {
         // Acoustic tracks play bundled banks only - there's no file to load,
         // so point at the two ways to pick one instead.
         .acoustic => app.setStatus("load: acoustic tracks pick a bundled bank - f: browse, or :library <name>", .{}),
-        .any => app.setStatus("load: select an instrument track first", .{}),
+        .any, .plugin => app.setStatus("load: select an instrument track first", .{}),
     }
 }
 
@@ -414,7 +411,7 @@ pub fn auditionPath(app: *App, path: []const u8) void {
 /// purpose (the browser hands over an already-resolved path - no `~` to
 /// expand).
 pub fn loadSampleFromPath(app: *App, path: []const u8) void {
-    const track = app.cursor;
+    const track = resolveTrack(app);
     const s = cursorSampler(app) orelse {
         app.setStatus("load: select a sampler track first", .{});
         return;
@@ -449,8 +446,8 @@ pub fn loadSampleFromPath(app: *App, path: []const u8) void {
 /// possible destination.
 pub fn oscSlotForCursor(id: u16) ws.dsp.PolySynth.OscSlot {
     return switch (id) {
-        6...13, 43, 44, 186 => .b,
-        50...58, 187 => .c,
+        6...13, 40, 43, 44, 186, 252 => .b,
+        14, 15, 50...58, 187, 253 => .c,
         else => .a,
     };
 }
@@ -579,6 +576,10 @@ pub fn cmdSfPreset(app: *App, args: []const u8) void {
         app.setStatus("usage: sf-preset <bank> <program>", .{});
         return;
     };
+    if (it.next() != null) {
+        app.setStatus("usage: sf-preset <bank> <program>", .{});
+        return;
+    }
     const bank = std.fmt.parseInt(u16, bank_s, 10) catch {
         app.setStatus("sf-preset: bank must be a number", .{});
         return;
@@ -620,7 +621,7 @@ pub fn cmdLoadClip(app: *App, args: []const u8) void {
 /// "drop this audio on the timeline" instead of hand-placing a note and
 /// stamping separately.
 pub fn loadClipFromPath(app: *App, path: []const u8) void {
-    const track = app.cursor;
+    const track = resolveTrack(app);
     const s = cursorSampler(app) orelse {
         app.setStatus("load: select a sampler track first", .{});
         return;
@@ -716,7 +717,7 @@ pub fn cmdSlice(app: *App, args: []const u8) void {
     var words = std.mem.tokenizeScalar(u8, args, ' ');
     const n = std.fmt.parseInt(u16, words.next() orelse "", 10) catch 0;
     const beats: ?f64 = if (words.next()) |text| parseFiniteFloat(f64, text) catch 0 else null;
-    if (n == 0 or words.next() != null or (beats != null and beats.? <= 0)) {
+    if (n == 0 or n > Slicer.max_slices or words.next() != null or (beats != null and beats.? <= 0)) {
         app.setStatus("slice: usage :slice <1-{d}> [beats]", .{Slicer.max_slices});
         return;
     }
@@ -729,7 +730,7 @@ pub fn cmdSlice(app: *App, args: []const u8) void {
         return;
     };
     history.recordSlicerLayout(app, track);
-    sl.sliceSpan(@intCast(@min(n, Slicer.max_slices)), if (beats) |b| @floatCast(app.session.project.secondsAtBeat(b) / seconds) else 1.0);
+    sl.sliceSpan(@intCast(n), if (beats) |b| @floatCast(app.session.project.secondsAtBeat(b) / seconds) else 1.0);
     clampSlicerCursor(app, sl);
     app.dirty = true;
     if (beats) |b| app.setStatus("sliced the first {d} beats into {d}", .{ b, sl.slice_count }) else app.setStatus("sliced into {d}", .{sl.slice_count});
@@ -750,7 +751,7 @@ pub fn cmdChop(app: *App, args: []const u8) void {
     }
     var words = std.mem.tokenizeScalar(u8, args, ' ');
     const sensitivity: u8 = if (words.next()) |text| std.fmt.parseInt(u8, text, 10) catch 0 else 5;
-    const gap_ms: f32 = if (words.next()) |text| parseFiniteFloat(f32, std.mem.trimEnd(u8, text, "ms")) catch -1 else 0;
+    const gap_ms: f32 = if (words.next()) |text| parseFiniteFloat(f32, if (std.mem.endsWith(u8, text, "ms")) text[0 .. text.len - 2] else text) catch -1 else 0;
     if (sensitivity < 1 or sensitivity > 9 or gap_ms < 0 or words.next() != null) {
         app.setStatus("chop: usage :chop [1-9] [min ms between cuts] (sensitivity, default 5)", .{});
         return;
@@ -835,6 +836,10 @@ pub fn cmdBpmSync(app: *App, args: []const u8) void {
 
     if (cursorSlicerTrack(app)) |track| {
         const sl = &app.session.racks.items[track].instrument.slicer;
+        if (!sl.hasAudio()) {
+            app.setStatus("bpm-sync: load a sample first", .{});
+            return;
+        }
         const clip_bpm = forced orelse clipTempo(sl.clip_bpm, sl.samples, sl.sample_rate);
         const tune = tuneToProjectRoot(app, sl.samples, sl.sample_rate, sl.clip_root);
         if (clip_bpm == null and tune == null) {
@@ -1037,8 +1042,9 @@ pub fn cmdSpread(app: *App, args: []const u8) void {
     }
     if (cursorDrumTrack(app)) |track| {
         const dm = &app.session.racks.items[track].instrument.drum_machine;
-        history.push(app, history.captureDrumSpread(app, track));
+        const backup = history.captureDrumSpread(app, track);
         dm.spreadPitch(step);
+        history.push(app, backup);
         app.dirty = true;
         app.setStatus("spread {d:.2} st across the kit", .{step});
         return;
@@ -1144,9 +1150,12 @@ fn placeImportedClip(
 
     const promote = app.session.racks.items[track].instrument == .empty;
     if (promote) {
-        var backup = history.captureTrackKindSwap(app, track);
+        var backup = history.captureTrackKindSwap(app, track) orelse {
+            app.setStatus("import-audio: out of memory backing up track", .{});
+            return;
+        };
         _ = app.session.changeInstrumentKind(track, .audio) catch |err| {
-            if (backup) |*b| b.deinit(app.allocator);
+            backup.deinit(app.allocator);
             app.setStatus("import-audio: {s}", .{@errorName(err)});
             return;
         };

@@ -1008,18 +1008,32 @@ fn pasteFx(app: *App, target: EqTarget) void {
     };
     const fx = fxPtr(app, target) orelse return;
     const pos = if (fx.units.items.len == 0) 0 else @min(app.fx_focus + 1, fx.units.items.len);
+    const count: usize = @intCast(app.takeCount());
+    if (count > Fx.max_units - fx.units.items.len) {
+        app.setStatus("paste needs {d} slots, {d} available", .{ count, Fx.max_units - fx.units.items.len });
+        return;
+    }
     history.flushFxNudge(app);
     const before = history.captureFx(app, target);
-    _ = fx.insertDupe(app.session.allocator, pos, source, app.session.project.sample_rate) catch |err| {
-        history.pushFxIfOk(app, before, false);
-        app.setStatus("paste failed: {s}", .{@errorName(err)});
-        return;
-    };
-    history.pushFxIfOk(app, before, true);
-    setFocus(app, target, pos);
+    var pasted: usize = 0;
+    while (pasted < count) : (pasted += 1) {
+        const unit = fx.insertDupe(app.session.allocator, pos + pasted, source, app.session.project.sample_rate) catch |err| {
+            app.setStatus("pasted {d} of {d}: {s}", .{ pasted, count, @errorName(err) });
+            break;
+        };
+        if (unit.payload == .sidechain) {
+            if (unit.payload.sidechain.sidechain_source) |sc| {
+                if (!sourceAvailable(app, currentConsumer(app), sc.track, sc.is_group))
+                    unit.payload.sidechain.sidechain_source = null;
+            }
+        }
+    }
+    history.pushFxIfOk(app, before, pasted != 0);
+    if (pasted == 0) return;
+    setFocus(app, target, pos + pasted - 1);
     app.dirty = true;
     syncChain(app, target);
-    app.setStatus("{s} pasted", .{unitLabel(source.kind())});
+    if (pasted == count) app.setStatus("{s} pasted x{d}", .{ unitLabel(source.kind()), pasted });
 }
 
 /// Move the focused unit one slot along the chain; focus follows it.
@@ -1134,6 +1148,14 @@ pub fn stepParam(app: *App, p: *FxPayload, idx: usize, value: f32) void {
     setParam(app, p, idx, value);
 }
 
+fn sourceAvailable(app: *App, consumer: ws.Session.SidechainConsumer, index: u16, group: bool) bool {
+    if (group) {
+        if (index >= app.session.groups.len or app.session.groups[index] == null) return false;
+        if (consumer == .track or (consumer == .group and index >= consumer.group)) return false;
+    } else if (index >= app.session.racks.items.len) return false;
+    return !app.session.sidechainWouldCycle(consumer, .{ .track = index, .is_group = group });
+}
+
 // Steppers must skip feedback loops to reach tracks beyond their own.
 // Groups only render after all tracks, in bank order.
 pub fn setSource(app: *App, p: *FxPayload, consumer: ws.Session.SidechainConsumer, value: f32, stepping: bool) void {
@@ -1149,8 +1171,7 @@ pub fn setSource(app: *App, p: *FxPayload, consumer: ws.Session.SidechainConsume
         }
         const index: u16 = @intFromFloat(@abs(candidate) - 1);
         const group = candidate < 0;
-        const unavailable = group and (consumer == .track or (consumer == .group and index >= consumer.group) or app.session.groups[index] == null);
-        if (unavailable or app.session.sidechainWouldCycle(consumer, .{ .track = index, .is_group = group })) {
+        if (!sourceAvailable(app, consumer, index, group)) {
             if (stepping) continue;
             app.setStatus("sidechain source unavailable", .{});
             return;
@@ -1171,7 +1192,19 @@ fn nudge(app: *App, target: EqTarget, key: u8) void {
     history.noteFxNudge(app, target, app.fx_focus, app.fx_param);
     const dir: f32 = if (key == 'h' or key == 'H') -1.0 else 1.0;
     const coarse = (key == 'H' or key == 'L');
-    const cnt: f32 = @floatFromInt(app.takeCount());
+    const count: usize = @intCast(app.takeCount());
+    if (u.payload == .sidechain and app.fx_param == sc_idx) {
+        const step = dir * paramStep(&u.payload, sc_idx, coarse);
+        for (0..count) |_| {
+            const old = getParam(&u.payload, sc_idx);
+            stepParam(app, &u.payload, sc_idx, old + step);
+            if (getParam(&u.payload, sc_idx) == old) break;
+        }
+        app.dirty = true;
+        syncChain(app, target);
+        return;
+    }
+    const cnt: f32 = @floatFromInt(count);
     const cur = getParam(&u.payload, app.fx_param);
     const next = if (perceptualNudge(&u.payload, app.fx_param) and cur > 0)
         cur * std.math.pow(f32, 2.0, dir * cnt * (if (coarse) @as(f32, 12) else 1) / 12.0)

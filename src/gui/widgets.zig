@@ -434,6 +434,7 @@ const knob_angle_min: f32 = std.math.pi * 0.75;
 const knob_angle_max: f32 = std.math.pi * 2.25;
 
 fn knobValueToT(min: f32, max: f32, value: f32, logarithmic: bool, skew: f32) f32 {
+    if (max <= min) return 0;
     if (logarithmic and min > 0 and max > 0) {
         return std.math.clamp(@log(value / min) / @log(max / min), 0, 1);
     }
@@ -499,6 +500,13 @@ pub fn setNumber(buf: []u8, text: []const u8) []const u8 {
 fn knobText(buf: []u8, args: Knob) []const u8 {
     var raw_buf: [32]u8 = undefined;
     return setNumber(buf, args.display orelse knobFormatValue(&raw_buf, args.cfmt, args.v.*));
+}
+
+fn knobEditFormat(cfmt: [:0]const u8) [:0]const u8 {
+    // Display sentinels must never reach InputFloat's printf format.
+    if (std.mem.eql(u8, cfmt, format.note_cfmt)) return "%.0f";
+    if (std.mem.eql(u8, cfmt, format.pan_cfmt) or std.mem.eql(u8, cfmt, format.filter_cfmt)) return "%.2f";
+    return cfmt;
 }
 
 fn knobFormatValue(buf: []u8, cfmt: [:0]const u8, value: f32) []const u8 {
@@ -604,9 +612,7 @@ pub fn knob(label: [:0]const u8, args: Knob) KnobResult {
         var edit = args.v.*;
         zgui.setNextItemWidth(90);
         zgui.setKeyboardFocusHere(0);
-        const sentinel_cfmt = std.mem.eql(u8, args.cfmt, format.pan_cfmt) or
-            std.mem.eql(u8, args.cfmt, format.filter_cfmt);
-        const edit_cfmt: [:0]const u8 = if (sentinel_cfmt) "%.2f" else args.cfmt;
+        const edit_cfmt = knobEditFormat(args.cfmt);
         _ = zgui.inputFloat("##value", .{ .v = &edit, .cfmt = edit_cfmt });
         if (zgui.isItemDeactivatedAfterEdit()) {
             const next = std.math.clamp(edit, args.min, args.max);
@@ -1025,6 +1031,21 @@ fn adsrSegFracs(attack: f32, decay: f32, release: f32) [3]f32 {
     return .{ avail * raw[0] / sum, avail * raw[1] / sum, avail * raw[2] / sum };
 }
 
+fn nudgeDuration(value: f32, delta: f32, range: [2]f32) f32 {
+    // A one-millisecond offset keeps a zero attack or decay movable on the exponential scale.
+    const offset: f32 = if (range[0] == 0) 0.001 else 0;
+    return std.math.clamp((value + offset) * @exp(delta) - offset, range[0], range[1]);
+}
+
+test "GUI envelope duration nudges can leave and return to zero" {
+    const range = [2]f32{ 0, 5 };
+    const up = nudgeDuration(0, 0.05, range);
+    try std.testing.expect(up > 0);
+    try std.testing.expectEqual(0, nudgeDuration(up, -0.1, range));
+    try std.testing.expectEqual(5, nudgeDuration(4, 1, range));
+    try std.testing.expectEqual(0.001, nudgeDuration(0.001, -1, .{ 0.001, 5 }));
+}
+
 fn adsrStageIs(stage: ?u2, n: u2) bool {
     return stage != null and stage.? == n;
 }
@@ -1074,7 +1095,7 @@ fn adsrNode(
         const d = if (range == null) delta[1] else delta[0];
         if (d != 0) {
             value.* = if (range) |r|
-                std.math.clamp(value.* * @exp(d / gui_style.envelope_drag_pixels), r[0], r[1])
+                nudgeDuration(value.*, d / gui_style.envelope_drag_pixels, r)
             else
                 std.math.clamp(value.* - d / gui_style.envelope_drag_pixels, 0, 1);
             result.changed[stage] = true;
@@ -1089,7 +1110,7 @@ fn adsrNode(
             result.curve_changed[curve_index] = true;
         } else {
             value.* = if (range) |r|
-                std.math.clamp(value.* * @exp(gui_style.wheel_delta * envelopeScrollStep()), r[0], r[1])
+                nudgeDuration(value.*, gui_style.wheel_delta * envelopeScrollStep(), r)
             else
                 std.math.clamp(value.* + gui_style.wheel_delta * 0.01, 0, 1);
             result.changed[stage] = true;
@@ -1471,6 +1492,13 @@ pub fn curveEditor(label: [:0]const u8, args: Curve) CurveResult {
     return result;
 }
 
+test "GUI knob entry uses numeric formats for custom display labels" {
+    try std.testing.expectEqualStrings("%.0f", knobEditFormat(format.note_cfmt));
+    try std.testing.expectEqualStrings("%.2f", knobEditFormat(format.pan_cfmt));
+    try std.testing.expectEqualStrings("%.2f", knobEditFormat(format.filter_cfmt));
+    try std.testing.expectEqualStrings("%.1f dB", knobEditFormat("%.1f dB"));
+}
+
 test "setNumber typesets the minus and the unit gap only" {
     var buf: [48]u8 = undefined;
     try std.testing.expectEqualStrings("\u{2212}18.0\u{2009}dB", setNumber(&buf, "-18.0dB"));
@@ -1504,6 +1532,10 @@ test "a bipolar knob lights from zero" {
     try testing.expectEqual(@as(f32, 0), knobRestT(0, 1, false, 1));
     try testing.expectEqual(@as(f32, 0), knobRestT(-60, 0, false, 1));
     try testing.expectEqual(@as(f32, 0), knobRestT(20, 20_000, true, 1));
+}
+
+test "GUI sampler time ranges rest at the minimum for a fixed release" {
+    try std.testing.expectEqual(0, knobValueToT(0.0005, 0.0005, 0.0005, true, 1));
 }
 
 test "knob mappings preserve values while expanding useful low ranges" {

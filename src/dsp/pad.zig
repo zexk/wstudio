@@ -242,6 +242,8 @@ pub const gate_id: u16 = 14;
 /// project tempo shouldn't hardcode the indices.
 pub const pitch_id: u16 = 2;
 pub const stretch_id: u16 = 12;
+pub const mod_rate_id: u16 = 15;
+pub const mod_rate_range = [2]f32{ 0.02, 20.0 };
 pub const mod_shape_id: u16 = 17;
 pub const mod_dest_id: u16 = 18;
 /// The loop-mode cycle (see `LoopMode`), named for the same reason.
@@ -421,7 +423,7 @@ pub fn setParamAbsolute(pad: *Pad, id: u16, value: f32) void {
         12 => pad.stretch_ratio = std.math.clamp(value, 0.25, 4.0),
         13 => pad.filter     = std.math.clamp(value, -1.0, 1.0),
         14 => setPlayMode(pad, @enumFromInt(@as(u8, @intFromFloat(std.math.clamp(@round(value), 0.0, @as(f32, play_mode_names.len - 1)))))),
-        15 => pad.mod_rate_hz = std.math.clamp(value, 0.02, 20.0),
+        mod_rate_id => pad.mod_rate_hz = std.math.clamp(value, mod_rate_range[0], mod_rate_range[1]),
         16 => pad.mod_depth  = std.math.clamp(value, 0.0, 1.0),
         17 => pad.mod_shape  = @enumFromInt(@as(u8, @intFromFloat(std.math.clamp(@round(value), 0.0, @as(f32, @typeInfo(lfo_dsp.Shape).@"enum".fields.len - 1))))),
         18 => pad.mod_dest   = @enumFromInt(@as(u8, @intFromFloat(std.math.clamp(@round(value), 0.0, @as(f32, @typeInfo(ModDest).@"enum".fields.len - 1))))),

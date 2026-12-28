@@ -116,6 +116,7 @@ fn restoreMelodic(app: *App, m: undo_mod.MelodicState, displaced: *undo_mod.Melo
     } else if (app.piano_clip_link) |link| {
         if (link.track == m.track) app.piano_clip_link = null;
     }
+    if (app.piano_track == m.track) @import("editors/piano.zig").clampCursor(app);
 }
 
 fn stampAt(app: *App, track: u16, loc: undo_mod.ClipLocation) ?*ws.Clip.Drum {

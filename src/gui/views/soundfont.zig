@@ -65,12 +65,43 @@ pub fn draw(app: anytype) void {
     zgui.sameLine(.{ .spacing = 10 });
     if (widgets.beginCard("soundfont-program", 0, card_h)) {
         widgets.sectionTitle("PROGRAM", theme.focus);
-        drawPresetRow(app, track, sf);
+        drawPresetRow(app, sf);
     }
     widgets.endCard();
 }
 
-fn drawPresetRow(app: anytype, track: u16, sf: *ws.dsp.SoundfontPlayer) void {
+fn stepPreset(app: anytype, step: i32) void {
+    app.core.soundfont_param = 3;
+    soundfont_ed.adjustParam(&app.core, step);
+}
+
+test "GUI SoundFont arrows stop at the ends and preserve queued clicks" {
+    var app: @import("../app.zig").App = .{ .core = try @import("../../ui/app.zig").App.init(std.testing.allocator, std.Io.failing) };
+    defer app.deinit();
+    try app.core.session.setInstrument(0, .soundfont);
+    app.core.openTrack(0);
+    const sf = app.core.editingSoundfont().?;
+    const presets = try std.testing.allocator.alloc(ws.dsp.soundfont.Preset, 3);
+    for (presets, 0..) |*preset, i| {
+        preset.* = .{ .name = @splat(0), .program = @intCast(i), .bank = 0, .regions = &.{} };
+    }
+    sf.font = .{ .allocator = std.testing.allocator, .sample_data = &.{}, .presets = presets };
+    var block: [64]ws.types.Sample = undefined;
+    app.core.session.engine.process(&block);
+    stepPreset(&app, -1);
+    app.core.session.engine.process(&block);
+    try std.testing.expectEqual(0, sf.preset_index);
+    stepPreset(&app, 1);
+    stepPreset(&app, 1);
+    app.core.session.engine.process(&block);
+    try std.testing.expectEqual(2, sf.preset_index);
+    stepPreset(&app, 1);
+    app.core.session.engine.process(&block);
+    try std.testing.expectEqual(2, sf.preset_index);
+    try std.testing.expectEqual(3, app.core.soundfont_param);
+}
+
+fn drawPresetRow(app: anytype, sf: *ws.dsp.SoundfontPlayer) void {
     const count = sf.presetCount();
     const idx = sf.preset_index;
     const focused = app.core.soundfont_param == 3;
@@ -92,15 +123,11 @@ fn drawPresetRow(app: anytype, track: u16, sf: *ws.dsp.SoundfontPlayer) void {
         }
     }
     if (widgets.iconButton(icons.prev ++ "##soundfont-preset-prev", "Previous preset  h")) {
-        app.core.soundfont_param = 3;
-        const prev: u16 = if (idx == 0) @intCast(count - 1) else idx - 1;
-        setParam(app, track, 3, @floatFromInt(prev));
+        stepPreset(app, -1);
     }
     zgui.sameLine(.{});
     if (widgets.iconButton(icons.next ++ "##soundfont-preset-next", "Next preset  l")) {
-        app.core.soundfont_param = 3;
-        const next: u16 = if (idx + 1 >= count) 0 else idx + 1;
-        setParam(app, track, 3, @floatFromInt(next));
+        stepPreset(app, 1);
     }
     zgui.sameLine(.{ .spacing = 8 });
     if (zgui.button("Browse presets", .{})) app.core.handleKey(.{ .char = 'f' }, app.core.now_ns);

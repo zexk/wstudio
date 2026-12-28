@@ -180,6 +180,17 @@ test "a pen keeps its stamp length until the pointer leaves its cell" {
     try std.testing.expectEqual(@as(u16, 1), pen.duration_steps);
 }
 
+fn penStride(cell_w: f32, ruler_stride: usize, subdivisions: usize) usize {
+    return if (cell_w < 1) @max(1, ruler_stride / subdivisions) else 1;
+}
+
+test "GUI piano pen counts visible cells in editing steps under a fractional meter" {
+    const subdivisions = rulerSubdivisions(1, 8);
+    const stride = gridStride(2000 * subdivisions, subdivisions, 1000);
+    try std.testing.expectEqual(8, penStride(0.5, stride, subdivisions));
+    try std.testing.expectEqual(1, penStride(2, 4, subdivisions));
+}
+
 test "a pen stamps and resizes by the visible grid stride" {
     var pen: MouseEdit = .{
         .kind = .resize,
@@ -341,14 +352,18 @@ pub fn draw(app: anytype) void {
             draw_list.addRect(.{ .pmin = .{ x1 + 1, y1 + 1 }, .pmax = .{ x2 - 1, y2 - 1 }, .col = color(.{ tint[0], tint[1], tint[2], 0.55 }), .thickness = 1 });
         }
     }
-    const step_stride = gridStride(steps, steps_per_beat, grid_w);
-    for (0..steps / step_stride + 1) |line| {
-        const step = line * step_stride;
-        const x = grid_x + @as(f32, @floatFromInt(step)) * beat_w / @as(f32, @floatFromInt(steps_per_beat));
-        const on_beat = step % steps_per_beat == 0;
-        const on_bar = step % (steps_per_beat * app.core.session.project.beats_per_bar) == 0;
+    const subdivisions = rulerSubdivisions(steps_per_beat, app.core.session.project.meter_denominator);
+    const ruler_spb = steps_per_beat * subdivisions;
+    const ruler_stride = gridStride(steps * subdivisions, ruler_spb, grid_w);
+    for (0..steps * subdivisions / ruler_stride + 1) |line| {
+        const step = line * ruler_stride;
+        const mark = rulerMark(&app.core.session.project, step, ruler_spb);
+        if (!mark.on_beat and step % subdivisions != 0) continue;
+        const x = grid_x + @as(f32, @floatFromInt(step)) * beat_w / @as(f32, @floatFromInt(ruler_spb));
+        const on_beat = mark.on_beat;
+        const on_bar = mark.on_bar;
         draw_list.addLine(.{ .p1 = .{ x, if (on_beat) origin[1] else grid_y }, .p2 = .{ x, origin[1] + canvas_h }, .col = color(if (on_bar) theme.bg5 else if (on_beat) theme.bg4 else theme.line), .thickness = if (on_bar) 2 else 1 });
-        if (on_beat and step < steps) draw_list.addText(.{ x + 5, origin[1] + 4 }, color(theme.fg2), "{d}.{d}", .{ step / (steps_per_beat * app.core.session.project.beats_per_bar) + 1, step / steps_per_beat % app.core.session.project.beats_per_bar + 1 });
+        if (on_beat and step < steps * subdivisions) draw_list.addText(.{ x + 5, origin[1] + 4 }, color(theme.fg2), "{d}.{d}", .{ mark.bar, mark.beat });
     }
 
     if (app.core.piano_ghost) {
@@ -401,10 +416,11 @@ pub fn draw(app: anytype) void {
     pp.notes_lock.unlock();
 
     if (app.core.piano_cursor_pitch >= bottom_pitch and app.core.piano_cursor_pitch <= top_pitch and app.core.piano_cursor_step < steps) {
-        const cursor_x = grid_x + @as(f32, @floatFromInt(app.core.piano_cursor_step)) * beat_w / @as(f32, @floatFromInt(steps_per_beat));
+        const onset = piano_ed.noteStartingInStep(&app.core, pp, app.core.piano_cursor_pitch, app.core.piano_cursor_step);
+        const cursor_beat = if (onset) |note| note.start_beat else @as(f64, @floatFromInt(app.core.piano_cursor_step)) / @as(f64, @floatFromInt(steps_per_beat));
+        const cursor_x = grid_x + @as(f32, @floatCast(cursor_beat)) * beat_w;
         const cursor_y = grid_y + @as(f32, @floatFromInt(top_pitch - app.core.piano_cursor_pitch)) * row_h;
-        const cursor_beat = @as(f64, @floatFromInt(app.core.piano_cursor_step)) / @as(f64, @floatFromInt(steps_per_beat));
-        const cursor_beats = if (pp.noteAt(app.core.piano_cursor_pitch, cursor_beat)) |note| note.duration_beat else app.core.piano_note_len;
+        const cursor_beats = if (onset) |note| note.duration_beat else app.core.piano_note_len;
         const cursor_w = @max(2, @as(f32, @floatCast(cursor_beats)) * beat_w);
         const cursor_right = @min(cursor_x + cursor_w - 1, origin[0] + canvas_w - 1);
         draw_list.addRectFilled(.{
@@ -497,7 +513,7 @@ pub fn draw(app: anytype) void {
             } else {
                 // Thinning ruler lines must not silently change the snap.
                 // Fall back to visible cells only for subpixel divisions.
-                const draw_stride = if (cell_w < 1) step_stride else 1;
+                const draw_stride = penStride(cell_w, ruler_stride, subdivisions);
                 const draw_step = pointer_step / draw_stride * draw_stride;
                 if (piano_ed.insertNoteAt(&app.core, pointer_pitch, @intCast(draw_step), @intCast(draw_stride))) {
                     // FL's draw gesture: the note is placed on press and the
@@ -566,8 +582,7 @@ pub fn draw(app: anytype) void {
 
 fn drawPitchBendOverlay(app: anytype, pp: *ws.dsp.PatternPlayer, grid_x: f32, grid_y: f32, beat_w: f32, row_h: f32, row_count: usize, top_pitch: u7, bottom_pitch: u7) void {
     const steps_per_beat = app.core.pianoStepsPerBeat();
-    const start_beat = @as(f64, @floatFromInt(app.core.piano_cursor_step)) / @as(f64, @floatFromInt(steps_per_beat));
-    const selected_ptr = pp.noteAt(app.core.piano_cursor_pitch, start_beat) orelse return;
+    const selected_ptr = piano_ed.noteStartingInStep(&app.core, pp, app.core.piano_cursor_pitch, app.core.piano_cursor_step) orelse return;
     const selected = selected_ptr.*;
     if (selected.duration_beat <= 0.0) return;
 
@@ -617,7 +632,7 @@ fn drawVelocityLane(app: anytype, pp: *ws.dsp.PatternPlayer, width: f32, gutter_
     const grid_w = width - gutter_w;
     const beat_w = grid_w / beats;
     // Before the notes_lock block below: the edit path locks for itself.
-    if (dragging) dragVelocity(app, pp, origin, grid_x, beat_w, height);
+    if (dragging) dragVelocity(app, pp, origin, grid_x, beat_w, height, zgui.getMousePos());
     draw_list.addRectFilled(.{ .pmin = origin, .pmax = .{ origin[0] + width, origin[1] + height }, .col = color(theme.bg0) });
     draw_list.addRectFilled(.{ .pmin = origin, .pmax = .{ grid_x, origin[1] + height }, .col = color(theme.bg2) });
     const field = app.core.piano_note_field;
@@ -671,6 +686,48 @@ fn drawVelocityLane(app: anytype, pp: *ws.dsp.PatternPlayer, width: f32, gutter_
     }
 }
 
+// Even a coarse editing grid needs a ruler mark halfway through a quarter in 7/8.
+fn rulerSubdivisions(steps_per_beat: usize, denominator: u8) usize {
+    const unit: usize = @max(denominator, 1);
+    return unit / std.math.gcd(unit, steps_per_beat * 4);
+}
+
+fn rulerMark(project: *const ws.Project, step: usize, steps_per_beat: usize) struct { bar: usize, beat: usize, on_beat: bool, on_bar: bool } {
+    // Pattern steps are subdivisions of a quarter, even on a triplet grid.
+    const position = step * @max(project.meter_denominator, 1);
+    const beat_units = steps_per_beat * 4;
+    const bar_units = beat_units * @max(project.beats_per_bar, 1);
+    return .{
+        .bar = position / bar_units + 1,
+        .beat = position % bar_units / beat_units + 1,
+        .on_beat = position % beat_units == 0,
+        .on_bar = position % bar_units == 0,
+    };
+}
+
+test "GUI piano ruler follows the signature on straight and triplet grids" {
+    var project = ws.Project.init(std.testing.allocator);
+    defer project.deinit();
+    project.beats_per_bar = 6;
+    project.meter_denominator = 8;
+    for ([_]usize{ 4, 6 }) |spb| {
+        try std.testing.expectEqual(3, rulerMark(&project, spb, spb).beat);
+        const second = rulerMark(&project, 3 * spb, spb);
+        try std.testing.expect(second.on_bar);
+        try std.testing.expectEqual(2, second.bar);
+        try std.testing.expectEqual(1, second.beat);
+    }
+    project.beats_per_bar = 7;
+    const coarse = rulerSubdivisions(1, project.meter_denominator);
+    try std.testing.expect(rulerMark(&project, 7, coarse).on_bar);
+    try std.testing.expect(rulerMark(&project, 14, 4).on_bar);
+    try std.testing.expect(!rulerMark(&project, 13, 4).on_beat);
+    project.beats_per_bar = 3;
+    project.meter_denominator = 2;
+    try std.testing.expect(!rulerMark(&project, 12, 4).on_bar);
+    try std.testing.expect(rulerMark(&project, 24, 4).on_bar);
+}
+
 fn gridStride(units: usize, units_per_beat: usize, width: f32) usize {
     const max_lines: usize = @intFromFloat(@max(1, @floor(@max(width, 1) / 4)));
     const raw = std.math.divCeil(usize, units, max_lines) catch unreachable;
@@ -688,20 +745,41 @@ test "piano grids bound work for long patterns" {
 /// tracks the mouse exactly (see `bar_height` above), and the drag is one
 /// undo entry: the gesture flag clears in `App.draw` when the button comes
 /// up, the same split the automation lane's drag drawing uses.
-fn dragVelocity(app: anytype, pp: *ws.dsp.PatternPlayer, origin: [2]f32, grid_x: f32, beat_w: f32, height: f32) void {
-    const mouse = zgui.getMousePos();
+fn dragVelocity(app: anytype, pp: *ws.dsp.PatternPlayer, origin: [2]f32, grid_x: f32, beat_w: f32, height: f32, mouse: [2]f32) void {
     if (mouse[0] < grid_x) return;
     const steps_per_beat = app.core.pianoStepsPerBeat();
     const cell_w = beat_w / @as(f32, @floatFromInt(steps_per_beat));
-    const step_f = @floor((mouse[0] - grid_x) / cell_w);
-    if (step_f >= @as(f32, @floatCast(pp.length_beats)) * @as(f32, @floatFromInt(steps_per_beat))) return;
-    const step: u16 = ws.dsp.pattern.clampStep(step_f);
-    const note = velocityBarAt(pp, app.core.piano_cursor_pitch, step, steps_per_beat) orelse return;
+    const x = mouse[0] - grid_x;
+    if (x >= @as(f32, @floatCast(pp.length_beats)) * beat_w) return;
+    const note = velocityBarAt(pp, app.core.piano_cursor_pitch, x, beat_w, cell_w) orelse return;
     const field = app.core.piano_note_field;
     const wanted = field.fromNorm((origin[1] + height - mouse[1]) / (height - 16));
     if (@abs(wanted - field.get(note)) < 1e-4) return;
     recordVelocityGesture(app);
-    _ = piano_ed.setNoteField(&app.core, field, note.pitch, step, wanted);
+    _ = piano_ed.setNoteFieldAtBeat(&app.core, field, note.pitch, note.start_beat, wanted);
+}
+
+test "GUI velocity drags follow the exact off-grid note and keep a single undo" {
+    var app: @import("../app.zig").App = .{ .core = try @import("../../ui/app.zig").App.init(std.testing.allocator, std.Io.failing) };
+    defer app.deinit();
+    try app.core.session.setInstrument(0, .poly_synth);
+    app.core.view = .piano_roll;
+    app.core.piano_cursor_pitch = 60;
+    const pp = &app.core.session.racks.items[0].pattern_player.?;
+    for ([_]u7{ 64, 60 }) |pitch| {
+        pp.addNote(.{ .pitch = pitch, .start_beat = 0.4375, .duration_beat = 0.25, .velocity = 0.5 });
+    }
+
+    // One bar spans both sides of the grid line at x = 50.
+    dragVelocity(&app, pp, .{ 0, 0 }, 0, 100, 96, .{ 45, 16 });
+    try std.testing.expectEqual(1, pp.noteAt(60, 0.4375).?.velocity);
+    dragVelocity(&app, pp, .{ 0, 0 }, 0, 100, 96, .{ 61, 96 });
+    try std.testing.expectEqual(0.05, pp.noteAt(60, 0.4375).?.velocity);
+    try std.testing.expectEqual(0.5, pp.noteAt(64, 0.4375).?.velocity);
+    try std.testing.expectEqual(1, app.core.piano_cursor_step);
+    try std.testing.expectEqual(1, app.core.history.undo_stack.items.len);
+    history.doUndo(&app.core);
+    try std.testing.expectEqual(0.5, pp.noteAt(60, 0.4375).?.velocity);
 }
 
 pub fn recordVelocityGesture(app: anytype) void {
@@ -710,18 +788,20 @@ pub fn recordVelocityGesture(app: anytype) void {
     app.piano_velocity_edit_active = true;
 }
 
-/// The bar under the velocity lane's pointer: the note starting on `step`
-/// whose pitch is nearest the cursor's, since a chord stacks every voice's
-/// bar into one column.
-fn velocityBarAt(pp: *ws.dsp.PatternPlayer, cursor_pitch: u7, step: u16, steps_per_beat: usize) ?ws.dsp.pattern.Note {
+/// A chord stacks bars at one x position. Prefer the closest pitch, then the latest onset.
+fn velocityBarAt(pp: *ws.dsp.PatternPlayer, cursor_pitch: u7, x: f32, beat_w: f32, cell_w: f32) ?ws.dsp.pattern.Note {
     while (!pp.notes_lock.tryLock()) std.atomic.spinLoopHint();
     defer pp.notes_lock.unlock();
     var best: ?ws.dsp.pattern.Note = null;
+    var best_dist: u8 = std.math.maxInt(u8);
     for (pp.notes[0..pp.note_count]) |note| {
-        const start: u16 = ws.dsp.pattern.clampStep(@round(note.start_beat * @as(f64, @floatFromInt(steps_per_beat))));
-        if (start != step) continue;
-        const dist = @abs(@as(i32, note.pitch) - @as(i32, cursor_pitch));
-        if (best == null or dist < @abs(@as(i32, best.?.pitch) - @as(i32, cursor_pitch))) best = note;
+        const start = @as(f32, @floatCast(note.start_beat)) * beat_w;
+        if (x < start or x >= start + @max(3, cell_w)) continue;
+        const dist = @max(note.pitch, cursor_pitch) - @min(note.pitch, cursor_pitch);
+        if (dist < best_dist or (dist == best_dist and note.start_beat > best.?.start_beat)) {
+            best = note;
+            best_dist = dist;
+        }
     }
     return best;
 }

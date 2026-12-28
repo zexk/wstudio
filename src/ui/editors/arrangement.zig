@@ -259,11 +259,11 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
             },
             // p overwrites; P opens room first, then pastes.
             'p' => {
-                pasteSelection(app, false);
+                pasteSelection(app, false, @intCast(app.takeCount()));
                 return true;
             },
             'P' => {
-                pasteSelection(app, true);
+                pasteSelection(app, true, @intCast(app.takeCount()));
                 return true;
             },
             // v: blockwise - a (lane, bar) rectangle, one lane tall until
@@ -477,8 +477,8 @@ fn handleVisual(app: *App, key: modal_mod.Key, lane_count: usize) bool {
             'y' => { yankSelection(app); return true; },
             'd' => { deleteSelection(app); return true; },
             'D' => { removeTimeSelection(app); return true; },
-            'p' => { pasteSelection(app, false); return true; },
-            'P' => { pasteSelection(app, true); return true; },
+            'p' => { pasteSelection(app, false, @intCast(app.takeCount())); return true; },
+            'P' => { pasteSelection(app, true, @intCast(app.takeCount())); return true; },
             '=' => { loopSelection(app); return true; },
             // zig fmt: on
             '1'...'9' => return false,
@@ -562,7 +562,8 @@ fn yankSelection(app: *App) void {
             };
             const clipped_start = @max(copy.start_tick, r.lo);
             const clipped_end = @min(copy.endTick(), hi);
-            copy.start_tick = clipped_start - r.lo;
+            copy.dropFront(app.allocator, clipped_start - copy.start_tick, audioCursor(app));
+            copy.start_tick -= r.lo;
             copy.length_ticks = clipped_end - clipped_start;
             list.append(app.allocator, copy) catch {
                 copy.deinit(app.allocator);
@@ -591,8 +592,8 @@ fn yankSelection(app: *App) void {
         .clips = owned,
         .lane_offsets = owned_offsets,
         .width_ticks = hi - r.lo,
-        .lane_lo = @intCast(lanes.lo),
         .lane_span = @intCast(lanes.height()),
+        .linewise = app.arr_visual_lane_anchor == null,
     };
     app.setStatus("yanked {d} clip(s) over {d} bar(s) x {d} lane(s)", .{ owned.len, barsSpanned(&app.session.project, r.lo, hi - r.lo), lanes.height() });
     exitVisual(app);
@@ -622,6 +623,7 @@ fn deleteSelection(app: *App) void {
         cut += 1;
     }
     app.last_edit = .{ .arr_range_delete = .{
+        .remove_time = false,
         .width = width,
         .row_offset = step_grid.rowOffset(app.arr_visual_lane_anchor, app.cursor),
     } };
@@ -633,8 +635,7 @@ fn deleteSelection(app: *App) void {
 /// Delete selected time and shift later clips left.
 fn removeTimeSelection(app: *App) void {
     const lanes = laneRange(app);
-    const whole_song = lanes.height() == app.session.project.tracks.items.len;
-    if (whole_song or lanes.height() > 1) history.recordLanes(app, lanes.lo, lanes.hi) else history.recordLane(app, @intCast(lanes.lo));
+    history.recordLanes(app, lanes.lo, lanes.hi);
     const r = selectionRange(app);
     const hi = r.hi +| app.arr_grid.ticks();
     for (lanes.lo..lanes.hi + 1) |track| {
@@ -644,7 +645,12 @@ fn removeTimeSelection(app: *App) void {
             return;
         };
     }
-    if (whole_song) app.session.project.removeTime(r.lo, hi);
+    if (lanes.height() == app.session.project.tracks.items.len) app.session.project.removeTime(r.lo, hi);
+    app.last_edit = .{ .arr_range_delete = .{
+        .remove_time = true,
+        .width = (r.hi - r.lo) / app.arr_grid.ticks() + 1,
+        .row_offset = step_grid.rowOffset(app.arr_visual_lane_anchor, app.cursor),
+    } };
     app.arr_cursor_bar = r.lo / app.arr_grid.ticks();
     if (app.session.song_mode) app.session.rebuildSongData();
     app.setStatus("removed {d} bar(s) across {d} lane(s)", .{ barsSpanned(&app.session.project, r.lo, hi - r.lo), lanes.height() });
@@ -685,7 +691,7 @@ fn loopSelection(app: *App) void {
 /// a 1-bar range, so there's no separate single-clip paste path anymore.
 /// Jumps the cursor past the rightmost pasted clip for quick sequential
 /// pasting (leaves it alone if nothing was actually pasted).
-fn pasteSelection(app: *App, insert: bool) void {
+fn pasteSelection(app: *App, insert: bool, reps: u32) void {
     const clip = app.arr_range_clip orelse {
         app.setStatus("nothing yanked - select a range and y first", .{});
         exitVisual(app);
@@ -700,15 +706,15 @@ fn pasteSelection(app: *App, insert: bool) void {
     // keeps its own absolute lanes, so pasting a whole section back can't
     // slide the song down a track; a narrower one lands on the cursor lane,
     // clamped to keep the block on-screen. Same rule the step grids use.
-    const base_lane: usize = if (clip.lane_span >= lane_count)
-        clip.lane_lo
+    const base_lane: usize = if (clip.linewise or clip.lane_span >= lane_count)
+        0
     else
         @min(app.cursor, lane_count - clip.lane_span);
     const kind_ok = struct {
         fn check(r: ws.Rack, c: ws.Clip) bool {
             return switch (c.content) {
                 .melodic => r.pattern_player != null,
-                .drum => std.meta.activeTag(r.instrument) == .drum_machine,
+                .drum => r.instrument == .drum_machine or r.instrument == .slicer,
                 .audio => true,
             };
         }
@@ -725,11 +731,21 @@ fn pasteSelection(app: *App, insert: bool) void {
     // matching the old single-clip paste's behavior of leaving undo history
     // untouched on a kind mismatch, rather than recording a no-op entry.
     var any_kind_ok = false;
+    var step_clips: [ws.engine.max_tracks]usize = @splat(0);
     for (clip.clips, clip.lane_offsets) |c, off| {
         const dest = destOf(app, base_lane, off) orelse continue;
-        if (kind_ok(app.session.racks.items[dest].*, c)) {
-            any_kind_ok = true;
-            break;
+        const rack = app.session.racks.items[dest];
+        if (!kind_ok(rack.*, c)) continue;
+        any_kind_ok = true;
+        if (reps > 1 and c.content == .drum) {
+            // The step players only allocate this many song clip slots.
+            const limit = if (rack.instrument == .slicer) ws.dsp.Slicer.max_song_clips else DrumMachine.max_song_clips;
+            step_clips[dest] += 1;
+            if (step_clips[dest] > limit / reps) {
+                app.setStatus("paste exceeds the {d}-clip playback limit on track {d}", .{ limit, dest + 1 });
+                exitVisual(app);
+                return;
+            }
         }
     }
     if (!any_kind_ok) {
@@ -738,44 +754,56 @@ fn pasteSelection(app: *App, insert: bool) void {
         return;
     }
     const hi_lane = @min(lane_count - 1, base_lane + clip.lane_span - 1);
-    const shift_sections = insert and clip.lane_span >= lane_count;
-    if (shift_sections or hi_lane > base_lane) {
+    const cursor_tick = cursorTick(app);
+    const width = @as(u64, clip.width_ticks) * reps;
+    if (insert) {
+        // Check the whole band before opening a gap in the first lane.
+        for (base_lane..hi_lane + 1) |track| {
+            const lane = app.session.arrangement.lane(track) orelse continue;
+            if (width > max_timeline_tick - @max(cursor_tick, lane.lengthTicks())) {
+                app.setStatus("insert would exceed the timeline", .{});
+                exitVisual(app);
+                return;
+            }
+        }
+    }
+    if (hi_lane > base_lane or (insert and lane_count == 1)) {
         history.recordLanes(app, base_lane, hi_lane);
     } else history.recordLane(app, @intCast(base_lane));
-    var pasted: u32 = 0;
-    const cursor_tick = cursorTick(app);
+    var pasted: usize = 0;
     if (insert) {
         for (base_lane..hi_lane + 1) |track| {
             const lane = app.session.arrangement.lane(track) orelse continue;
-            lane.insertTime(app.allocator, cursor_tick, clip.width_ticks, audioCursor(app)) catch {
+            lane.insertTime(app.allocator, cursor_tick, @intCast(width), audioCursor(app)) catch {
                 app.setStatus("insert time failed", .{});
                 return;
             };
         }
-        if (shift_sections) app.session.project.insertTime(cursor_tick, clip.width_ticks);
+        if (clip.lane_span >= lane_count) app.session.project.insertTime(cursor_tick, @intCast(width));
     }
-    var end_bar = cursor_tick;
-    for (clip.clips, clip.lane_offsets) |c, off| {
-        const dest = destOf(app, base_lane, off) orelse continue;
-        if (!kind_ok(app.session.racks.items[dest].*, c)) continue;
-        const lane = app.session.arrangement.lane(dest) orelse continue;
-        var copy = c.dupe(app.allocator) catch continue;
-        if (copy.start_tick > max_timeline_tick - cursor_tick or
-            copy.length_ticks > max_timeline_tick - (copy.start_tick + cursor_tick))
-        {
-            copy.deinit(app.allocator);
-            continue;
+    var end_tick = cursor_tick;
+    var start = cursor_tick;
+    for (0..reps) |_| {
+        for (clip.clips, clip.lane_offsets) |c, off| {
+            const dest = destOf(app, base_lane, off) orelse continue;
+            if (!kind_ok(app.session.racks.items[dest].*, c)) continue;
+            if (c.endTick() > max_timeline_tick - start) continue;
+            const lane = app.session.arrangement.lane(dest) orelse continue;
+            var copy = c.dupe(app.allocator) catch continue;
+            copy.start_tick += start;
+            lane.place(app.allocator, copy) catch continue;
+            end_tick = @max(end_tick, copy.endTick());
+            pasted += 1;
         }
-        copy.start_tick += cursor_tick;
-        end_bar = @max(end_bar, copy.endTick());
-        lane.place(app.allocator, copy) catch continue;
-        pasted += 1;
+        if (clip.width_ticks > max_timeline_tick - start) break;
+        start += clip.width_ticks;
     }
-    if (pasted > 0) app.arr_cursor_bar = end_bar / app.arr_grid.ticks();
-    app.last_edit = .{ .arr_range_paste = .{ .insert = insert } };
+    if (pasted > 0) app.arr_cursor_bar = @min(maxCursorBar(app), end_tick / app.arr_grid.ticks());
+    app.last_edit = .{ .arr_range_paste = .{ .insert = insert, .reps = reps } };
     if (app.session.song_mode) app.session.rebuildSongData();
-    if (pasted < clip.clips.len)
-        app.setStatus("pasted {d} of {d} clip(s) - some didn't fit or match", .{ pasted, clip.clips.len })
+    const wanted = clip.clips.len *| reps;
+    if (pasted < wanted)
+        app.setStatus("pasted {d} of {d} clip(s) - some didn't fit or match", .{ pasted, wanted })
     else
         app.setStatus("pasted {d} clip(s)", .{pasted});
     exitVisual(app);
@@ -793,9 +821,10 @@ fn repeatLastEdit(app: *App) void {
             app.arr_visual_anchor = app.arr_cursor_bar +| (v.width - 1);
             app.arr_visual_anchor.? = @min(app.arr_visual_anchor.?, maxCursorBar(app));
             app.arr_visual_lane_anchor = step_grid.repeatRow(usize, v.row_offset, app.cursor, app.session.project.tracks.items.len);
-            deleteSelection(app);
+            if (v.remove_time) removeTimeSelection(app) else deleteSelection(app);
+            app.last_edit = .{ .arr_range_delete = v };
         },
-        .arr_range_paste => |v| pasteSelection(app, v.insert),
+        .arr_range_paste => |v| pasteSelection(app, v.insert, v.reps),
         else => app.setStatus("nothing to repeat", .{}),
     }
 }

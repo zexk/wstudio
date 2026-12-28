@@ -14,17 +14,18 @@ const fuzzy = @import("fuzzy.zig");
 /// (see `visible`/`writeSuggestionBox`); `dispatch` never checks this, so a
 /// fully-typed command out of scope still runs and gets that command's own
 /// (usually more specific) error, e.g. "select a drum-machine track first".
-pub const Scope = enum { any, drum, sampler, synth, slicer, soundfont, acoustic };
+pub const Scope = enum { any, drum, sampler, synth, slicer, soundfont, acoustic, plugin };
 
 /// Empty means every instrument. Otherwise each bit names one supported
 /// instrument, so commands shared by several kinds need one definition.
-pub const ScopeSet = packed struct(u6) {
+pub const ScopeSet = packed struct(u7) {
     drum: bool = false,
     sampler: bool = false,
     synth: bool = false,
     slicer: bool = false,
     soundfont: bool = false,
     acoustic: bool = false,
+    plugin: bool = false,
 
     pub fn one(scope: Scope) ScopeSet {
         var set: ScopeSet = .{};
@@ -36,12 +37,13 @@ pub const ScopeSet = packed struct(u6) {
             .slicer => set.slicer = true,
             .soundfont => set.soundfont = true,
             .acoustic => set.acoustic = true,
+            .plugin => set.plugin = true,
         }
         return set;
     }
 
     fn empty(self: ScopeSet) bool {
-        return @as(u6, @bitCast(self)) == 0;
+        return @as(u7, @bitCast(self)) == 0;
     }
 };
 
@@ -51,8 +53,8 @@ pub const scopes = struct {
     pub const slicer: ScopeSet = .{ .slicer = true };
     pub const soundfont: ScopeSet = .{ .soundfont = true };
     pub const acoustic: ScopeSet = .{ .acoustic = true };
-    pub const melodic: ScopeSet = .{ .sampler = true, .synth = true, .slicer = true, .soundfont = true, .acoustic = true };
-    pub const pattern: ScopeSet = .{ .drum = true, .sampler = true, .synth = true, .slicer = true, .soundfont = true, .acoustic = true };
+    pub const melodic: ScopeSet = .{ .sampler = true, .synth = true, .soundfont = true, .acoustic = true, .plugin = true };
+    pub const pattern: ScopeSet = .{ .drum = true, .sampler = true, .synth = true, .slicer = true, .soundfont = true, .acoustic = true, .plugin = true };
     pub const sampler_slicer: ScopeSet = .{ .sampler = true, .slicer = true };
     pub const drum_slicer: ScopeSet = .{ .drum = true, .slicer = true };
 };
@@ -77,6 +79,7 @@ pub fn visible(c: Def, active: Scope) bool {
         .slicer => c.scope.slicer,
         .soundfont => c.scope.soundfont,
         .acoustic => c.scope.acoustic,
+        .plugin => c.scope.plugin,
     };
 }
 
@@ -108,9 +111,11 @@ fn writeCursor(w: *std.Io.Writer, buf: []const u8, cursor: usize) !void {
     try w.writeAll(buf[0..cursor]);
     if (cursor < buf.len) {
         try w.writeAll(style.sel);
-        try w.writeByte(buf[cursor]);
+        var end = cursor + 1;
+        while (end < buf.len and buf[end] & 0xc0 == 0x80) end += 1;
+        try w.writeAll(buf[cursor..end]);
         try w.writeAll(style.rst);
-        try w.writeAll(buf[cursor + 1 ..]);
+        try w.writeAll(buf[end..]);
     } else {
         try w.writeAll(style.sel ++ " " ++ style.rst);
     }
@@ -132,7 +137,9 @@ pub fn writePrompt(w: *std.Io.Writer, cmds: []const Def, buf: []const u8, cursor
     for (cmds) |c| {
         if (!std.mem.eql(u8, c.name, name)) continue;
         try w.writeAll(style.dim ++ "  ");
-        try w.writeAll(c.desc[0..@min(c.desc.len, max_chars)]);
+        var end = @min(c.desc.len, max_chars);
+        while (end > 0 and end < c.desc.len and c.desc[end] & 0xc0 == 0x80) end -= 1;
+        try w.writeAll(c.desc[0..end]);
         try w.writeAll(style.rst);
         return;
     }
@@ -197,19 +204,25 @@ pub fn suggestionRows(cmds: []const Def, buf: []const u8, active: Scope, max_row
     return @min(n, max_rows);
 }
 
+pub fn suggestionStart(selected: usize, max_rows: usize) usize {
+    return (selected +| 1) -| max_rows;
+}
+
 /// Neovim-wildmenu-style popup: every in-scope, real-candidate command name
 /// fuzzy-matching `buf` (see `hiddenFromCompletion`/`visible`), one per line,
 /// `selected` drawn as a solid reverse-video bar (index into the match
 /// list, not `cmds` - clamp/compare against `suggestionCount`).
-/// Truncates silently past `max_rows` (matching what `suggestionRows`
-/// reserved) rather than showing a "N more" line - narrowing the typed
-/// prefix is how the rest becomes reachable, same as Tab-cycling already
-/// requires for large match sets.
+/// Slide the window down once the selection passes the first page.
 pub fn writeSuggestionBox(w: *std.Io.Writer, cmds: []const Def, buf: []const u8, active: Scope, selected: usize, max_rows: usize) !void {
+    const first = suggestionStart(selected, max_rows);
     var idx: usize = 0;
     for (cmds) |c| {
         if (!suggestionMatch(cmds, c, buf, active)) continue;
-        if (idx >= max_rows) break;
+        if (idx < first) {
+            idx += 1;
+            continue;
+        }
+        if (idx - first >= max_rows) break;
         const is_sel = idx == selected;
         if (is_sel) try w.writeAll(style.sel);
         try w.print("  {s: <16}", .{c.name});

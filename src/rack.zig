@@ -1721,7 +1721,7 @@ test "rack latency reflects modulation without changing the saved controls" {
         bus.add(unit.instance_id, case.id, case.amount);
         try std.testing.expectEqual(expected, unit.latencyFrames());
         var buf = [_]types.Sample{0} ** 1024;
-        unit.processBlock(&buf);
+        unit.processBlock(&buf, 0);
         try std.testing.expectEqual(expected, unit.latencyFrames());
         try std.testing.expectEqual(base, fx_params.getParam(&unit.payload, case.id));
         unit.setBypassed(true);

@@ -361,6 +361,30 @@ test "enter on a blank track opens the instrument picker" {
     try std.testing.expectEqual(AppView.instrument_picker, app.view);
 }
 
+test "instrument picker replaces the requested track regardless of the previous row" {
+    var app = try testApp();
+    defer app.deinit();
+    app.tracksRowSync();
+    app.setTrackRow(0);
+
+    // Ctrl-right-click does not pass through the normal left-click selection.
+    app.openInstrumentPicker(2, true);
+    app.clickInstrumentPickerItem(2, 0);
+    try std.testing.expect(app.session.racks.items[0].instrument == .poly_synth);
+    try std.testing.expect(app.session.racks.items[2].instrument == .sampler);
+
+    app.view = .tracks;
+    app.tracksRowSync();
+    app.setTrackRow(app.track_rows_len);
+    app.openInstrumentPicker(1, true);
+    try std.testing.expectEqual(1, app.cursor);
+    app.clickInstrumentPickerItem(1, 0);
+    try std.testing.expect(app.session.racks.items[1].instrument == .poly_synth);
+    app.view = .tracks;
+    app.openInstrumentPicker(app.session.racks.items.len, true);
+    try std.testing.expectEqual(AppView.tracks, app.view);
+}
+
 test "picker inserts the highlighted instrument and opens its editor" {
     var app = try App.init(std.testing.allocator, std.Io.failing);
     defer app.deinit();
@@ -857,6 +881,612 @@ test ":import-midi undo restores notes events and tempo" {
 
 fn noSpaceOnSync(_: ?*anyopaque, _: std.Io.File) std.Io.File.SyncError!void {
     return error.NoSpaceLeft;
+}
+
+test "command validation for FX register paste clears an unusable source only on the new unit" {
+    var app = try testApp();
+    defer app.deinit();
+    const duck = try app.session.master_fx.insert(app.allocator, 0, .sidechain, app.session.project.sample_rate);
+    duck.payload.sidechain.sidechain_source = .{ .track = 0 };
+    spectrum_ed.switchToMaster(&app);
+    typeKeys(&app, "y");
+    spectrum_ed.switchToTrack(&app, 0);
+    typeKeys(&app, "P");
+    try std.testing.expect(app.session.racks.items[0].fx.units.items[0].payload.sidechain.sidechain_source == null);
+    spectrum_ed.switchToTrack(&app, 1);
+    typeKeys(&app, "P");
+    const copied = app.session.racks.items[1].fx.units.items[0].payload.sidechain.sidechain_source.?;
+    try std.testing.expectEqual(@as(u16, 0), copied.track);
+}
+
+test "command validation protects a save to the previous backup name" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try redirectHome(&tmp);
+    var app = try App.init(std.testing.allocator, std.testing.io);
+    defer app.deinit();
+    var path_buf: [128]u8 = undefined;
+    const project = try std.fmt.bufPrint(&path_buf, ".zig-cache/tmp/{s}/song.wsj", .{&tmp.sub_path});
+    var command: [192]u8 = undefined;
+    for ([_][]const u8{ "write", "wq" }) |verb| {
+        app.setProjectPath(project);
+        app.dirty = true;
+        commands.run(&app, try std.fmt.bufPrint(&command, "{s} .zig-cache/tmp/{s}/./song.wsj~", .{ verb, &tmp.sub_path }));
+        try std.testing.expect(!app.dirty);
+        var saved = try ws.persist.load(std.testing.allocator, std.testing.io, app.projectPath().?);
+        defer saved.deinit();
+        try std.testing.expectEqual(app.session.racks.items.len, saved.racks.items.len);
+        try std.testing.expectEqual(std.mem.eql(u8, verb, "wq"), app.should_quit);
+    }
+    app.setProjectPath(project);
+    commands.run(&app, "write");
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(std.testing.io, "song.wsj~", .{}));
+}
+
+test "command validation protects an existing MIDI export temporary file" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try redirectHome(&tmp);
+    var app = try App.init(std.testing.allocator, std.testing.io);
+    defer app.deinit();
+    try app.session.setInstrument(0, .poly_synth);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "take.mid.tmp", .data = "unrelated" });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "take.mid", .data = "original" });
+    var buf: [128]u8 = undefined;
+    commands.run(&app, try std.fmt.bufPrint(&buf, "export-midi .zig-cache/tmp/{s}/take.mid", .{&tmp.sub_path}));
+    const other = try tmp.dir.readFileAlloc(std.testing.io, "take.mid.tmp", std.testing.allocator, .limited(32));
+    defer std.testing.allocator.free(other);
+    try std.testing.expectEqualStrings("unrelated", other);
+    const exported = try tmp.dir.readFileAlloc(std.testing.io, "take.mid", std.testing.allocator, .limited(1 << 16));
+    defer std.testing.allocator.free(exported);
+    try std.testing.expect(std.mem.startsWith(u8, exported, "MThd"));
+}
+
+test "command validation rejects arguments on commands that take none" {
+    var app = try pianoRollApp();
+    defer app.deinit();
+    const pp = &app.session.racks.items[0].pattern_player.?;
+    pp.addNote(.{ .pitch = 60, .start_beat = 1, .duration_beat = 0.25 });
+    for ([_][]const u8{ "q! typo", "quit now", "new! path", "clear 1", "%d 1", "reverse 3", "undo 2", "redo who", "unmute 2", "consolidate 3" }) |command| {
+        commands.run(&app, command);
+        try std.testing.expect(!app.should_quit);
+        try std.testing.expect(std.mem.startsWith(u8, app.status_buf[0..app.status_len], "usage:"));
+        try std.testing.expectEqual(@as(u16, 1), pp.note_count);
+        try std.testing.expectEqual(@as(f64, 1), pp.notes[0].start_beat);
+    }
+}
+
+test "command validation rejects invalid scales before snapping to a previous scale" {
+    var app = try pianoRollApp();
+    defer app.deinit();
+    const pp = &app.session.racks.items[0].pattern_player.?;
+    pp.addNote(.{ .pitch = 61, .start_beat = 0, .duration_beat = 0.25 });
+    commands.run(&app, "scale C major");
+    app.dirty = false;
+    commands.run(&app, "snap-scale nonsense");
+    try std.testing.expectEqual(@as(u7, 61), pp.notes[0].pitch);
+    try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], "unknown") != null);
+    commands.run(&app, "scale minor junk");
+    try std.testing.expectEqual(.major, app.session.project.scale.?.kind);
+    try std.testing.expect(!app.dirty);
+    commands.run(&app, "snap-scale C   major");
+    try std.testing.expect(pp.notes[0].pitch != 61);
+}
+
+test "command validation honors explicit bounce depth over a 24-bit default" {
+    var app = try testApp();
+    defer app.deinit();
+    app.bounce_bit_depth = .pcm24;
+    const named = commands_mixer.parseBounceArgs(&app, " my mix.wav   16  ");
+    try std.testing.expectEqualStrings("my mix.wav", named.path);
+    try std.testing.expectEqual(.pcm16, named.bit_depth);
+    try std.testing.expectEqual(.pcm16, commands_mixer.parseBounceArgs(&app, "16").bit_depth);
+    try std.testing.expectEqual(.pcm24, commands_mixer.parseBounceArgs(&app, "my mix.wav").bit_depth);
+}
+
+test "command validation rejects a slice count above the advertised maximum" {
+    var app = try slicerGridApp();
+    defer app.deinit();
+    try installSlicerTestClip(&app);
+    const sl = app.slicerInst();
+    sl.sliceInto(3);
+    commands.run(&app, "slice 65");
+    try std.testing.expectEqual(@as(u8, 3), sl.slice_count);
+    try std.testing.expect(!app.dirty);
+    try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], "usage") != null);
+}
+
+test "command validation only accepts an optional ms suffix on a chop gap" {
+    var app = try slicerGridApp();
+    defer app.deinit();
+    try installSlicerTestClip(&app);
+    const sl = app.slicerInst();
+    sl.sliceInto(3);
+    for ([_][]const u8{ "chop 5 3s", "chop 5 3m", "chop 5 3msms" }) |bad| {
+        commands.run(&app, bad);
+        try std.testing.expectEqual(@as(u8, 3), sl.slice_count);
+        try std.testing.expect(!app.dirty);
+    }
+    commands.run(&app, "chop 5 3ms");
+    try std.testing.expect(app.dirty);
+}
+
+test "chop ignores gaps longer than the clip even at extreme magnitudes" {
+    var app = try slicerGridApp();
+    defer app.deinit();
+    const sl = app.slicerInst();
+    std.testing.allocator.free(sl.samples);
+    sl.samples = try std.testing.allocator.alloc(f32, 8192);
+    @memset(sl.samples, 0);
+    sl.samples[3200] = 1;
+    for (&sl.slices) |*pad| pad.samples = sl.samples;
+    commands.run(&app, "chop 5 1e30");
+    try std.testing.expectEqual(@as(u8, 1), sl.slice_count);
+}
+
+test "argument audit rejects surplus pattern arguments" {
+    var app = try pianoRollApp();
+    defer app.deinit();
+    const pp = &app.session.racks.items[0].pattern_player.?;
+    pp.addNote(.{ .pitch = 42, .start_beat = 1, .duration_beat = 0.25 });
+    for ([_][]const u8{ "flam 15 2 extra", "vel-ramp 20 80 junk", "limit 48 72 junk", "cc-learn 4", "clap-param 1 1 junk" }) |line| {
+        commands.run(&app, line);
+        try std.testing.expect(std.mem.startsWith(u8, app.status_buf[0..app.status_len], "usage:"));
+        try std.testing.expect(!app.dirty);
+    }
+    app.cursor = 2;
+    commands.run(&app, "euclid 3 0 extra");
+    try std.testing.expect(std.mem.startsWith(u8, app.status_buf[0..app.status_len], "usage:"));
+    try std.testing.expect(!app.dirty);
+}
+
+test "argument audit checks both SoundFont preset spellings" {
+    var app = try testApp();
+    defer app.deinit();
+    try app.session.setInstrument(0, .soundfont);
+    for ([_][]const u8{ "sf-preset 0 1 junk", "preset 0 1 junk" }) |line| {
+        commands.run(&app, line);
+        try std.testing.expect(std.mem.startsWith(u8, app.status_buf[0..app.status_len], "usage:"));
+    }
+}
+
+test "argument audit controller settings ignore padding and reject extra fields" {
+    var app = try testApp();
+    defer app.deinit();
+    commands.run(&app, "ctrl 1 sine 2 0.8 0.5 extra");
+    try std.testing.expect(app.session.project.controllers[0] == null);
+    commands.run(&app, "ctrl 1   triangle  4 0.75   0.25");
+    const ctrl = app.session.project.controllers[0].?;
+    try std.testing.expectEqual(.triangle, ctrl.shape);
+    try std.testing.expectEqual(@as(f32, 4), ctrl.beats);
+    try std.testing.expectEqual(@as(f32, 0.75), ctrl.depth);
+    try std.testing.expectEqual(@as(f32, 0.25), ctrl.phase);
+}
+
+test "argument audit cc-clear accepts only MIDI numbers" {
+    var app = try testApp();
+    defer app.deinit();
+    commands.run(&app, "cc-clear 128");
+    try std.testing.expect(std.mem.endsWith(u8, app.status_buf[0..app.status_len], "0-127"));
+    commands.run(&app, "cc-clear 127");
+    try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], "CC127") != null);
+}
+
+test "argument audit send destinations require complete arguments" {
+    var app = try testApp();
+    defer app.deinit();
+    const send = &app.session.project.tracks.items[0].sends[0];
+    commands.run(&app, "track-send 1 1 master pre -9");
+    try std.testing.expect(send.*.?.pre_fader);
+    commands.run(&app, "track-send 1 1 none 5");
+    try std.testing.expect(send.* != null);
+    commands.run(&app, "track-send 1    1  master post  -3");
+    try std.testing.expect(!send.*.?.pre_fader);
+    commands.run(&app, "track-send 1 1 none");
+    try std.testing.expect(send.* == null);
+}
+
+test "argument audit send status matches applied level" {
+    var app = try testApp();
+    defer app.deinit();
+    commands.run(&app, "track-send 1 1 master 25");
+    try std.testing.expect(std.mem.endsWith(u8, app.status_buf[0..app.status_len], "@ 12.0dB"));
+    commands.run(&app, "track-send 1 1 master -90");
+    try std.testing.expect(std.mem.endsWith(u8, app.status_buf[0..app.status_len], "@ -60.0dB"));
+}
+
+test "argument audit reports extra fields on tempo points and fades" {
+    var app = try arrangementApp();
+    defer app.deinit();
+    try app.session.arrangement.lane(0).?.place(app.allocator, ws.Clip.initAudio(0, 32, .{
+        .source_id = 1,
+        .source_start_frame = 0,
+        .source_length_frames = 96_000,
+    }));
+    commands.run(&app, "tempo-point 1 120 step junk");
+    try std.testing.expect(std.mem.endsWith(u8, app.status_buf[0..app.status_len], "[step|ramp]"));
+    for ([_][]const u8{ "clip-fade 0 0 linear junk", "clip-fade foo", "clip-fade 1" }) |line| {
+        commands.run(&app, line);
+        try std.testing.expect(std.mem.endsWith(u8, app.status_buf[0..app.status_len], "[linear|equal_power]"));
+    }
+    try std.testing.expect(!app.dirty);
+}
+
+test "command targets split drums retires the grid and preserves later undo" {
+    var app = try drumGridApp();
+    defer app.deinit();
+    const later = try app.session.addTrack("after");
+    try app.session.setInstrument(later, .poly_synth);
+    history.recordMelodic(&app, @intCast(later));
+    app.session.racks.items[later].pattern_player.?.addNote(.{ .pitch = 60, .start_beat = 1, .duration_beat = 0.25 });
+    app.cursor = 2;
+    commands.run(&app, "split-drums");
+    try std.testing.expectEqual(.tracks, app.view);
+    try std.testing.expectEqual(@as(usize, 2), app.cursor);
+    try std.testing.expect(app.session.racks.items[2].instrument == .sampler);
+    const last = app.session.racks.items.len - 1;
+    try std.testing.expect(last > later);
+    // The split undoes on its own, then the edit made before it.
+    history.doUndo(&app);
+    try std.testing.expect(app.session.racks.items[2].instrument == .drum_machine);
+    try std.testing.expectEqual(@as(u16, 1), app.session.racks.items[later].pattern_player.?.note_count);
+    history.doUndo(&app);
+    try std.testing.expectEqual(@as(u16, 0), app.session.racks.items[later].pattern_player.?.note_count);
+    history.doRedo(&app);
+    history.doRedo(&app);
+    try std.testing.expectEqual(last + 1, app.session.racks.items.len);
+    try std.testing.expectEqual(@as(u16, 1), app.session.racks.items[last].pattern_player.?.note_count);
+}
+
+test "command targets group membership keeps the same selected track" {
+    var app = try testApp();
+    defer app.deinit();
+    app.tracksRowSync();
+    app.setTrackRow(1);
+    for ([_][]const u8{ "group-add", "track-group 1 1", "track-group 1 none", "track-group 1 1", "group-del 1" }) |line| {
+        commands.run(&app, line);
+        app.tracksRowSync();
+        try std.testing.expectEqual(@as(?u16, 1), app.cursorTrack());
+    }
+    app.setTrackRow(app.track_rows_len);
+    commands.run(&app, "group-add");
+    app.tracksRowSync();
+    try std.testing.expectEqual(app.track_rows_len, app.track_row);
+}
+
+test "command targets CLAP ignores the previous Tracks row" {
+    var app = try testApp();
+    defer app.deinit();
+    app.tracksRowSync();
+    app.setTrackRow(0);
+    app.view = .arrangement;
+    app.cursor = app.session.racks.items.len;
+    commands.run(&app, "clap-param");
+    try std.testing.expectEqualStrings("select a track first", app.status_buf[0..app.status_len]);
+    app.view = .piano_roll;
+    app.piano_track = 0;
+    commands.run(&app, "clap-param");
+    try std.testing.expectEqualStrings("cursor track is not a CLAP instrument", app.status_buf[0..app.status_len]);
+}
+
+test "command targets MIDI and modulation bind the selected pad and slice" {
+    var app = try drumGridApp();
+    defer app.deinit();
+    app.view = .sampler_editor;
+    app.sampler_target = .{ .drum = 2 };
+    app.drum_cursor[0] = 1;
+    app.sampler_param = ws.dsp.pad.pitch_id;
+    commands.run(&app, "cc 74");
+    try std.testing.expect(app.session.project.cc_bindings[0] != null);
+    const target = app.session.project.cc_bindings[0].?.target;
+    try std.testing.expectEqual(@as(u16, 2), target.track);
+    try std.testing.expectEqual(@as(u32, ws.dsp.DrumMachine.paramId(1, ws.dsp.pad.pitch_id)), target.param_id);
+
+    try app.session.setInstrument(0, .slicer);
+    app.slicer_track = 0;
+    try installSlicerTestClip(&app);
+    app.slicerInst().sliceInto(2);
+    app.sampler_target = .{ .slice = 0 };
+    app.slicer_cursor[0] = 1;
+    commands.run(&app, "cc-learn");
+    try std.testing.expect(app.cc_learn != null);
+    const id = ws.dsp.Slicer.paramId(1, ws.dsp.pad.pitch_id);
+    try std.testing.expectEqual(@as(u32, id), app.cc_learn.?.param_id);
+    commands.run(&app, "ctrl 1");
+    commands.run(&app, "ctrl-bind 1");
+    const ctrl = app.session.project.controllers[0].?;
+    try std.testing.expectEqual(@as(u32, id), ctrl.targets[0].?.param_id);
+}
+
+test "command targets spread undo restores pad pitches" {
+    var app = try drumGridApp();
+    defer app.deinit();
+    const id = ws.dsp.DrumMachine.paramId(1, ws.dsp.pad.pitch_id);
+    app.drumMachine().setParamAbsolute(id, -3);
+    commands.run(&app, "spread 2");
+    try std.testing.expectEqual(@as(f32, 2), app.drumMachine().paramValue(id).?);
+    history.doUndo(&app);
+    try std.testing.expectEqual(@as(f32, -3), app.drumMachine().paramValue(id).?);
+    history.doRedo(&app);
+    try std.testing.expectEqual(@as(f32, 2), app.drumMachine().paramValue(id).?);
+}
+
+test "command targets bpm-sync edits the unchopped sample" {
+    var app = try slicerGridApp();
+    defer app.deinit();
+    app.session.project.tempo_bpm = 120;
+    try installSlicerTestClip(&app);
+    const sl = app.slicerInst();
+    try std.testing.expectEqual(@as(u8, 0), sl.slice_count);
+    commands.run(&app, "bpm-sync 90");
+    sl.sliceInto(2);
+    for (sl.slices[0..2]) |pad| try std.testing.expectApproxEqAbs(@as(f32, 0.75), pad.stretch_ratio, 1e-6);
+}
+
+test "command targets bpm-sync needs a loaded slicer sample" {
+    var app = try slicerGridApp();
+    defer app.deinit();
+    commands.run(&app, "bpm-sync 90");
+    try std.testing.expect(!app.dirty);
+    try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], "load") != null);
+}
+
+test "command targets oscillator warp controls and wavetables stay on their tab" {
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var app = try appRootedAt(&tmp);
+    defer app.deinit();
+    try app.session.setInstrument(0, .poly_synth);
+    app.view = .synth_editor;
+    app.synth_track = 0;
+    for ([_]u16{ 40, 252, 14, 15, 253 }, 0..) |id, i| {
+        app.synth_cursor = id;
+        commands.run(&app, "load");
+        try std.testing.expectEqual(if (i < 2) ws.dsp.PolySynth.OscSlot.b else .c, app.browser_purpose.load_wavetable);
+        app.handleKey(.escape, 0);
+    }
+    app.synth_cursor = 43;
+    typeKeys(&app, "]");
+    try std.testing.expectEqual(@as(u16, 14), app.synth_cursor);
+    typeKeys(&app, "[");
+    try std.testing.expectEqual(@as(u16, 43), app.synth_cursor);
+}
+
+test "completion audit closes a cycle on editing, recall and prompt reentry" {
+    var app = try testApp();
+    defer app.deinit();
+    typeKeys(&app, ":q");
+    app.handleKey(.tab, 0);
+    app.handleKey(.escape, 0);
+    typeKeys(&app, ":quit");
+    try std.testing.expect(!app.completionActive());
+    app.handleKey(.ctrl_n, 0);
+    try std.testing.expectEqualStrings("quit", app.modal.cmd_buf[0..app.modal.cmd_len]);
+    app.handleKey(.escape, 0);
+    typeKeys(&app, ":q");
+    app.handleKey(.tab, 0);
+    app.handleKey(.arrow_left, 0);
+    app.handleKey(.arrow_right, 0);
+    try std.testing.expect(!app.completionActive());
+    app.handleKey(.tab, 0);
+    app.handleKey(.backspace, 0);
+    typeKeys(&app, "t");
+    try std.testing.expect(!app.completionActive());
+    app.handleKey(.tab, 0);
+    app.handleKey(.arrow_up, 0);
+    try std.testing.expect(!app.completionActive());
+}
+
+test "completion audit offers canonical commands even when a key also invokes them" {
+    var app = try testApp();
+    defer app.deinit();
+    for ([_][]const u8{ "undo", "redo", "import-audio" }) |name| {
+        try std.testing.expectEqual(@as(usize, 1), cmd_mod.suggestionCount(app.allCmds(), name, .any));
+    }
+}
+
+test "completion audit scrolls a short suggestion box to the selected command" {
+    const defs = [_]cmd_mod.Def{
+        .{ .name = "one", .desc = "", .run = undefined },
+        .{ .name = "other", .desc = "", .run = undefined },
+        .{ .name = "only", .desc = "", .run = undefined },
+    };
+    var buf: [256]u8 = undefined;
+    var w = std.Io.Writer.fixed(&buf);
+    try cmd_mod.writeSuggestionBox(&w, &defs, "o", .any, 2, 2);
+    try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "only") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "one") == null);
+}
+
+test "completion audit clips the command description on UTF-8 boundaries" {
+    const defs = [_]cmd_mod.Def{.{ .name = "rate", .desc = "a → b", .run = undefined }};
+    var buf: [256]u8 = undefined;
+    var w = std.Io.Writer.fixed(&buf);
+    try cmd_mod.writePrompt(&w, &defs, "rate ", 5, 3);
+    try std.testing.expect(std.unicode.utf8ValidateSlice(w.buffered()));
+}
+
+test "completion audit saved kits and multiword preset names" {
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var app = try appRootedAt(&tmp);
+    defer app.deinit();
+    try app.session.setInstrument(0, .drum_machine);
+    commands.run(&app, "preset-save zed kit");
+    try std.testing.expectEqual(@as(usize, 1), app.user_drum_kits.items.len);
+    typeKeys(&app, ":preset zed");
+    app.handleKey(.tab, 0);
+    try std.testing.expectEqualStrings("preset zed kit ", app.modal.cmd_buf[0..app.modal.cmd_len]);
+    app.handleKey(.escape, 0);
+    try app.session.setInstrument(0, .poly_synth);
+    for ([_][]const u8{ "zed bass", "zed bell" }) |name| {
+        try app.user_synth_presets.append(app.allocator, .{ .name = try app.allocator.dupe(u8, name), .patch = .{} });
+    }
+    typeKeys(&app, ":preset zed b");
+    app.handleKey(.tab, 0);
+    try std.testing.expectEqualStrings("preset zed bass", app.modal.cmd_buf[0..app.modal.cmd_len]);
+    app.handleKey(.tab, 0);
+    try std.testing.expectEqualStrings("preset zed bell", app.modal.cmd_buf[0..app.modal.cmd_len]);
+}
+
+test "completion audit acoustic bank names under library and preset" {
+    var app = try testApp();
+    defer app.deinit();
+    try app.session.setInstrument(0, .acoustic);
+    for ([_][]const u8{ ":library harpsi", ":preset harpsi" }) |line| {
+        typeKeys(&app, line);
+        app.handleKey(.tab, 0);
+        try std.testing.expect(std.mem.endsWith(u8, app.modal.cmd_buf[0..app.modal.cmd_len], "harpsichord "));
+        app.handleKey(.escape, 0);
+    }
+}
+
+test "completion audit filters melodic transforms out of the slicer grid" {
+    var app = try slicerGridApp();
+    defer app.deinit();
+    for ([_][]const u8{ "transpose", "flam", "legato", "strum", "limit", "snap-scale" }) |name| {
+        // A hidden name can still fuzzy-match an unrelated command.
+        for (app.allCmds()) |def| {
+            if (!std.mem.eql(u8, def.name, name)) continue;
+            try std.testing.expect(!cmd_mod.visible(def, .slicer));
+            try std.testing.expect(cmd_mod.visible(def, .synth));
+            break;
+        } else return error.MissingCommand;
+    }
+    try std.testing.expectEqual(@as(usize, 1), cmd_mod.suggestionCount(app.allCmds(), "euclid", .slicer));
+}
+
+test "completion audit offers piano commands on hosted instruments" {
+    var app = try testApp();
+    defer app.deinit();
+    const rack = app.session.racks.items[0];
+    const original = rack.instrument;
+    defer rack.instrument = original;
+    inline for (.{ "clap", "vst3" }) |kind| {
+        var instance: std.meta.Child(@FieldType(ws.Instrument, kind)) = undefined;
+        rack.instrument = @unionInit(ws.Instrument, kind, &instance);
+        const scope = commands_load.activeScope(&app);
+        try std.testing.expectEqual(@as(usize, 1), cmd_mod.suggestionCount(app.allCmds(), "transpose", scope));
+        try std.testing.expectEqual(@as(usize, 0), cmd_mod.suggestionCount(app.allCmds(), "euclid", scope));
+    }
+}
+
+test "completion audit offers scale types after a root" {
+    var app = try testApp();
+    defer app.deinit();
+    typeKeys(&app, ":scale C dor");
+    app.handleKey(.tab, 0);
+    try std.testing.expectEqualStrings("scale C dorian ", app.modal.cmd_buf[0..app.modal.cmd_len]);
+    app.handleKey(.escape, 0);
+    typeKeys(&app, ":snap-scale   F#  dor");
+    app.handleKey(.tab, 0);
+    try std.testing.expectEqualStrings("snap-scale   F#  dorian ", app.modal.cmd_buf[0..app.modal.cmd_len]);
+}
+
+test "prompt behavior transform and preset target the active editor" {
+    var app = try testApp();
+    defer app.deinit();
+    const melody = &app.session.racks.items[0].pattern_player.?;
+    melody.addNote(.{ .pitch = 60, .start_beat = 1, .duration_beat = 0.25 });
+    try app.session.setInstrument(1, .slicer);
+    app.view = .slicer_grid;
+    app.slicer_track = 1;
+    try installSlicerTestClip(&app);
+    app.slicerInst().sliceInto(2);
+    typeKeys(&app, "n");
+    commands.run(&app, "clear");
+    try std.testing.expectEqual(@as(u16, 1), melody.note_count);
+    try std.testing.expect(app.slicerInst().midi[0][0] == null);
+    try std.testing.expectEqual(cmd_mod.Scope.slicer, commands_load.activeScope(&app));
+    app.cursor = 2;
+    app.view = .synth_editor;
+    app.synth_track = 0;
+    commands.run(&app, "preset acid-bass");
+    try std.testing.expectEqual(cmd_mod.Scope.synth, commands_load.activeScope(&app));
+    try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], "acid-bass") != null);
+}
+
+test "prompt behavior slicer commands prefer the open grid over another slicer" {
+    var app = try slicerGridApp();
+    defer app.deinit();
+    try app.session.setInstrument(1, .slicer);
+    app.slicer_track = 1;
+    try installSlicerTestClip(&app);
+    commands.run(&app, "slice 3");
+    try std.testing.expectEqual(@as(u8, 3), app.slicerInst().slice_count);
+    try std.testing.expectEqual(@as(u8, 0), app.session.racks.items[0].instrument.slicer.slice_count);
+}
+
+test "prompt behavior movement and deletion preserve UTF-8 in both prompts" {
+    var app = try testApp();
+    defer app.deinit();
+    for ([_][]const u8{ ":rename ", "/" }) |prefix| {
+        typeKeys(&app, prefix);
+        typeKeys(&app, "für");
+        app.handleKey(.arrow_left, 0);
+        app.handleKey(.arrow_left, 0);
+        try std.testing.expectEqualStrings("ür", app.modal.cmd_buf[app.modal.cmd_cursor..app.modal.cmd_len]);
+        var out: [256]u8 = undefined;
+        var writer = std.Io.Writer.fixed(&out);
+        try cmd_mod.writeSearchPrompt(&writer, app.modal.cmd_buf[0..app.modal.cmd_len], app.modal.cmd_cursor);
+        try std.testing.expect(std.unicode.utf8ValidateSlice(writer.buffered()));
+        app.handleKey(.arrow_right, 0);
+        app.handleKey(.backspace, 0);
+        try std.testing.expect(std.mem.endsWith(u8, app.modal.cmd_buf[0..app.modal.cmd_len], "fr"));
+        typeKeys(&app, "楽");
+        app.handleKey(.arrow_left, 0);
+        app.handleKey(.delete, 0);
+        try std.testing.expect(std.mem.endsWith(u8, app.modal.cmd_buf[0..app.modal.cmd_len], "fr"));
+        app.handleKey(.escape, 0);
+    }
+}
+
+test "prompt behavior completes fixed options and optional track numbers" {
+    var app = try testApp();
+    defer app.deinit();
+    const cases = [_][2][]const u8{
+        .{ ":monitor au", "monitor auto " },
+        .{ ":ghost of", "ghost off " },
+        .{ ":audition on", "audition on " },
+        .{ ":punch  of", "punch  off " },
+        .{ ":automation-mode tou", "automation-mode touch " },
+        .{ ":arpeggiate u", "arpeggiate up " },
+        .{ ":track-instrument sy", "track-instrument synth " },
+        .{ ":track-instrument 1  sl", "track-instrument 1  slicer " },
+        .{ ":tempo-point 0 100 r", "tempo-point 0 100 ramp " },
+        .{ ":clip-fade 0 0 eq", "clip-fade 0 0 equal_power " },
+        .{ ":ctrl 1 tri", "ctrl 1 triangle " },
+        .{ ":tuning pyth", "tuning pythagorean " },
+    };
+    for (cases) |case| {
+        typeKeys(&app, case[0]);
+        app.handleKey(.tab, 0);
+        try std.testing.expectEqualStrings(case[1], app.modal.cmd_buf[0..app.modal.cmd_len]);
+        app.handleKey(.escape, 0);
+    }
+}
+
+test "prompt behavior describes visual transpose and both arpeggio orders" {
+    var app = try testApp();
+    defer app.deinit();
+    for (app.allCmds()) |def| {
+        if (std.mem.eql(u8, def.name, "transpose"))
+            try std.testing.expect(std.mem.indexOf(u8, def.desc, "+/-") != null);
+        if (std.mem.eql(u8, def.name, "arpeggiate"))
+            try std.testing.expect(std.mem.indexOf(u8, def.desc, "up|down") != null);
+    }
+}
+
+test "prompt behavior completion keeps a copy of replaceable saved names" {
+    var app = try testApp();
+    defer app.deinit();
+    typeKeys(&app, ":preset z");
+    var name = "zed".*;
+    app.cycleCompletion(7, "z", .synth_preset, &.{ &name, "zen" }, 1);
+    name[0] = 'x';
+    try std.testing.expect(app.completionActive());
+    app.handleKey(.ctrl_e, 0);
+    try std.testing.expectEqualStrings("preset z", app.modal.cmd_buf[0..app.modal.cmd_len]);
 }
 
 test ":export-midi protects project and failed-write destinations" {
@@ -1517,8 +2147,11 @@ test ":flatten replaces a MIDI rack with its rendered audio and remains undoable
         .velocity = 1,
     });
 
+    app.view = .piano_roll;
+    app.piano_track = 0;
     commands.run(&app, "flatten");
 
+    try std.testing.expectEqual(.tracks, app.view);
     try std.testing.expect(app.session.racks.items[0].instrument == .audio);
     try std.testing.expectEqual(@as(usize, 0), app.session.racks.items[0].fx.units.items.len);
     const clips = app.session.arrangement.lane(0).?.clips.items;
@@ -1576,8 +2209,17 @@ test ":freeze unloads MIDI devices, persists source state, and :unfreeze restore
     defer std.testing.allocator.free(before);
     const retired_before = app.session.retired_racks.items.len;
 
+    // A project sharing the old scratch name must survive the freeze.
+    var old_buf: [160]u8 = undefined;
+    const old = try std.fmt.bufPrint(&old_buf, ".zig-cache/freeze-{x}-0.wsj", .{@intFromPtr(&app)});
+    const cwd = std.Io.Dir.cwd();
+    const previous = try cwd.createFile(threaded.io(), old, .{ .exclusive = true });
+    previous.close(threaded.io());
+    defer cwd.deleteFile(threaded.io(), old) catch {};
+
     commands.run(&app, "freeze");
 
+    try cwd.access(threaded.io(), old, .{});
     const frozen = app.session.racks.items[0];
     try std.testing.expect(frozen.instrument == .audio);
     try std.testing.expect(frozen.frozen_state.len > 0);
@@ -3968,6 +4610,57 @@ test "automation editor: adding a parameter lane is one undo and redo step" {
         try std.testing.expect(app.dirty);
         try expectUndoRedo(&app, before);
     }
+}
+
+test "automation clipboard keeps the outgoing curve on new and replaced points" {
+    var app = try testApp();
+    defer app.deinit();
+    try app.session.stampClip(0, 0);
+    automation_ed.switchTo(&app, 0, 0);
+    const clip = automation_ed.currentClip(&app).?;
+    typeKeys(&app, "kcvylPljP");
+    try std.testing.expectEqual(@as(usize, 3), clip.automation.gain.len);
+    for (clip.automation.gain) |point| try std.testing.expectEqual(.hold, point.curve);
+}
+
+test "automation clipboard clamps gain values when pasted into pan" {
+    var app = try testApp();
+    defer app.deinit();
+    try app.session.stampClip(0, 0);
+    automation_ed.switchTo(&app, 0, 0);
+    const clip = automation_ed.currentClip(&app).?;
+    typeKeys(&app, "12jvy");
+    app.handleKey(.tab, 0);
+    typeKeys(&app, "P");
+    try std.testing.expectEqual(@as(f32, -1), clip.automation.pan[0].value);
+    try std.testing.expectEqual(@as(f32, -12), clip.automation.gain[0].value);
+}
+
+test "automation clipboard preserves the point at the clip end when later points cannot fit" {
+    var app = try testApp();
+    defer app.deinit();
+    try app.session.stampClip(0, 0);
+    automation_ed.switchTo(&app, 0, 0);
+    const clip = automation_ed.currentClip(&app).?;
+    typeKeys(&app, "klk0vlygGP");
+    try std.testing.expectEqual(@as(usize, 3), clip.automation.gain.len);
+    try std.testing.expectEqual(@as(f64, 4), clip.automation.gain[2].beat);
+    try std.testing.expectEqual(clip.automation.gain[0].value, clip.automation.gain[2].value);
+}
+
+test "automation clipboard keeps gaps between counted copies in visual mode and dot" {
+    var app = try testApp();
+    defer app.deinit();
+    try app.session.stampClip(0, 0);
+    automation_ed.switchTo(&app, 0, 0);
+    const clip = automation_ed.currentClip(&app).?;
+    typeKeys(&app, "kvlylv3p6l.");
+    try std.testing.expectEqual(@as(usize, 7), clip.automation.gain.len);
+    for (clip.automation.gain, 0..) |point, i| try std.testing.expectEqual(@as(f64, @floatFromInt(i)) * 0.5, point.beat);
+    typeKeys(&app, "u");
+    try std.testing.expectEqual(@as(usize, 4), automation_ed.currentClip(&app).?.automation.gain.len);
+    typeKeys(&app, "2P");
+    try std.testing.expectEqual(@as(usize, 6), automation_ed.currentClip(&app).?.automation.gain.len);
 }
 
 test "automation editor: nudge, `.` repeat, and visual range yank/delete/paste" {
@@ -9563,6 +10256,138 @@ test "count prefixes multiply editor motions and die with the next key" {
     try std.testing.expectEqual(@as(u32, 3), app.arr_cursor_bar);
 }
 
+test "arrangement clipboard starts at the selected beat, including notes and automation" {
+    var app = try arrangementApp();
+    defer app.deinit();
+    const pp = &app.session.racks.items[0].pattern_player.?;
+    pp.addNote(.{ .pitch = 60, .start_beat = 0, .duration_beat = 0.25 });
+    pp.addNote(.{ .pitch = 63, .start_beat = 1, .duration_beat = 0.25 });
+    try app.session.stampClip(0, 0);
+    const lane = app.session.arrangement.lane(0).?;
+    const gain = &lane.clips.items[0].automation.gain;
+    try ws.dsp.automation.setPoint(app.allocator, gain, 0, -6);
+    try ws.dsp.automation.setPoint(app.allocator, gain, 1, -3);
+    typeKeys(&app, "lvy3lp");
+    const pasted = lane.clipAt(128).?;
+    try std.testing.expectEqual(@as(u32, 32), pasted.length_ticks);
+    try std.testing.expectEqual(@as(u7, 63), pasted.content.melodic.notes[0].pitch);
+    try std.testing.expectEqual(@as(f64, 0), pasted.content.melodic.notes[0].start_beat);
+    try std.testing.expectEqual(@as(f32, -3), pasted.automation.gain[0].value);
+    try std.testing.expectEqual(@as(u7, 60), lane.clipAt(0).?.content.melodic.notes[0].pitch);
+}
+
+test "arrangement clipboard accepts a slicer clip back on its own lane" {
+    var app = try slicerGridApp();
+    defer app.deinit();
+    app.slicerInst().sliceInto(2);
+    app.slicerInst().toggleStep(0, 0);
+    try app.session.stampClip(0, 0);
+    app.view = .arrangement;
+    typeKeys(&app, "yy4lp");
+    const pasted = app.session.arrangement.lane(0).?.clipAt(128) orelse return error.MissingClip;
+    try std.testing.expect(pasted.content.drum.midi[0][0] != null);
+}
+
+test "arrangement clipboard undo restores sections on a one-track project" {
+    var app = try App.init(std.testing.allocator, std.Io.failing);
+    defer app.deinit();
+    try app.session.setInstrument(0, .poly_synth);
+    try stampArrangementTestClip(&app);
+    app.view = .arrangement;
+    try app.session.project.setSection(128, "verse");
+    typeKeys(&app, "VD");
+    try std.testing.expectEqual(@as(u32, 96), app.session.project.sections.items[0].tick);
+    typeKeys(&app, "u");
+    try std.testing.expectEqual(@as(u32, 128), app.session.project.sections.items[0].tick);
+    typeKeys(&app, "VyP");
+    try std.testing.expectEqual(@as(u32, 160), app.session.project.sections.items[0].tick);
+    typeKeys(&app, "u");
+    try std.testing.expectEqual(@as(u32, 128), app.session.project.sections.items[0].tick);
+}
+
+test "arrangement clipboard keeps linewise placement when a track is added" {
+    var app = try arrangementApp();
+    defer app.deinit();
+    try stampArrangementTestClip(&app);
+    typeKeys(&app, "Vy");
+    _ = try app.session.addTrack("extra");
+    typeKeys(&app, "j4lp");
+    try std.testing.expect(app.session.arrangement.lane(0).?.clipAt(128) != null);
+    try std.testing.expect(app.session.arrangement.lane(1).?.clipAt(128) == null);
+}
+
+test "arrangement clipboard preflights every lane before inserting time" {
+    var app = try arrangementApp();
+    defer app.deinit();
+    try stampArrangementTestClip(&app);
+    try app.session.stampClipAtTick(1, std.math.maxInt(u32) - 128);
+    typeKeys(&app, "VyV2P");
+    try std.testing.expect(app.session.arrangement.lane(0).?.clipAt(0) != null);
+    try std.testing.expectEqual(ws.input.Mode.normal, app.modal.mode);
+}
+
+test "arrangement clipboard counts paste full ranges with gaps and repeat as a batch" {
+    var app = try arrangementApp();
+    defer app.deinit();
+    try stampArrangementTestClip(&app);
+    typeKeys(&app, "v4lyl3p");
+    const lane = app.session.arrangement.lane(0).?;
+    try std.testing.expectEqual(@as(usize, 4), lane.clips.items.len);
+    for ([_]u32{ 160, 320, 480 }) |tick| try std.testing.expectEqual(tick, lane.clipAt(tick).?.start_tick);
+    typeKeys(&app, "l.");
+    try std.testing.expectEqual(@as(usize, 7), lane.clips.items.len);
+    typeKeys(&app, "u");
+    try std.testing.expectEqual(@as(usize, 4), lane.clips.items.len);
+    typeKeys(&app, "u");
+    try std.testing.expectEqual(@as(usize, 1), lane.clips.items.len);
+}
+
+test "arrangement clipboard counted visual insert shifts clips and markers together" {
+    var app = try arrangementApp();
+    defer app.deinit();
+    try stampArrangementTestClip(&app);
+    try app.session.project.setSection(128, "verse");
+    typeKeys(&app, "VyV3P");
+    try std.testing.expectEqual(@as(u32, 224), app.session.project.sections.items[0].tick);
+    try std.testing.expectEqual(@as(usize, 4), app.session.arrangement.lane(0).?.clips.items.len);
+    typeKeys(&app, ".");
+    try std.testing.expectEqual(@as(u32, 320), app.session.project.sections.items[0].tick);
+    typeKeys(&app, "u");
+    try std.testing.expectEqual(@as(u32, 224), app.session.project.sections.items[0].tick);
+}
+
+test "arrangement clipboard refuses a count that cannot play on a step lane" {
+    var app = try arrangementApp();
+    defer app.deinit();
+    try app.session.stampClip(2, 0);
+    app.cursor = 2;
+    typeKeys(&app, "yy4l999999P");
+    try std.testing.expectEqual(@as(usize, 1), app.session.arrangement.lane(2).?.clips.items.len);
+    try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], "limit") != null);
+}
+
+test "arrangement clipboard repeats a cut over the original lane band after an edge" {
+    var app = try arrangementApp();
+    defer app.deinit();
+    for (0..3) |track| try app.session.stampClip(track, 0);
+    typeKeys(&app, "vjdk.2jl.");
+    try std.testing.expect(app.session.arrangement.lane(1).?.clipAt(32) == null);
+    try std.testing.expect(app.session.arrangement.lane(2).?.clipAt(32) == null);
+    try std.testing.expect(app.session.arrangement.lane(0).?.clipAt(32) != null);
+}
+
+test "arrangement clipboard repeats time removal with its lane and section shifts" {
+    var app = try arrangementApp();
+    defer app.deinit();
+    try stampArrangementTestClip(&app);
+    try app.session.project.setSection(128, "verse");
+    typeKeys(&app, "VD.");
+    try std.testing.expectEqual(@as(u32, 64), app.session.project.sections.items[0].tick);
+    try std.testing.expectEqual(@as(u32, 64), app.session.arrangement.lane(0).?.clips.items[0].length_ticks);
+    typeKeys(&app, "u");
+    try std.testing.expectEqual(@as(u32, 96), app.session.project.sections.items[0].tick);
+}
+
 test "arrangement clips: yank/paste, count-move, kind guard, undo" {
     var app = try testApp();
     defer app.deinit();
@@ -10464,6 +11289,86 @@ test "piano roll range paste keeps offsets in the last step and skips later note
     try std.testing.expect(pp.noteAt(62, 3.75) == null);
 }
 
+test "piano roll dot keeps a two-step cut after a repeat at the loop end" {
+    var app = try pianoRollApp();
+    defer app.deinit();
+    const pp = &app.session.racks.items[0].pattern_player.?;
+    pp.length_beats = 4;
+    for ([_]f64{ 0.0, 0.25, 1, 1.25, 1.5, 3.75 }) |beat| pp.addNote(.{ .pitch = 60, .start_beat = beat, .duration_beat = 0.25 });
+    typeKeys(&app, "vldgG.04l.");
+    try std.testing.expectEqual(@as(u16, 1), pp.note_count);
+    try std.testing.expect(pp.noteAt(60, 1.5) != null);
+}
+
+test "piano roll bounds the cursor after a shorter paste, undo, shrink or coarser snap" {
+    var app = try pianoRollApp();
+    defer app.deinit();
+    const pp = &app.session.racks.items[0].pattern_player.?;
+    pp.length_beats = 4;
+    typeKeys(&app, "yy+gGp");
+    try std.testing.expectEqual(@as(u16, 15), app.piano_cursor_step);
+    typeKeys(&app, "+gGu");
+    try std.testing.expectEqual(@as(u16, 15), app.piano_cursor_step);
+    typeKeys(&app, "+gG-");
+    try std.testing.expectEqual(@as(u16, 15), app.piano_cursor_step);
+    typeKeys(&app, "zGn");
+    try std.testing.expect(pp.noteAt(60, 3.5) != null);
+    try std.testing.expectEqual(@as(u16, 7), app.piano_cursor_step);
+    typeKeys(&app, "TgGT");
+    try std.testing.expectEqual(@as(u16, 7), app.piano_cursor_step);
+}
+
+test "piano roll bounds a repeated grab by the actual movement and preserves microtiming" {
+    var app = try pianoRollApp();
+    defer app.deinit();
+    const pp = &app.session.racks.items[0].pattern_player.?;
+    for ([_]f64{ 0.0, 1.0 }) |beat| pp.addNote(.{ .pitch = 60, .start_beat = beat, .duration_beat = 0.125 });
+    typeKeys(&app, "MhlM3l.");
+    try std.testing.expect(pp.noteAt(60, 1.25) != null);
+    typeKeys(&app, "0l'MlM");
+    try std.testing.expect(pp.noteAt(60, 0.5 + 1.0 / 32.0) != null);
+    typeKeys(&app, "YlY");
+    try std.testing.expect(pp.noteAt(60, 0.5 + 1.0 / 32.0) != null);
+    try std.testing.expect(pp.noteAt(60, 0.75 + 1.0 / 32.0) != null);
+    typeKeys(&app, "u");
+    try std.testing.expectEqual(@as(u16, 2), pp.note_count);
+}
+
+test "piano roll bounds a grabbed off-grid note to its original tick within each step" {
+    var app = try pianoRollApp();
+    defer app.deinit();
+    const pp = &app.session.racks.items[0].pattern_player.?;
+    for ([_]f64{ 1.0 / 32.0, 1.0 + 2.0 / 32.0 }) |beat| pp.addNote(.{ .pitch = 60, .start_beat = beat, .duration_beat = 0.125 });
+    typeKeys(&app, "MlM3l.");
+    try std.testing.expect(pp.noteAt(60, 9.0 / 32.0) != null);
+    try std.testing.expect(pp.noteAt(60, 1.25 + 2.0 / 32.0) != null);
+}
+
+test "piano roll bounds a mouse clone to the selected off-grid onset" {
+    var app = try pianoMouseApp();
+    defer app.deinit();
+    const pp = &app.session.racks.items[0].pattern_player.?;
+    pp.addNote(.{ .pitch = 72, .start_beat = 1.0 / 32.0, .duration_beat = 0.125 });
+    const row = app_mod.content_top + 3;
+    app.handleMouse(.{ .x = 7, .y = row, .button = .left, .kind = .press, .shift = true }, 80, 24, 0);
+    app.handleMouse(.{ .x = 10, .y = row, .button = .left, .kind = .drag }, 80, 24, 0);
+    app.handleMouse(.{ .x = 10, .y = row, .button = .left, .kind = .release }, 80, 24, 0);
+    try std.testing.expectEqual(@as(u16, 2), pp.note_count);
+    try std.testing.expect(pp.noteAt(72, 1.0 / 32.0) != null);
+    try std.testing.expect(pp.noteAt(72, 9.0 / 32.0) != null);
+}
+
+test "piano roll bounds a micro-nudge repeat to the saved number of ticks" {
+    var app = try pianoRollApp();
+    defer app.deinit();
+    const pp = &app.session.racks.items[0].pattern_player.?;
+    for ([_]f64{ 0.0, 1.0 }) |beat| pp.addNote(.{ .pitch = 60, .start_beat = beat, .duration_beat = 0.125 });
+    typeKeys(&app, "2'4l.");
+    try std.testing.expect(pp.noteAt(60, 1.0 + 2.0 / 32.0) != null);
+    typeKeys(&app, "u");
+    try std.testing.expect(pp.noteAt(60, 1.0) != null);
+}
+
 test "piano roll count paste tiles the range yank back-to-back" {
     var app = try pianoRollApp();
     defer app.deinit();
@@ -10516,6 +11421,184 @@ test "visual zero jumps to the start and continues counts in every time editor" 
         }
         app.handleKey(.escape, 0);
     }
+}
+
+test "editor command state records a prompt cancellation inside a macro" {
+    var app = try pianoRollApp();
+    defer app.deinit();
+    typeKeys(&app, "qa:stop");
+    app.handleKey(.ctrl_c, 0);
+    typeKeys(&app, "lq");
+    app.piano_cursor_step = 0;
+    typeKeys(&app, "@a");
+    try std.testing.expectEqual(ws.input.Mode.normal, app.modal.mode);
+    try std.testing.expectEqual(@as(u16, 1), app.piano_cursor_step);
+}
+
+test "editor command state keeps a browser pad selection visible after / search" {
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    for ([_][]const u8{ "a.wav", "b.wav" }) |name|
+        try tmp.dir.writeFile(std.testing.io, .{ .sub_path = name, .data = "" });
+    var app = try appRootedAt(&tmp);
+    defer app.deinit();
+    try app.session.setInstrument(0, .drum_machine);
+    app.view = .drum_grid;
+    app.drum_track = 0;
+    app.openBrowser(.{ .load_pad = 0 });
+    for ([_]ws.input.Key{ .enter, .escape, .ctrl_c }) |key| {
+        typeKeys(&app, "gv/b");
+        app.handleKey(key, 0);
+        try std.testing.expectEqual(ws.input.Mode.visual, app.modal.mode);
+        try std.testing.expectEqual(@as(?usize, 0), app.browser_visual_anchor);
+        app.handleKey(.escape, 0);
+        try std.testing.expect(app.browser_visual_anchor == null);
+        try std.testing.expectEqual(AppView.file_browser, app.view);
+    }
+}
+
+test "editor command state cancels a pending delete when the mouse changes tracks" {
+    var app = try testApp();
+    defer app.deinit();
+    typeKeys(&app, "d");
+    app.handleMouse(.{ .x = 5, .y = app_mod.content_top, .button = .none, .kind = .scroll_down }, 80, 24, 0);
+    typeKeys(&app, "d");
+    try std.testing.expectEqual(@as(usize, 3), app.session.racks.items.len);
+    try std.testing.expect(app.tracks_del_pending);
+}
+
+test "editor command state clears track visual selection when a click opens another view" {
+    var app = try testApp();
+    defer app.deinit();
+    var buf: [8 * 1024]u8 = undefined;
+    var w = std.Io.Writer.fixed(&buf);
+    try tui_mod.draw(&app, &w, .{ .cols = 80, .rows = 24 });
+    typeKeys(&app, "v");
+    app.handleMouse(.{ .x = 5, .y = app_mod.content_top + 3, .button = .left, .kind = .press }, 80, 24, 0);
+    try std.testing.expectEqual(AppView.sampler_editor, app.view);
+    try std.testing.expectEqual(ws.input.Mode.normal, app.modal.mode);
+    try std.testing.expect(app.tracks_visual_anchor == null);
+}
+
+test "editor command state shows the pending track delete and armed count" {
+    var app = try testApp();
+    defer app.deinit();
+    var buf: [24]u8 = undefined;
+    typeKeys(&app, "d");
+    try std.testing.expectEqualStrings("d", app.pendingCmdText(&buf));
+    app.handleKey(.escape, 0);
+    typeKeys(&app, "vjd");
+    try std.testing.expectEqualStrings("v2d", app.pendingCmdText(&buf));
+    app.handleKey(.escape, 0);
+    app.handleKey(.escape, 0);
+    app.view = .piano_roll;
+    typeKeys(&app, "2c");
+    try std.testing.expectEqualStrings("2c", app.pendingCmdText(&buf));
+}
+
+test "editor command state reports how many selected tracks were actually deleted" {
+    var app = try testApp();
+    defer app.deinit();
+    typeKeys(&app, "vGdd");
+    try std.testing.expectEqual(@as(usize, 1), app.session.racks.items.len);
+    try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], "deleted 2 of 3") != null);
+    typeKeys(&app, "vdd");
+    try std.testing.expectEqualStrings("cannot delete the last track", app.status_buf[0..app.status_len]);
+}
+
+test "editor command state keeps an allocation error after visual duplication" {
+    var app = try App.init(std.testing.allocator, std.Io.failing);
+    defer app.deinit();
+    var fail = std.testing.FailingAllocator.init(app.allocator, .{ .fail_index = 0 });
+    app.session.allocator = fail.allocator();
+    defer app.session.allocator = app.allocator;
+    typeKeys(&app, "vY");
+    try std.testing.expectEqualStrings("out of memory", app.status_buf[0..app.status_len]);
+}
+
+test "editor command state counts FX pastes as one undoable edit" {
+    var app = try testApp();
+    defer app.deinit();
+    const fx = &app.session.master_fx;
+    _ = try fx.insert(app.allocator, 0, .sidechain, app.session.project.sample_rate);
+    spectrum_ed.switchToMaster(&app);
+    typeKeys(&app, "y3P");
+    try std.testing.expectEqual(@as(usize, 4), fx.units.items.len);
+    try std.testing.expectEqual(@as(usize, 3), app.fx_focus);
+    try std.testing.expect(fx.units.items[1].instance_id != fx.units.items[2].instance_id);
+    typeKeys(&app, "u");
+    try std.testing.expectEqual(@as(usize, 1), fx.units.items.len);
+}
+
+test "editor command state remaps an FX register when a track index changes" {
+    var app = try testApp();
+    defer app.deinit();
+    const duck = try app.session.master_fx.insert(app.allocator, 0, .sidechain, app.session.project.sample_rate);
+    duck.payload.sidechain.sidechain_source = .{ .track = 2, .pad = 3 };
+    spectrum_ed.switchToMaster(&app);
+    typeKeys(&app, "y");
+    app.doTrackDel(0);
+    typeKeys(&app, "P");
+    const copied = app.session.master_fx.units.items[1].payload.sidechain.sidechain_source.?;
+    try std.testing.expectEqual(@as(u16, 1), copied.track);
+    try std.testing.expectEqual(@as(?u8, 3), copied.pad);
+    app.doTrackDel(1);
+    try std.testing.expect(app.fx_clip.?.payload.sidechain.sidechain_source == null);
+}
+
+test "editor command state clears a deleted group source from the FX register" {
+    var app = try testApp();
+    defer app.deinit();
+    const group = try app.session.addGroup("old bus");
+    const duck = try app.session.master_fx.insert(app.allocator, 0, .sidechain, app.session.project.sample_rate);
+    duck.payload.sidechain.sidechain_source = .{ .track = group, .is_group = true };
+    spectrum_ed.switchToMaster(&app);
+    typeKeys(&app, "y");
+    commands.run(&app, "group-del 1");
+    try std.testing.expectEqual(group, try app.session.addGroup("new bus"));
+    typeKeys(&app, "P");
+    try std.testing.expect(app.session.master_fx.units.items[1].payload.sidechain.sidechain_source == null);
+}
+
+test "editor command state never carries a source index into a new song" {
+    var app = try testApp();
+    defer app.deinit();
+    const duck = try app.session.master_fx.insert(app.allocator, 0, .sidechain, app.session.project.sample_rate);
+    duck.payload.sidechain.sidechain_source = .{ .track = 1 };
+    spectrum_ed.switchToMaster(&app);
+    typeKeys(&app, "y");
+    app.resetForNewSession();
+    try std.testing.expect(app.fx_clip.?.payload.sidechain.sidechain_source == null);
+}
+
+test "editor command state counts available sidechain sources past the current track" {
+    var app = try testApp();
+    defer app.deinit();
+    spectrum_ed.switchToTrack(&app, 0);
+    typeKeys(&app, "a");
+    spectrum_ed.insertFromPicker(&app, .sidechain);
+    typeKeys(&app, "2l");
+    const sidechain = &app.session.racks.items[0].fx.units.items[0].payload.sidechain;
+    try std.testing.expectEqual(@as(u16, 2), sidechain.sidechain_source.?.track);
+    typeKeys(&app, "2h");
+    try std.testing.expect(sidechain.sidechain_source == null);
+}
+
+test "editor command state keeps counted sampler nudges on named choices" {
+    var app = try testApp();
+    defer app.deinit();
+    app.drum_track = 2;
+    app.sampler_target = .{ .drum = 2 };
+    app.view = .sampler_editor;
+    app.sampler_param = ws.dsp.pad.mod_dest_id;
+    const pad = &app.drumMachine().pads[0].?.pad;
+    var block: [64]types.Sample = undefined;
+    typeKeys(&app, "2L");
+    app.session.engine.process(&block);
+    try std.testing.expectEqual(.gain, pad.mod_dest);
+    typeKeys(&app, "H");
+    app.session.engine.process(&block);
+    try std.testing.expectEqual(.pitch, pad.mod_dest);
 }
 
 test "pendingCmdText renders operator, count, and visual width" {
@@ -10732,6 +11815,26 @@ test "sampler grid edits only the chosen fine note after zooming out" {
     try std.testing.expect(piano_ed.resizeNoteSteps(&app, 62, 0.375, 2));
     try std.testing.expectEqual(0.5, pp.noteAt(62, 0.375).?.duration_beat);
     try std.testing.expectEqual(0.125, pp.noteAt(60, 0).?.duration_beat);
+}
+
+test "GUI piano pitch bend edits stay on the off-grid onset in the selected step" {
+    var app = try pianoRollApp();
+    defer app.deinit();
+    const pp = &app.session.racks.items[0].pattern_player.?;
+    pp.addNote(.{ .pitch = 60, .start_beat = 0, .duration_beat = 0.4 });
+    pp.addNote(.{ .pitch = 60, .start_beat = 0.4375, .duration_beat = 0.5 });
+    const target = pp.noteAt(60, 0.4375).?;
+
+    try std.testing.expect(piano_ed.setPitchBendPoint(&app, 60, 1, 0.25, 2));
+    try std.testing.expectEqual(1, target.pitch_bend.count);
+    try std.testing.expectEqual(0.5, target.pitch_bend.points[0].position);
+    try std.testing.expect(piano_ed.movePitchBendPoint(&app, 60, 1, 0, 0.125, -1));
+    try std.testing.expectEqual(0.25, target.pitch_bend.points[0].position);
+    try std.testing.expectEqual(-1, target.pitch_bend.points[0].semitones);
+    try std.testing.expectEqual(0, pp.noteAt(60, 0).?.pitch_bend.count);
+    try std.testing.expect(piano_ed.removePitchBendPoint(&app, 60, 1, 0.125));
+    try std.testing.expectEqual(0, target.pitch_bend.count);
+    try std.testing.expect(!piano_ed.setPitchBendPoint(&app, 60, 2, 0.1, 1));
 }
 
 test "GUI piano adapters move and resize through editor history" {
@@ -15225,6 +16328,10 @@ test "every command survives hostile arguments" {
             for (denied) |d| {
                 if (std.mem.startsWith(u8, c.name, d)) skip = true;
             }
+            // Two words name a plugin and its path. That spawns the sandbox,
+            // which logs the failed load as an error.
+            const loads_clap = std.mem.eql(u8, c.name, "clap-instrument") or std.mem.eql(u8, c.name, "clap-fx");
+            if (loads_clap and std.mem.indexOfScalar(u8, std.mem.trim(u8, arg, " "), ' ') != null) skip = true;
             if (skip) continue;
             var buf: [512]u8 = undefined;
             const line = std.fmt.bufPrint(&buf, "{s} {s}", .{ c.name, arg }) catch continue;
@@ -15554,6 +16661,13 @@ test ":import-audio drops a file on the cursor lane and makes the track an audio
     // An audio track is the only kind audio-input recording arms on.
     app.session.toggleArm(0);
     try std.testing.expect(app.session.isAudioArmed(0));
+
+    history.doUndo(&app);
+    try std.testing.expect(app.session.racks.items[0].instrument == .empty);
+    try std.testing.expectEqual(@as(usize, 0), app.session.arrangement.lane(0).?.clips.items.len);
+    history.doRedo(&app);
+    try std.testing.expect(app.session.racks.items[0].instrument == .audio);
+    try std.testing.expectEqual(@as(usize, 1), app.session.arrangement.lane(0).?.clips.items.len);
 }
 
 test "importing one sample repeatedly places clips over a single shared source" {

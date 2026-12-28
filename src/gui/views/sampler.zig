@@ -144,6 +144,34 @@ fn sectionColumns(available: f32, gap: f32, min_w: f32, count: usize) usize {
     return @min(count, @as(usize, @intFromFloat(@max(1, @floor((available + gap) / (min_w + gap))))));
 }
 
+test "GUI sampler rate covers the full modulation range" {
+    var pad: ws.dsp.Pad = .{ .samples = &.{} };
+    const target: Target = .{ .pad = .{ .pad = &pad, .track = 0, .kind = .drum, .index = 0, .sample_rate = 48_000 } };
+    const range = paramRange(target, 15);
+    ws.dsp.pad.setParamAbsolute(&pad, 15, 0);
+    try std.testing.expectEqual(pad.mod_rate_hz, range[0]);
+    ws.dsp.pad.setParamAbsolute(&pad, 15, 100);
+    try std.testing.expectEqual(pad.mod_rate_hz, range[1]);
+}
+
+test "GUI sampler time ranges respect the pad and playback bounds" {
+    var samples: [6000]f32 = @splat(0);
+    var pad: ws.dsp.Pad = .{ .samples = &samples };
+    const target: Target = .{ .pad = .{ .pad = &pad, .track = 0, .kind = .slice, .index = 0, .sample_rate = 1000 } };
+    for ([_]u8{ 3, 4, 6, 10, 11 }) |id| {
+        pad.samples = &samples;
+        const spec = ws.dsp.Sampler.findAutomatableParam(id).?;
+        try std.testing.expectEqual(spec.range, paramRange(target, id));
+        pad.samples = samples[0..125];
+        try std.testing.expectEqual([2]f32{ spec.range[0], 0.125 }, paramRange(target, id));
+        pad.samples = &.{};
+        try std.testing.expectEqual(spec.range, paramRange(target, id));
+    }
+    pad.samples = samples[0..1];
+    pad.pitch_semitones = 12;
+    try std.testing.expectEqual([2]f32{ 0.0005, 0.0005 }, paramRange(target, 6));
+}
+
 test "sampler sections add columns as space becomes available" {
     try std.testing.expectEqual(@as(usize, 1), sectionColumns(439, 10, 220, 5));
     try std.testing.expectEqual(@as(usize, 2), sectionColumns(660, 10, 220, 5));
@@ -391,14 +419,23 @@ fn drawPadEmptyState(app: anytype, title: []const u8, explanation: []const u8) v
     })) widgets.openLoadCommand(app);
 }
 
+fn isTimeParam(id: u8) bool {
+    return id == 3 or id == 4 or id == 6 or id == 10 or id == 11;
+}
+
 // Slider bounds come from the dsp-side spec table so they can never drift
 // from what setParamAbsolute actually clamps to. The shared pad ids are the
 // same params the standalone sampler routes to dsp/pad.zig, so one table
-// covers both targets; root note is the only continuous id outside it.
+// covers both targets. Root note and modulation rate are not automatable.
 fn paramRange(target: Target, id: u8) [2]f32 {
-    if (id == 3 or id == 4 or id == 6 or id == 10 or id == 11)
-        return .{ 0, @max(target.durationSeconds(), 0.001) };
-    if (ws.dsp.Sampler.findAutomatableParam(id)) |param| return param.range;
+    if (ws.dsp.Sampler.findAutomatableParam(id)) |param| {
+        if (isTimeParam(id) and target.padPtr().samples.len != 0 and target.sampleRate() != 0) {
+            const upper = @min(param.range[1], target.durationSeconds());
+            return .{ @min(param.range[0], upper), upper };
+        }
+        return param.range;
+    }
+    if (id == ws.dsp.pad.mod_rate_id) return ws.dsp.pad.mod_rate_range;
     if (id == ws.dsp.Sampler.root_note_id) return .{ 0, 127 };
     return .{ 0, 1 };
 }
@@ -411,7 +448,7 @@ fn drawParam(app: anytype, target: Target, id: u8, label_text: []const u8, forma
     var label_buf: [64]u8 = undefined;
     const label = std.fmt.bufPrintZ(&label_buf, "{s}##sampler-target-{d}", .{ label_text, id }) catch return;
     const focused = app.core.sampler_param == id;
-    const is_time = id == 3 or id == 4 or id == 6 or id == 10 or id == 11;
+    const is_time = isTimeParam(id);
     // Region edges are stored as fractions of the clip but nudged in time.
     var seconds_buf: [24]u8 = undefined;
     const seconds: ?[]const u8 = if (id <= 1)
@@ -439,6 +476,34 @@ fn drawParam(app: anytype, target: Target, id: u8, label_text: []const u8, forma
     }
 }
 
+fn stepListParam(app: anytype, id: u8, delta: i8) void {
+    if (delta == 0) return;
+    app.core.sampler_param = id;
+    sampler_ed.adjustParam(&app.core, delta);
+}
+
+test "GUI sampler steppers cycle the same options as keyboard nudges" {
+    var app: @import("../app.zig").App = .{ .core = try @import("../../ui/app.zig").App.init(std.testing.allocator, std.Io.failing) };
+    defer app.deinit();
+    try app.core.session.setInstrument(0, .sampler);
+    app.core.openTrack(0);
+    const sampler = app.core.editingSampler().?;
+    const target: Target = .{ .standalone = .{ .sampler = sampler, .track = 0 } };
+    var block: [64]ws.types.Sample = undefined;
+    app.core.session.engine.process(&block);
+    for ([_]u8{ ws.dsp.pad.gate_id, ws.dsp.pad.loop_id, ws.dsp.pad.mod_shape_id, ws.dsp.pad.mod_dest_id }) |id| {
+        sampler.setParamAbsolute(id, 0);
+        const last: f32 = @floatFromInt(listOptions(id).?.len - 1);
+        stepListParam(&app, id, -1);
+        app.core.session.engine.process(&block);
+        try std.testing.expectEqual(last, target.value(id).?);
+        stepListParam(&app, id, 1);
+        app.core.session.engine.process(&block);
+        try std.testing.expectEqual(0, target.value(id).?);
+        try std.testing.expectEqual(id, app.core.sampler_param);
+    }
+}
+
 /// Two options show both as a switch; longer lists step through a box, the
 /// same split the synth and FX editors make.
 fn drawListParam(app: anytype, target: Target, row: sampler_ed.ParamRow, labels: []const []const u8) void {
@@ -447,13 +512,11 @@ fn drawListParam(app: anytype, target: Target, row: sampler_ed.ParamRow, labels:
     var id_buf: [48]u8 = undefined;
     const id = std.fmt.bufPrintZ(&id_buf, "##sampler-list-{d}", .{row.id}) catch return;
     const focused = app.core.sampler_param == row.id;
-    const next: usize = if (labels.len == 2)
-        widgets.segmentedCell(row.label, id, labels, idx, theme.focus, focused, 0) orelse idx
-    else switch (widgets.stepperCell(row.label, id, labels[idx], theme.focus, focused, 0)) {
-        -1 => idx -| 1,
-        1 => @min(idx + 1, labels.len - 1),
-        else => idx,
-    };
+    if (labels.len != 2) {
+        stepListParam(app, row.id, widgets.stepperCell(row.label, id, labels[idx], theme.focus, focused, 0));
+        return;
+    }
+    const next = widgets.segmentedCell(row.label, id, labels, idx, theme.focus, focused, 0) orelse idx;
     if (next != idx) {
         app.core.sampler_param = row.id;
         setPadParam(app, target, row.id, @floatFromInt(next));

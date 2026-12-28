@@ -109,8 +109,7 @@ fn recallNext(modal: *modal_mod.ModalInput, history: []const []const u8, pos: *u
 }
 
 /// Tab-completes the command name (before the first space), or - for a
-/// handful of commands whose values come from a small fixed set - the
-/// first argument token after it. Requires the cursor to be at the end
+/// commands with a known set of values - the argument after it. Requires the cursor to be at the end
 /// of the buffer: completing a token with more already typed after it
 /// has no obvious insertion point, so mid-line Tab is a no-op.
 pub fn completeCommand(self: *App, direction: i32) void {
@@ -136,27 +135,82 @@ pub fn completeCommand(self: *App, direction: i32) void {
     self.cycleCompletion(0, buf, .command_name, name_buf[0..n], direction);
 }
 
+fn enumKeywords(comptime T: type) []const []const u8 {
+    const names = comptime blk: {
+        const tags = std.meta.tags(T);
+        var values: [tags.len][]const u8 = undefined;
+        for (tags, 0..) |tag, i| values[i] = @tagName(tag);
+        break :blk values;
+    };
+    return &names;
+}
+
+const instrument_names: []const []const u8 = &.{ "audio", "synth", "sampler", "drum", "slicer", "soundfont", "acoustic" };
+
+/// Complete the token at this argument position, leaving preceding fields
+/// and their exact spacing alone.
+fn keywordChoices(name: []const u8, prefix: []const u8) ?[]const []const u8 {
+    var words = std.mem.tokenizeScalar(u8, prefix, ' ');
+    const first = words.next();
+    const second = words.next();
+    const third = words.next();
+    if (words.next() != null) return null;
+    if (first == null) {
+        for ([_][]const u8{ "metronome", "punch", "ghost", "audition" }) |toggle| {
+            if (std.mem.eql(u8, name, toggle)) return &.{ "on", "off" };
+        }
+        if (std.mem.eql(u8, name, "monitor")) return &.{ "off", "auto", "on" };
+        if (std.mem.eql(u8, name, "automation-mode")) return enumKeywords(ws.dsp.automation.RecordMode);
+        if (std.mem.eql(u8, name, "tuning")) return enumKeywords(ws.dsp.tuning.Preset);
+        if (std.mem.eql(u8, name, "arpeggiate")) return &.{ "up", "down" };
+        if (std.mem.eql(u8, name, "resample")) return &.{ "off", "master" };
+        if (std.mem.eql(u8, name, "track-instrument")) return instrument_names;
+    } else if (second == null) {
+        if (std.mem.eql(u8, name, "ctrl")) return enumKeywords(ws.dsp.lfo.Shape);
+        if (std.mem.eql(u8, name, "track-group")) return &.{"none"};
+        if (std.mem.eql(u8, name, "track-instrument")) {
+            _ = std.fmt.parseInt(u16, first.?, 10) catch return null;
+            return instrument_names;
+        }
+    } else if (third == null) {
+        if (std.mem.eql(u8, name, "tempo-point")) return &.{ "step", "ramp" };
+        if (std.mem.eql(u8, name, "clip-fade")) return enumKeywords(ws.arrangement.FadeCurve);
+        if (std.mem.eql(u8, name, "track-send")) return &.{ "none", "master" };
+    } else {
+        if (std.mem.eql(u8, name, "automation-point")) return enumKeywords(ws.dsp.automation.Curve);
+        if (std.mem.eql(u8, name, "track-send") and !std.ascii.eqlIgnoreCase(third.?, "none")) return &.{ "pre", "post" };
+    }
+    return null;
+}
+
 /// Tab-completes the argument after `buf[0..name_end]` against a small
 /// fixed value set - drum-kit/synth-preset names, and short command
-/// keywords such as metronome on/off or take next/prev. Only fires for the
-/// *first* argument token (a trailing space means a second argument is
-/// being typed, which has no fixed candidate list here); every other
-/// command's arguments (track numbers, dB values, paths, ...) aren't
-/// completable from a fixed list, so this is a no-op for those.
+/// keywords such as metronome on/off or take next/prev. Preset and kit
+/// names can contain spaces.
 pub fn completeArgument(self: *App, buf: []const u8, name_end: usize, direction: i32) void {
     const name = buf[0..name_end];
-    const arg = buf[name_end + 1 ..];
-    if (std.mem.indexOfScalar(u8, arg, ' ') != null) return;
-
-    var name_buf: [96][]const u8 = undefined;
+    const arg = std.mem.trimStart(u8, buf[name_end + 1 ..], " ");
+    const start = buf.len - arg.len;
+    const token = if (std.mem.lastIndexOfScalar(u8, arg, ' ')) |sp| sp + 1 else 0;
+    if (keywordChoices(name, arg[0..token])) |choices| {
+        self.cycleCompletion(start + token, arg[token..], .keyword, choices, direction);
+        return;
+    }
+    var name_buf: [cmds_cap][]const u8 = undefined;
     const active = commands_load.activeScope(self);
     if (std.mem.eql(u8, name, "drum-kit") or (std.mem.eql(u8, name, "preset") and active == .drum)) {
         var n: usize = 0;
+        for (self.user_drum_kits.items) |kit| {
+            if (n >= name_buf.len) break;
+            name_buf[n] = kit.name;
+            n += 1;
+        }
         for (ws.dsp.drum_kit.variants) |v| {
+            if (n >= name_buf.len) break;
             name_buf[n] = v.name;
             n += 1;
         }
-        self.cycleCompletion(name_end + 1, arg, .drum_kit, name_buf[0..n], direction);
+        self.cycleCompletion(start, arg, .drum_kit, name_buf[0..n], direction);
     } else if (std.mem.eql(u8, name, "synth-preset") or (std.mem.eql(u8, name, "preset") and active == .synth)) {
         var n: usize = 0;
         for (self.user_synth_presets.items) |p| {
@@ -169,23 +223,34 @@ pub fn completeArgument(self: *App, buf: []const u8, name_end: usize, direction:
             name_buf[n] = p.name;
             n += 1;
         }
-        self.cycleCompletion(name_end + 1, arg, .synth_preset, name_buf[0..n], direction);
+        self.cycleCompletion(start, arg, .synth_preset, name_buf[0..n], direction);
+    } else if (std.mem.eql(u8, name, "library") or (std.mem.eql(u8, name, "preset") and active == .acoustic)) {
+        const ids = std.meta.tags(ws.dsp.builtin_library.Id);
+        for (ids, 0..) |id, i| name_buf[i] = @tagName(id);
+        self.cycleCompletion(start, arg, .library, name_buf[0..ids.len], direction);
     } else if (std.mem.eql(u8, name, "euclid")) {
         var n: usize = 0;
         for (commands.euclid_presets) |preset| {
             name_buf[n] = preset.name;
             n += 1;
         }
-        self.cycleCompletion(name_end + 1, arg, .euclid, name_buf[0..n], direction);
-    } else if (std.mem.eql(u8, name, "metronome")) {
-        self.cycleCompletion(name_end + 1, arg, .metronome, &.{ "on", "off" }, direction);
+        self.cycleCompletion(start, arg, .euclid, name_buf[0..n], direction);
     } else if (std.mem.eql(u8, name, "take")) {
-        self.cycleCompletion(name_end + 1, arg, .take, &.{ "next", "prev" }, direction);
+        self.cycleCompletion(start, arg, .take, &.{ "next", "prev" }, direction);
     } else if (std.mem.eql(u8, name, "comp")) {
-        self.cycleCompletion(name_end + 1, arg, .comp_take, &.{ "1", "2", "3", "4", "5", "6", "7", "8" }, direction);
+        self.cycleCompletion(start, arg, .comp_take, &.{ "1", "2", "3", "4", "5", "6", "7", "8" }, direction);
     } else if (std.mem.eql(u8, name, "scale") or std.mem.eql(u8, name, "snap-scale")) {
-        // First token can be "off", a root pitch class, or a scale-type
-        // name (cmdScale accepts either order) - offer all three sets.
+        // A root followed by a space narrows the next token to scale types.
+        const first = arg;
+        if (std.mem.indexOfScalar(u8, first, ' ')) |sp| {
+            if (ws.theory.parsePitchClass(first[0..sp]) == null) return;
+            const rest = std.mem.trimStart(u8, first[sp..], " ");
+            const kinds = std.meta.tags(ws.theory.ScaleType);
+            for (kinds, 0..) |kind, i| name_buf[i] = kind.label();
+            self.cycleCompletion(buf.len - rest.len, rest, .scale, name_buf[0..kinds.len], direction);
+            return;
+        }
+        // The first token can be off, a root pitch class, or a scale type.
         // `:snap-scale` parses its args through cmdScale, so it completes
         // the same way, minus "off" (there's nothing to snap to).
         var n: usize = 0;
@@ -201,7 +266,7 @@ pub fn completeArgument(self: *App, buf: []const u8, name_end: usize, direction:
             name_buf[n] = t.label();
             n += 1;
         }
-        self.cycleCompletion(name_end + 1, arg, .scale, name_buf[0..n], direction);
+        self.cycleCompletion(buf.len - first.len, first, .scale, name_buf[0..n], direction);
     } else if (std.mem.eql(u8, name, "colorscheme") or std.mem.eql(u8, name, "colo")) {
         // TUI also offers "none" (turns the terminal-palette theme back
         // off); the GUI panel skin has no such state.
@@ -215,7 +280,7 @@ pub fn completeArgument(self: *App, buf: []const u8, name_end: usize, direction:
             name_buf[n] = @tagName(t);
             n += 1;
         }
-        self.cycleCompletion(name_end + 1, arg, .colorscheme, name_buf[0..n], direction);
+        self.cycleCompletion(start, arg, .colorscheme, name_buf[0..n], direction);
     }
 }
 
@@ -236,7 +301,7 @@ const Ranker = struct {
 /// whatever `values`-completable text is in cmd_buf right now (may
 /// already be a candidate from a previous cycle step, not necessarily
 /// what the user typed). If it matches an in-progress cycle's
-/// `last_written` exactly, we're continuing that cycle: keep filtering
+/// the last candidate exactly, we're continuing that cycle: keep filtering
 /// on its original `stem` and advance to the next candidate. Otherwise
 /// `current_text` itself is treated as a fresh stem (typing, deleting,
 /// or switching commands all fail that check, so the next Tab starts
@@ -248,7 +313,7 @@ pub fn cycleCompletion(self: *App, insert_at: usize, current_text: []const u8, s
     var prev_index: ?usize = null;
 
     if (self.tab_cycle) |tc| {
-        if (tc.insert_at == insert_at and tc.source == source and std.mem.eql(u8, tc.last_written, current_text)) {
+        if (tc.insert_at == insert_at and tc.source == source and std.mem.eql(u8, tc.candidate(), current_text)) {
             prev_index = tc.index;
             @memcpy(stem_buf[0..tc.stem_len], tc.stem());
             stem = stem_buf[0..tc.stem_len];
@@ -327,7 +392,8 @@ pub fn cycleCompletion(self: *App, insert_at: usize, current_text: []const u8, s
     self.modal.cmd_len = new_end;
     self.modal.cmd_cursor = new_end;
 
-    var tc: TabCycle = .{ .insert_at = insert_at, .stem_len = stem.len, .source = source, .index = index, .last_written = candidate };
+    var tc: TabCycle = .{ .insert_at = insert_at, .stem_len = stem.len, .source = source, .index = index, .candidate_len = candidate.len };
+    @memcpy(tc.candidate_buf[0..candidate.len], candidate);
     @memcpy(tc.stem_buf[0..stem.len], stem);
     self.tab_cycle = tc;
 }
@@ -355,7 +421,7 @@ pub fn completionActive(self: *const App) bool {
     const tc = self.tab_cycle orelse return false;
     return self.modal.cmd_cursor == self.modal.cmd_len and
         tc.insert_at <= self.modal.cmd_len and
-        std.mem.eql(u8, tc.last_written, self.modal.cmd_buf[tc.insert_at..self.modal.cmd_len]);
+        std.mem.eql(u8, tc.candidate(), self.modal.cmd_buf[tc.insert_at..self.modal.cmd_len]);
 }
 
 /// Ctrl-E during completion restores the exact token typed before Tab.
@@ -392,7 +458,7 @@ pub fn suggestionSelected(self: *const App, active: cmd_mod.Scope) usize {
     for (self.allCmds()) |c| {
         if (cmd_mod.hiddenFromCompletion(c) or !cmd_mod.visible(c, active)) continue;
         if (!cmd_mod.suggestionMatch(self.allCmds(), c, tc.stem(), active)) continue;
-        if (std.mem.eql(u8, c.name, tc.last_written)) return idx;
+        if (std.mem.eql(u8, c.name, tc.candidate())) return idx;
         idx += 1;
     }
     // The completed candidate is itself hidden from the popup (an

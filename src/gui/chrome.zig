@@ -468,7 +468,7 @@ pub fn drawCommandPrompt(app: anytype) void {
     }
     zgui.end();
 
-    if (mode != .command) return;
+    if (mode != .command or !app.core.suggest_popup_open) return;
     const filter = app.core.suggestionFilterText();
     if (filter.len == 0) return;
     const active = commands_load.activeScope(&app.core);
@@ -500,10 +500,15 @@ fn drawCommandSuggestions(app: anytype, active: tui_cmd.Scope, filter: []const u
     draw.addText(.{ origin[0] + size[0] - 96, origin[1] + 8 }, color(theme.fg3), "TAB TO CYCLE", .{});
 
     const selected = app.core.suggestionSelected(active);
+    const first = tui_cmd.suggestionStart(selected, max_rows);
     var match_index: usize = 0;
     var drawn: usize = 0;
     for (app.core.allCmds()) |command| {
         if (!tui_cmd.suggestionMatch(app.core.allCmds(), command, filter, active)) continue;
+        if (match_index < first) {
+            match_index += 1;
+            continue;
+        }
         if (drawn >= max_rows) break;
         const y = origin[1] + 30 + @as(f32, @floatFromInt(drawn)) * 39;
         const is_selected = match_index == selected;
