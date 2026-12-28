@@ -162,7 +162,14 @@ pub const PaneFit = struct {
     /// This frame's pane height: whatever the modules leave over, never past
     /// what the pane is still readable at (`min`).
     pub fn height(self: *const PaneFit, min: f32) f32 {
-        return @max(zgui.getContentRegionAvail()[1] - self.below - self.trim, min);
+        return self.fitHeight(zgui.getContentRegionAvail()[1], min);
+    }
+
+    fn fitHeight(self: *const PaneFit, available: f32, min: f32) f32 {
+        // An unmeasured pane would push its controls outside the viewport.
+        // ImGui skips those cards, so they cannot report their height.
+        if (self.window_h == 0) return min;
+        return @max(available - self.below - self.trim, min);
     }
 
     /// Close the layout: measure what was drawn below the pane (`below_top` is
@@ -190,6 +197,16 @@ pub const PaneFit = struct {
         self.key = key;
     }
 };
+
+test "GUI panes leave controls visible for the first measurement" {
+    var fit = PaneFit{};
+    try std.testing.expectEqual(@as(f32, 120), fit.fitHeight(306, 120));
+    fit.window_h = 490;
+    fit.below = 143;
+    try std.testing.expectEqual(@as(f32, 163), fit.fitHeight(306, 120));
+    fit.below = 400;
+    try std.testing.expectEqual(@as(f32, 120), fit.fitHeight(306, 120));
+}
 
 /// The trim rule on its own: a restart measures again from nothing, anything
 /// else adds this frame's overflow (zero once it fits, which is what makes it

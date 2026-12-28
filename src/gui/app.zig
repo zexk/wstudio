@@ -277,7 +277,8 @@ fn drawWorkspace(app: *App) void {
         // window, so a view opened after a scrolled one starts at the other
         // one's offset - looking, at worst, like it rendered nothing. Reset
         // on the switch; the cursor-follow below then places it.
-        if (workspaceViewChanged(&app.last_workspace_view, workspace_view)) {
+        const changed = workspaceViewChanged(&app.last_workspace_view, workspace_view);
+        if (changed) {
             scroll.followFocus();
             zgui.setScrollY(0);
         }
@@ -285,8 +286,9 @@ fn drawWorkspace(app: *App) void {
         // The view has finished submitting; this is the window that actually
         // scrolls, so bring whatever row it marked as focused on screen. A
         // picker overlay does its own scrolling inside its own child, and
-        // must not drag the base view underneath it around.
-        if (!overlay) scroll.scrollFocusIntoView() else scroll.clearFocusRow();
+        // must not drag the base view underneath it around. Let a new view
+        // settle its pane heights before following the first focused row.
+        if (!overlay and !changed) scroll.scrollFocusIntoView() else scroll.clearFocusRow();
         if (overlay) {
             picker_view.beginOverlay();
             drawPicker(app);
