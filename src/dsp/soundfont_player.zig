@@ -33,6 +33,7 @@ const tuning_mod = @import("tuning.zig");
 const SoundFont = soundfont_mod.SoundFont;
 const Region = soundfont_mod.Region;
 const pad_dsp = @import("pad.zig");
+const Sinc = @import("sinc.zig");
 const builtin_library = @import("builtin_library.zig");
 
 const Sample = types.Sample;
@@ -393,7 +394,7 @@ pub const SoundfontPlayer = struct {
             @as(f64, region.tune_semitones) * 100.0 +
             @as(f64, self.transpose_semitones) * 100.0 +
             @as(f64, self.tuning.offsetCents(note));
-        const rate = std.math.pow(f64, 2.0, cents / 1200.0);
+        const rate = region.rate_ratio * std.math.pow(f64, 2.0, cents / 1200.0);
 
         // Read the outgoing voice before the assignment below overwrites it:
         // a stolen voice is cut mid-waveform, so its last output is carried
@@ -570,6 +571,7 @@ fn renderVoice(
     const can_loop = region.loops and loop_end_f > loop_start_f;
     const stop = if (can_loop) region.loop_end else region.end;
     const channel_stride = region.end - region.start;
+    const downsample = if (region.rate_ratio > 1 and v.playback_rate > 1) Sinc.init(v.playback_rate) else null;
 
     // Master balance acts on the stereo mix. Adding it to a region's pan
     // would move a hard-panned layer into its partner's channel.
@@ -602,12 +604,15 @@ fn renderVoice(
         const looping = can_loop and v.read_pos >= loop_start_f;
         const first = if (looping) region.loop_start else region.start;
         const pos = v.read_pos - (if (looping) loop_start_f else start_f);
-        var left = readChannel(samples[first..stop], pos, looping);
-        if (v.use_filter) left = v.filt.process(left, &v.filt_state);
-        var right = left;
-        if (region.stereo) {
-            right = readChannel(samples[first + channel_stride .. stop + channel_stride], pos, looping);
-            if (v.use_filter) right = v.filt.process(right, &v.filt_state_r);
+        const l = samples[first..stop];
+        const r = if (region.stereo) samples[first + channel_stride .. stop + channel_stride] else l;
+        var pair = if (downsample) |sinc| sinc.read(l, r, 1, pos, looping) else blk: {
+            const left = readChannel(l, pos, looping);
+            break :blk [2]f32{ left, if (region.stereo) readChannel(r, pos, looping) else left };
+        };
+        if (v.use_filter) {
+            pair[0] = v.filt.process(pair[0], &v.filt_state);
+            pair[1] = if (region.stereo) v.filt.process(pair[1], &v.filt_state_r) else pair[0];
         }
 
         const env: f32 = blk: {
@@ -623,8 +628,8 @@ fn renderVoice(
         };
         if (!v.active) break;
 
-        v.prev_l = left * env * gl;
-        v.prev_r = right * env * gr;
+        v.prev_l = pair[0] * env * gl;
+        v.prev_r = pair[1] * env * gr;
         buf[i * channels] += v.prev_l;
         buf[i * channels + 1] += v.prev_r;
 
@@ -914,6 +919,33 @@ test "stereo SFZ samples preserve both pitches and channel levels at 48 kHz" {
         try std.testing.expect(@abs(out[479 * 2 + 1]) > 0.25);
         try std.testing.expect(std.mem.allEqual(f32, out[480 * 2 ..], 0));
         try std.testing.expect(!p.voices[0].active);
+    }
+}
+
+test "96 kHz SFZ playback suppresses aliases in both channels through a loop seam" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var src: [960 * 2]f32 = undefined;
+    for (0..960) |i| {
+        const phase = 2 * std.math.pi * @as(f64, @floatFromInt(i)) / 96;
+        src[i * 2] = @floatCast(0.5 * @sin(phase) + 0.25 * @cos(30 * phase));
+        src[i * 2 + 1] = @floatCast(0.25 * @cos(phase) + 0.5 * @sin(32 * phase));
+    }
+    var bytes: [4096]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&bytes);
+    try @import("../core/wav.zig").write(&writer, 96_000, 2, &src, .pcm16);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "pair.wav", .data = writer.buffered() });
+    const text = "<region> key=60 sample=pair.wav loop_mode=loop_continuous loop_start=0 loop_end=959";
+    var p = SoundfontPlayer.init(std.testing.allocator, 48_000);
+    defer p.deinit();
+    p.font = try @import("sfz.zig").parse(p.allocator, std.testing.io, tmp.dir, text, "Loop", p.sample_rate);
+    p.trigger(60, 1, 0);
+    var out = [_]Sample{0} ** (520 * 2);
+    p.processBlock(&out);
+    for (0..520) |i| {
+        const phase = 2 * std.math.pi * @as(f32, @floatFromInt(i)) / 48;
+        try std.testing.expectApproxEqAbs(@as(f32, 0.5) * @sin(phase), out[i * 2], 0.001);
+        try std.testing.expectApproxEqAbs(@as(f32, 0.25) * @cos(phase), out[i * 2 + 1], 0.001);
     }
 }
 

@@ -657,7 +657,8 @@ const StretchState = struct {
     cur_src: f64 = 0,
     /// Requested-ratio cursor. Correlation searches around this timeline so
     /// alignment offsets cannot accumulate into duration drift.
-    ideal_src: f64 = 0,
+    ideal_played: f64 = 0,
+    returning: bool = false,
     /// Outgoing grain's next source frame during the crossfade.
     prev_src: f64 = 0,
     has_prev: bool = false,
@@ -759,17 +760,7 @@ pub fn renderVoice(
     const mod_filter: f32 = if (pad.mod_dest == .filter) std.math.clamp(pad.filter + mod_val, -1.0, 1.0) else pad.filter;
     const fc = filterCoef(mod_filter, sample_rate);
 
-    // WSOLA time-stretch: only when requested and the region holds at least
-    // two grains' worth of material - otherwise fall through to the plain
-    // path below unchanged (byte-for-byte identical at stretch_ratio == 1.0).
-    if (pad.stretch_ratio != 1.0 and region_len >= 2.0 * grainFrames(sample_rate, pad.warp_method)) {
-        if (!voice.stretch.active) {
-            voice.stretch = .{
-                .active = true,
-                .cur_src = if (pad.reverse) hi - 1.0 - voice.played else lo + voice.played,
-                .ideal_src = if (pad.reverse) hi - 1.0 - voice.played else lo + voice.played,
-            };
-        }
+    if (pad.stretch_ratio != 1.0) {
         renderVoiceStretched(voice, pad, buf, channels, frames, sample_rate, lo, hi, rate, gl, gr, fc);
         return;
     }
@@ -868,49 +859,67 @@ fn renderVoiceStretched(
     gr: f32,
     fc: FilterCoef,
 ) void {
-    const dir: f64 = if (pad.reverse) -1.0 else 1.0;
-    const ha = hopFrames(sr, pad.warp_method);
-    const ha_i: u32 = @intFromFloat(@max(1.0, @round(ha)));
-    const search_r = searchRadiusFrames(sr, pad.warp_method);
+    const region_len = hi - lo;
     const stretch_ratio: f64 = @max(0.01, @as(f64, pad.stretch_ratio));
-    const step = dir * rate;
-    const ideal_step = step / stretch_ratio;
+    const ideal_step = rate / stretch_ratio;
+    // Fit two overlapping grains even on a short, pitched-up cut. Leave
+    // time for an overlap in the compressed output as well as the input.
+    const full_hop = hopFrames(sr, pad.warp_method);
+    const ha = @max(1.0, @min(full_hop, @floor(region_len / @max(4, 4 * rate, 2 * ideal_step))));
+    const ha_i: u32 = @intFromFloat(@max(1.0, @round(ha)));
+    // Shrink the search with the hop to keep work per output frame bounded.
+    const search_r = searchRadiusFrames(sr, pad.warp_method) * @min(1.0, ha / full_hop);
 
     const st = &voice.stretch;
-
-    // Same "a loop needs an ending" rule the plain path applies - see
-    // `renderVoice`. Ping-pong degrades to a forward loop here: reversing
-    // `dir` mid-stream would also have to re-anchor the correlation search
-    // against a window it has never seen.
     const loop: LoopMode = if (pad.gate or voice.hold_frames >= 0.0) pad.loop else .off;
     const gated = pad.gate or loop != .off;
+    if (!st.active) st.* = .{ .active = true, .ideal_played = voice.played };
+    if (loop != .ping_pong) st.returning = false;
 
     const start = voice.block_start;
     var i: usize = start;
     while (i < frames) : (i += 1) {
         // A correlation match may lead or lag the requested timeline.
         // Only the latter determines the release fade and loop boundary.
-        var remaining_src = if (pad.reverse) st.ideal_src - lo + 1 else hi - st.ideal_src;
+        var remaining_src = region_len - st.ideal_played;
         // A non-binary increment (e.g. 1/3) can leave a fraction of a
         // millionth of an output frame at an otherwise exact boundary.
-        if (remaining_src <= @abs(ideal_step) * 1e-6) {
+        if (remaining_src <= ideal_step * 1e-6) {
             if (loop == .off) {
                 voice.active = false;
                 break;
             }
-            // Keep fractional overshoot so successive loops stay in time.
-            remaining_src = hi - lo - @mod(@max(0, -remaining_src), hi - lo);
-            st.ideal_src = if (pad.reverse) lo - 1 + remaining_src else hi - remaining_src;
-            st.cur_src = st.ideal_src;
+            // A pitched step may cross several passes. Only an odd number
+            // of turns reverses direction, and the overshoot carries over.
+            const overshoot = @max(0, -remaining_src);
+            if (loop == .ping_pong and @mod(overshoot, 2 * region_len) < region_len)
+                st.returning = !st.returning;
+            st.ideal_played = @mod(overshoot, region_len);
+            remaining_src = region_len - st.ideal_played;
             st.has_prev = false;
             st.out_in_grain = 0;
+        }
+        const reverse = pad.reverse != st.returning;
+        const dir: f64 = if (reverse) -1 else 1;
+        const step = dir * rate;
+        const ideal_src = if (reverse) hi - 1 - st.ideal_played else lo + st.ideal_played;
+        if (st.out_in_grain == 0) {
+            st.cur_src = ideal_src;
         } else if (st.out_in_grain >= ha_i) {
             st.prev_src = st.cur_src;
-            const match = searchBestAlign(pad.samples, st.prev_src, st.ideal_src, search_r, ha, dir, lo, hi, pad.warp_method, sr);
-            // Leave material for the next overlap, or just enough to play
-            // out the final partial grain without freezing on the last tap.
-            const span = @min(hi - lo, 2 * ha * rate, remaining_src * stretch_ratio);
-            st.cur_src = if (pad.reverse) @max(match, lo + span - 1) else @min(match, hi - span);
+            const frames_left = @ceil(remaining_src / ideal_step - 1e-6);
+            if (stretch_ratio < 1 and frames_left <= 2 * @as(f64, @floatFromInt(ha_i))) {
+                // A compressed grain travels slower than the timeline. Work
+                // back from the final tap so the overlap reaches the turn.
+                const distance = (frames_left - 1) * rate;
+                st.cur_src = if (reverse) lo + distance else hi - 1 - distance;
+            } else {
+                const match = searchBestAlign(pad.samples, st.prev_src, ideal_src, search_r, ha, dir, lo, hi, pad.warp_method, sr);
+                // Leave material for the next overlap, or just enough to play
+                // out the final partial grain without freezing on the last tap.
+                const span = @min(hi - lo, 2 * ha * rate, remaining_src * stretch_ratio);
+                st.cur_src = if (reverse) @max(match, lo + span - 1) else @min(match, hi - span);
+            }
             st.has_prev = true;
             st.out_in_grain = 0;
         }
@@ -924,7 +933,10 @@ fn renderVoiceStretched(
         var s = sampleAt(pad.samples, std.math.clamp(st.cur_src, lo, hi - 1.0));
         if (st.has_prev and st.out_in_grain < ha_i) {
             const old = sampleAt(pad.samples, std.math.clamp(st.prev_src, lo, hi - 1.0));
-            const frac: f32 = @floatCast(@as(f64, @floatFromInt(st.out_in_grain)) / ha);
+            // Finish a compressed overlap on its last output frame. A
+            // single-frame hop has room only for the incoming grain.
+            const fade = if (stretch_ratio < 1) @as(f64, @floatFromInt(ha_i - 1)) else ha;
+            const frac: f32 = if (fade == 0) 1 else @floatCast(@as(f64, @floatFromInt(st.out_in_grain)) / fade);
             s = old * (1.0 - frac) + s * frac;
         }
 
@@ -951,8 +963,10 @@ fn renderVoiceStretched(
         // a crossfade. Both grains have already travelled at the old rate.
         st.cur_src += step;
         st.prev_src += step;
-        st.ideal_src += ideal_step;
-        voice.played = if (pad.reverse) hi - 1.0 - st.cur_src else st.cur_src - lo;
+        st.ideal_played += ideal_step;
+        // The plain renderer infers direction from the unfolded phase.
+        const progress = if (reverse) hi - 1 - st.cur_src else st.cur_src - lo;
+        voice.played = if (st.returning) region_len + progress else progress;
     }
 }
 
@@ -1489,6 +1503,94 @@ test "retuning a stretched pad changes the next increment without jumping in the
     try std.testing.expectEqual(30, buf[0]);
 }
 
+test "stretch honors cuts shorter than two grains without pulling in neighbors" {
+    var samples = [_]f32{-1} ** 128;
+    for ([_]usize{ 1, 2, 3, 7, 20, 31, 119 }) |length| {
+        @memset(&samples, -1);
+        @memset(samples[3 .. length + 3], 0.5);
+        for ([_]WarpMethod{ .beats, .tones }) |method| {
+            for ([_]bool{ false, true }) |reverse| {
+                for ([_]f32{ 0.25, 0.5, 1.5, 2, 3, 4 }) |ratio| {
+                    const p = Pad{
+                        .samples = &samples,
+                        .start_norm = 3.0 / 128.0,
+                        .end_norm = @as(f32, @floatFromInt(length + 3)) / 128,
+                        .attack_s = 0,
+                        .release_s = 0,
+                        .warp_method = method,
+                        .stretch_ratio = ratio,
+                        .reverse = reverse,
+                    };
+                    var voice = Voice{ .active = true };
+                    var buf = [_]Sample{0} ** (512 * 2);
+                    renderVoice(&voice, &p, buf[0..10], 2, 5, 48_000);
+                    renderVoice(&voice, &p, buf[10..], 2, 507, 48_000);
+                    const expected: usize = @intFromFloat(@ceil(@as(f64, @floatFromInt(length)) * ratio));
+                    try std.testing.expectEqual(@as(f64, @floatFromInt(expected)), voice.out_played);
+                    try std.testing.expect(!voice.active);
+                    for (buf[0 .. 2 * expected]) |s| try std.testing.expectApproxEqAbs(@as(f32, 0.5), s, 1e-6);
+                    try std.testing.expect(std.mem.allEqual(f32, buf[2 * expected ..], 0));
+                }
+            }
+        }
+    }
+}
+
+test "compressed short cuts carry the final transient through to the turn" {
+    for ([_]WarpMethod{ .beats, .tones }) |method| {
+        for ([_]bool{ false, true }) |reverse| {
+            for ([_]f32{ 0.25, 0.5, 0.75 }) |ratio| {
+                var samples = [_]f32{0} ** 20;
+                samples[if (reverse) 0 else samples.len - 1] = 1;
+                const pad = Pad{
+                    .samples = &samples,
+                    .attack_s = 0,
+                    .release_s = 0,
+                    .gate = true,
+                    .loop = .ping_pong,
+                    .reverse = reverse,
+                    .warp_method = method,
+                    .stretch_ratio = ratio,
+                };
+                var voice = Voice{ .active = true };
+                var buf = [_]Sample{0} ** 40;
+                renderVoice(&voice, &pad, &buf, 2, 20, 1000);
+                const end: usize = @intFromFloat(20 * ratio);
+                try std.testing.expectApproxEqAbs(@as(f32, 1), buf[(end - 1) * 2], 1e-5);
+                try std.testing.expectEqual(1, buf[end * 2]);
+                try std.testing.expectEqual(0, buf[(end + 1) * 2]);
+            }
+        }
+    }
+}
+
+test "short stretched cuts keep pitch-scaled duration and edit fades" {
+    var samples = [_]f32{1} ** 20;
+    const pad = Pad{ .samples = &samples, .attack_s = 0, .release_s = 0, .pitch_semitones = 12, .stretch_ratio = 2, .fade_in_s = 0.004, .fade_out_s = 0.005 };
+    var voice = Voice{ .active = true };
+    var buf = [_]Sample{0} ** 48;
+    renderVoice(&voice, &pad, &buf, 2, 24, 1000);
+    try std.testing.expectEqual(20, voice.out_played);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.25), buf[2], 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.2), buf[38], 1e-6);
+    try std.testing.expectEqual(0, buf[40]);
+}
+
+test "short stretched ping-pong turns at the trimmed endpoints and stops on its gate" {
+    var samples = [_]f32{ -1, 0.1, 0.3, 0.5, 0.7, -1 };
+    const pad = Pad{ .samples = &samples, .start_norm = 0.2, .end_norm = 0.8, .attack_s = 0, .release_s = 0, .gate = true, .loop = .ping_pong, .stretch_ratio = 2 };
+    var voice = Voice{ .active = true, .hold_frames = 18 };
+    var buf = [_]Sample{0} ** 40;
+    renderVoice(&voice, &pad, &buf, 2, 20, 1000);
+    try std.testing.expectEqual(samples[1], buf[0]);
+    try std.testing.expectEqual(samples[4], buf[16]);
+    try std.testing.expectEqual(samples[1], buf[32]);
+    // The one-millisecond minimum release starts at the hold boundary.
+    try std.testing.expect(buf[36] > 0);
+    try std.testing.expectEqual(0, buf[38]);
+    try std.testing.expect(!voice.active);
+}
+
 test "stretched regions end on the requested frame in both directions" {
     var samples = [_]f32{1} ** 120;
     for ([_]bool{ false, true }) |reverse| {
@@ -1504,6 +1606,43 @@ test "stretched regions end on the requested frame in both directions" {
             try std.testing.expect(!voice.active);
         }
     }
+}
+
+test "stretched ping-pong turns at both ends across render spans" {
+    var samples: [120]f32 = undefined;
+    for (&samples, 0..) |*s, i| s.* = @floatFromInt(i);
+    for ([_]WarpMethod{ .beats, .tones }) |method| {
+        for ([_]bool{ false, true }) |reverse| {
+            const p = Pad{ .samples = &samples, .attack_s = 0, .gate = true, .loop = .ping_pong, .stretch_ratio = 2, .warp_method = method, .reverse = reverse };
+            var voice = Voice{ .active = true };
+            var buf = [_]Sample{0} ** (482 * 2);
+            renderVoice(&voice, &p, buf[0..480], 2, 240, 1000);
+            renderVoice(&voice, &p, buf[480..482], 2, 1, 1000);
+            renderVoice(&voice, &p, buf[482..], 2, 241, 1000);
+            for ([_]usize{ 0, 1, 240, 241, 480, 481 }, [_]f32{ 0, 1, 119, 118, 0, 1 }) |frame, sample| {
+                try std.testing.expectEqual(if (reverse) 119 - sample else sample, buf[frame * 2]);
+            }
+        }
+    }
+}
+
+test "stretched ping-pong carries overshoot and direction through a live stretch change" {
+    var samples: [121]f32 = undefined;
+    for (&samples, 0..) |*s, i| s.* = @floatFromInt(i);
+    var p = Pad{ .samples = &samples, .attack_s = 0, .gate = true, .loop = .ping_pong, .pitch_semitones = 24, .stretch_ratio = 0.5 };
+    var voice = Voice{ .active = true };
+    var buf = [_]Sample{0} ** (17 * 2);
+    renderVoice(&voice, &p, &buf, 2, 17, 1000);
+    try std.testing.expectEqual(113, buf[32]);
+    p.stretch_ratio = 1;
+    @memset(&buf, 0);
+    renderVoice(&voice, &p, &buf, 2, 1, 1000);
+    try std.testing.expectEqual(109, buf[0]);
+    p.stretch_ratio = 2;
+    @memset(&buf, 0);
+    renderVoice(&voice, &p, &buf, 2, 2, 1000);
+    try std.testing.expectEqual(105, buf[0]);
+    try std.testing.expectEqual(101, buf[2]);
 }
 
 test "stretched loops restart on the requested beat" {

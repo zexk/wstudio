@@ -2463,7 +2463,7 @@ pub const Engine = struct {
                 if (!(pos >= 0 and pos < @as(f64, @floatFromInt(count)))) continue;
                 const pair = if (convert) blk: {
                     const read_pos = if (region.reverse) @as(f64, @floatFromInt(count - 1)) - pos else pos;
-                    break :blk sinc.read(samples, right, stride, read_pos);
+                    break :blk sinc.read(samples, right, stride, read_pos, false);
                 } else blk: {
                     const offset: usize = @intFromFloat(pos);
                     const src = (if (region.reverse) count - 1 - offset else offset) * stride;

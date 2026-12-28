@@ -173,8 +173,10 @@ pub const Region = struct {
     /// Cents per MIDI key of pitch change (100 = normal chromatic tracking,
     /// 0 = the whole region plays at one fixed pitch regardless of key).
     scale_tuning_cents: f32,
-    /// Fixed tuning including pitch correction and any native-rate offset.
+    /// Fixed tuning including pitch correction.
     tune_semitones: f64,
+    /// Source frames per engine frame before pitch transposition.
+    rate_ratio: f64 = 1,
 
     /// -1..1, linear pan law (matches dsp/pad.zig's renderVoice).
     pan: f32,
@@ -246,7 +248,7 @@ pub const Preset = struct {
 pub const SampleBank = struct {
     allocator: std.mem.Allocator,
     /// Concatenated PCM. Single-rate SF2 banks are resampled on load.
-    /// Mixed-rate banks and SFZ use each region's tuning for playback.
+    /// Mixed-rate banks and SFZ use each region's native rate for playback.
     sample_data: []f32,
     presets: []Preset,
 
@@ -683,7 +685,7 @@ fn parseImpl(allocator: std.mem.Allocator, bytes: []const u8, target_sample_rate
                 const header = h.shdr[iz.sample_id];
                 var region = try resolveRegion(iz.gens, pset, header, key_lo, key_hi, vel_lo, vel_hi, sample_data.len, rate_ratio, scaleIdx);
                 if (mixed and header.sample_rate > 0)
-                    region.tune_semitones += 12.0 * std.math.log2(@as(f64, @floatFromInt(header.sample_rate)) / target);
+                    region.rate_ratio = @as(f64, @floatFromInt(header.sample_rate)) / target;
                 try regions.append(allocator, region);
             }
         }
@@ -774,13 +776,16 @@ fn resolveRegion(
     const overriding_root = add(&inst_gens, &preset_gens, gen_overriding_root_key, -1);
     const root_key: u8 = if (overriding_root >= 0 and overriding_root <= 127) @intCast(overriding_root) else shdr.original_pitch;
 
-    const coarse_tune = add(&inst_gens, &preset_gens, gen_coarse_tune, 0);
+    // Bound the combined offsets before the player exponentiates them.
+    // A raw i16 can turn the playback step into zero or infinity, making
+    // the next loop wrap invalid. Keep the same pitch limits as SFZ.
+    const coarse_tune = std.math.clamp(add(&inst_gens, &preset_gens, gen_coarse_tune, 0), -120, 120);
     const fine_tune = add(&inst_gens, &preset_gens, gen_fine_tune, 0);
     const tune_semitones = @as(f32, @floatFromInt(coarse_tune)) +
         @as(f32, @floatFromInt(fine_tune)) / 100.0 +
         @as(f32, @floatFromInt(shdr.pitch_correction)) / 100.0;
 
-    const scale_tuning = add(&inst_gens, &preset_gens, gen_scale_tuning, 100);
+    const scale_tuning = std.math.clamp(add(&inst_gens, &preset_gens, gen_scale_tuning, 100), -1200, 1200);
 
     const pan_raw = add(&inst_gens, &preset_gens, gen_pan, 0);
     const pan = std.math.clamp(@as(f32, @floatFromInt(pan_raw)) / 500.0, -1.0, 1.0);
@@ -1068,6 +1073,31 @@ test "mixed-rate SoundFont samples keep their own pitch and duration at 48 kHz" 
         player.processBlock(&out);
         try std.testing.expect(!v.active);
         try std.testing.expectEqual(@ceil(expected), v.elapsed_frames);
+    }
+}
+
+test "extreme SoundFont pitch generators keep mixed-rate loops playable" {
+    const Player = @import("soundfont_player.zig").SoundfontPlayer;
+    const bytes = try testSf2WithRates(std.testing.allocator, false, &.{ 44_100, 96_000 });
+    defer std.testing.allocator.free(bytes);
+    // Replace sampleModes in the fixture's zone, keeping its sampleID.
+    const gen = std.mem.indexOf(u8, bytes, "igen").? + 8;
+    for ([_]u16{ gen_coarse_tune, gen_scale_tuning }) |id| {
+        std.mem.writeInt(u16, bytes[gen..][0..2], id, .little);
+        for ([_]i16{ std.math.minInt(i16), std.math.maxInt(i16) }) |amount| {
+            std.mem.writeInt(i16, bytes[gen + 2 ..][0..2], amount, .little);
+            var player = Player.init(std.testing.allocator, 48_000);
+            defer player.deinit();
+            try player.loadSf2(bytes);
+            player.font.?.presets[0].regions[0].loops = true;
+            player.trigger(127, 1, 0);
+            const v = &player.voices[0];
+            try std.testing.expect(v.active and v.playback_rate > 0 and std.math.isFinite(v.playback_rate));
+            var out = [_]f32{0} ** (256 * 2);
+            player.processBlock(&out);
+            try std.testing.expect(v.active and std.math.isFinite(v.read_pos));
+            for (out) |s| try std.testing.expect(std.math.isFinite(s));
+        }
     }
 }
 

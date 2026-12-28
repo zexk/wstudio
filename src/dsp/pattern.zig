@@ -800,16 +800,19 @@ pub const PatternPlayer = struct {
         hi: f64,
         swing_pct: f32,
     ) void {
+        // A song has no next lap. Stop accepting attacks at its end, but
+        // let the last buffer deliver releases on that exact frame.
+        const stop = if (self.song_mode) loop_beats else std.math.inf(f64);
         // A live timing edit can move a note-off behind the playhead.
         // Count tails crossing this block so only surplus voices release
         // before any same-pitch retriggers.
         var held: [128]u16 = @splat(0);
         for (notes) |n| {
             if (self.sounding[n.pitch] == 0) continue;
-            const off = self.eventTimes(n.start_beat, n.duration_beat, loop_beats, lo, swing_pct).next;
+            const off = @min(stop, self.eventTimes(n.start_beat, n.duration_beat, loop_beats, lo, swing_pct).next);
             const starts = self.eventTimes(n.start_beat, 0, loop_beats, lo, swing_pct);
             if (off >= lo and off < hi) {
-                if (starts.next >= lo and starts.next + n.duration_beat < hi) continue;
+                if (starts.next >= lo and @min(stop, starts.next + n.duration_beat) < hi) continue;
                 self.sendAt(self.eventOffset(off), .{ .note_off = .{ .note = n.pitch } });
                 self.sounding[n.pitch] -= 1;
             }
@@ -827,15 +830,16 @@ pub const PatternPlayer = struct {
         }
         for (notes) |n| {
             const start = self.eventTimes(n.start_beat, 0, loop_beats, lo, swing_pct).next;
-            if (start >= lo and start < hi) {
+            if (start >= lo and start < @min(hi, stop)) {
                 const onset = self.eventOffset(start);
                 self.sendAt(onset, .{ .note_on = .{ .note = n.pitch, .velocity = n.velocity, .art = n.art } });
                 if (n.pitch_bend.count > 0) self.sendAt(onset, .{ .midi2_per_note_pitch_bend = .{
                     .note = n.pitch,
                     .value = n.pitch_bend.valueAt(0.0) / pitch_bend_range_semitones,
                 } });
-                if (start + n.duration_beat < hi) {
-                    const off = self.eventOffset(start + n.duration_beat);
+                const end = @min(stop, start + n.duration_beat);
+                if (end < hi) {
+                    const off = self.eventOffset(end);
                     if (off > onset) {
                         self.sendAt(off, .{ .note_off = .{ .note = n.pitch } });
                         continue;
@@ -959,7 +963,8 @@ pub const PatternPlayer = struct {
         const e = end_beat - self.block_origin;
 
         const swing_pct = self.swing.load(.monotonic);
-        self.scanRange(notes, loop, s, if (self.song_mode) @min(e, loop) else e, swing_pct);
+        const hi = if (self.song_mode and self.target.note_queue == null) @min(e, loop) else e;
+        self.scanRange(notes, loop, s, hi, swing_pct);
         if (self.target.note_queue) |queue| queue.set(self.events[0..self.event_count]);
         self.emitPitchBends(notes, loop, s, swing_pct);
     }
@@ -1028,6 +1033,39 @@ test "PatternPlayer releases sub-block hits on block-only targets without cuttin
     try std.testing.expectEqual(1, pp.sounding[61]);
     pp.processBlock(&buf);
     try std.testing.expectEqual(0, pp.sounding[61]);
+}
+
+test "PatternPlayer releases the final song gates on the mapped end frame" {
+    var synth = try testSynth();
+    defer synth.deinit();
+    var t: Transport = .{ .sample_rate = 48_000, .playing = true };
+    t.setTempoPoint(.{ .beat = 1, .bpm = 150 });
+    t.seekFrames(t.framesAtBeats(5.25) - 192);
+    var pp = PatternPlayer.init(synth.device(), &t);
+    pp.song_mode = true;
+    pp.setSongNotes(&.{
+        .{ .pitch = 60, .start_beat = 5.2421875, .duration_beat = 0.0078125 },
+        .{ .pitch = 64, .start_beat = 5.247, .duration_beat = 1 },
+        .{ .pitch = 67, .start_beat = 5.251, .duration_beat = 1 },
+    }, 5.25);
+    var first = [_]types.Sample{0} ** (128 * 2);
+    pp.processBlock(&first);
+    synth.processBlock(&first);
+    t.advance(128);
+    var last = [_]types.Sample{0} ** (128 * 2);
+    pp.processBlock(&last);
+    synth.processBlock(last[0..128]);
+    var held: usize = 0;
+    for (synth.voices) |v| {
+        if (v.active and v.stage != .release) held += 1;
+    }
+    try std.testing.expectEqual(2, held);
+    synth.processBlock(last[128..]);
+    for (synth.voices) |v| {
+        try std.testing.expect(!v.active or v.stage == .release);
+        try std.testing.expect(!v.active or v.note != 67);
+    }
+    try std.testing.expect(std.mem.allEqual(u16, &pp.sounding, 0));
 }
 
 test "PatternPlayer swing past song end cannot trigger or release notes at song start" {

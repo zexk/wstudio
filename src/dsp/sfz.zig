@@ -22,6 +22,11 @@ pub const ParseError = error{
     OutputTooLarge,
 };
 
+// Match the SF2 attenuation floor. Quiet bundled takes need over 60 dB
+// of compensation, including the global trim.
+const min_volume_db = -144;
+const max_volume_db = 72;
+
 const Settings = struct {
     sample: ?[]const u8 = null,
     trigger_release: bool = false,
@@ -61,6 +66,7 @@ pub fn parse(
     name: []const u8,
     target_sample_rate: u32,
 ) !SampleBank {
+    if (target_sample_rate == 0) return error.InvalidValue;
     var samples: std.ArrayListUnmanaged(f32) = .empty;
     errdefer samples.deinit(allocator);
     var regions: std.ArrayListUnmanaged(Region) = .empty;
@@ -154,7 +160,43 @@ fn apply(s: *Settings, key: []const u8, value: []const u8) ParseError!void {
         s.velocity.out_lo = try midi(value);
     } else if (std.mem.eql(u8, key, "xfout_hivel")) {
         s.velocity.out_hi = try midi(value);
-    } else if (std.mem.eql(u8, key, "lokey")) s.key_lo = try midi(value) else if (std.mem.eql(u8, key, "hikey")) s.key_hi = try midi(value) else if (std.mem.eql(u8, key, "lovel")) s.vel_lo = try midi(value) else if (std.mem.eql(u8, key, "hivel")) s.vel_hi = try midi(value) else if (std.mem.eql(u8, key, "pitch_keycenter")) s.root_key = try midi(value) else if (std.mem.eql(u8, key, "pitch_keytrack")) s.scale_tuning_cents = try float(value) else if (std.mem.eql(u8, key, "tune")) s.tune_cents = try float(value) else if (std.mem.eql(u8, key, "volume")) s.volume_db = try float(value) else if (std.mem.eql(u8, key, "global_volume")) s.global_volume_db = try float(value) else if (std.mem.eql(u8, key, "offset")) s.offset = try uint(u32, value) else if (std.mem.eql(u8, key, "loop_start")) s.loop_start = try uint(u32, value) else if (std.mem.eql(u8, key, "loop_end")) s.loop_end = try uint(u32, value) else if (std.mem.eql(u8, key, "ampeg_attack")) s.attack_s = try nonnegative(value) else if (std.mem.eql(u8, key, "ampeg_decay")) s.decay_s = try nonnegative(value) else if (std.mem.eql(u8, key, "ampeg_sustain")) s.sustain = std.math.clamp((try float(value)) / 100, 0, 1) else if (std.mem.eql(u8, key, "ampeg_release")) s.release_s = try nonnegative(value) else if (std.mem.eql(u8, key, "seq_position")) s.seq_position = try uint(u16, value) else if (std.mem.eql(u8, key, "seq_length")) s.seq_length = try uint(u16, value) else if (std.mem.eql(u8, key, "amp_veltrack")) {
+    } else if (std.mem.eql(u8, key, "lokey")) {
+        s.key_lo = try midi(value);
+    } else if (std.mem.eql(u8, key, "hikey")) {
+        s.key_hi = try midi(value);
+    } else if (std.mem.eql(u8, key, "lovel")) {
+        s.vel_lo = try midi(value);
+    } else if (std.mem.eql(u8, key, "hivel")) {
+        s.vel_hi = try midi(value);
+    } else if (std.mem.eql(u8, key, "pitch_keycenter")) {
+        s.root_key = try midi(value);
+    } else if (std.mem.eql(u8, key, "pitch_keytrack")) {
+        s.scale_tuning_cents = try boundedFloat(value, -1200, 1200);
+    } else if (std.mem.eql(u8, key, "tune")) {
+        s.tune_cents = try boundedFloat(value, -12_000, 12_000);
+    } else if (std.mem.eql(u8, key, "volume")) {
+        s.volume_db = try boundedFloat(value, min_volume_db, max_volume_db);
+    } else if (std.mem.eql(u8, key, "global_volume")) {
+        s.global_volume_db = try boundedFloat(value, min_volume_db, max_volume_db);
+    } else if (std.mem.eql(u8, key, "offset")) {
+        s.offset = try uint(u32, value);
+    } else if (std.mem.eql(u8, key, "loop_start")) {
+        s.loop_start = try uint(u32, value);
+    } else if (std.mem.eql(u8, key, "loop_end")) {
+        s.loop_end = try uint(u32, value);
+    } else if (std.mem.eql(u8, key, "ampeg_attack")) {
+        s.attack_s = try boundedFloat(value, 0, 100);
+    } else if (std.mem.eql(u8, key, "ampeg_decay")) {
+        s.decay_s = try boundedFloat(value, 0, 100);
+    } else if (std.mem.eql(u8, key, "ampeg_sustain")) {
+        s.sustain = std.math.clamp((try float(value)) / 100, 0, 1);
+    } else if (std.mem.eql(u8, key, "ampeg_release")) {
+        s.release_s = try boundedFloat(value, 0, 100);
+    } else if (std.mem.eql(u8, key, "seq_position")) {
+        s.seq_position = try uint(u16, value);
+    } else if (std.mem.eql(u8, key, "seq_length")) {
+        s.seq_length = try uint(u16, value);
+    } else if (std.mem.eql(u8, key, "amp_veltrack")) {
         s.velocity.tracking = std.math.clamp(try float(value), 0, 100) / 100;
     } else if (std.mem.eql(u8, key, "rt_decay")) {
         _ = try float(value);
@@ -167,12 +209,13 @@ fn apply(s: *Settings, key: []const u8, value: []const u8) ParseError!void {
 
 fn appendRegion(allocator: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, sample_rate: u32, s: Settings, samples: *std.ArrayListUnmanaged(f32), regions: *std.ArrayListUnmanaged(Region)) !void {
     if (s.trigger_release or s.cc64_lo > 0) return;
+    if (s.key_lo > s.key_hi or s.vel_lo > s.vel_hi) return;
+    const volume_db = s.volume_db + s.global_volume_db;
+    if (volume_db < min_volume_db or volume_db > max_volume_db) return error.InvalidValue;
     // A member numbered past its own sequence length can never come up in the
     // player's `counter % seq_length` rotation, so it would be a silent
     // region taking up pool space.
-    const seq_length: u8 = @intCast(@min(s.seq_length, 255));
-    const seq_position: u8 = @intCast(@min(s.seq_position, 255));
-    if (seq_length == 0 or seq_position == 0 or seq_position > seq_length) return;
+    if (s.seq_length > std.math.maxInt(u8) or s.seq_position == 0 or s.seq_position > s.seq_length) return;
     const path = s.sample orelse return error.MissingSample;
     if (std.fs.path.isAbsolute(path) or std.mem.indexOf(u8, path, "..") != null) return error.InvalidPath;
     const bytes = try dir.readFileAlloc(io, path, allocator, .limited(256 * 1024 * 1024));
@@ -183,15 +226,13 @@ fn appendRegion(allocator: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, sampl
     defer allocator.free(raw.samples);
     if (raw.sample_rate == 0) return error.InvalidValue;
     const frames = raw.samples.len / raw.channel_count;
-    const offset: usize = @min(s.offset, frames);
+    if (s.offset >= frames) return;
+    const offset: usize = s.offset;
     // Kept at its recorded rate: the voice already reads the pool at an
     // arbitrary pitch ratio, so a 44.1k sample in a 48k project is one more
     // constant folded into that ratio. Band-limiting all of it up front
     // instead cost 31 of the grand piano's 33 second load.
     const decoded = raw.samples[offset * raw.channel_count ..];
-    const rate_cents = 1200.0 * std.math.log2(
-        @as(f64, @floatFromInt(raw.sample_rate)) / @as(f64, @floatFromInt(sample_rate)),
-    );
     const start = samples.items.len;
     if (decoded.len > std.math.maxInt(u32) - start) return error.OutputTooLarge;
     const count = frames - offset;
@@ -207,16 +248,14 @@ fn appendRegion(allocator: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, sampl
     // the last looped frame `loop_end`; the pool wants pool indices and an
     // exclusive end. A loop that `offset` already cut past, or one the file
     // is too short for, degrades to no loop rather than reading a neighbour.
-    const loop_lo = (start + @as(usize, s.loop_start)) -| offset;
-    const loop_hi = (start + @as(usize, s.loop_end) + 1) -| offset;
     const loops = s.loops and s.loop_end > s.loop_start and
-        s.loop_start >= offset and loop_hi <= end;
+        s.loop_start >= offset and s.loop_end < frames;
     try regions.append(allocator, .{
         .start = @intCast(start),
         .end = @intCast(end),
         .stereo = raw.channel_count == 2,
-        .loop_start = @intCast(if (loops) loop_lo else end),
-        .loop_end = @intCast(if (loops) loop_hi else end),
+        .loop_start = @intCast(if (loops) start + (s.loop_start - offset) else end),
+        .loop_end = @intCast(if (loops) start + (s.loop_end - offset) + 1 else end),
         .loops = loops,
         .key_lo = s.key_lo,
         .key_hi = s.key_hi,
@@ -225,9 +264,10 @@ fn appendRegion(allocator: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, sampl
         .velocity = s.velocity,
         .root_key = s.root_key,
         .scale_tuning_cents = s.scale_tuning_cents,
-        .tune_semitones = (s.tune_cents + rate_cents) / 100,
+        .tune_semitones = @as(f64, s.tune_cents) / 100,
+        .rate_ratio = @as(f64, @floatFromInt(raw.sample_rate)) / @as(f64, @floatFromInt(sample_rate)),
         .pan = 0,
-        .attenuation_gain = std.math.pow(f32, 10, (s.volume_db + s.global_volume_db) / 20),
+        .attenuation_gain = std.math.pow(f32, 10, volume_db / 20),
         .delay_s = 0,
         .attack_s = s.attack_s,
         .hold_s = 0,
@@ -237,22 +277,22 @@ fn appendRegion(allocator: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, sampl
         .filter_cutoff_hz = null,
         .filter_q = 1,
         .exclusive_class = 0,
-        .seq_position = seq_position,
-        .seq_length = seq_length,
+        .seq_position = @intCast(s.seq_position),
+        .seq_length = @intCast(s.seq_length),
     });
 }
 
 /// Where an opcode's value ends inside `after` (the text past its `=`). A
-/// sample path may contain spaces, so the value runs up to the token that
-/// starts the *next* `key=`, not to the next space.
+/// sample path may contain spaces, so stop at a header or the next opcode.
 fn valueEnd(after: []const u8) usize {
-    var from: usize = 0;
-    while (std.mem.indexOfScalarPos(u8, after, from, '=')) |eq| {
-        var i = eq;
+    for (after, 0..) |ch, pos| {
+        if (ch == '<' and (pos == 0 or std.ascii.isWhitespace(after[pos - 1]))) return pos;
+        if (ch != '=') continue;
+        var i = pos;
+        while (i > 0 and std.ascii.isWhitespace(after[i - 1])) i -= 1;
         while (i > 0 and !std.ascii.isWhitespace(after[i - 1])) i -= 1;
         // No whitespace ahead of it: that `=` sits inside this value.
         if (i > 0) return i;
-        from = eq + 1;
     }
     return after.len;
 }
@@ -264,13 +304,100 @@ fn float(value: []const u8) ParseError!f32 {
     const v = std.fmt.parseFloat(f32, value) catch return error.InvalidValue;
     return if (std.math.isFinite(v)) v else error.InvalidValue;
 }
-fn nonnegative(value: []const u8) ParseError!f32 {
+fn boundedFloat(value: []const u8, min: f32, max: f32) ParseError!f32 {
     const v = try float(value);
-    return if (v >= 0) v else error.InvalidValue;
+    return if (v >= min and v <= max) v else error.InvalidValue;
 }
 fn midi(value: []const u8) ParseError!u8 {
     const v = try uint(u8, value);
     return if (v <= 127) v else error.InvalidValue;
+}
+
+fn writeTestSample(dir: std.Io.Dir) !void {
+    var wav_buf: [128]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&wav_buf);
+    try @import("../core/wav.zig").write(&writer, 48_000, 1, &.{ 0.25, -0.25 }, .pcm16);
+    try dir.writeFile(std.testing.io, .{ .sub_path = "tone.wav", .data = writer.buffered() });
+}
+
+fn expectRejected(dir: std.Io.Dir, text: []const u8, rate: u32, expected: ParseError) !void {
+    var bank = parse(std.testing.allocator, std.testing.io, dir, text, "Test", rate) catch |err|
+        return std.testing.expectEqual(@as(anyerror, expected), err);
+    defer bank.deinit();
+    return error.ExpectedParseFailure;
+}
+
+test "SFZ rejects unplayable pitch ratios in looped regions" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try writeTestSample(tmp.dir);
+    inline for (.{ "pitch_keytrack", "tune" }) |key| {
+        inline for (.{ "1e38", "-1e38" }) |value| {
+            try expectRejected(tmp.dir, "<region> sample=tone.wav loop_mode=loop_continuous loop_end=1 " ++ key ++ "=" ++ value, 48_000, error.InvalidValue);
+        }
+    }
+}
+
+test "SFZ rejects a zero target rate before building playback ratios" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try writeTestSample(tmp.dir);
+    try expectRejected(tmp.dir, "<region> sample=tone.wav", 0, error.InvalidValue);
+}
+
+test "SFZ pitch limits keep looped voices finite on the outermost keys" {
+    const Player = @import("soundfont_player.zig").SoundfontPlayer;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try writeTestSample(tmp.dir);
+    for ([_][]const u8{ "tune=12000 pitch_keytrack=1200", "tune=-12000 pitch_keytrack=-1200" }) |pitch| {
+        var buf: [128]u8 = undefined;
+        const text = try std.fmt.bufPrint(&buf, "<region> sample=tone.wav loop_mode=loop_continuous loop_end=1 {s}", .{pitch});
+        var p = Player.init(std.testing.allocator, 48_000);
+        defer p.deinit();
+        p.font = try parse(p.allocator, std.testing.io, tmp.dir, text, "Test", p.sample_rate);
+        p.trigger(0, 1, 0);
+        p.trigger(127, 1, 0);
+        var out = [_]f32{0} ** 128;
+        p.processBlock(&out);
+        for (out) |sample| try std.testing.expect(std.math.isFinite(sample));
+        for (p.voices[0..2]) |v| try std.testing.expect(v.active and v.playback_rate > 0 and std.math.isFinite(v.playback_rate));
+    }
+}
+
+test "SFZ rejects envelope times that would park a voice indefinitely" {
+    var settings: Settings = .{};
+    inline for (.{ "ampeg_attack", "ampeg_decay", "ampeg_release" }) |key| {
+        try std.testing.expectError(error.InvalidValue, apply(&settings, key, "1e38"));
+        try std.testing.expectError(error.InvalidValue, apply(&settings, key, "-1"));
+        try apply(&settings, key, "0");
+        try apply(&settings, key, "100");
+    }
+    try apply(&settings, "ampeg_sustain", "1e38");
+    try apply(&settings, "amp_veltrack", "-1e38");
+    try std.testing.expectEqual(1, settings.sustain);
+    try std.testing.expectEqual(0, settings.velocity.tracking);
+}
+
+test "SFZ rejects excessive volume before converting decibels to gain" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try writeTestSample(tmp.dir);
+    inline for (.{ "volume", "global_volume" }) |key| {
+        inline for (.{ "1e38", "-1e38", "1e400", "nan", "inf" }) |value| {
+            try expectRejected(tmp.dir, "<region> sample=tone.wav " ++ key ++ "=" ++ value, 48_000, error.InvalidValue);
+        }
+    }
+}
+
+test "SFZ bounds total volume after global and local inheritance" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try writeTestSample(tmp.dir);
+    try expectRejected(tmp.dir, "<global> global_volume=60\n<region> sample=tone.wav volume=60", 48_000, error.InvalidValue);
+    var bank = try parse(std.testing.allocator, std.testing.io, tmp.dir, "<global> global_volume=2\n<region> sample=tone.wav volume=63", "Quiet take", 48_000);
+    defer bank.deinit();
+    try std.testing.expectApproxEqRel(std.math.pow(f32, 10, 65.0 / 20.0), bank.presets[0].regions[0].attenuation_gain, 1e-5);
 }
 
 test "SFZ global and group inheritance resolve into shared sample bank" {
@@ -292,7 +419,7 @@ test "SFZ global and group inheritance resolve into shared sample bank" {
     try std.testing.expectApproxEqAbs(@as(f32, 0.501187), r.attenuation_gain, 1e-5);
 }
 
-test "off-rate sample keeps its recorded frames and pays for it in tune" {
+test "off-rate sample keeps its recorded frames and native rate ratio" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     var wav_buf: [512]u8 = undefined;
@@ -304,11 +431,38 @@ test "off-rate sample keeps its recorded frames and pays for it in tune" {
     defer bank.deinit();
     // No resampling at load: the pool holds the file's own frames.
     try std.testing.expectEqual(frames.len, bank.sample_data.len);
-    // The region's tune is what makes the voice read those frames at 44.1k
-    // while the engine runs at 48k (soundfont_player.spawnVoice's `rate`).
     const r = bank.presets[0].regions[0];
-    const rate = std.math.pow(f64, 2.0, @as(f64, r.tune_semitones) * 100.0 / 1200.0);
+    const rate = r.rate_ratio * std.math.pow(f64, 2.0, r.tune_semitones / 12.0);
     try std.testing.expectApproxEqAbs(@as(f64, 44_100), rate * 48_000, 1e-8);
+}
+
+test "SFZ missing values cannot absorb the next region or its sample" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try writeTestSample(tmp.dir);
+    for ([_][]const u8{
+        "<region> sample= <region> sample=tone.wav",
+        "<region> sample=<region> sample=tone.wav",
+        "<region> sample=tone.wav tune= <region> sample=tone.wav",
+        "<region> sample=tone.wav tune= key=60",
+        "<region> sample=tone.wav tune= // no value",
+        "<group> group_label= <region> sample=tone.wav",
+    }) |text| try expectRejected(tmp.dir, text, 48_000, error.Malformed);
+    try expectRejected(tmp.dir, "<region> key=60 <region> sample=tone.wav", 48_000, error.MissingSample);
+}
+
+test "SFZ keeps adjacent regions on one line and accepts spaces around equals" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try writeTestSample(tmp.dir);
+    const text = "<global> volume = -3 <group> ampeg_decay=0.25 <region> key=60 sample=tone.wav <region> sample = tone.wav key = 61";
+    var bank = try parse(std.testing.allocator, std.testing.io, tmp.dir, text, "Pair", 48_000);
+    defer bank.deinit();
+    const regions = bank.presets[0].regions;
+    try std.testing.expectEqual(2, regions.len);
+    try std.testing.expectEqual(60, regions[0].root_key);
+    try std.testing.expectEqual(61, regions[1].root_key);
+    for (regions) |r| try std.testing.expectEqual(0.25, r.decay_s);
 }
 
 test "SFZ reads inline headers and several opcodes per line" {
@@ -327,6 +481,26 @@ test "SFZ reads inline headers and several opcodes per line" {
     try std.testing.expectEqual(@as(u8, 62), r.key_hi);
     try std.testing.expectEqual(@as(u8, 61), r.root_key);
     try std.testing.expectApproxEqAbs(@as(f32, 0.4), r.release_s, 1e-6);
+}
+
+test "SFZ drops regions with no playable frames, keys or velocities" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try writeTestSample(tmp.dir);
+    const text =
+        \\<region> sample=tone.wav offset=2
+        \\<region> sample=tone.wav offset=4294967295
+        \\<region> sample=tone.wav lokey=64 hikey=63
+        \\<region> sample=tone.wav lovel=100 hivel=80
+        \\<region> sample=tone.wav offset=1 loop_mode=loop_continuous loop_start=1 loop_end=4294967295
+    ;
+    var bank = try parse(std.testing.allocator, std.testing.io, tmp.dir, text, "Trim", 48_000);
+    defer bank.deinit();
+    try std.testing.expectEqual(1, bank.presets[0].regions.len);
+    try std.testing.expectEqual(1, bank.sample_data.len);
+    try std.testing.expect(!bank.presets[0].regions[0].loops);
+    try expectRejected(tmp.dir, "<region> sample=tone.wav offset=4294967295", 48_000, error.Empty);
+    try expectRejected(tmp.dir, "<region> sample=tone.wav offset=4294967296", 48_000, error.InvalidValue);
 }
 
 test "SFZ loop points land in the pool, offset and all" {
@@ -402,6 +576,10 @@ test "round-robin members all reach the bank, out-of-range ones do not" {
         \\<region> sample=rr.wav seq_length=2 seq_position=1
         \\<region> sample=rr.wav seq_length=2 seq_position=2
         \\<region> sample=rr.wav seq_length=2 seq_position=3
+        \\<region> sample=rr.wav seq_length=255 seq_position=65535
+        \\<region> sample=rr.wav seq_length=65535 seq_position=1
+        \\<region> sample=rr.wav seq_length=65535 seq_position=65535
+        \\<region> sample=rr.wav seq_length=0 seq_position=0
     , "Kalimba", 48_000);
     defer bank.deinit();
     // Position 3 of 2 can never come up in the player's rotation, so it is
