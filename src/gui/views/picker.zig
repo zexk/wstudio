@@ -245,7 +245,7 @@ pub fn drawInstrument(app: anytype) void {
     // same as the TUI's list - a multi-column card grid would make "down"
     // jump sideways instead.
     const width = overlayWidth();
-    groupHeader("internal", "");
+    if (items.len > 0) groupHeader("internal", "");
     for (items, 0..) |entry, i| {
         var id_buf: [48]u8 = undefined;
         const id = std.fmt.bufPrintZ(&id_buf, "instrument-card-{d}", .{i}) catch continue;
@@ -261,9 +261,7 @@ pub fn drawInstrument(app: anytype) void {
             return;
         }
     }
-    zgui.spacing();
-    groupHeader("external", "CLAP / VST3");
-    drawPluginScanButton(app);
+    if (!beginExternalGroup(app, "instruments", items.len, external_count, filter.len > 0)) return;
     var clipper = zgui.ListClipper.init();
     clipper.begin(@intCast(external_count), card_pitch);
     defer clipper.end();
@@ -285,7 +283,6 @@ pub fn drawInstrument(app: anytype) void {
             }
         }
     }
-    if (external_count == 0) emptyRow(items.len == 0 and filter.len > 0, filter, "No external instruments found");
 }
 
 pub fn drawFx(app: anytype) void {
@@ -294,7 +291,8 @@ pub fn drawFx(app: anytype) void {
     const filter = spectrum_ed.activeFilter(&app.core);
     const available = overlayWidth();
     const count = kinds.len;
-    const total_count = count + spectrum_ed.externalPickerCount(&app.core);
+    const external_count = spectrum_ed.externalPickerCount(&app.core);
+    const total_count = count + external_count;
     const searching = app.core.modal.mode == .search;
     const cursor = displayCursor(app.core.fx_picker_cursor, total_count, searching);
     if (!searching and total_count > 0) app.core.fx_picker_cursor = cursor;
@@ -303,7 +301,7 @@ pub fn drawFx(app: anytype) void {
     // Single column, matching the TUI list's flat j/k stepping - see
     // drawInstrument's comment above.
     const width = available;
-    groupHeader("internal", "");
+    if (count > 0) groupHeader("internal", "");
     for (0..count) |i| {
         const kind = kinds[i];
         var id_buf: [48]u8 = undefined;
@@ -315,10 +313,7 @@ pub fn drawFx(app: anytype) void {
             return;
         }
     }
-    zgui.spacing();
-    groupHeader("external", "CLAP / VST3");
-    drawPluginScanButton(app);
-    const external_count = total_count - count;
+    if (!beginExternalGroup(app, "effects", count, external_count, filter.len > 0)) return;
     var clipper = zgui.ListClipper.init();
     clipper.begin(@intCast(external_count), card_pitch);
     defer clipper.end();
@@ -340,7 +335,31 @@ pub fn drawFx(app: anytype) void {
             }
         }
     }
-    if (external_count == 0) emptyRow(total_count == 0 and filter.len > 0, filter, "No external effects found");
+}
+
+fn emptyPluginLabel(comptime noun: []const u8, internal_count: usize, filtered: bool) []const u8 {
+    if (!filtered) return "No external " ++ noun ++ " found";
+    if (internal_count == 0) return "No " ++ noun ++ " match this filter";
+    return "No external " ++ noun ++ " match this filter";
+}
+
+test "picker empty results distinguish filtered plugins from an empty catalog" {
+    try std.testing.expectEqualStrings("No external effects found", emptyPluginLabel("effects", 12, false));
+    try std.testing.expectEqualStrings("No external instruments match this filter", emptyPluginLabel("instruments", 1, true));
+    try std.testing.expectEqualStrings("No effects match this filter", emptyPluginLabel("effects", 0, true));
+}
+
+/// Keep rescan available even when a search has hidden every plugin.
+fn beginExternalGroup(app: anytype, comptime noun: []const u8, internal_count: usize, external_count: usize, filtered: bool) bool {
+    if (internal_count > 0) zgui.spacing();
+    if (external_count == 0) {
+        zgui.alignTextToFramePadding();
+        zgui.textColored(theme.fg2, "{s}", .{emptyPluginLabel(noun, internal_count, filtered)});
+    } else {
+        groupHeader("external", "CLAP / VST3");
+    }
+    drawPluginScanButton(app);
+    return external_count > 0;
 }
 
 fn drawPluginScanButton(app: anytype) void {
