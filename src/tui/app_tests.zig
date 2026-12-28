@@ -1306,6 +1306,31 @@ test "prompt behavior movement and deletion preserve UTF-8 in both prompts" {
     }
 }
 
+test "prompt behavior completes fixed options and optional track numbers" {
+    var app = try testApp();
+    defer app.deinit();
+    const cases = [_][2][]const u8{
+        .{ ":monitor au", "monitor auto " },
+        .{ ":ghost of", "ghost off " },
+        .{ ":audition on", "audition on " },
+        .{ ":punch  of", "punch  off " },
+        .{ ":automation-mode tou", "automation-mode touch " },
+        .{ ":arpeggiate u", "arpeggiate up " },
+        .{ ":track-instrument sy", "track-instrument synth " },
+        .{ ":track-instrument 1  sl", "track-instrument 1  slicer " },
+        .{ ":tempo-point 0 100 r", "tempo-point 0 100 ramp " },
+        .{ ":clip-fade 0 0 eq", "clip-fade 0 0 equal_power " },
+        .{ ":ctrl 1 tri", "ctrl 1 triangle " },
+        .{ ":tuning pyth", "tuning pythagorean " },
+    };
+    for (cases) |case| {
+        typeKeys(&app, case[0]);
+        app.handleKey(.tab, 0);
+        try std.testing.expectEqualStrings(case[1], app.modal.cmd_buf[0..app.modal.cmd_len]);
+        app.handleKey(.escape, 0);
+    }
+}
+
 test ":export-midi protects project and failed-write destinations" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

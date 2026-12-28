@@ -135,13 +135,67 @@ pub fn completeCommand(self: *App, direction: i32) void {
     self.cycleCompletion(0, buf, .command_name, name_buf[0..n], direction);
 }
 
+fn enumKeywords(comptime T: type) []const []const u8 {
+    const names = comptime blk: {
+        const tags = std.meta.tags(T);
+        var values: [tags.len][]const u8 = undefined;
+        for (tags, 0..) |tag, i| values[i] = @tagName(tag);
+        break :blk values;
+    };
+    return &names;
+}
+
+const instrument_names: []const []const u8 = &.{ "audio", "synth", "sampler", "drum", "slicer", "soundfont", "acoustic" };
+
+/// Complete the token at this argument position, leaving preceding fields
+/// and their exact spacing alone.
+fn keywordChoices(name: []const u8, prefix: []const u8) ?[]const []const u8 {
+    var words = std.mem.tokenizeScalar(u8, prefix, ' ');
+    const first = words.next();
+    const second = words.next();
+    const third = words.next();
+    if (words.next() != null) return null;
+    if (first == null) {
+        for ([_][]const u8{ "metronome", "punch", "ghost", "audition" }) |toggle| {
+            if (std.mem.eql(u8, name, toggle)) return &.{ "on", "off" };
+        }
+        if (std.mem.eql(u8, name, "monitor")) return &.{ "off", "auto", "on" };
+        if (std.mem.eql(u8, name, "automation-mode")) return enumKeywords(ws.dsp.automation.RecordMode);
+        if (std.mem.eql(u8, name, "tuning")) return enumKeywords(ws.dsp.tuning.Preset);
+        if (std.mem.eql(u8, name, "arpeggiate")) return &.{ "up", "down" };
+        if (std.mem.eql(u8, name, "resample")) return &.{ "off", "master" };
+        if (std.mem.eql(u8, name, "track-instrument")) return instrument_names;
+    } else if (second == null) {
+        if (std.mem.eql(u8, name, "ctrl")) return enumKeywords(ws.dsp.lfo.Shape);
+        if (std.mem.eql(u8, name, "track-group")) return &.{"none"};
+        if (std.mem.eql(u8, name, "track-instrument")) {
+            _ = std.fmt.parseInt(u16, first.?, 10) catch return null;
+            return instrument_names;
+        }
+    } else if (third == null) {
+        if (std.mem.eql(u8, name, "tempo-point")) return &.{ "step", "ramp" };
+        if (std.mem.eql(u8, name, "clip-fade")) return enumKeywords(ws.arrangement.FadeCurve);
+        if (std.mem.eql(u8, name, "track-send")) return &.{ "none", "master" };
+    } else {
+        if (std.mem.eql(u8, name, "automation-point")) return enumKeywords(ws.dsp.automation.Curve);
+        if (std.mem.eql(u8, name, "track-send") and !std.ascii.eqlIgnoreCase(third.?, "none")) return &.{ "pre", "post" };
+    }
+    return null;
+}
+
 /// Tab-completes the argument after `buf[0..name_end]` against a small
 /// fixed value set - drum-kit/synth-preset names, and short command
 /// keywords such as metronome on/off or take next/prev. Preset and kit
 /// names can contain spaces.
 pub fn completeArgument(self: *App, buf: []const u8, name_end: usize, direction: i32) void {
     const name = buf[0..name_end];
-    const arg = buf[name_end + 1 ..];
+    const arg = std.mem.trimStart(u8, buf[name_end + 1 ..], " ");
+    const start = buf.len - arg.len;
+    const token = if (std.mem.lastIndexOfScalar(u8, arg, ' ')) |sp| sp + 1 else 0;
+    if (keywordChoices(name, arg[0..token])) |choices| {
+        self.cycleCompletion(start + token, arg[token..], .keyword, choices, direction);
+        return;
+    }
     var name_buf: [cmds_cap][]const u8 = undefined;
     const active = commands_load.activeScope(self);
     if (std.mem.eql(u8, name, "drum-kit") or (std.mem.eql(u8, name, "preset") and active == .drum)) {
@@ -156,7 +210,7 @@ pub fn completeArgument(self: *App, buf: []const u8, name_end: usize, direction:
             name_buf[n] = v.name;
             n += 1;
         }
-        self.cycleCompletion(name_end + 1, arg, .drum_kit, name_buf[0..n], direction);
+        self.cycleCompletion(start, arg, .drum_kit, name_buf[0..n], direction);
     } else if (std.mem.eql(u8, name, "synth-preset") or (std.mem.eql(u8, name, "preset") and active == .synth)) {
         var n: usize = 0;
         for (self.user_synth_presets.items) |p| {
@@ -169,27 +223,25 @@ pub fn completeArgument(self: *App, buf: []const u8, name_end: usize, direction:
             name_buf[n] = p.name;
             n += 1;
         }
-        self.cycleCompletion(name_end + 1, arg, .synth_preset, name_buf[0..n], direction);
+        self.cycleCompletion(start, arg, .synth_preset, name_buf[0..n], direction);
     } else if (std.mem.eql(u8, name, "library") or (std.mem.eql(u8, name, "preset") and active == .acoustic)) {
         const ids = std.meta.tags(ws.dsp.builtin_library.Id);
         for (ids, 0..) |id, i| name_buf[i] = @tagName(id);
-        self.cycleCompletion(name_end + 1, arg, .library, name_buf[0..ids.len], direction);
+        self.cycleCompletion(start, arg, .library, name_buf[0..ids.len], direction);
     } else if (std.mem.eql(u8, name, "euclid")) {
         var n: usize = 0;
         for (commands.euclid_presets) |preset| {
             name_buf[n] = preset.name;
             n += 1;
         }
-        self.cycleCompletion(name_end + 1, arg, .euclid, name_buf[0..n], direction);
-    } else if (std.mem.eql(u8, name, "metronome")) {
-        self.cycleCompletion(name_end + 1, arg, .metronome, &.{ "on", "off" }, direction);
+        self.cycleCompletion(start, arg, .euclid, name_buf[0..n], direction);
     } else if (std.mem.eql(u8, name, "take")) {
-        self.cycleCompletion(name_end + 1, arg, .take, &.{ "next", "prev" }, direction);
+        self.cycleCompletion(start, arg, .take, &.{ "next", "prev" }, direction);
     } else if (std.mem.eql(u8, name, "comp")) {
-        self.cycleCompletion(name_end + 1, arg, .comp_take, &.{ "1", "2", "3", "4", "5", "6", "7", "8" }, direction);
+        self.cycleCompletion(start, arg, .comp_take, &.{ "1", "2", "3", "4", "5", "6", "7", "8" }, direction);
     } else if (std.mem.eql(u8, name, "scale") or std.mem.eql(u8, name, "snap-scale")) {
         // A root followed by a space narrows the next token to scale types.
-        const first = std.mem.trimStart(u8, arg, " ");
+        const first = arg;
         if (std.mem.indexOfScalar(u8, first, ' ')) |sp| {
             if (ws.theory.parsePitchClass(first[0..sp]) == null) return;
             const rest = std.mem.trimStart(u8, first[sp..], " ");
@@ -228,7 +280,7 @@ pub fn completeArgument(self: *App, buf: []const u8, name_end: usize, direction:
             name_buf[n] = @tagName(t);
             n += 1;
         }
-        self.cycleCompletion(name_end + 1, arg, .colorscheme, name_buf[0..n], direction);
+        self.cycleCompletion(start, arg, .colorscheme, name_buf[0..n], direction);
     }
 }
 
