@@ -768,8 +768,11 @@ pub fn cmdTuning(app: *App, args: []const u8) void {
         }
     else
         app.session.project.tuning.root;
-    app.session.setTuning(preset.tuning(root));
-    app.dirty = true;
+    const next = preset.tuning(root);
+    if (!std.meta.eql(next, app.session.project.tuning)) {
+        history.push(app, .{ .tuning = app.session.project.tuning });
+        app.session.setTuning(next);
+    }
     app.setStatus("tuning: {s}, root {s}", .{ preset.label(), theory.pitchClassName(root) });
 }
 

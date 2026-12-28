@@ -10667,6 +10667,36 @@ test ":snap-scale pulls off-scale notes onto the nearest tone, and sets the scal
     try expectUndoRedo(&app, before);
 }
 
+test "tuning undo and redo restore every pitched instrument" {
+    var app = try testApp();
+    defer app.deinit();
+    try app.session.setInstrument(2, .soundfont);
+    try app.session.setInstrument(try app.session.addTrack("acoustic"), .acoustic);
+    for ([_][]const u8{ "tuning just_major D", "tuning pythagorean", "tuning equal C" }) |command| {
+        const before = try savedProject(&app);
+        defer std.testing.allocator.free(before);
+        const old = app.session.project.tuning;
+        commands.run(&app, command);
+        try expectReopen(&app);
+        const edited = try savedProject(&app);
+        defer std.testing.allocator.free(edited);
+        const next = app.session.project.tuning;
+        try std.testing.expect(!std.meta.eql(old, next));
+        history.doUndo(&app);
+        try expectSavedProject(&app, before);
+        for (app.session.racks.items) |rack| switch (rack.instrument) {
+            inline .poly_synth, .sampler, .soundfont, .acoustic => |*inst| try std.testing.expectEqualDeep(old, inst.tuning),
+            else => unreachable,
+        };
+        history.doRedo(&app);
+        try expectSavedProject(&app, edited);
+        for (app.session.racks.items) |rack| switch (rack.instrument) {
+            inline .poly_synth, .sampler, .soundfont, .acoustic => |*inst| try std.testing.expectEqualDeep(next, inst.tuning),
+            else => unreachable,
+        };
+    }
+}
+
 test ":snap-scale and :scale undo and redo changes that move no notes" {
     var app = try pianoRollApp();
     defer app.deinit();

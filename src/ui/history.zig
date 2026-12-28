@@ -1183,6 +1183,11 @@ fn applyEntry(app: *App, entry: undo_mod.Entry) ?undo_mod.Entry {
             if (app.session.song_mode) app.session.rebuildSongData();
             return displaced;
         },
+        .tuning => |t| {
+            const displaced = app.session.project.tuning;
+            app.session.setTuning(t);
+            return .{ .tuning = displaced };
+        },
         .scale => |scale| {
             const displaced = app.session.project.scale;
             app.session.project.scale = scale;

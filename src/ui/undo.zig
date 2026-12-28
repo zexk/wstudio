@@ -401,6 +401,7 @@ pub const Entry = union(enum) {
     /// snapshotting every lane to undo one marker would be wasteful.
     sections: []Section,
     scale: ?ws.theory.Scale,
+    tuning: ws.dsp.tuning.Tuning,
     loop: struct { enabled: bool, start: u32, end: u32, start_pending: bool },
     tempo: struct { bpm: f64, points: std.ArrayList(TempoPoint) },
     meter: struct { numerator: u8, denominator: u8, points: std.ArrayList(ws.time_map.MeterPoint) },
@@ -450,7 +451,7 @@ pub const Entry = union(enum) {
                 allocator.free(s);
             },
             .fx => |*f| f.deinit(allocator),
-            .scale, .loop, .param_nudge, .drum_spread => {},
+            .scale, .tuning, .loop, .param_nudge, .drum_spread => {},
             inline .tempo, .meter => |*map| map.points.deinit(allocator),
             .sample_bank => |*s| s.bank.deinit(allocator),
             .wavetable => |*w| ws.dsp.wavetable.deinit(&w.table, allocator),
@@ -474,6 +475,7 @@ pub const Entry = union(enum) {
             .lane, .lanes => "clip",
             .sections => "section",
             .scale => "scale",
+            .tuning => "tuning",
             .loop => "loop",
             .tempo => "tempo",
             .meter => "meter",
@@ -704,7 +706,7 @@ fn retargetStack(stack: *std.ArrayListUnmanaged(Entry), allocator: std.mem.Alloc
                 ml.lanes.shrinkRetainingCapacity(kept);
                 if (kept == 0) keep = false;
             },
-            .sections, .scale, .loop, .tempo, .meter, .modulation => {},
+            .sections, .scale, .tuning, .loop, .tempo, .meter, .modulation => {},
             .param_nudge => |*p| if (remap.apply(p.track)) |nt| { p.track = nt; } else { keep = false; },
             inline .sample_bank, .wavetable, .clip_name, .macro_name => |*w| if (remap.apply(w.track)) |nt| { w.track = nt; } else { keep = false; },
             .mod_target => |*m| if (remap.apply(m.track)) |nt| { m.track = nt; } else { keep = false; },
