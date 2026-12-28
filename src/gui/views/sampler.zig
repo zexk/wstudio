@@ -766,6 +766,27 @@ fn sliceColumn(app: anytype, sl: *const ws.dsp.Slicer, norm: f32, band: waveform
     return null;
 }
 
+fn sliceAt(slices: []const ws.dsp.Pad, selected: usize, norm: f32) ?usize {
+    for (1..slices.len + 1) |offset| {
+        const index = (selected + offset) % slices.len;
+        const slice = &slices[index];
+        if (norm >= slice.start_norm and norm < slice.end_norm) return index;
+    }
+    return null;
+}
+
+test "GUI slice overview previews the next overlapping slice and skips gaps" {
+    const slices = [_]ws.dsp.Pad{
+        .{ .samples = &.{}, .start_norm = 0.5, .end_norm = 1 },
+        .{ .samples = &.{}, .start_norm = 0.25, .end_norm = 0.75 },
+    };
+    try std.testing.expectEqual(null, sliceAt(&.{}, 0, 0.5));
+    try std.testing.expectEqual(null, sliceAt(&slices, 0, 0.1));
+    try std.testing.expectEqual(1, sliceAt(&slices, 0, 0.5).?);
+    try std.testing.expectEqual(0, sliceAt(&slices, 1, 0.5).?);
+    try std.testing.expectEqual(0, sliceAt(&slices, 0, 0.75).?);
+}
+
 /// The whole clip with its cuts, for the slicer grid. A click selects the
 /// slice under the mouse; clicking again walks through overlapping ones.
 pub fn drawSliceOverview(app: anytype, sl: *const ws.dsp.Slicer, height: f32) void {
@@ -788,6 +809,21 @@ pub fn drawSliceOverview(app: anytype, sl: *const ws.dsp.Slicer, height: f32) vo
     }
 
     const selected = app.core.slicer_cursor[0];
+    if (zgui.isItemHovered(.{}) or clicked) {
+        const norm = std.math.clamp((zgui.getMousePos()[0] - origin[0]) / width, 0, 1);
+        if (sliceAt(sl.slices[0..sl.slice_count], selected, norm)) |index| {
+            zgui.setMouseCursor(.hand);
+            if (clicked) app.core.slicer_cursor[0] = @intCast(index);
+            if (index != selected) {
+                const slice = &sl.slices[index];
+                draw_list.addRectFilled(.{
+                    .pmin = .{ origin[0] + slice.start_norm * width, origin[1] },
+                    .pmax = .{ origin[0] + slice.end_norm * width, origin[1] + height },
+                    .col = style.color(.{ theme.audio[0], theme.audio[1], theme.audio[2], 0.18 }),
+                });
+            }
+        }
+    }
     if (selected < sl.slice_count) {
         const slice = sl.slices[selected];
         draw_list.addRectFilled(.{
@@ -805,17 +841,6 @@ pub fn drawSliceOverview(app: anytype, sl: *const ws.dsp.Slicer, height: f32) vo
         wave.column(origin[0] + norm * width, column_w, @max(1, peak * column.gain * height / 2 * 0.94), column.color);
     }
     drawSliceBoundaries(sl, selected, draw_list, origin, width, height, false);
-
-    if (clicked and sl.slice_count > 0) {
-        const norm = std.math.clamp((zgui.getMousePos()[0] - origin[0]) / width, 0, 1);
-        for (1..@as(usize, sl.slice_count) + 1) |offset| {
-            const index = (selected + offset) % sl.slice_count;
-            const slice = sl.slices[index];
-            if (norm < slice.start_norm or norm >= slice.end_norm) continue;
-            app.core.slicer_cursor[0] = @intCast(index);
-            break;
-        }
-    }
 }
 
 fn drawSliceBoundaries(slicer: *const ws.dsp.Slicer, selected: usize, draw_list: zgui.DrawList, origin: [2]f32, width: f32, height: f32, editing: bool) void {
