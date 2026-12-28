@@ -350,6 +350,7 @@ pub const Entry = union(enum) {
     meter: struct { numerator: u8, denominator: u8, points: std.ArrayList(ws.time_map.MeterPoint) },
     fx: FxState,
     param_nudge: ParamNudgeState,
+    sample_bank: struct { track: u16, bank: ws.dsp.SoundfontPlayer.Bank },
     wavetable: struct {
         track: u16,
         slot: ws.dsp.PolySynth.OscSlot,
@@ -386,6 +387,7 @@ pub const Entry = union(enum) {
             .fx => |*f| f.deinit(allocator),
             .scale, .loop, .param_nudge, .drum_spread => {},
             inline .tempo, .meter => |*map| map.points.deinit(allocator),
+            .sample_bank => |*s| s.bank.deinit(allocator),
             .wavetable => |*w| ws.dsp.wavetable.deinit(&w.table, allocator),
             .mod_target => {},
             .swing => {},
@@ -410,6 +412,7 @@ pub const Entry = union(enum) {
             .meter => "meter",
             .fx => "fx",
             .param_nudge => "param",
+            .sample_bank => "sample bank",
             .wavetable => "wavetable",
             .mod_target => "mod target",
             .swing => "swing",
@@ -616,7 +619,7 @@ fn retargetStack(stack: *std.ArrayListUnmanaged(Entry), allocator: std.mem.Alloc
             },
             .sections, .scale, .loop, .tempo, .meter => {}, // arrangement-wide, names no track
             .param_nudge => |*p| if (remap.apply(p.track)) |nt| { p.track = nt; } else { keep = false; },
-            .wavetable => |*w| if (remap.apply(w.track)) |nt| { w.track = nt; } else { keep = false; },
+            inline .sample_bank, .wavetable => |*w| if (remap.apply(w.track)) |nt| { w.track = nt; } else { keep = false; },
             .mod_target => |*m| if (remap.apply(m.track)) |nt| { m.track = nt; } else { keep = false; },
             .swing => |*s| if (remap.apply(s.track)) |nt| { s.track = nt; } else { keep = false; },
             .mixer => |*m| switch (m.target) {

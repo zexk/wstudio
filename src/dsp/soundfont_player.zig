@@ -162,34 +162,49 @@ pub const SoundfontPlayer = struct {
     /// The prior font/source bytes are freed only after the new ones parse
     /// successfully, so a bad file leaves the player exactly as it was.
     pub fn loadSf2(self: *SoundfontPlayer, bytes: []const u8) !void {
-        var parsed = try SoundFont.parse(self.allocator, bytes, self.sample_rate);
-        errdefer parsed.deinit();
-        const owned_bytes = try self.allocator.dupe(u8, bytes);
-        errdefer self.allocator.free(owned_bytes);
-
-        while (!self.font_lock.tryLock()) std.atomic.spinLoopHint();
-        if (self.font) |*old| old.deinit();
-        self.allocator.free(self.source_bytes);
-        self.font = parsed;
-        self.source_bytes = owned_bytes;
-        self.builtin = null;
-        self.preset_index = 0;
-        for (&self.voices) |*v| v.active = false;
-        self.font_lock.unlock();
+        var old = try self.replaceSf2(bytes);
+        old.deinit(self.allocator);
     }
 
     pub fn loadBuiltin(self: *SoundfontPlayer, io: std.Io, id: builtin_library.Id) !void {
-        var parsed = try builtin_library.load(self.allocator, io, id, self.sample_rate);
+        var old = try self.replaceBuiltin(io, id);
+        old.deinit(self.allocator);
+    }
+
+    /// Move the displaced bank into history without copying decoded samples.
+    pub const Bank = struct {
+        font: ?SoundFont,
+        source_bytes: []u8 = &.{},
+        builtin: ?builtin_library.Id = null,
+        preset_index: u16 = 0,
+
+        pub fn deinit(self: *Bank, allocator: std.mem.Allocator) void {
+            if (self.font) |*font| font.deinit();
+            allocator.free(self.source_bytes);
+        }
+    };
+
+    pub fn replaceSf2(self: *SoundfontPlayer, bytes: []const u8) !Bank {
+        var parsed = try SoundFont.parse(self.allocator, bytes, self.sample_rate);
         errdefer parsed.deinit();
+        return self.replaceBank(.{ .font = parsed, .source_bytes = try self.allocator.dupe(u8, bytes) });
+    }
+
+    pub fn replaceBuiltin(self: *SoundfontPlayer, io: std.Io, id: builtin_library.Id) !Bank {
+        const parsed = try builtin_library.load(self.allocator, io, id, self.sample_rate);
+        return self.replaceBank(.{ .font = parsed, .builtin = id });
+    }
+
+    pub fn replaceBank(self: *SoundfontPlayer, bank: Bank) Bank {
         while (!self.font_lock.tryLock()) std.atomic.spinLoopHint();
-        if (self.font) |*old| old.deinit();
-        self.allocator.free(self.source_bytes);
-        self.font = parsed;
-        self.source_bytes = &.{};
-        self.builtin = id;
-        self.preset_index = 0;
+        defer self.font_lock.unlock();
+        const old = Bank{ .font = self.font, .source_bytes = self.source_bytes, .builtin = self.builtin, .preset_index = self.preset_index };
+        self.font = bank.font;
+        self.source_bytes = bank.source_bytes;
+        self.builtin = bank.builtin;
+        self.preset_index = bank.preset_index;
         for (&self.voices) |*v| v.active = false;
-        self.font_lock.unlock();
+        return old;
     }
 
     // -----------------------------------------------------------------------

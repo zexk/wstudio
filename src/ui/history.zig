@@ -1034,6 +1034,14 @@ fn applyEntry(app: *App, entry: undo_mod.Entry) ?undo_mod.Entry {
             }
             return .{ .param_nudge = displaced };
         },
+        .sample_bank => |s| {
+            if (s.track >= app.session.racks.items.len) return null;
+            const sf = switch (app.session.racks.items[s.track].instrument) {
+                .soundfont, .acoustic => |*player| player,
+                else => return null,
+            };
+            return .{ .sample_bank = .{ .track = s.track, .bank = sf.replaceBank(s.bank) } };
+        },
         .wavetable => |w| {
             if (w.track >= app.session.racks.items.len) return null;
             const inst = &app.session.racks.items[w.track].instrument;

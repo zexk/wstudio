@@ -524,11 +524,12 @@ pub fn loadSoundfontFromPath(app: *App, path: []const u8) void {
     };
     const data = readFileForLoad(app, "load", path) orelse return;
     defer app.allocator.free(data);
-    sf.loadSf2(data) catch |e| {
+    const track = cursorSoundfontTrack(app).?;
+    const old = sf.replaceSf2(data) catch |e| {
         app.setStatus("load: parse error: {s}", .{@errorName(e)});
         return;
     };
-    app.dirty = true;
+    history.push(app, .{ .sample_bank = .{ .track = @intCast(track), .bank = old } });
     if (sf.presetCount() == 0) {
         app.setStatus("soundfont loaded: {s} (no presets found)", .{std.fs.path.basename(path)});
     } else {
@@ -544,23 +545,16 @@ pub fn cmdLibrary(app: *App, args: []const u8) void {
         app.setStatus("library: select an acoustic track first", .{});
         return;
     };
-    const sf = switch (app.session.racks.items[track].instrument) {
-        .acoustic => |*player| player,
-        else => {
-            app.setStatus("library: select an acoustic track first", .{});
-            return;
-        },
-    };
+    if (app.session.racks.items[track].instrument != .acoustic) {
+        app.setStatus("library: select an acoustic track first", .{});
+        return;
+    }
     const name = std.mem.trim(u8, args, " ");
     const id = std.meta.stringToEnum(ws.dsp.builtin_library.Id, name) orelse {
         app.setStatus("usage: library <" ++ ws.dsp.builtin_library.id_names ++ ">", .{});
         return;
     };
-    sf.loadBuiltin(app.io, id) catch |err| {
-        app.setStatus("library: {s}", .{@errorName(err)});
-        return;
-    };
-    app.dirty = true;
+    if (!preset_ed.loadLibrary(app, @intCast(track), id)) return;
     app.setStatus("library loaded: {s}", .{id.label()});
 }
 

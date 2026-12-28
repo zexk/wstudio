@@ -454,6 +454,18 @@ pub fn handleKey(app: *App, key: modal_mod.Key) void {
     }
 }
 
+pub fn loadLibrary(app: *App, track: u16, id: ws.dsp.builtin_library.Id) bool {
+    if (track >= app.session.racks.items.len or app.session.racks.items[track].instrument != .acoustic) return false;
+    const sf = &app.session.racks.items[track].instrument.acoustic;
+    if (sf.builtin == id and sf.font != null) return true;
+    const old = sf.replaceBuiltin(app.io, id) catch |err| {
+        app.setStatus("library: {s}", .{@errorName(err)});
+        return false;
+    };
+    history.push(app, .{ .sample_bank = .{ .track = track, .bank = old } });
+    return true;
+}
+
 pub fn auditionSelected(app: *App) void {
     var buf: [max_display_rows]DisplayRow = undefined;
     const chosen = selectedEntry(buildDisplayRows(app, &buf), app.preset_picker_cursor) orelse return;
@@ -484,12 +496,7 @@ pub fn auditionSelected(app: *App) void {
         return;
     }
     if (chosen.source == .library) {
-        const sf = targetSoundfont(app) orelse return;
-        sf.loadBuiltin(app.io, chosen.source.library) catch |e| {
-            app.setStatus("library: {s}", .{@errorName(e)});
-            return;
-        };
-        app.dirty = true;
+        if (!loadLibrary(app, app.preset_picker_track, chosen.source.library)) return;
         app.playNote(app.preset_picker_track, app.piano_cursor_pitch, app.now_ns);
         app.setStatus("audition: {s}", .{chosen.name});
         return;
@@ -709,11 +716,7 @@ pub fn applySelected(app: *App) void {
             }
         },
         .library => |id| {
-            const sf = targetSoundfont(app) orelse return;
-            sf.loadBuiltin(app.io, id) catch |e| {
-                app.setStatus("library: {s}", .{@errorName(e)});
-                return;
-            };
+            if (!loadLibrary(app, app.preset_picker_track, id)) return;
             app.setStatus("library: {s}", .{id.label()});
         },
     }

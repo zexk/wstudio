@@ -12765,6 +12765,56 @@ test "f in the drum grid opens the kit picker and enter regenerates the pads" {
     try std.testing.expect(std.mem.indexOf(u8, status, "analog") != null);
 }
 
+test "sample bank undo and redo restore a replaced SoundFont" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try redirectHome(&tmp);
+    var app = try App.init(std.testing.allocator, std.testing.io);
+    defer app.deinit();
+    try app.session.setInstrument(0, .soundfont);
+    const sf2 = try ws.dsp.soundfont.buildTestSf2(std.testing.allocator, false, app.session.project.sample_rate);
+    defer std.testing.allocator.free(sf2);
+    try app.session.racks.items[0].instrument.soundfont.loadSf2(sf2);
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
+    var path_buf: [128]u8 = undefined;
+    const path = try std.fmt.bufPrint(&path_buf, ".zig-cache/tmp/{s}/new.sf2", .{&tmp.sub_path});
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "new.sf2", .data = "bad" });
+    commands_load.loadSoundfontFromPath(&app, path);
+    try std.testing.expectEqual(@as(usize, 0), app.history.undo_stack.items.len);
+    try expectSavedProject(&app, before);
+    const next = try ws.dsp.soundfont.buildTestSf2(std.testing.allocator, true, app.session.project.sample_rate);
+    defer std.testing.allocator.free(next);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "new.sf2", .data = next });
+    commands_load.loadSoundfontFromPath(&app, path);
+    try expectUndoRedo(&app, before);
+}
+
+test "sample bank undo and redo restore acoustic commands and picker choices" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try redirectHome(&tmp);
+    var app = try App.init(std.testing.allocator, std.testing.io);
+    defer app.deinit();
+    try app.session.setInstrument(0, .acoustic);
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
+    commands.run(&app, "library harpsichord");
+    try expectUndoRedo(&app, before);
+    for ([_]ws.dsp.builtin_library.Id{ .recorder, .harpsichord }, 0..) |id, i| {
+        const original = try savedProject(&app);
+        defer std.testing.allocator.free(original);
+        preset_ed.open(&app, .acoustic, 0);
+        app.preset_picker_cursor = @intFromEnum(id);
+        if (i == 0) {
+            preset_ed.auditionSelected(&app);
+            app.handleKey(.escape, 0);
+        } else preset_ed.applySelected(&app);
+        try std.testing.expectEqual(id, app.session.racks.items[0].instrument.acoustic.builtin.?);
+        try expectUndoRedo(&app, original);
+    }
+}
+
 test "f on an acoustic track lists the bundled library" {
     var app = try testApp();
     defer app.deinit();
