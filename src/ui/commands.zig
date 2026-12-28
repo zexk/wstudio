@@ -157,7 +157,7 @@ pub const cmds: []const cmd_mod.Def = &.{
     .{ .name = "group-del",   .desc = "<n>  delete group n (members fall back to the master mix)", .run = wrap(commands_tracks.cmdGroupDel) },
     .{ .name = "group-fx",    .desc = "<n>  open group n's FX chain", .run = wrap(commands_tracks.cmdGroupFx) },
     .{ .name = "track-group", .desc = "<track> <group|none>  assign (or clear) which group a track submixes through", .run = wrap(commands_tracks.cmdTrackGroup) },
-    .{ .name = "track-send",  .desc = "<track> <slot> none|master|<group> [<dB>]  set (or clear) a track's parallel aux send", .run = wrap(commands_tracks.cmdTrackSend) },
+    .{ .name = "track-send",  .desc = "<track> <slot> none|master|<group> [pre|post] [<dB>]  set (or clear) a track's parallel aux send", .run = wrap(commands_tracks.cmdTrackSend) },
     .{ .name = "ctrl",        .desc = "[<n> [shape] [beats] [depth] [phase]]  list, create or retune a modulation controller", .run = wrap(commands_tracks.cmdController) },
     .{ .name = "ctrl-bind",   .desc = "<n>  wire controller n to the param under the open editor's cursor", .run = wrap(commands_tracks.cmdControllerBind) },
     .{ .name = "ctrl-clear",  .desc = "<n>  free controller n and every knob it drives", .run = wrap(commands_tracks.cmdControllerClear) },

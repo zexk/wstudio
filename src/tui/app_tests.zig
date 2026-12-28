@@ -945,6 +945,20 @@ test "argument audit cc-clear accepts only MIDI numbers" {
     try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], "CC127") != null);
 }
 
+test "argument audit send destinations require complete arguments" {
+    var app = try testApp();
+    defer app.deinit();
+    const send = &app.session.project.tracks.items[0].sends[0];
+    commands.run(&app, "track-send 1 1 master pre -9");
+    try std.testing.expect(send.*.?.pre_fader);
+    commands.run(&app, "track-send 1 1 none 5");
+    try std.testing.expect(send.* != null);
+    commands.run(&app, "track-send 1    1  master post  -3");
+    try std.testing.expect(!send.*.?.pre_fader);
+    commands.run(&app, "track-send 1 1 none");
+    try std.testing.expect(send.* == null);
+}
+
 test ":export-midi protects project and failed-write destinations" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

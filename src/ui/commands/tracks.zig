@@ -392,7 +392,7 @@ pub fn cmdTrackGroup(app: *App, args: []const u8) void {
 /// tap alongside the track's one primary route (`:track-group`/ungrouped).
 /// Slot is 1-based, same convention as track/group numbers throughout.
 pub fn cmdTrackSend(app: *App, args: []const u8) void {
-    var it = std.mem.splitScalar(u8, std.mem.trim(u8, args, " "), ' ');
+    var it = std.mem.tokenizeScalar(u8, args, ' ');
     const track_str = it.next() orelse "";
     const slot_str = it.next() orelse "";
     const target_str = it.next() orelse "";
@@ -421,18 +421,21 @@ pub fn cmdTrackSend(app: *App, args: []const u8) void {
     const slot = slot_1 - 1;
 
     if (std.ascii.eqlIgnoreCase(target_str, "none")) {
+        if (it.next() != null) {
+            app.setStatus("track-send: too many arguments", .{});
+            return;
+        }
         app.session.clearTrackSend(track_idx, slot);
         app.dirty = true;
         app.setStatus("track {d} send {d}: cleared", .{ track_1, slot_1 });
         return;
     }
 
-    var rest = std.mem.tokenizeScalar(u8, it.rest(), ' ');
-    const first = rest.next();
+    const first = it.next();
     const pre_fader = if (first) |word| std.ascii.eqlIgnoreCase(word, "pre") else false;
     const post_fader = if (first) |word| std.ascii.eqlIgnoreCase(word, "post") else false;
-    const level_str = if (pre_fader or post_fader) rest.next() else first;
-    if (rest.next() != null) {
+    const level_str = if (pre_fader or post_fader) it.next() else first;
+    if (it.next() != null) {
         app.setStatus("track-send: too many arguments", .{});
         return;
     }
