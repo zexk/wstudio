@@ -373,6 +373,12 @@ pub fn draw(app: anytype) void {
     draw_list.addRectFilled(.{ .pmin = origin, .pmax = .{ origin[0] + gutter_w, origin[1] + ruler_h }, .col = color(theme.bg2) });
 
     const key_label = keyLabelLayout(row_h, zgui.getFontSize());
+    // Keep the keyboard's light and dark keys in the same order when the
+    // rest of the interface switches polarity.
+    const accidental = if (theme.light) theme.fg1 else theme.bg1;
+    const natural = if (theme.light) theme.bg1 else theme.fg1;
+    const dark = if (theme.light) theme.fg0 else theme.bg0;
+    const light = if (theme.light) theme.bg0 else theme.fg0;
     zgui.pushFont(null, key_label.size);
     for (0..row_count) |row| {
         const pitch = rowPitch(top_pitch, row) orelse break;
@@ -386,14 +392,14 @@ pub fn draw(app: anytype) void {
             .unscaled_black => theme.bg1,
         };
         draw_list.addRectFilled(.{ .pmin = .{ grid_x, y }, .pmax = .{ origin[0] + canvas_w, y + row_h }, .col = color(row_color) });
-        const key_color = if (black) theme.bg1 else theme.fg1;
+        const key_color = if (black) accidental else natural;
         draw_list.addRectFilled(.{ .pmin = .{ origin[0], y }, .pmax = .{ grid_x, y + row_h }, .col = color(key_color) });
-        if (black) draw_list.addRectFilled(.{ .pmin = .{ origin[0], y + 1 }, .pmax = .{ origin[0] + 37, y + row_h - 1 }, .col = color(theme.bg0) });
+        if (black) draw_list.addRectFilled(.{ .pmin = .{ origin[0], y + 1 }, .pmax = .{ origin[0] + 37, y + row_h - 1 }, .col = color(dark) });
         draw_list.addLine(.{ .p1 = .{ origin[0], y + row_h }, .p2 = .{ origin[0] + canvas_w, y + row_h }, .col = color(theme.line), .thickness = if (@mod(pitch, 12) == 0) 1.5 else 1 });
         var note_buf: [5]u8 = undefined;
         const note_name = ws.midi.noteName(pitch, &note_buf);
         const label_x = grid_x - zgui.calcTextSize(note_name, .{})[0] - 4;
-        draw_list.addText(.{ label_x, y + key_label.inset }, color(if (black) theme.fg0 else theme.bg0), "{s}", .{note_name});
+        draw_list.addText(.{ label_x, y + key_label.inset }, color(if (black) light else dark), "{s}", .{note_name});
     }
     zgui.popFont();
 
