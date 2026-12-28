@@ -12765,6 +12765,40 @@ test "f in the drum grid opens the kit picker and enter regenerates the pads" {
     try std.testing.expect(std.mem.indexOf(u8, status, "analog") != null);
 }
 
+test "SoundFont preset undo covers commands, picker selection and audition" {
+    var app = try testApp();
+    defer app.deinit();
+    try app.session.setInstrument(0, .soundfont);
+    const sf2 = try ws.dsp.soundfont.buildTestSf2Programs(std.testing.allocator, false, app.session.project.sample_rate, &.{ 5, 37 });
+    defer std.testing.allocator.free(sf2);
+    const sf = &app.session.racks.items[0].instrument.soundfont;
+    try sf.loadSf2(sf2);
+    commands.run(&app, "sf-preset 0 99");
+    commands.run(&app, "preset 0 5");
+    try std.testing.expectEqual(@as(usize, 0), app.history.undo_stack.items.len);
+    for (0..3) |edit| {
+        const before = try savedProject(&app);
+        defer std.testing.allocator.free(before);
+        switch (edit) {
+            0 => commands.run(&app, "sf-preset 0 37"),
+            1 => {
+                preset_ed.open(&app, .soundfont, 0);
+                app.preset_picker_cursor = 0;
+                preset_ed.applySelected(&app);
+            },
+            else => {
+                preset_ed.open(&app, .soundfont, 0);
+                app.preset_picker_cursor = 1;
+                preset_ed.auditionSelected(&app);
+                app.handleKey(.escape, 0);
+            },
+        }
+        try std.testing.expectEqual(@as(u16, if (edit == 1) 0 else 1), sf.preset_index);
+        try expectReopen(&app);
+        try expectParamUndoRedo(&app, before);
+    }
+}
+
 test "sample bank undo and redo restore a replaced SoundFont" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

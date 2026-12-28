@@ -885,6 +885,10 @@ const TestBuilder = struct {
 /// dsp/soundfont_player.zig's - can build a real, spec-legal fixture
 /// without duplicating this ~150 lines of hand-rolled RIFF writing.
 pub fn buildTestSf2(allocator: std.mem.Allocator, loop: bool, sample_rate: u32) ![]u8 {
+    return buildTestSf2Programs(allocator, loop, sample_rate, &.{5});
+}
+
+pub fn buildTestSf2Programs(allocator: std.mem.Allocator, loop: bool, sample_rate: u32, programs: []const u16) ![]u8 {
     // 200 frames of a simple ramp so playback tests can assert non-silence
     // and loop wrap-around cheaply.
     const frame_count: usize = 200;
@@ -941,34 +945,32 @@ pub fn buildTestSf2(allocator: std.mem.Allocator, loop: bool, sample_rate: u32) 
     try inst.writeName20("EOI");
     try inst.writeU16(1); // terminal: ibag has 1 real zone
 
-    // pgen: one preset zone naming the instrument.
+    // Each program has one zone pointing at the same instrument.
     var pgen: TestBuilder = .{ .allocator = allocator };
     defer pgen.deinit();
-    try pgen.writeU16(gen_instrument);
-    try pgen.writeU16(0);
-
-    // pbag: zone 0 + terminal.
     var pbag: TestBuilder = .{ .allocator = allocator };
     defer pbag.deinit();
-    try pbag.writeU16(0);
-    try pbag.writeU16(0);
-    try pbag.writeU16(1);
-    try pbag.writeU16(0);
-
-    // phdr: one preset (bank 0, program 5) + terminal.
     var phdr: TestBuilder = .{ .allocator = allocator };
     defer phdr.deinit();
-    try phdr.writeName20("Test Preset");
-    try phdr.writeU16(5);
-    try phdr.writeU16(0);
-    try phdr.writeU16(0);
-    try phdr.writeU32(0);
-    try phdr.writeU32(0);
-    try phdr.writeU32(0);
+    for (programs, 0..) |program, i| {
+        try pgen.writeU16(gen_instrument);
+        try pgen.writeU16(0);
+        try pbag.writeU16(@intCast(i));
+        try pbag.writeU16(0);
+        try phdr.writeName20("Test Preset");
+        try phdr.writeU16(program);
+        try phdr.writeU16(0);
+        try phdr.writeU16(@intCast(i));
+        try phdr.writeU32(0);
+        try phdr.writeU32(0);
+        try phdr.writeU32(0);
+    }
+    try pbag.writeU16(@intCast(programs.len));
+    try pbag.writeU16(0);
     try phdr.writeName20("EOP");
     try phdr.writeU16(0);
     try phdr.writeU16(0);
-    try phdr.writeU16(1);
+    try phdr.writeU16(@intCast(programs.len));
     try phdr.writeU32(0);
     try phdr.writeU32(0);
     try phdr.writeU32(0);

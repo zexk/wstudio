@@ -583,11 +583,13 @@ pub fn cmdSfPreset(app: *App, args: []const u8) void {
         app.setStatus("sf-preset: program must be a number", .{});
         return;
     };
-    if (!sf.selectBankProgram(bank, program)) {
+    const index = if (sf.font) |*font| font.findPreset(bank, program) else null;
+    if (index) |i| {
+        preset_ed.selectSoundfontPreset(app, @intCast(cursorSoundfontTrack(app).?), sf, i);
+    } else {
         app.setStatus("sf-preset: no preset at bank {d} program {d}", .{ bank, program });
         return;
     }
-    app.dirty = true;
     app.setStatus("preset: {s} (bank {d} program {d})", .{ sf.presetName(), bank, program });
 }
 

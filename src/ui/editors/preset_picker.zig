@@ -454,6 +454,12 @@ pub fn handleKey(app: *App, key: modal_mod.Key) void {
     }
 }
 
+pub fn selectSoundfontPreset(app: *App, track: u16, sf: *ws.dsp.SoundfontPlayer, index: usize) void {
+    if (index == sf.preset_index) return;
+    history.recordParamSet(app, track, 3);
+    sf.selectPresetIndex(index);
+}
+
 pub fn loadLibrary(app: *App, track: u16, id: ws.dsp.builtin_library.Id) bool {
     if (track >= app.session.racks.items.len or app.session.racks.items[track].instrument != .acoustic) return false;
     const sf = &app.session.racks.items[track].instrument.acoustic;
@@ -487,10 +493,7 @@ pub fn auditionSelected(app: *App) void {
     // the picker.
     if (chosen.source == .soundfont) {
         const sf = targetSoundfont(app) orelse return;
-        sf.selectPresetIndex(chosen.source.soundfont);
-        // The switch is committed (no revert on close), so it must dirty
-        // the session even if the picker is escaped instead of entered.
-        app.dirty = true;
+        selectSoundfontPreset(app, app.preset_picker_track, sf, chosen.source.soundfont);
         app.playNote(app.preset_picker_track, app.piano_cursor_pitch, app.now_ns);
         app.setStatus("audition: {s}", .{chosen.name});
         return;
@@ -708,7 +711,7 @@ pub fn applySelected(app: *App) void {
         },
         .soundfont => |i| {
             const sf = targetSoundfont(app) orelse return;
-            sf.selectPresetIndex(i);
+            selectSoundfontPreset(app, app.preset_picker_track, sf, i);
             if (sf.presetBankProgram()) |bp| {
                 app.setStatus("soundfont preset: {s}  bank {d} prog {d}", .{ chosen.name, bp.bank, bp.program });
             } else {
