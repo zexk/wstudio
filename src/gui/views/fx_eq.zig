@@ -45,8 +45,11 @@ pub fn ensureEqAnalyzer(app: anytype, target: spectrum_ed.EqTarget, unit: ?*ws.F
         .master => 0x20000,
         .group => 0x30000 | @as(u32, app.core.eq_group),
     };
-    if (app.eq_analyzer_key) |active| if (active.source == key and active.unit == unit) return;
-    _ = app.core.session.engine.send(.{
+    const generation = app.core.eq_analyzer_generation;
+    if (app.eq_analyzer_key) |active| {
+        if (active.source == key and active.unit == unit and active.generation == generation) return;
+    }
+    if (!app.core.session.engine.send(.{
         .set_spectrum_active = .{
             .source = switch (target) {
                 .track => .track,
@@ -60,8 +63,8 @@ pub fn ensureEqAnalyzer(app: anytype, target: spectrum_ed.EqTarget, unit: ?*ws.F
             // exactly this EQ instance.
             .target = unit,
         },
-    });
-    app.eq_analyzer_key = .{ .source = key, .unit = unit };
+    })) return;
+    app.eq_analyzer_key = .{ .source = key, .unit = unit, .generation = generation };
 }
 
 fn drawEqGraph(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, selected_band: usize) void {

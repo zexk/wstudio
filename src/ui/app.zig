@@ -659,6 +659,8 @@ pub const App = struct {
     /// View-only spectrum-analyzer prefs (not undo-tracked, not persisted) -
     /// see `editors/fx_editor.zig`'s `toggleSpectrumPre`/`toggleSpectrumFreeze`.
     eq_spectrum_pre: bool = false,
+    /// Shared focus changes can park or retarget the GUI's analyzer.
+    eq_analyzer_generation: u32 = 0,
     eq_spectrum_frozen: bool = false,
     /// The snapshot captured the moment freeze turned on - held and redrawn
     /// instead of pulling a fresh one while frozen. Cleared whenever freeze
