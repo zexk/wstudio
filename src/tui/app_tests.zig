@@ -1096,6 +1096,27 @@ test "command targets bpm-sync needs a loaded slicer sample" {
     try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], "load") != null);
 }
 
+test "command targets oscillator warp controls and wavetables stay on their tab" {
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var app = try appRootedAt(&tmp);
+    defer app.deinit();
+    try app.session.setInstrument(0, .poly_synth);
+    app.view = .synth_editor;
+    app.synth_track = 0;
+    for ([_]u16{ 40, 252, 14, 15, 253 }, 0..) |id, i| {
+        app.synth_cursor = id;
+        commands.run(&app, "load");
+        try std.testing.expectEqual(if (i < 2) ws.dsp.PolySynth.OscSlot.b else .c, app.browser_purpose.load_wavetable);
+        app.handleKey(.escape, 0);
+    }
+    app.synth_cursor = 43;
+    typeKeys(&app, "]");
+    try std.testing.expectEqual(@as(u16, 14), app.synth_cursor);
+    typeKeys(&app, "[");
+    try std.testing.expectEqual(@as(u16, 43), app.synth_cursor);
+}
+
 test ":export-midi protects project and failed-write destinations" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

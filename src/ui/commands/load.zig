@@ -445,8 +445,8 @@ pub fn loadSampleFromPath(app: *App, path: []const u8) void {
 /// possible destination.
 pub fn oscSlotForCursor(id: u16) ws.dsp.PolySynth.OscSlot {
     return switch (id) {
-        6...13, 43, 44, 186 => .b,
-        50...58, 187 => .c,
+        6...13, 40, 43, 44, 186, 252 => .b,
+        14, 15, 50...58, 187, 253 => .c,
         else => .a,
     };
 }
