@@ -276,18 +276,23 @@ fn clapArgs(app: *App, args: []const u8, usage: []const u8) ?struct { id: []cons
     return .{ .id = id, .path = path };
 }
 
+fn clapTrack(app: *App) ?u16 {
+    const track = app.currentTrack();
+    if (track < app.session.racks.items.len) return track;
+    app.setStatus("select a track first", .{});
+    return null;
+}
+
 fn cmdClapInstrument(app: *App, args: []const u8) void {
     const parsed = clapArgs(app, args, ":clap-instrument <plugin-id> <path>") orelse return;
     var path_buf: [path_buf_len]u8 = undefined;
     const path = expandHome(&path_buf, parsed.path);
-    const track = app.cursorTrack() orelse {
-        app.setStatus("select a track first", .{});
-        return;
-    };
+    const track = clapTrack(app) orelse return;
     app.session.setClapInstrument(track, path, parsed.id) catch |err| {
         app.setStatus("CLAP instrument: {s}", .{@errorName(err)});
         return;
     };
+    app.exitStaleEditors();
     app.dirty = true;
     app.setStatus("CLAP instrument loaded: {s}", .{parsed.id});
 }
@@ -296,10 +301,7 @@ fn cmdClapFx(app: *App, args: []const u8) void {
     const parsed = clapArgs(app, args, ":clap-fx <plugin-id> <path>") orelse return;
     var path_buf: [path_buf_len]u8 = undefined;
     const path = expandHome(&path_buf, parsed.path);
-    const track = app.cursorTrack() orelse {
-        app.setStatus("select a track first", .{});
-        return;
-    };
+    const track = clapTrack(app) orelse return;
     const rack = app.session.racks.items[track];
     const unit = rack.fx.insertClap(
         app.session.allocator,
@@ -321,10 +323,7 @@ fn cmdClapFx(app: *App, args: []const u8) void {
 }
 
 fn cmdClapParam(app: *App, args: []const u8) void {
-    const track = app.cursorTrack() orelse {
-        app.setStatus("select a track first", .{});
-        return;
-    };
+    const track = clapTrack(app) orelse return;
     const plugin = switch (app.session.racks.items[track].instrument) {
         .clap => |plugin| plugin,
         else => {

@@ -1019,6 +1019,21 @@ test "command targets group membership keeps the same selected track" {
     try std.testing.expectEqual(app.track_rows_len, app.track_row);
 }
 
+test "command targets CLAP ignores the previous Tracks row" {
+    var app = try testApp();
+    defer app.deinit();
+    app.tracksRowSync();
+    app.setTrackRow(0);
+    app.view = .arrangement;
+    app.cursor = app.session.racks.items.len;
+    commands.run(&app, "clap-param");
+    try std.testing.expectEqualStrings("select a track first", app.status_buf[0..app.status_len]);
+    app.view = .piano_roll;
+    app.piano_track = 0;
+    commands.run(&app, "clap-param");
+    try std.testing.expectEqualStrings("cursor track is not a CLAP instrument", app.status_buf[0..app.status_len]);
+}
+
 test ":export-midi protects project and failed-write destinations" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
