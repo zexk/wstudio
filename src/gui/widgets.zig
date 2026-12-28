@@ -265,6 +265,17 @@ pub fn cardContentHeight() f32 {
     return zgui.getCursorPosY() - style.item_spacing[1] + style.window_padding[1];
 }
 
+const toggle_track_w: f32 = 30;
+
+fn toggleWidth(label_w: f32) f32 {
+    return toggle_track_w + if (label_w > 0) gui_style.space_sm + label_w else 0;
+}
+
+test "GUI toggle covers the label and gap without extending past the text" {
+    try std.testing.expectEqual(toggle_track_w, toggleWidth(0));
+    try std.testing.expectEqual(@as(f32, 125), toggleWidth(87));
+}
+
 /// A pill switch plus its label, laid out as a single row - the drop-in
 /// replacement for a labelled `zgui.checkbox`, matching the hand-drawn
 /// knob/pad/ADSR look instead of ImGui's default square box. `label`
@@ -272,7 +283,7 @@ pub fn cardContentHeight() f32 {
 /// `zgui.checkbox` itself used at every call site this replaces.
 pub fn toggle(label: [:0]const u8, v: *bool) bool {
     const theme = &gui_style.palette;
-    const track_w: f32 = 30;
+    const track_w = toggle_track_w;
     const track_h: f32 = 16;
     const row = zgui.getCursorScreenPos();
     const draw_list = zgui.getWindowDrawList();
@@ -281,8 +292,9 @@ pub fn toggle(label: [:0]const u8, v: *bool) bool {
     const row_h = zgui.getFrameHeight();
     const origin = [2]f32{ row[0], row[1] + @floor((row_h - track_h) * 0.5) };
 
-    zgui.beginGroup();
-    _ = zgui.invisibleButton(label, .{ .w = track_w, .h = row_h });
+    const label_w = textWidth(label);
+    const width = toggleWidth(label_w);
+    _ = zgui.invisibleButton(label, .{ .w = width, .h = row_h });
     const hovered = zgui.isItemHovered(.{});
     if (hovered) zgui.setMouseCursor(.hand);
     var changed = false;
@@ -299,12 +311,10 @@ pub fn toggle(label: [:0]const u8, v: *bool) bool {
         origin[0] + (if (on) track_w - track_h * 0.5 else track_h * 0.5),
         origin[1] + track_h * 0.5,
     };
-    draw_list.addCircleFilled(.{ .p = knob_center, .r = knob_r, .col = gui_style.color(theme.fg0) });
+    draw_list.addCircleFilled(.{ .p = knob_center, .r = knob_r, .col = gui_style.color(gui_style.legibleOn(track_col)) });
 
-    zgui.sameLine(.{ .spacing = 8 });
-    zgui.alignTextToFramePadding();
-    zgui.textColored(if (on) theme.fg0 else theme.fg1, "{s}", .{label});
-    zgui.endGroup();
+    const label_pos = [2]f32{ row[0] + width - label_w, row[1] + zgui.getStyle().frame_padding[1] };
+    draw_list.addTextUnformatted(label_pos, gui_style.color(if (hovered) theme.focus else if (on) theme.fg0 else theme.fg1), label);
     return changed;
 }
 
