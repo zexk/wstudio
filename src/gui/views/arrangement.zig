@@ -479,14 +479,16 @@ fn drawTimeline(app: anytype, ruler_h: f32, tempo_h: f32, map_h: f32) void {
         const lane_y = origin[1] + ruler_h + @as(f32, @floatFromInt(ti)) * lane_h;
         for (lane.clips.items, 0..) |clip, ci| {
             const x = timeline_x + @as(f32, @floatFromInt(clip.start_tick)) / @as(f32, @floatFromInt(ticks_per_beat)) * beat_w;
-            const clip_w = @max(8, @as(f32, @floatFromInt(clip.length_ticks)) / @as(f32, @floatFromInt(ticks_per_beat)) * beat_w - 2);
+            const bounds = clipBounds(x, @as(f32, @floatFromInt(clip.length_ticks)) * px_per_tick);
             // Stacked layers overlap in time by design (`place` only evicts an
             // overlap on the same layer), and the higher one drew over the
             // lower one edge to edge - two clips looked like one. Step each
             // layer down so the stack shows.
             const layer_step = @min(@as(f32, @floatFromInt(clip.layer)), 3) * 7;
-            const pmin = [2]f32{ x + 1, lane_y + 5 + layer_step };
-            const pmax = [2]f32{ @min(x + clip_w, origin[0] + canvas_w - 1), lane_y + lane_h - 5 };
+            const pmin = [2]f32{ bounds[0], lane_y + 5 + layer_step };
+            const pmax = [2]f32{ @min(bounds[1], origin[0] + canvas_w - 1), lane_y + lane_h - 5 };
+            const clip_w = pmax[0] - pmin[0];
+            if (clip_w <= 0) continue;
             const selected = if (app.arrangement_clip) |selection| selection.track == ti and selection.clip == ci else false;
             // The lane's own track colour when it has one, else the content
             // accent (audio/rhythm) the clip used before track colours
@@ -519,7 +521,7 @@ fn drawTimeline(app: anytype, ruler_h: f32, tempo_h: f32, map_h: f32) void {
             });
             if (selected) {
                 widgets.focusRect(draw_list, .{ pmin[0] - 1, pmin[1] - 1 }, .{ pmax[0] + 1, pmax[1] + 1 }, 5, theme.focus);
-                widgets.accentMark(draw_list, pmin, .{ pmin[0] + 5, pmax[1] }, theme.focus);
+                widgets.accentMark(draw_list, pmin, .{ @min(pmin[0] + 5, pmax[0]), pmax[1] }, theme.focus);
             }
             // A label drops its detail before its name, and stops at the
             // clip's edge or the automation mark.
@@ -628,8 +630,8 @@ fn drawTimeline(app: anytype, ruler_h: f32, tempo_h: f32, map_h: f32) void {
                     }
                 },
             }
-            draw_list.popClipRect();
             drawAutomationPreview(app, draw_list, &clip, pmin, pmax);
+            draw_list.popClipRect();
         }
     }
 
@@ -763,12 +765,26 @@ test "arrangement ruler mouse position maps to project ticks" {
     try std.testing.expectEqual(std.math.maxInt(u32), mouseTickAt(1000, 100, 0.000001));
 }
 
+// Keep a narrow clip within its time span. A fixed minimum width paints
+// it into the next clip even though that area selects the next one.
+fn clipBounds(x: f32, span: f32) [2]f32 {
+    const inset = @min(1, span / 4);
+    return .{ x + inset, x + span - @min(2, span / 4) };
+}
+
+test "short clip bounds leave two adjacent one-tick clips separate" {
+    const a = clipBounds(100, 2);
+    const b = clipBounds(102, 3);
+    try std.testing.expect(a[0] < a[1] and a[1] < b[0] and b[0] < b[1]);
+    try std.testing.expect(b[1] <= 105);
+    try std.testing.expectEqual([2]f32{ 101, 298 }, clipBounds(100, 200));
+}
+
 fn drawClipLabel(draw_list: anytype, pmin: [2]f32, right: f32, ink: [4]f32, full: []const u8, short: []const u8) void {
     const x = pmin[0] + 7;
     const text = if (x + zgui.calcTextSize(full, .{})[0] <= right) full else short;
-    draw_list.pushClipRect(.{ .pmin = pmin, .pmax = .{ @max(pmin[0], right), pmin[1] + 22 }, .intersect_with_current = true });
+    if (x + zgui.calcTextSize(text, .{})[0] > right) return;
     draw_list.addText(.{ x, pmin[1] + 4 }, color(ink), "{s}", .{text});
-    draw_list.popClipRect();
 }
 
 fn automationPreviewTarget(app: anytype, clip: *const ws.Clip) ?automation_ed.AutomationFocus {
@@ -805,7 +821,7 @@ fn drawAutomationPreview(app: anytype, draw_list: anytype, clip: *const ws.Clip,
         if (previous) |from| draw_list.addLine(.{ .p1 = from, .p2 = point, .col = color(theme.modulation), .thickness = 2 });
         previous = point;
     }
-    draw_list.addText(.{ pmax[0] - 16, pmin[1] + 4 }, color(theme.modulation), "A", .{});
+    if (width >= 20) draw_list.addText(.{ pmax[0] - 16, pmin[1] + 4 }, color(theme.modulation), "A", .{});
 }
 
 /// Shift-drag: leave the clip where it is and drop a copy at the target -
