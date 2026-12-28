@@ -959,6 +959,15 @@ test "argument audit send destinations require complete arguments" {
     try std.testing.expect(send.* == null);
 }
 
+test "argument audit send status matches applied level" {
+    var app = try testApp();
+    defer app.deinit();
+    commands.run(&app, "track-send 1 1 master 25");
+    try std.testing.expect(std.mem.endsWith(u8, app.status_buf[0..app.status_len], "@ 12.0dB"));
+    commands.run(&app, "track-send 1 1 master -90");
+    try std.testing.expect(std.mem.endsWith(u8, app.status_buf[0..app.status_len], "@ -60.0dB"));
+}
+
 test ":export-midi protects project and failed-write destinations" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

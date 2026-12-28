@@ -1125,18 +1125,23 @@ pub const Session = struct {
         self.engine.setTrackSends(idx, self.project.tracks.items[idx].sends);
     }
 
+    pub fn clampSendDb(db: f32) f32 {
+        return std.math.clamp(db, -60.0, 12.0);
+    }
+
     /// Set aux-send slot `slot` on track `idx` to target `target` at
     /// `level_db`, and push the change. Clamped to the same -60..+12 dB
     /// range track gain uses.
     pub fn setTrackSend(self: *Session, idx: u16, slot: u8, target: project_mod.SendTarget, level_db: f32, pre_fader: bool) void {
         if (idx >= self.project.tracks.items.len or slot >= project_mod.max_sends_per_track) return;
+        const db = clampSendDb(level_db);
         self.project.tracks.items[idx].sends[slot] = .{
             .target = target,
-            .level = types.dbToGain(std.math.clamp(level_db, -60.0, 12.0)),
+            .level = types.dbToGain(db),
             .pre_fader = pre_fader,
         };
         self.pushTrackSends(idx);
-        self.captureMixAutomation(.{ .send_level = .{ .track = idx, .slot = slot } }, level_db);
+        self.captureMixAutomation(.{ .send_level = .{ .track = idx, .slot = slot } }, db);
     }
 
     /// Clear aux-send slot `slot` on track `idx` and push the change.

@@ -439,11 +439,12 @@ pub fn cmdTrackSend(app: *App, args: []const u8) void {
         app.setStatus("track-send: too many arguments", .{});
         return;
     }
-    const level_db = if (level_str == null) -6.0 else parseFiniteFloat(f32, level_str.?) catch {
+    const requested_db = if (level_str == null) -6.0 else parseFiniteFloat(f32, level_str.?) catch {
         app.setStatus("track-send: bad level '{s}'", .{level_str.?});
         return;
     };
 
+    const level_db = ws.Session.clampSendDb(requested_db);
     if (std.ascii.eqlIgnoreCase(target_str, "master")) {
         app.session.setTrackSend(track_idx, slot, .master, level_db, pre_fader);
         app.dirty = true;
