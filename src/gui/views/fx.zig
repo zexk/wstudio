@@ -618,14 +618,14 @@ const DisplayLayout = struct {
     }
 };
 
-/// Room for the widest row label ("HIGH", "GAIN RED.") and the widest readout
-/// ("-12.0 dB"), so every bar in a stack starts and ends on the same x.
-const meter_label_w: f32 = 76;
-const meter_value_w: f32 = 62;
+// Size once for the widest labels, independent of the current readings.
+// In particular the LUFS suffix needs more room than a dB value.
+fn meterSpan(box: Rect, label_w: f32, value_w: f32) [2]f32 {
+    return .{ box.x + label_w + style.space_sm, box.x + box.w - value_w - style.space_sm };
+}
 
 fn drawMeterStack(draw_list: zgui.DrawList, box: Rect, rows: []const MeterRow, row_h: f32, accent: [4]f32) void {
-    const lo = box.x + meter_label_w;
-    const hi = box.x + box.w - meter_value_w;
+    const lo, const hi = meterSpan(box, @max(textWidth("AUTO GAIN"), textWidth("GAIN RED.")), textWidth("−88.8 LUFS"));
     if (hi <= lo) return;
     const stack_h = @as(f32, @floatFromInt(rows.len - 1)) * row_h + meter_bar_h;
     const text_offset = (meter_bar_h - zgui.getTextLineHeight()) * 0.5;
@@ -636,7 +636,9 @@ fn drawMeterStack(draw_list: zgui.DrawList, box: Rect, rows: []const MeterRow, r
         const to = if (row.bipolar) 0.5 + 0.5 * std.math.clamp(row.value, -1, 1) else row.value;
         meters.bar(draw_list, lo, y, hi - lo, meter_bar_h, from, to, accent);
         if (row.bipolar) meters.centreTick(draw_list, lo, y, hi - lo, meter_bar_h);
-        draw_list.addText(.{ hi + 10, y + text_offset }, color(theme.fg3), "{s}", .{row.text});
+        var buf: [32]u8 = undefined;
+        const value = widgets.setNumber(&buf, row.text);
+        draw_list.addText(.{ box.x + box.w - textWidth(value), y + text_offset }, color(theme.fg1), "{s}", .{value});
         y += row_h;
     }
 }
@@ -724,10 +726,12 @@ fn fmtLufs(buf: []u8, lufs: f32) []const u8 {
 }
 
 fn fmtDb(buf: []u8, db: f32) []const u8 {
+    if (@abs(db) < 0.05) return "0.0 dB";
     return std.fmt.bufPrint(buf, "{s}{d:.1} dB", .{ if (db > 0) "+" else "", db }) catch "";
 }
 
 fn fmtSigned(buf: []u8, value: f32) []const u8 {
+    if (@abs(value) < 0.005) return "0.00";
     return std.fmt.bufPrint(buf, "{s}{d:.2}", .{ if (value > 0) "+" else "", value }) catch "";
 }
 
@@ -1489,6 +1493,24 @@ test "effect plot shows a stationary tap at zero modulation depth" {
     for ([_]f32{ 0, 0.125, 0.25, 0.375 }) |t| {
         try std.testing.expectEqual(@as(f32, 0.5), modDisplayValue(1, 0, t));
     }
+}
+
+test "meter span leaves the measured readouts and a gap on each side" {
+    const box = Rect{ .x = 28, .y = 190, .w = 904, .h = 72 };
+    for ([_]f32{ 66, 94 }) |w| {
+        const first, const last = meterSpan(box, 70, w);
+        try std.testing.expectEqual(box.x + 70 + style.space_sm, first);
+        try std.testing.expectEqual(box.x + box.w, last + style.space_sm + w);
+    }
+}
+
+test "meter signs do not flicker around zero" {
+    var buf: [20]u8 = undefined;
+    for ([_]f32{ -0.049, -0.0, 0.049 }) |v| try std.testing.expectEqualStrings("0.0 dB", fmtDb(&buf, v));
+    try std.testing.expectEqualStrings("+0.1 dB", fmtDb(&buf, 0.06));
+    try std.testing.expectEqualStrings("-0.1 dB", fmtDb(&buf, -0.06));
+    try std.testing.expectEqualStrings("0.00", fmtSigned(&buf, -0.004));
+    try std.testing.expectEqualStrings("+0.01", fmtSigned(&buf, 0.006));
 }
 
 test "upward compression shows measured gain boost in the graphical meter" {
