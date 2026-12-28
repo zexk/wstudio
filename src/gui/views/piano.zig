@@ -721,6 +721,19 @@ fn drawPitchBendOverlay(app: anytype, pp: *ws.dsp.PatternPlayer, grid_x: f32, gr
     zgui.setCursorScreenPos(saved_cursor);
 }
 
+fn controllerBarHeight(norm: f32, height: f32) f32 {
+    // The base is inset two pixels. Leave three more for the fill so
+    // the selection outline cannot swallow a minimum-value bar.
+    return @max(5, norm * (height - 16));
+}
+
+test "GUI controller lane shows the minimum and preserves the centre and full scale" {
+    const velocity = ws.dsp.pattern.NoteField.velocity;
+    try std.testing.expectEqual(5, controllerBarHeight(velocity.norm(0.05), controller_h));
+    try std.testing.expectEqual(40, controllerBarHeight(ws.dsp.pattern.NoteField.pan.norm(0), controller_h));
+    try std.testing.expectEqual(80, controllerBarHeight(velocity.norm(1), controller_h));
+}
+
 fn drawVelocityLane(app: anytype, pp: *ws.dsp.PatternPlayer, width: f32, gutter_w: f32, beats: f32, height: f32) void {
     const origin = zgui.getCursorScreenPos();
     _ = zgui.invisibleButton("piano-velocity-lane", .{ .w = width, .h = height });
@@ -764,7 +777,7 @@ fn drawVelocityLane(app: anytype, pp: *ws.dsp.PatternPlayer, width: f32, gutter_
         const right = noteRight(x, beat_w / @as(f32, @floatFromInt(steps_per_beat)), grid_x + grid_w) orelse continue;
         // Normalised through the field's own range, so a bipolar pan reads
         // as a half-height bar at centre instead of an empty one.
-        const bar_height = @max(2.0, field.norm(field.get(note)) * (height - 16));
+        const bar_height = controllerBarHeight(field.norm(field.get(note)), height);
         const start_step: u16 = ws.dsp.pattern.clampStep(@floor(note.start_beat * @as(f64, @floatFromInt(steps_per_beat))));
         const selected = note.pitch == app.core.piano_cursor_pitch and start_step == app.core.piano_cursor_step;
         plot.valueBar(draw_list, x + 1, right, origin[1] + height - bar_height, origin[1] + height - 2, if (selected) theme.rhythm else theme.audio);
