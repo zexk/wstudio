@@ -106,5 +106,5 @@ pub fn correlationBar(draw_list: zgui.DrawList, origin: [2]f32, value: f32, w: f
 /// under a full fill.
 pub fn centreTick(draw_list: zgui.DrawList, x: f32, y: f32, w: f32, h: f32) void {
     const mid = x + w * 0.5;
-    draw_list.addLine(.{ .p1 = .{ mid, y - 2 }, .p2 = .{ mid, y + h + 2 }, .col = gui_style.color(gui_style.palette.line), .thickness = 1 });
+    draw_list.addLine(.{ .p1 = .{ mid, y - 2 }, .p2 = .{ mid, y + h + 2 }, .col = gui_style.color(gui_style.palette.fg3), .thickness = 1 });
 }

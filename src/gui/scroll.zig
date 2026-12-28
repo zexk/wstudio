@@ -1,5 +1,6 @@
 const std = @import("std");
 const zgui = @import("zgui");
+const style = @import("style.zig");
 
 /// Keep the row at `top_y` (screen space, `getCursorScreenPos()[1]` read
 /// just before the row is submitted) inside the window or child being drawn,
@@ -21,7 +22,18 @@ const zgui = @import("zgui");
 /// inside a non-scrolling card child, while the window that actually
 /// scrolls is the workspace one outside it - `setScrollY` from inside the
 /// child would move a scrollbar that doesn't exist.
-var focus_row: ?struct { top: f32, height: f32 } = null;
+const FocusRow = struct { top: f32, height: f32 };
+var focus_row: ?FocusRow = null;
+var manual_scroll = false;
+
+fn resetFocus() void {
+    clearFocusRow();
+    followFocus();
+}
+
+pub fn followFocus() void {
+    manual_scroll = false;
+}
 
 pub fn noteFocusRow(focused: bool, top: f32, height: f32) void {
     if (focused) focus_row = .{ .top = top, .height = height };
@@ -36,9 +48,47 @@ pub fn clearFocusRow() void {
 /// Bring the focused param recorded this frame on screen. Call once per
 /// frame from the scrolling window, after the view has finished drawing.
 pub fn scrollFocusIntoView() void {
-    const row = focus_row orelse return;
-    focus_row = null;
+    // Every picker reuses the same child. Drop its old offset before
+    // following the new selection, or the first row hides the heading.
+    if (zgui.isWindowAppearing()) {
+        resetFocus();
+        zgui.setScrollY(0);
+        return;
+    }
+    const wheeling = style.wheel_delta != 0 and !style.wheel_consumed and zgui.getScrollMaxY() > 0 and
+        zgui.isWindowHovered(.{ .child_windows = true });
+    const row = takeFocusRow(wheeling) orelse return;
     keepRowVisible(row.top, row.height);
+}
+
+// ImGui applies the unclaimed wheel on the next frame. Leave the viewport
+// alone until keyboard input or a view change asks to follow focus again.
+fn takeFocusRow(wheeling: bool) ?FocusRow {
+    defer clearFocusRow();
+    if (wheeling) manual_scroll = true;
+    return if (manual_scroll) null else focus_row;
+}
+
+test "GUI wheel scroll persists until keyboard focus resumes" {
+    defer resetFocus();
+    noteFocusRow(true, 20, 32);
+    try std.testing.expect(takeFocusRow(true) == null);
+    noteFocusRow(true, -140, 32);
+    try std.testing.expect(takeFocusRow(false) == null);
+    followFocus();
+    try std.testing.expect(takeFocusRow(false) == null);
+    noteFocusRow(true, -108, 32);
+    try std.testing.expectEqual(@as(f32, -108), takeFocusRow(false).?.top);
+}
+
+test "GUI reopening a picker discards stale row coordinates before following" {
+    defer resetFocus();
+    _ = takeFocusRow(true);
+    noteFocusRow(true, -200, 52);
+    resetFocus();
+    try std.testing.expect(takeFocusRow(false) == null);
+    noteFocusRow(true, 211, 52);
+    try std.testing.expectEqual(@as(f32, 211), takeFocusRow(false).?.top);
 }
 
 pub fn keepRowVisible(top_y: f32, height: f32) void {
@@ -57,6 +107,15 @@ fn rowScrollTarget(top_y: f32, height: f32, win_top: f32, win_height: f32, pad: 
     else
         return current;
     return std.math.clamp(current + delta, 0, max);
+}
+
+test "GUI focus uses the full cell bounds once its caption is submitted" {
+    defer clearFocusRow();
+    noteFocusRow(true, 482, 42);
+    noteFocusRow(true, 482, 82);
+    noteFocusRow(false, 570, 82);
+    const row = takeFocusRow(false).?;
+    try std.testing.expectEqual(@as(f32, 14), rowScrollTarget(row.top, row.height, 76, 490, 16, 0, 500));
 }
 
 test "cursor following scrolls only when focused row leaves viewport" {
@@ -103,7 +162,14 @@ pub const PaneFit = struct {
     /// This frame's pane height: whatever the modules leave over, never past
     /// what the pane is still readable at (`min`).
     pub fn height(self: *const PaneFit, min: f32) f32 {
-        return @max(zgui.getContentRegionAvail()[1] - self.below - self.trim, min);
+        return self.fitHeight(zgui.getContentRegionAvail()[1], min);
+    }
+
+    fn fitHeight(self: *const PaneFit, available: f32, min: f32) f32 {
+        // An unmeasured pane would push its controls outside the viewport.
+        // ImGui skips those cards, so they cannot report their height.
+        if (self.window_h == 0) return min;
+        return @max(available - self.below - self.trim, min);
     }
 
     /// Close the layout: measure what was drawn below the pane (`below_top` is
@@ -131,6 +197,16 @@ pub const PaneFit = struct {
         self.key = key;
     }
 };
+
+test "GUI panes leave controls visible for the first measurement" {
+    var fit = PaneFit{};
+    try std.testing.expectEqual(@as(f32, 120), fit.fitHeight(306, 120));
+    fit.window_h = 490;
+    fit.below = 143;
+    try std.testing.expectEqual(@as(f32, 163), fit.fitHeight(306, 120));
+    fit.below = 400;
+    try std.testing.expectEqual(@as(f32, 120), fit.fitHeight(306, 120));
+}
 
 /// The trim rule on its own: a restart measures again from nothing, anything
 /// else adds this frame's overflow (zero once it fits, which is what makes it

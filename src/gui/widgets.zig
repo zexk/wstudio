@@ -44,37 +44,44 @@ pub fn accentMark(draw_list: zgui.DrawList, pmin: [2]f32, pmax: [2]f32, accent: 
 /// two fonts with unrelated metrics - the merged Nerd Font icons (see
 /// `ui/icons.zig`) and the text face's arrows/math symbols - so left to itself the
 /// transport row rendered as four buttons of four different widths, and no
-/// two toolbars anywhere lined up. Pinning the width to one em box and
-/// centring the glyph in it (`button_text_align`, which ImGui otherwise
-/// leaves left-aligned) makes any mix of the two fonts read as one strip of
-/// controls. The box is a full frame tall with `space_sm` either side of the
-/// glyph; at one em with no vertical padding the icon touched the edges.
+/// two toolbars anywhere lined up. The box is a full frame tall with
+/// `space_sm` either side of the glyph.
 pub fn iconButton(label: [:0]const u8, tooltip: []const u8) bool {
-    return iconButtonFilled(label, tooltip, .{ 0, 0, 0, 0 }, gui_style.palette.fg2);
+    return iconButtonFilled(label, tooltip, .{ 0, 0, 0, 0 });
 }
 
 /// At rest an icon button is only its glyph; the fill shows on hover, or
 /// always when `activeIconButton` marks it live.
-fn iconButtonFilled(label: [:0]const u8, tooltip: []const u8, fill: [4]f32, ink: [4]f32) bool {
+fn iconButtonFilled(label: [:0]const u8, tooltip: []const u8, fill: [4]f32) bool {
     const h = zgui.getFrameHeight();
+    const w = h + 2 * gui_style.space_sm;
+    // Keep ImGui's button and ID. Its actual fill (including a destructive
+    // action's hover override) is known only after it has handled input.
     zgui.pushStyleColor4f(.{ .idx = .button, .c = fill });
-    zgui.pushStyleColor4f(.{ .idx = .text, .c = ink });
-    zgui.pushStyleVar2f(.{ .idx = .button_text_align, .v = .{ 0.5, 0.5 } });
-    const clicked = zgui.button(label, .{ .w = h + 2 * gui_style.space_sm, .h = h });
-    zgui.popStyleVar(.{ .count = 1 });
+    zgui.pushStyleColor4f(.{ .idx = .text, .c = .{ 0, 0, 0, 0 } });
+    const clicked = zgui.button(label, .{ .w = w, .h = h });
     zgui.popStyleColor(.{ .count = 2 });
-    if (zgui.isItemHovered(.{})) zgui.setMouseCursor(.hand);
+    const hovered = zgui.isItemHovered(.{});
+    if (hovered) zgui.setMouseCursor(.hand);
+    if (zgui.isItemVisible()) {
+        const bg = if (hovered) zgui.getStyle().getColor(if (zgui.isItemActive()) .button_active else .button_hovered) else fill;
+        const ink = if (bg[3] == 0) gui_style.palette.fg2 else gui_style.legibleOn(bg);
+        const glyph = label[0 .. std.mem.indexOf(u8, label, "##") orelse label.len];
+        const min = zgui.getItemRectMin();
+        const pos = [2]f32{ min[0] + @floor((w - textWidth(glyph)) * 0.5), min[1] + zgui.getStyle().frame_padding[1] };
+        zgui.getWindowDrawList().addTextUnformatted(pos, gui_style.color(ink), glyph);
+    }
     // A self-evident glyph (play, bypass, close) passes no tooltip: naming
     // it again on hover is noise.
     if (tooltip.len > 0) {
-        if (zgui.isItemHovered(.{})) hover_status = tooltip;
+        if (hovered) hover_status = tooltip;
         itemTooltip(tooltip);
     }
     return clicked;
 }
 
 pub fn activeIconButton(label: [:0]const u8, tooltip: []const u8, active: bool, accent: [4]f32) bool {
-    if (active) return iconButtonFilled(label, tooltip, accent, gui_style.palette.bg0);
+    if (active) return iconButtonFilled(label, tooltip, accent);
     return iconButton(label, tooltip);
 }
 
@@ -157,6 +164,22 @@ pub fn copyContext(text: []const u8) void {
     zgui.endPopup();
 }
 
+fn casedLabel(label: []const u8, buf: []u8, comptime convert: anytype) []const u8 {
+    if (label.len <= buf.len) return convert(buf, label);
+    const ellipsis = "…";
+    if (buf.len < ellipsis.len) return "";
+    const prefix = format.completeUtf8Prefix(label[0 .. buf.len - ellipsis.len]);
+    _ = convert(buf, prefix);
+    @memcpy(buf[prefix.len..][0..ellipsis.len], ellipsis);
+    return buf[0 .. prefix.len + ellipsis.len];
+}
+
+test "GUI caption case keeps long titles and cuts on whole characters" {
+    var buf: [256]u8 = undefined;
+    try std.testing.expectEqualStrings("A" ** 66 ++ "  BARS 3-9", casedLabel("a" ** 66 ++ "  bars 3-9", &buf, std.ascii.upperString));
+    try std.testing.expectEqualStrings("bé…", casedLabel("Béééll", buf[0..7], std.ascii.lowerString));
+}
+
 /// A section header used inside a bordered/tinted card column: the label in
 /// quiet ink, then a separator and a bit of breathing room before the
 /// params. Headers stay uncolored and without icons: an accent bar, glyph
@@ -186,19 +209,23 @@ pub fn sectionTitleGate(label: []const u8, accent: [4]f32, gate: ?SectionGate) b
     const avail = zgui.getContentRegionAvail()[0];
     // Capitals here rather than at every call site: titles come from tables
     // the TUI shares, some written in lowercase.
-    var caps_buf: [64]u8 = undefined;
-    const caps = std.ascii.upperString(caps_buf[0..@min(label.len, caps_buf.len)], label[0..@min(label.len, caps_buf.len)]);
+    var caps_buf: [256]u8 = undefined;
+    const caps = casedLabel(label, &caps_buf, std.ascii.upperString);
+    const text: [:0]const u8 = if (gate != null and gate.?.on) "ON" else "OFF";
+    const pill_w = if (gate != null) textWidth(text) + 2 * zgui.getStyle().frame_padding[0] else 0;
+    const title_w = if (gate != null) avail - pill_w - gui_style.space_sm else avail;
     // On the line a gate pill or a neighbouring card's tabs sit on.
     zgui.alignTextToFramePadding();
     gui_style.pushFont(.caption);
-    zgui.textColored(theme.fg2, "{s}", .{caps});
+    var fitted_buf: [256]u8 = undefined;
+    const fitted = ellipsizeToWidth(caps, title_w, &fitted_buf, textWidth);
+    zgui.textColored(theme.fg2, "{s}", .{fitted});
     gui_style.popFont();
+    if (caps.len != label.len or !std.mem.eql(u8, fitted, caps)) fullLabelTooltip(&.{label});
 
     var clicked = false;
     if (gate) |g| {
         scroll.noteFocusRow(g.focused, pos[1], zgui.getFontSize() + 8);
-        const text: [:0]const u8 = if (g.on) "ON" else "OFF";
-        const pill_w = zgui.calcTextSize(text, .{})[0] + 16;
         zgui.sameLine(.{ .spacing = 0 });
         zgui.setCursorPosX(start_x + @max(0, avail - pill_w));
         var buf: [64]u8 = undefined;
@@ -245,6 +272,17 @@ pub fn cardContentHeight() f32 {
     return zgui.getCursorPosY() - style.item_spacing[1] + style.window_padding[1];
 }
 
+const toggle_track_w: f32 = 30;
+
+fn toggleWidth(label_w: f32) f32 {
+    return toggle_track_w + if (label_w > 0) gui_style.space_sm + label_w else 0;
+}
+
+test "GUI toggle covers the label and gap without extending past the text" {
+    try std.testing.expectEqual(toggle_track_w, toggleWidth(0));
+    try std.testing.expectEqual(@as(f32, 125), toggleWidth(87));
+}
+
 /// A pill switch plus its label, laid out as a single row - the drop-in
 /// replacement for a labelled `zgui.checkbox`, matching the hand-drawn
 /// knob/pad/ADSR look instead of ImGui's default square box. `label`
@@ -252,7 +290,7 @@ pub fn cardContentHeight() f32 {
 /// `zgui.checkbox` itself used at every call site this replaces.
 pub fn toggle(label: [:0]const u8, v: *bool) bool {
     const theme = &gui_style.palette;
-    const track_w: f32 = 30;
+    const track_w = toggle_track_w;
     const track_h: f32 = 16;
     const row = zgui.getCursorScreenPos();
     const draw_list = zgui.getWindowDrawList();
@@ -261,8 +299,9 @@ pub fn toggle(label: [:0]const u8, v: *bool) bool {
     const row_h = zgui.getFrameHeight();
     const origin = [2]f32{ row[0], row[1] + @floor((row_h - track_h) * 0.5) };
 
-    zgui.beginGroup();
-    _ = zgui.invisibleButton(label, .{ .w = track_w, .h = row_h });
+    const label_w = textWidth(label);
+    const width = toggleWidth(label_w);
+    _ = zgui.invisibleButton(label, .{ .w = width, .h = row_h });
     const hovered = zgui.isItemHovered(.{});
     if (hovered) zgui.setMouseCursor(.hand);
     var changed = false;
@@ -279,12 +318,10 @@ pub fn toggle(label: [:0]const u8, v: *bool) bool {
         origin[0] + (if (on) track_w - track_h * 0.5 else track_h * 0.5),
         origin[1] + track_h * 0.5,
     };
-    draw_list.addCircleFilled(.{ .p = knob_center, .r = knob_r, .col = gui_style.color(theme.fg0) });
+    draw_list.addCircleFilled(.{ .p = knob_center, .r = knob_r, .col = gui_style.color(gui_style.legibleOn(track_col)) });
 
-    zgui.sameLine(.{ .spacing = 8 });
-    zgui.alignTextToFramePadding();
-    zgui.textColored(if (on) theme.fg0 else theme.fg1, "{s}", .{label});
-    zgui.endGroup();
+    const label_pos = [2]f32{ row[0] + width - label_w, row[1] + zgui.getStyle().frame_padding[1] };
+    draw_list.addTextUnformatted(label_pos, gui_style.color(if (hovered) theme.focus else if (on) theme.fg0 else theme.fg1), label);
     return changed;
 }
 
@@ -296,22 +333,83 @@ pub const Choice = struct {
     idle_ink: ?[4]f32 = null,
 };
 
+fn choiceUnderline(min: [2]f32, max: [2]f32, accent: [4]f32) void {
+    zgui.getWindowDrawList().addRectFilled(.{ .pmin = .{ min[0], max[1] - 2 }, .pmax = max, .col = gui_style.color(accent) });
+}
+
 /// One option of a choice: a tab, mode, band, pad or on/off switch. The
-/// chosen one sits on the hover surface, inked in `accent` over an accent
+/// chosen one sits on the raised surface, inked in `accent` over an accent
 /// underline. Filling the chosen option solid with its accent made every
 /// editor a row of loud blocks, several per screen.
 pub fn choiceButton(label: [:0]const u8, active: bool, accent: [4]f32, args: Choice) bool {
     const theme = &gui_style.palette;
-    zgui.pushStyleColor4f(.{ .idx = .button, .c = if (active) theme.bg3 else .{ 0, 0, 0, 0 } });
+    zgui.pushStyleColor4f(.{ .idx = .button, .c = if (active) theme.bg2 else .{ 0, 0, 0, 0 } });
+    zgui.pushStyleColor4f(.{ .idx = .button_hovered, .c = theme.bg3 });
+    zgui.pushStyleColor4f(.{ .idx = .button_active, .c = theme.bg1 });
     zgui.pushStyleColor4f(.{ .idx = .text, .c = if (active) accent else args.idle_ink orelse theme.fg2 });
     const clicked = zgui.button(label, .{ .w = args.w, .h = args.h });
-    zgui.popStyleColor(.{ .count = 2 });
-    if (active) {
-        const min = zgui.getItemRectMin();
-        const max = zgui.getItemRectMax();
-        zgui.getWindowDrawList().addRectFilled(.{ .pmin = .{ min[0], max[1] - 2 }, .pmax = max, .col = gui_style.color(accent) });
-    }
+    zgui.popStyleColor(.{ .count = 4 });
+    if (active) choiceUnderline(zgui.getItemRectMin(), zgui.getItemRectMax(), accent);
     return clicked;
+}
+
+/// Keep a complete UTF-8 prefix, allowing room for the ellipsis. Measure
+/// in the caller's font, which may differ from the current body font.
+pub fn ellipsizeToWidth(text: []const u8, max_width: f32, scratch: []u8, measure: *const fn ([]const u8) f32) []const u8 {
+    if (format.completeUtf8Prefix(text).len == text.len and measure(text) <= max_width) return text;
+    const ellipsis = "…";
+    if (scratch.len < ellipsis.len) return "";
+    const room = max_width - measure(ellipsis);
+    var lo: usize = 0;
+    var hi = @min(text.len, scratch.len - ellipsis.len);
+    while (lo < hi) {
+        const mid = lo + (hi - lo + 1) / 2;
+        if (measure(format.completeUtf8Prefix(text[0..mid])) <= room) lo = mid else hi = mid - 1;
+    }
+    const prefix = format.completeUtf8Prefix(text[0..lo]);
+    @memcpy(scratch[0..prefix.len], prefix);
+    @memcpy(scratch[prefix.len..][0..ellipsis.len], ellipsis);
+    return scratch[0 .. prefix.len + ellipsis.len];
+}
+
+pub fn textWidth(text: []const u8) f32 {
+    return zgui.calcTextSize(text, .{})[0];
+}
+
+test "GUI ellipsis respects the glyph width and scratch buffer" {
+    const fake = struct {
+        // Every glyph 10 wide except the ellipsis, so the test can tell
+        // "what fits" apart from "how many characters".
+        fn measure(text: []const u8) f32 {
+            var it = std.unicode.Utf8Iterator{ .bytes = text, .i = 0 };
+            var width: f32 = 0;
+            while (it.nextCodepointSlice()) |codepoint| {
+                width += if (std.mem.eql(u8, codepoint, "…")) 5 else 10;
+            }
+            return width;
+        }
+    }.measure;
+    var buf: [32]u8 = undefined;
+    try std.testing.expectEqualStrings("demo.wsj", ellipsizeToWidth("demo.wsj", 80, &buf, fake));
+    try std.testing.expectEqualStrings("demo.wsj", ellipsizeToWidth("demo.wsj", 200, &buf, fake));
+    // 35px holds three 10px glyphs and the 5px ellipsis exactly.
+    try std.testing.expectEqualStrings("dém…", ellipsizeToWidth("démo.wsj", 35, &buf, fake));
+    try std.testing.expectEqualStrings("…", ellipsizeToWidth("demo.wsj", 5, &buf, fake));
+    try std.testing.expectEqualStrings("d…", ellipsizeToWidth("démo.wsj", 35, buf[0..5], fake));
+    try std.testing.expectEqualStrings("d…", ellipsizeToWidth("dé"[0..2], 35, &buf, fake));
+    try std.testing.expectEqualStrings("…", ellipsizeToWidth("\u{1D11E}"[0..3], 40, &buf, fake));
+    // Narrower than the ellipsis alone: it is still the honest answer, and
+    // the caller has already reserved the slot.
+    try std.testing.expectEqualStrings("…", ellipsizeToWidth("demo.wsj", 1, &buf, fake));
+}
+
+fn fullLabelTooltip(lines: []const []const u8) void {
+    if (!zgui.isItemHovered(.{ .for_tooltip = true })) return;
+    _ = zgui.beginTooltip();
+    zgui.pushTextWrapPos(30 * zgui.getFontSize());
+    for (lines) |line| zgui.textUnformatted(line);
+    zgui.popTextWrapPos();
+    zgui.endTooltip();
 }
 
 /// A `choiceButton` with two centred lines, for banks of pads, slices and
@@ -326,12 +424,17 @@ pub fn choiceButtonLines(id: [:0]const u8, lines: [2][]const u8, active: bool, a
     const line_h = zgui.getTextLineHeight();
     var y = @floor((min[1] + max[1]) * 0.5) - line_h;
     draw_list.pushClipRect(.{ .pmin = .{ min[0] + gui_style.space_xs, min[1] }, .pmax = .{ max[0] - gui_style.space_xs, max[1] }, .intersect_with_current = true });
+    var clipped = false;
     for (lines) |text| {
-        const x = @max(min[0] + gui_style.space_xs, (min[0] + max[0] - zgui.calcTextSize(text, .{})[0]) * 0.5);
-        draw_list.addText(.{ x, y }, gui_style.color(ink), "{s}", .{text});
+        var buf: [128]u8 = undefined;
+        const fitted = ellipsizeToWidth(text, max[0] - min[0] - 2 * gui_style.space_xs, &buf, textWidth);
+        clipped = clipped or !std.mem.eql(u8, text, fitted);
+        const x = (min[0] + max[0] - textWidth(fitted)) * 0.5;
+        draw_list.addText(.{ x, y }, gui_style.color(ink), "{s}", .{fitted});
         y += line_h;
     }
     draw_list.popClipRect();
+    if (clipped) fullLabelTooltip(&lines);
     return clicked;
 }
 
@@ -364,7 +467,7 @@ pub fn emptyState(args: EmptyState) bool {
             zgui.sameLine(.{ .spacing = gui_style.space_sm });
             zgui.alignTextToFramePadding();
         }
-        zgui.textDisabled("{s}", .{args.shortcut});
+        zgui.textColored(gui_style.palette.fg1, "{s}", .{args.shortcut});
     }
     endCard();
     return clicked;
@@ -546,8 +649,7 @@ pub fn knob(label: [:0]const u8, args: Knob) KnobResult {
     const draw_list = zgui.getWindowDrawList();
 
     _ = zgui.invisibleButton(label, .{ .w = args.diameter, .h = args.diameter });
-    // Covers the dial plus the label/value line under it in `knobCell`.
-    scroll.noteFocusRow(args.focused, cursor[1], args.diameter + zgui.getFontSize() + 6);
+    scroll.noteFocusRow(args.focused, cursor[1], args.diameter);
     const active = zgui.isItemActive();
     const hovered = zgui.isItemHovered(.{});
     if (hovered or active) zgui.setMouseCursor(.resize_ns);
@@ -699,8 +801,7 @@ pub fn stackedKnob(label_text: []const u8, id: [:0]const u8, args: Knob, cell_w:
     // as wide as its widest line, and a row of cells would creep left of
     // where the caller's flow math expects the next one.
     zgui.dummy(.{ .w = cell_w, .h = 0 });
-    zgui.popStyleVar(.{});
-    zgui.endGroup();
+    endCell(args.focused);
     return result;
 }
 
@@ -756,28 +857,25 @@ pub fn knobCellW() f32 {
     return @max(68, zgui.getFontSize() * 5.2);
 }
 
-/// Fits `text` inside `max_w` by dropping trailing characters - cell labels
-/// are already short, this only guards a font big enough to overflow one.
-fn fitText(text: []const u8, max_w: f32) []const u8 {
-    var end = text.len;
-    while (end > 1 and zgui.calcTextSize(text[0..end], .{})[0] > max_w) : (end -= 1) {}
-    return text[0..end];
+pub fn cellText(text: []const u8, col: [4]f32, cell_w: f32) void {
+    drawCellText(text, text, col, cell_w);
 }
 
-pub fn cellText(text: []const u8, col: [4]f32, cell_w: f32) void {
-    const fitted = fitText(text, cell_w);
-    const text_w = zgui.calcTextSize(fitted, .{})[0];
+fn drawCellText(text: []const u8, original: []const u8, col: [4]f32, cell_w: f32) void {
+    var buf: [128]u8 = undefined;
+    const fitted = ellipsizeToWidth(text, cell_w, &buf, textWidth);
+    const text_w = textWidth(fitted);
     const x = zgui.getCursorPos()[0];
     zgui.setCursorPosX(x + @max(0, (cell_w - text_w) * 0.5));
     zgui.textColored(col, "{s}", .{fitted});
+    if (text.len != original.len or !std.mem.eql(u8, fitted, text)) fullLabelTooltip(&.{original});
 }
 
 /// A control's name under its cell, lower-case in every editor: the param
 /// tables shared with the terminal write some names capitalised.
 pub fn cellName(name: []const u8, ink: [4]f32, cell_w: f32) void {
-    var buf: [64]u8 = undefined;
-    const len = @min(name.len, buf.len);
-    cellText(std.ascii.lowerString(buf[0..len], name[0..len]), ink, cell_w);
+    var buf: [128]u8 = undefined;
+    drawCellText(casedLabel(name, &buf, std.ascii.lowerString), name, ink, cell_w);
 }
 
 /// The gap between a cell's dial, value and name: a cell reads as one
@@ -788,6 +886,13 @@ pub const cell_line_gap: f32 = 2;
 /// ends.
 pub fn pushCellSpacing() void {
     zgui.pushStyleVar2f(.{ .idx = .item_spacing, .v = .{ zgui.getStyle().item_spacing[0], cell_line_gap } });
+}
+
+// The group includes the caption and any padding above or below a box.
+fn endCell(focused: bool) void {
+    zgui.popStyleVar(.{});
+    zgui.endGroup();
+    if (focused) scroll.noteFocusRow(true, zgui.getItemRectMin()[1], zgui.getItemRectSize()[1]);
 }
 
 /// `stackedKnob` at the standard cell width. `value_text` is passed in (not
@@ -824,8 +929,7 @@ pub fn stepperCell(label_text: []const u8, id: [:0]const u8, display: []const u8
         cellName(label_text, if (focused) accent else theme.fg2, cell_w);
         zgui.dummy(.{ .w = cell_w, .h = 0 });
     }
-    zgui.popStyleVar(.{});
-    zgui.endGroup();
+    endCell(focused);
     return delta;
 }
 
@@ -840,7 +944,7 @@ pub fn stepperBox(id: [:0]const u8, display: []const u8, accent: [4]f32, focused
     if (band_pad > 0) zgui.dummy(.{ .w = cell_w, .h = pad_item });
     const origin = zgui.getCursorScreenPos();
     _ = zgui.invisibleButton(id, .{ .w = cell_w, .h = box_h });
-    scroll.noteFocusRow(focused, origin[1], box_h + zgui.getFontSize() + 6);
+    if (band == 0) scroll.noteFocusRow(focused, origin[1], box_h);
     const hovered = zgui.isItemHovered(.{});
     if (hovered) zgui.setMouseCursor(.hand);
     var delta: i8 = 0;
@@ -867,8 +971,10 @@ pub fn stepperBox(id: [:0]const u8, display: []const u8, accent: [4]f32, focused
         .rounding = gui_style.item_rounding,
         .thickness = 1.5,
     });
-    const fitted = fitText(display, cell_w - 16);
-    const text_w = zgui.calcTextSize(fitted, .{})[0];
+    var buf: [128]u8 = undefined;
+    const fitted = ellipsizeToWidth(display, cell_w - 16, &buf, textWidth);
+    if (!std.mem.eql(u8, fitted, display)) fullLabelTooltip(&.{display});
+    const text_w = textWidth(fitted);
     draw_list.addText(
         .{ origin[0] + (cell_w - text_w) * 0.5, origin[1] + 4 },
         gui_style.color(if (focused) accent else theme.fg1),
@@ -886,7 +992,7 @@ pub fn stepperBox(id: [:0]const u8, display: []const u8, accent: [4]f32, focused
 
 /// A param with two to four named options as a joined switch, every option
 /// on show: the groove a stepper box sits in, with the chosen option raised
-/// in an accent tint. Longer lists use `stepperBox`, which shows one entry
+/// and underlined. Longer lists use `stepperBox`, which shows one entry
 /// at a time. Centred vertically in `band` like `stepperBox`, so the two
 /// line up in a row of cells. Returns the option clicked, if it changed.
 pub fn segmentedBox(id: [:0]const u8, names: []const []const u8, chosen: usize, accent: [4]f32, focused: bool, w: f32, band: f32) ?usize {
@@ -897,7 +1003,7 @@ pub fn segmentedBox(id: [:0]const u8, names: []const []const u8, chosen: usize, 
     const pad_item = @max(0, band_pad - zgui.getStyle().item_spacing[1]);
     if (band_pad > 0) zgui.dummy(.{ .w = w, .h = pad_item });
     const origin = zgui.getCursorScreenPos();
-    scroll.noteFocusRow(focused, origin[1], box_h + zgui.getFontSize() + 6);
+    if (band == 0) scroll.noteFocusRow(focused, origin[1], box_h);
     draw_list.addRectFilled(.{ .pmin = origin, .pmax = .{ origin[0] + w, origin[1] + box_h }, .col = gui_style.color(theme.bg0), .rounding = gui_style.item_rounding });
     // Options share the box's spare room, not its width: an even split cut
     // the longer name of a pair that fits as a whole.
@@ -916,14 +1022,21 @@ pub fn segmentedBox(id: [:0]const u8, names: []const []const u8, chosen: usize, 
         const hovered = zgui.isItemHovered(.{});
         if (hovered) zgui.setMouseCursor(.hand);
         const active = i == chosen;
-        if (active or hovered) draw_list.addRectFilled(.{
-            .pmin = .{ x + 2, origin[1] + 2 },
-            .pmax = .{ x + seg_w - 2, origin[1] + box_h - 2 },
-            .col = gui_style.color(if (active) gui_style.mixColor(theme.bg3, accent, 0.22) else theme.bg2),
-            .rounding = gui_style.item_rounding,
-        });
-        const fitted = fitText(name, seg_w - 6);
-        const text_w = zgui.calcTextSize(fitted, .{})[0];
+        if (active or hovered) {
+            const min = [2]f32{ x + 2, origin[1] + 2 };
+            const max = [2]f32{ x + seg_w - 2, origin[1] + box_h - 2 };
+            draw_list.addRectFilled(.{
+                .pmin = min,
+                .pmax = max,
+                .col = gui_style.color(if (hovered) theme.bg3 else theme.bg2),
+                .rounding = gui_style.item_rounding,
+            });
+            if (active) choiceUnderline(min, max, accent);
+        }
+        var buf: [128]u8 = undefined;
+        const fitted = ellipsizeToWidth(name, seg_w - 6, &buf, textWidth);
+        if (!std.mem.eql(u8, fitted, name)) fullLabelTooltip(&.{name});
+        const text_w = textWidth(fitted);
         draw_list.addText(.{ x + (seg_w - text_w) * 0.5, origin[1] + 4 }, gui_style.color(if (active) accent else theme.fg2), "{s}", .{fitted});
         if (clicked and !active) picked = i;
     }
@@ -951,8 +1064,7 @@ pub fn segmentedCell(label_text: []const u8, id: [:0]const u8, names: []const []
     const picked = segmentedBox(id, names, chosen, accent, focused, cell_w, band);
     cellName(label_text, if (focused) accent else theme.fg2, cell_w);
     zgui.dummy(.{ .w = cell_w, .h = 0 });
-    zgui.popStyleVar(.{});
-    zgui.endGroup();
+    endCell(focused);
     return picked;
 }
 

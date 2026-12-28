@@ -16,6 +16,8 @@ const widgets = @import("widgets.zig");
 const zgui = @import("zgui");
 
 const color = gui_style.color;
+const textWidth = widgets.textWidth;
+const ellipsizeToWidth = widgets.ellipsizeToWidth;
 const theme = &gui_style.palette;
 pub const transport_height: f32 = 76;
 
@@ -240,58 +242,12 @@ fn readoutWidth(label: []const u8, value: []const u8) f32 {
     return @max(label_width, value_width);
 }
 
-/// Trim `text` to what fits in `max_width` pixels, ending in an ellipsis.
-///
-/// `measure` is a seam, not indirection for its own sake: the real one asks
-/// ImGui, which needs a live context, and the test needs to run without one.
-fn ellipsizeToWidth(text: []const u8, max_width: f32, scratch: []u8, measure: *const fn ([]const u8) f32) []const u8 {
-    if (measure(text) <= max_width) return text;
-    const ellipsis = "…";
-    if (scratch.len < ellipsis.len) return "";
-    const room = max_width - measure(ellipsis);
-
-    var it = std.unicode.Utf8Iterator{ .bytes = text, .i = 0 };
-    var len: usize = 0;
-    while (it.nextCodepointSlice()) |codepoint| {
-        if (len + codepoint.len + ellipsis.len > scratch.len) break;
-        @memcpy(scratch[len..][0..codepoint.len], codepoint);
-        if (measure(scratch[0 .. len + codepoint.len]) > room) break;
-        len += codepoint.len;
-    }
-    @memcpy(scratch[len..][0..ellipsis.len], ellipsis);
-    return scratch[0 .. len + ellipsis.len];
-}
-
 /// Width of one line of the readout value font, which is what the project
 /// title is drawn in.
 fn measureValue(text: []const u8) f32 {
     gui_style.pushFont(.heading);
     defer gui_style.popFont();
-    return zgui.calcTextSize(text, .{})[0];
-}
-
-test "transport ellipsis fits the width it was given" {
-    const fake = struct {
-        // Every glyph 10 wide except the ellipsis, so the test can tell
-        // "what fits" apart from "how many characters".
-        fn measure(text: []const u8) f32 {
-            var it = std.unicode.Utf8Iterator{ .bytes = text, .i = 0 };
-            var width: f32 = 0;
-            while (it.nextCodepointSlice()) |codepoint| {
-                width += if (std.mem.eql(u8, codepoint, "…")) 5 else 10;
-            }
-            return width;
-        }
-    }.measure;
-    var buf: [32]u8 = undefined;
-    try std.testing.expectEqualStrings("demo.wsj", ellipsizeToWidth("demo.wsj", 80, &buf, fake));
-    try std.testing.expectEqualStrings("demo.wsj", ellipsizeToWidth("demo.wsj", 200, &buf, fake));
-    // 35px holds three 10px glyphs and the 5px ellipsis exactly.
-    try std.testing.expectEqualStrings("dém…", ellipsizeToWidth("démo.wsj", 35, &buf, fake));
-    try std.testing.expectEqualStrings("…", ellipsizeToWidth("demo.wsj", 5, &buf, fake));
-    // Narrower than the ellipsis alone: it is still the honest answer, and
-    // the caller has already reserved the slot.
-    try std.testing.expectEqualStrings("…", ellipsizeToWidth("demo.wsj", 1, &buf, fake));
+    return textWidth(text);
 }
 
 /// `drawLevelMeters`'s on-screen width: the fixed meter-bar width
@@ -342,23 +298,45 @@ pub fn drawStatus(app: anytype) void {
         if (showcmd.len > 0) {
             x = drawStatusSegment(draw, x, pos[1], size[1], theme.bg3, theme.fg0, showcmd);
         }
+        x += 12;
         const context = statusContext(std.mem.trim(u8, text.left, " "), widgets.hover_status);
-        if (context.len > 0) {
-            const text_size = zgui.calcTextSize(context, .{});
-            draw.addText(.{ x + 12, pos[1] + (size[1] - text_size[1]) / 2 }, color(theme.fg1), "{s}", .{context});
-        }
+        var right = pos[0] + size[0];
+        var buf: [2048]u8 = undefined;
         if (text.right.len > 0) {
             const right_color = if (app.core.view == .arrangement)
                 if (app.core.session.song_mode) theme.audio else theme.rhythm
             else
                 statusModeColor(app.core.modal.mode);
-            const chip_x = drawStatusSegmentRight(draw, pos[0] + size[0], pos[1], size[1], theme.bg2, right_color, text.right);
-            // Every editor names its track in the same place.
+            right = drawStatusSegmentRight(draw, right, pos[1], size[1], theme.bg2, right_color, text.right);
             const subject = statusSubject(&app.core);
-            if (subject.len > 0) _ = drawStatusSegmentRight(draw, chip_x, pos[1], size[1], theme.bg3, theme.fg0, subject);
+            if (subject.len > 0) {
+                const limit = statusSubjectWidth(right - x, textWidth(context));
+                if (limit >= textWidth("…")) {
+                    const fitted = ellipsizeToWidth(subject, limit, &buf, textWidth);
+                    right = drawStatusSegmentRight(draw, right, pos[1], size[1], theme.bg3, theme.fg0, fitted);
+                }
+            } else right -= 12;
+        }
+        if (context.len > 0 and right - x >= textWidth("…")) {
+            const fitted = ellipsizeToWidth(context, right - x, &buf, textWidth);
+            draw.addText(.{ x, pos[1] + (size[1] - zgui.getTextLineHeight()) / 2 }, color(theme.fg1), "{s}", .{fitted});
         }
     }
     zgui.end();
+}
+
+// Let a track name use spare space, reserving up to half for the cursor
+// readout. A short name leaves the rest for longer messages and hints.
+fn statusSubjectWidth(available: f32, context: f32) f32 {
+    const room = @max(0, available - 2 * gui_style.space_md);
+    return room - @min(context, room / 2);
+}
+
+test "GUI status leaves room for both cursor and track after the fixed chips" {
+    const padding = 2 * gui_style.space_md;
+    try std.testing.expectEqual(@as(f32, 500), statusSubjectWidth(600 + padding, 100));
+    try std.testing.expectEqual(@as(f32, 300), statusSubjectWidth(600 + padding, 900));
+    try std.testing.expectEqual(@as(f32, 0), statusSubjectWidth(10, 100));
 }
 
 fn compactStatusContext(text: []const u8) []const u8 {
@@ -445,6 +423,27 @@ fn tuiStatusText(app: anytype, left_out: []u8, right_out: []u8) StatusText {
     };
 }
 
+test "GUI FX status omits parameter fields for a plug-in with no controls" {
+    var app: @import("app.zig").App = .{ .core = try @import("../ui/app.zig").App.init(std.testing.allocator, std.Io.failing) };
+    defer app.deinit();
+    app.core.view = .master_spectrum;
+    app.core.setStatus("loaded", .{});
+    var plugin: ws.vst3.Vst3Plugin = undefined;
+    plugin.impl = .{ .direct = undefined };
+    plugin.impl.direct.parameter_count = 0;
+    plugin.impl.direct.controller = null;
+    var unit: ws.FxUnit = .{ .payload = .{ .vst3 = &plugin }, .instance_id = 1, .bypassed = true };
+    const units = &app.core.session.master_fx.units;
+    try units.append(std.testing.allocator, &unit);
+    defer _ = units.pop();
+
+    var left: [256]u8 = undefined;
+    var right: [32]u8 = undefined;
+    const text = tuiStatusText(&app, &left, &right);
+    try std.testing.expectEqualStrings("1/1 VST3  BYP  loaded", std.mem.trim(u8, text.left, " "));
+    try std.testing.expectEqualStrings("FX", text.right);
+}
+
 fn statusModeColor(mode: ws.input.Mode) [4]f32 {
     return switch (mode) {
         .normal => theme.audio,
@@ -470,65 +469,113 @@ pub fn drawCommandPrompt(app: anytype) void {
 
     if (mode != .command or !app.core.suggest_popup_open) return;
     const filter = app.core.suggestionFilterText();
-    if (filter.len == 0) return;
+    if (filter.len == 0 or std.mem.indexOfScalar(u8, filter, ' ') != null) return;
     const active = commands_load.activeScope(&app.core);
-    const count = tui_cmd.suggestionCount(app.core.allCmds(), filter, active);
+    const commands = app.core.allCmds();
+    var matches: [@TypeOf(app.core).cmds_cap]*const tui_cmd.Def = undefined;
+    var count: usize = 0;
+    var widest: f32 = 0;
+    for (commands) |*command| {
+        if (!tui_cmd.suggestionMatch(commands, command.*, filter, active)) continue;
+        matches[count] = command;
+        count += 1;
+        widest = @max(widest, textWidth(command.name));
+    }
     if (count < 2) return;
-    const rows = @min(count, @as(usize, app.core.completion_popup_rows));
-    const row_h: f32 = 39;
-    // Full window width, not a 620px card: the description column is the
-    // whole point of the popup, and a DAW's command descriptions are long
-    // enough that capping the panel truncated them on a window with room
-    // to spare.
+    // Measure the whole list so cycling past a wrapped entry doesn't
+    // resize the popup or change the page under the cursor.
     const popup_w = display[0] - 24;
-    const popup_h = 31 + row_h * @as(f32, @floatFromInt(rows));
+    const desc_x = @min(popup_w / 2, @max(185, 20 + textWidth(":") + widest + gui_style.space_md));
+    const desc_w = popup_w - desc_x - 20;
+    const header_h = zgui.getTextLineHeight() + 14;
+    var row_h: f32 = 39;
+    for (matches[0..count]) |command| {
+        const height = zgui.calcTextSize(command.desc, .{ .wrap_width = desc_w })[1];
+        row_h = @max(row_h, height + gui_style.space_sm);
+    }
+    const rows = suggestionRows(@min(count, app.core.completion_popup_rows), prompt_y - 6 - header_h, row_h);
+    if (rows == 0) return;
+    const popup_h = header_h + row_h * @as(f32, @floatFromInt(rows));
     zgui.setNextWindowPos(.{ .x = 12, .y = prompt_y - popup_h - 6, .cond = .always });
     zgui.setNextWindowSize(.{ .w = popup_w, .h = popup_h, .cond = .always });
     if (zgui.begin("Command Suggestions", .{ .flags = .{ .no_title_bar = true, .no_resize = true, .no_move = true, .no_docking = true, .no_saved_settings = true, .no_mouse_inputs = true, .no_nav_inputs = true, .no_nav_focus = true, .no_scrollbar = true } })) {
-        drawCommandSuggestions(app, active, filter, rows);
+        const selected = app.core.suggestionSelected(active);
+        const first = tui_cmd.suggestionStart(selected, rows);
+        drawCommandSuggestions(matches[first..][0..rows], selected - first, header_h, row_h, desc_x);
     }
     zgui.end();
 }
 
-fn drawCommandSuggestions(app: anytype, active: tui_cmd.Scope, filter: []const u8, max_rows: usize) void {
+fn suggestionRows(requested: usize, available: f32, row_h: f32) usize {
+    return @min(requested, @as(usize, @intFromFloat(@max(0, available) / row_h)));
+}
+
+test "GUI command suggestions fit whole rows above the prompt" {
+    try std.testing.expectEqual(@as(usize, 11), suggestionRows(20, 491, 42));
+    try std.testing.expectEqual(@as(usize, 4), suggestionRows(4, 491, 42));
+    try std.testing.expectEqual(@as(usize, 2), suggestionRows(5, 84, 42));
+    try std.testing.expectEqual(@as(usize, 0), suggestionRows(5, -1, 42));
+}
+
+fn drawCommandSuggestions(matches: []const *const tui_cmd.Def, selected: usize, header_h: f32, row_h: f32, desc_x: f32) void {
     const draw = zgui.getWindowDrawList();
     const origin = zgui.getWindowPos();
     const size = zgui.getWindowSize();
     draw.addRectFilled(.{ .pmin = origin, .pmax = .{ origin[0] + size[0], origin[1] + size[1] }, .col = color(theme.bg1), .rounding = gui_style.panel_rounding });
     draw.addRectFilled(.{ .pmin = origin, .pmax = .{ origin[0] + 4, origin[1] + size[1] }, .col = color(theme.focus), .rounding = gui_style.item_rounding });
     draw.addText(.{ origin[0] + 14, origin[1] + 8 }, color(theme.fg3), "COMMANDS", .{});
-    draw.addText(.{ origin[0] + size[0] - 96, origin[1] + 8 }, color(theme.fg3), "TAB TO CYCLE", .{});
+    const hint = "TAB TO CYCLE";
+    draw.addText(.{ origin[0] + size[0] - 14 - textWidth(hint), origin[1] + 8 }, color(theme.fg3), hint, .{});
 
-    const selected = app.core.suggestionSelected(active);
-    const first = tui_cmd.suggestionStart(selected, max_rows);
-    var match_index: usize = 0;
-    var drawn: usize = 0;
-    for (app.core.allCmds()) |command| {
-        if (!tui_cmd.suggestionMatch(app.core.allCmds(), command, filter, active)) continue;
-        if (match_index < first) {
-            match_index += 1;
-            continue;
-        }
-        if (drawn >= max_rows) break;
-        const y = origin[1] + 30 + @as(f32, @floatFromInt(drawn)) * 39;
-        const is_selected = match_index == selected;
+    const desc_w = size[0] - desc_x - 20;
+    const height = row_h - gui_style.space_xs;
+    for (matches, 0..) |command, i| {
+        const y = origin[1] + header_h + @as(f32, @floatFromInt(i)) * row_h;
+        const is_selected = i == selected;
         if (is_selected) {
-            draw.addRectFilled(.{ .pmin = .{ origin[0] + 7, y }, .pmax = .{ origin[0] + size[0] - 7, y + 35 }, .col = color(theme.bg4), .rounding = gui_style.item_rounding });
-            draw.addRectFilled(.{ .pmin = .{ origin[0] + 7, y }, .pmax = .{ origin[0] + 10, y + 35 }, .col = color(theme.focus), .rounding = gui_style.item_rounding });
+            draw.addRectFilled(.{ .pmin = .{ origin[0] + 7, y }, .pmax = .{ origin[0] + size[0] - 7, y + height }, .col = color(theme.bg4), .rounding = gui_style.item_rounding });
+            draw.addRectFilled(.{ .pmin = .{ origin[0] + 7, y }, .pmax = .{ origin[0] + 10, y + height }, .col = color(theme.focus), .rounding = gui_style.item_rounding });
         }
-        draw.addText(.{ origin[0] + 20, y + 4 }, color(if (is_selected) theme.fg0 else theme.fg1), ":{s}", .{command.name});
-        draw.addText(.{ origin[0] + 185, y + 4 }, color(if (is_selected) theme.fg2 else theme.fg3), "{s}", .{command.desc});
-        match_index += 1;
-        drawn += 1;
+        const desc_h = zgui.calcTextSize(command.desc, .{ .wrap_width = desc_w })[1];
+        const text_y = y + @floor((height - @max(desc_h, zgui.getTextLineHeight())) / 2);
+        var buf: [64]u8 = undefined;
+        const name = ellipsizeToWidth(command.name, desc_x - 20 - textWidth(":") - gui_style.space_md, &buf, textWidth);
+        draw.addText(.{ origin[0] + 20, text_y }, color(if (is_selected) theme.fg0 else theme.fg1), ":{s}", .{name});
+        draw.addTextExtendedUnformatted(.{ origin[0] + desc_x, text_y }, color(if (is_selected) theme.fg1 else theme.fg2), command.desc, .{
+            .font = null,
+            .font_size = 0,
+            .wrap_width = desc_w,
+        });
     }
 }
 
+// Keep the caret near the middle when editing a long line. At either
+// end, show as much of the line as fits, including the one-pixel caret.
+fn promptScroll(width: f32, input: f32, cursor: f32) f32 {
+    return @max(0, @min(@floor(cursor - width / 2), input + 1 - width));
+}
+
+test "GUI prompt scroll keeps the caret in view at both ends and mid-line" {
+    try std.testing.expectEqual(@as(f32, 0), promptScroll(80, 60, 60));
+    try std.testing.expectEqual(@as(f32, 0), promptScroll(80, 200, 0));
+    try std.testing.expectEqual(@as(f32, 60), promptScroll(80, 200, 100));
+    try std.testing.expectEqual(@as(f32, 121), promptScroll(80, 200, 200));
+    try std.testing.expectEqual(@as(f32, 1), promptScroll(80, 80, 80));
+}
+
 fn drawCommandBar(app: anytype, draw: zgui.DrawList, pos: [2]f32, size: [2]f32) void {
-    const prompt: []const u8 = if (app.core.modal.mode == .command) ":" else "/";
+    const is_command = app.core.modal.mode == .command;
+    const prompt: []const u8 = if (is_command) ":" else "/";
+    const hint: []const u8 = if (is_command) "TAB complete   ESC close" else "ENTER search";
     const text_y = pos[1] + (size[1] - zgui.getTextLineHeight()) / 2;
     const prompt_x = pos[0] + 13;
-    const input_x = prompt_x + zgui.calcTextSize(prompt, .{})[0] + 4;
+    const input_x = prompt_x + textWidth(prompt) + 4;
+    const hint_x = pos[0] + size[0] - textWidth(hint) - 13;
+    const input_end = hint_x - gui_style.space_md;
     const input = app.core.modal.cmd_buf[0..app.core.modal.cmd_len];
+    const input_w = textWidth(input);
+    const cursor = textWidth(input[0..app.core.modal.cmd_cursor]);
+    const scroll = promptScroll(input_end - input_x, input_w, cursor);
 
     draw.addRectFilled(.{
         .pmin = pos,
@@ -536,27 +583,26 @@ fn drawCommandBar(app: anytype, draw: zgui.DrawList, pos: [2]f32, size: [2]f32) 
         .col = color(theme.bg3),
     });
     draw.addText(.{ prompt_x, text_y }, color(theme.focus), "{s}", .{prompt});
-    draw.addText(.{ input_x, text_y }, color(theme.fg0), "{s}", .{input});
+    draw.addText(.{ hint_x, text_y }, color(theme.fg2), "{s}", .{hint});
+    draw.pushClipRect(.{ .pmin = .{ input_x, pos[1] }, .pmax = .{ input_end, pos[1] + size[1] }, .intersect_with_current = true });
+    defer draw.popClipRect();
+    draw.addText(.{ input_x - scroll, text_y }, color(theme.fg0), "{s}", .{input});
 
-    if (app.core.modal.mode == .command) {
+    const desc_x = input_x + input_w + gui_style.space_md;
+    if (is_command and desc_x + textWidth("…") <= input_end) {
         if (std.mem.indexOfScalar(u8, input, ' ')) |space| {
             const name = input[0..space];
             for (app.core.allCmds()) |command| {
                 if (!std.mem.eql(u8, command.name, name)) continue;
-                const hint_x = input_x + zgui.calcTextSize(input, .{})[0] + 18;
-                draw.addText(.{ hint_x, text_y }, color(theme.fg3), "{s}", .{command.desc});
+                var buf: [256]u8 = undefined;
+                const desc = ellipsizeToWidth(command.desc, input_end - desc_x, &buf, textWidth);
+                draw.addText(.{ desc_x, text_y }, color(theme.fg2), "{s}", .{desc});
                 break;
             }
         }
-        const hint = "TAB complete   ESC close";
-        draw.addText(.{ pos[0] + size[0] - zgui.calcTextSize(hint, .{})[0] - 13, text_y }, color(theme.fg3), "{s}", .{hint});
-    } else {
-        const hint = "ENTER search";
-        draw.addText(.{ pos[0] + size[0] - zgui.calcTextSize(hint, .{})[0] - 13, text_y }, color(theme.fg3), "{s}", .{hint});
     }
 
-    const before_cursor = input[0..app.core.modal.cmd_cursor];
-    const cursor_x = input_x + zgui.calcTextSize(before_cursor, .{})[0];
+    const cursor_x = input_x + cursor - scroll;
     draw.addRectFilled(.{
         .pmin = .{ cursor_x, text_y },
         .pmax = .{ cursor_x + 1, text_y + zgui.getTextLineHeight() },

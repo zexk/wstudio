@@ -14,7 +14,10 @@ pub fn rgb(value: u24) [4]f32 {
 }
 
 pub fn color(rgba: [4]f32) u32 {
-    return zgui.colorConvertFloat4ToU32(rgba);
+    // Draw-list primitives bypass ImGui's disabled and group opacity.
+    var tinted = rgba;
+    tinted[3] *= zgui.getStyle().alpha;
+    return zgui.colorConvertFloat4ToU32(tinted);
 }
 
 pub const Palette = struct {
@@ -230,7 +233,7 @@ pub fn setTheme(border: config_mod.PanelBorder) void {
     const rounding: f32 = if (border == .rounded) 6 else 0;
     if (palette.light) zgui.styleColorsLight(style) else zgui.styleColorsDark(style);
     style.setColor(.text, palette.fg0);
-    style.setColor(.text_disabled, mixColor(palette.fg3, palette.bg2, 0.22));
+    style.setColor(.text_disabled, palette.fg3);
     style.setColor(.window_bg, palette.bg1);
     style.setColor(.child_bg, palette.bg1);
     style.setColor(.popup_bg, palette.bg2);
@@ -244,9 +247,9 @@ pub fn setTheme(border: config_mod.PanelBorder) void {
     style.setColor(.title_bg_collapsed, palette.bg0);
     style.setColor(.menu_bar_bg, palette.bg2);
     style.setColor(.scrollbar_bg, palette.bg0);
-    style.setColor(.scrollbar_grab, palette.bg4);
-    style.setColor(.scrollbar_grab_hovered, palette.bg5);
-    style.setColor(.scrollbar_grab_active, palette.focus_soft);
+    style.setColor(.scrollbar_grab, palette.fg3);
+    style.setColor(.scrollbar_grab_hovered, palette.fg1);
+    style.setColor(.scrollbar_grab_active, palette.focus);
     style.setColor(.check_mark, palette.modulation);
     style.setColor(.slider_grab, palette.focus_soft);
     style.setColor(.slider_grab_active, palette.focus);

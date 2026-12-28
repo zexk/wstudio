@@ -65,6 +65,7 @@ pub const App = struct {
     }
 
     pub fn resetForNewSession(self: *App) void {
+        scroll.followFocus();
         self.arrangement_clip = null;
         self.arrangement_drag = null;
         self.piano_mouse_edit = null;
@@ -194,6 +195,8 @@ pub const App = struct {
         if (zgui.isKeyReleased(.enter) or zgui.isKeyReleased(.keypad_enter)) {
             self.core.handleKey(.enter_release, std.Io.Timestamp.now(self.core.io, .awake).nanoseconds);
         }
+        const before = scrollCursor(&self.core);
+        defer if (!std.meta.eql(before, scrollCursor(&self.core))) scroll.followFocus();
         const mode = self.core.modal.mode;
         const chars = queued_chars[0..queued_len];
         if (mode == .command or mode == .search) self.typePrompt(chars);
@@ -217,6 +220,35 @@ pub const App = struct {
         for (chars) |c| self.core.handleKey(.{ .char = c }, now);
     }
 };
+
+// A key like Space can start playback without moving the editor cursor.
+// Only resume following a manually scrolled view when its selection moves.
+const ScrollCursor = struct { view: app_mod.AppView, row: usize, slot: usize = 0 };
+
+fn scrollCursor(core: *const app_mod.App) ScrollCursor {
+    return .{
+        .view = core.view,
+        .row = switch (core.view) {
+            .tracks => core.track_row,
+            .arrangement => core.cursor,
+            .synth_editor => core.synth_cursor,
+            .sampler_editor => core.sampler_param,
+            .soundfont_editor => core.soundfont_param,
+            .track_spectrum, .group_spectrum, .master_spectrum => core.fx_param,
+            .fx_picker => core.fx_picker_cursor,
+            .instrument_picker => core.picker_cursor,
+            .preset_picker => core.preset_picker_cursor,
+            .automation_param_picker => core.automation_param_cursor,
+            .file_browser => if (core.browser_recent_mode) core.recent_project_cursor else if (core.browser_bookmark_mode) core.bookmark_cursor else core.browser_cursor,
+            else => 0,
+        },
+        .slot = switch (core.view) {
+            .track_spectrum, .group_spectrum, .master_spectrum => core.fx_focus,
+            .tracks => core.cursor,
+            else => 0,
+        },
+    };
+}
 
 /// ImGui's own metrics/debugger window, opened by running with
 /// `WSTUDIO_IMGUI_METRICS=1` in the environment. It lists every window,
@@ -245,13 +277,18 @@ fn drawWorkspace(app: *App) void {
         // window, so a view opened after a scrolled one starts at the other
         // one's offset - looking, at worst, like it rendered nothing. Reset
         // on the switch; the cursor-follow below then places it.
-        if (workspaceViewChanged(&app.last_workspace_view, workspace_view)) zgui.setScrollY(0);
+        const changed = workspaceViewChanged(&app.last_workspace_view, workspace_view);
+        if (changed) {
+            scroll.followFocus();
+            zgui.setScrollY(0);
+        }
         drawView(app, workspace_view);
         // The view has finished submitting; this is the window that actually
         // scrolls, so bring whatever row it marked as focused on screen. A
         // picker overlay does its own scrolling inside its own child, and
-        // must not drag the base view underneath it around.
-        if (!overlay) scroll.scrollFocusIntoView() else scroll.clearFocusRow();
+        // must not drag the base view underneath it around. Let a new view
+        // settle its pane heights before following the first focused row.
+        if (!overlay and !changed) scroll.scrollFocusIntoView() else scroll.clearFocusRow();
         if (overlay) {
             picker_view.beginOverlay();
             drawPicker(app);
@@ -460,6 +497,19 @@ test "workspace viewport resets once when view changes" {
     try std.testing.expect(workspaceViewChanged(&previous, .arrangement));
 }
 
+test "GUI scroll cursor follows selection changes, not playback" {
+    var core = try app_mod.App.init(std.testing.allocator, std.testing.io);
+    defer core.deinit();
+    const first = scrollCursor(&core);
+    core.handleKey(.{ .char = ' ' }, 0);
+    try std.testing.expectEqual(first, scrollCursor(&core));
+    core.handleKey(.enter, 1);
+    const picker = scrollCursor(&core);
+    try std.testing.expectEqual(app_mod.AppView.instrument_picker, picker.view);
+    core.handleKey(.{ .char = 'j' }, 2);
+    try std.testing.expectEqual(picker.row + 1, scrollCursor(&core).row);
+}
+
 test "GUI drag gestures record one history entry per activation" {
     var app: App = .{ .core = try app_mod.App.init(std.testing.allocator, std.testing.io) };
     defer app.deinit();
@@ -611,6 +661,7 @@ test {
     _ = @import("scroll.zig");
     _ = @import("meters.zig");
     _ = @import("views/arrangement.zig");
+    _ = @import("views/audio.zig");
     _ = @import("views/automation.zig");
     _ = @import("views/drum.zig");
     _ = @import("views/file_browser.zig");
