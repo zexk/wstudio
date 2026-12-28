@@ -97,17 +97,24 @@ fn drawTransportControls(app: anytype, snap: ws.engine.UiSnapshot) void {
     // The action, not the key: space is remappable (and is the leader
     // prefix), so synthesizing it here would hand the click to a user
     // keymap - or leave a chord half-typed - instead of the transport.
-    if (widgets.activeIconButton(if (snap.playing or snap.pre_rolling) icons.stop ++ "##transport-stop" else icons.play ++ "##transport-play", "", snap.playing, theme.audio)) {
+    const running = snap.playing or snap.pre_rolling;
+    if (widgets.activeIconButton(if (running) icons.stop ++ "##transport-stop" else icons.play ++ "##transport-play", "", snap.playing, theme.audio)) {
         app.core.applyAction(.toggle_play, std.Io.Timestamp.now(app.core.io, .awake).nanoseconds);
     }
     zgui.sameLine(.{ .spacing = 5 });
     const recording = snap.pre_rolling or app.core.recording_pending_len > 0 or app.core.recording_active_len > 0;
-    if (widgets.activeIconButton(icons.record ++ "##transport-record", "", recording, theme.danger) and !snap.playing and !snap.pre_rolling) {
+    // During a take the button is a recording light. Keep it bright even
+    // though only Stop is actionable.
+    if (recording) zgui.pushStyleVar1f(.{ .idx = .disabled_alpha, .v = 1 });
+    zgui.beginDisabled(.{ .disabled = running });
+    if (widgets.activeIconButton(icons.record ++ "##transport-record", "", recording, theme.danger) and !running) {
         if (!hasArmedAudioTarget(&app.core) and app.core.modal.mode == .normal and
             (app.core.view == .piano_roll or app.core.view == .drum_grid or app.core.view == .slicer_grid))
             app.core.handleKey(.{ .char = 'i' }, std.Io.Timestamp.now(app.core.io, .awake).nanoseconds);
         app.core.applyAction(.toggle_play, std.Io.Timestamp.now(app.core.io, .awake).nanoseconds);
     }
+    zgui.endDisabled();
+    if (recording) zgui.popStyleVar(.{});
     zgui.sameLine(.{ .spacing = 5 });
     if (widgets.iconButton(icons.undo ++ "##transport-undo", "")) history.doUndo(&app.core);
     zgui.sameLine(.{ .spacing = 5 });
