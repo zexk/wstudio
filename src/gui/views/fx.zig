@@ -3,6 +3,7 @@ const ws = @import("wstudio");
 const gate_mod = ws.dsp.gate;
 const zgui = @import("zgui");
 const icons = @import("../../ui/icons.zig");
+const completeUtf8Prefix = @import("../../ui/format.zig").completeUtf8Prefix;
 const spectrum_ed = @import("../../ui/editors/fx_editor.zig");
 const history = @import("../../ui/history.zig");
 const style = @import("../style.zig");
@@ -223,15 +224,13 @@ fn drawEditor(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit) void
         const grouped = spectrum_ed.paramGroups(unit.kind()).len > 0;
         const area = zgui.getContentRegionAvail();
         const plan = planGroups(unit.kind(), param_count, area[0], widgets.knobCellW());
-        const grid = paramGrid(param_count);
-        const rows = if (grouped) plan.len else grid.rows;
         const spacing = zgui.getStyle().item_spacing[1];
-        const reserve = gridCeiling(rows, grouped) + 2 * spacing;
-        const compact = grouped and rows > 1 and needsCompactGrid(area[1], rows, zgui.getTextLineHeight(), spacing);
+        const compact = plan.len > 1 and needsCompactGrid(area[1], plan.len, zgui.getTextLineHeight(), spacing);
+        const reserve = gridCeiling(plan.len, spacing) + 2 * spacing;
         if (compact) zgui.separator() else widgets.rule();
         drawEffectDisplay(app, target, unit, reserve, compact);
         if (!compact) zgui.spacing();
-        if (grouped) drawGroupedGrid(app, target, unit, plan, param_count, compact) else drawParamGrid(app, target, unit, grid);
+        if (grouped) drawGroupedGrid(app, target, unit, plan, param_count, compact) else drawPluginGrid(app, target, unit, param_count);
     }
 }
 
@@ -734,38 +733,12 @@ fn fmtPercent(buf: []u8, value: f32) []const u8 {
     return std.fmt.bufPrint(buf, "{d:.0}%", .{std.math.clamp(value, 0, 1) * 100}) catch "";
 }
 
-/// Shortest and tallest a param card is allowed to be, and the gap drawn
-/// between rows of them.
-const param_row_min: f32 = 82;
-const param_row_max: f32 = 96;
-const param_row_gap: f32 = 8;
+const param_row_gap = style.space_sm;
 
-/// How the cards pack at the width the editor draws them in. Both the grid
-/// and the display pane above it read this, so they agree on the shape before
-/// either is drawn.
-fn paramGrid(param_count: usize) spectrum_ed.ParamGrid {
-    const available = zgui.getContentRegionAvail()[0];
-    const max_columns: usize = @intFromFloat(@max(1, @floor((available + param_row_gap) / 210)));
-    return spectrum_ed.paramGrid(param_count, @min(max_columns, 4));
-}
-
-/// Vertical cost of getting from one row of cards to the next: the gap dummy
-/// plus the item spacing ImGui adds after both it and the row. Left out of
-/// the row height, the grid overflowed the window by exactly this per row and
-/// the last row of knobs was cut in half.
-fn rowGapCost() f32 {
-    return param_row_gap + 2 * zgui.getStyle().item_spacing[1];
-}
-
-/// Height the grid takes with every card at full size - what the display
-/// pane above it leaves over. On a short window the display bottoms out at
-/// its own minimum and the cards shrink toward `param_row_min` instead.
-fn gridCeiling(rows: usize, grouped: bool) f32 {
+fn gridCeiling(rows: usize, gap: f32) f32 {
     if (rows == 0) return 0;
     const count: f32 = @floatFromInt(rows);
-    const row_h: f32 = if (grouped) group_panel_max else param_row_max;
-    const gap = if (grouped) zgui.getStyle().item_spacing[1] else rowGapCost();
-    return count * row_h + (count - 1) * gap;
+    return count * group_panel_max + (count - 1) * gap;
 }
 
 /// A grouped kind draws each `spectrum_ed.ParamGroup` as one titled panel
@@ -904,40 +877,91 @@ fn drawGroupCells(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, 
     }
 }
 
-fn drawParamGrid(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, grid: spectrum_ed.ParamGrid) void {
-    const available = zgui.getContentRegionAvail()[0];
-    const gap: f32 = param_row_gap;
-    const width = (available - gap * @as(f32, @floatFromInt(grid.columns -| 1))) / @as(f32, @floatFromInt(@max(grid.columns, 1)));
-    const available_height = zgui.getContentRegionAvail()[1] - rowGapCost() * @as(f32, @floatFromInt(grid.rows -| 1));
-    const row_height = std.math.clamp(
-        available_height / @as(f32, @floatFromInt(@max(grid.rows, 1))),
-        param_row_min,
-        param_row_max,
-    );
-    const knob_diameter = std.math.clamp(row_height - 44, 38, 64);
+fn pluginGrid(count: usize, width: f32, knob_w: f32) spectrum_ed.ParamGrid {
+    const fit: usize = @intFromFloat(@max(1, @floor((width + param_row_gap) / (knob_w + style.space_md + param_row_gap))));
+    const grid = spectrum_ed.paramGrid(count, fit);
+    if (grid.rows <= 1) return grid;
+    // Keep the sequential order but avoid a lone knob on the final row.
+    return spectrum_ed.paramGrid(count, (count + grid.rows - 1) / grid.rows);
+}
 
-    for (0..grid.rows) |row| {
-        const row_columns = grid.columnsInRow(row);
-        for (0..row_columns) |column| {
-            const index = grid.index(row, column) orelse continue;
-            if (column > 0) zgui.sameLine(.{ .spacing = gap });
-            var id_buf: [40]u8 = undefined;
-            const id = std.fmt.bufPrintZ(&id_buf, "fx-param-card-{d}", .{index}) catch continue;
-            const selected = app.core.fx_param == index;
-            zgui.pushStyleColor4f(.{ .idx = .child_bg, .c = if (selected) theme.bg3 else theme.bg1 });
-            zgui.pushStyleColor4f(.{ .idx = .border, .c = if (selected) kindAccent(unit.kind()) else theme.line });
-            // Before `beginChild`: a card entirely off the fold is skipped
-            // wholesale, so the knob inside it never gets to mark itself as
-            // the focused row - the one case cursor-following exists for.
-            scroll.noteFocusRow(selected, zgui.getCursorScreenPos()[1], row_height);
-            if (zgui.beginChild(id, .{ .w = width, .h = row_height, .child_flags = .{ .border = true }, .window_flags = .{ .no_scrollbar = true } })) {
-                drawParam(app, target, unit, index, knob_diameter, null);
-            }
-            zgui.endChild();
-            zgui.popStyleColor(.{ .count = 2 });
-        }
-        if (row + 1 < grid.rows) zgui.dummy(.{ .w = 0, .h = gap });
+const PluginCursor = struct { slot: usize, param: usize, max_scroll: f32 };
+var last_plugin_cursor: ?PluginCursor = null;
+
+fn drawPluginGrid(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, count: usize) void {
+    if (count == 0) {
+        zgui.textDisabled("This plug-in has no parameters.", .{});
+        return;
     }
+    // Keep the chain and the effect actions in reach for plug-ins with
+    // many rows. Follow the cursor on navigation, allow manual scrolling
+    // while it stays on the same control.
+    const visible = zgui.beginChild("fx-plugin-scroll", .{});
+    defer zgui.endChild();
+    if (!visible) return;
+    const cursor = PluginCursor{ .slot = app.core.fx_focus, .param = app.core.fx_param, .max_scroll = zgui.getScrollMaxY() };
+    const follow = zgui.isWindowAppearing() or last_plugin_cursor == null or !std.meta.eql(cursor, last_plugin_cursor.?);
+    last_plugin_cursor = cursor;
+    zgui.pushStyleVar2f(.{ .idx = .window_padding, .v = .{ style.space_sm, style.space_sm } });
+    defer zgui.popStyleVar(.{});
+    defer if (follow) scroll.scrollFocusIntoView() else scroll.clearFocusRow();
+    const first = zgui.getCursorScreenPos()[1];
+    const open = widgets.beginCard("fx-plugin-params", 0, 0);
+    defer widgets.endCard();
+    if (!open) return;
+    widgets.sectionTitle("Parameters", kindAccent(unit.kind()));
+    const available = zgui.getContentRegionAvail()[0];
+    const grid = pluginGrid(count, available, widgets.knobCellW());
+    const width = @floor((available + param_row_gap) / @as(f32, @floatFromInt(grid.columns))) - param_row_gap;
+    const diameter: f32 = if (grid.rows <= 2) 52 else 36;
+    const band = diameter + widgets.cell_line_gap + zgui.getTextLineHeight();
+    const cell_h = band + 2 * widgets.cell_line_gap + zgui.getTextLineHeight();
+    var size: [2]f32 = .{ width, cell_h };
+    for (0..count) |index| {
+        if (index % grid.columns != 0) zgui.sameLine(.{ .spacing = param_row_gap });
+        const top = zgui.getCursorScreenPos()[1];
+        // Don't query the plug-in for rows outside the viewport. The dummy
+        // still gives keyboard navigation the row's full scroll target.
+        if (zgui.isRectVisible(&size)) {
+            drawParam(app, target, unit, index, diameter, .{ .w = width, .band = band });
+        } else zgui.dummy(.{ .w = width, .h = cell_h });
+        const row_top = if (index < grid.columns) first else top;
+        scroll.noteFocusRow(app.core.fx_param == index, row_top, top + cell_h - row_top);
+    }
+}
+
+fn textWidth(s: []const u8) f32 {
+    return zgui.calcTextSize(s, .{})[0];
+}
+
+// Keep both the family name and the distinguishing suffix such as a
+// channel number. A cell caption has a 64-byte limit of its own.
+fn fitLabel(text: []const u8, width: f32, buf: []u8, measure: *const fn ([]const u8) f32) []const u8 {
+    if (text.len <= buf.len and measure(text) <= width) return text;
+    const dots = "…";
+    const room = width - measure(dots);
+    if (room < 0 or buf.len < dots.len) return "";
+    var tail = text.len;
+    while (tail > 0) {
+        var prev = tail - 1;
+        while (prev > 0 and text[prev] & 0xc0 == 0x80) prev -= 1;
+        if (text.len - prev > (buf.len - dots.len) / 2 or measure(text[prev..]) > 0.4 * room) break;
+        tail = prev;
+    }
+    const suffix = text[tail..];
+    const head_room = room - measure(suffix);
+    var head = completeUtf8Prefix(text[0..@min(tail, buf.len - suffix.len - dots.len)]);
+    while (head.len > 0 and measure(head) > head_room) head = completeUtf8Prefix(head[0 .. head.len - 1]);
+    return std.fmt.bufPrint(buf, "{s}" ++ dots ++ "{s}", .{ head, suffix }) catch unreachable;
+}
+
+fn fullLabel(name: []const u8) void {
+    if (!zgui.isItemHovered(.{ .for_tooltip = true })) return;
+    _ = zgui.beginTooltip();
+    zgui.pushTextWrapPos(30 * zgui.getFontSize());
+    zgui.textUnformatted(name);
+    zgui.popTextWrapPos();
+    zgui.endTooltip();
 }
 
 /// A grouped cell stacks its control over its value and name, all centred
@@ -946,16 +970,16 @@ fn drawParamGrid(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, g
 /// up.
 const Stacked = struct { w: f32, band: f32 };
 
-fn drawParam(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, index: usize, knob_diameter: f32, stacked: ?Stacked) void {
+fn drawParam(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, index: usize, knob_diameter: f32, cell: Stacked) void {
     const disabled = spectrum_ed.paramDisabled(&unit.payload, index);
     zgui.beginDisabled(.{ .disabled = disabled });
     defer zgui.endDisabled();
     if (spectrum_ed.paramToggleNames(unit.kind(), index)) |names| {
-        drawParamToggle(app, target, unit, index, names, knob_diameter, stacked);
+        drawParamToggle(app, target, unit, index, names, cell);
         return;
     }
     if (spectrum_ed.isListParam(unit.kind(), index)) {
-        if (stacked) |cell| drawStackedList(app, target, unit, index, cell) else drawParamList(app, target, unit, index);
+        drawStackedList(app, target, unit, index, cell);
         return;
     }
     var value = spectrum_ed.getParam(&unit.payload, index);
@@ -963,10 +987,10 @@ fn drawParam(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, index
     const format: [:0]const u8 = if (range[1] >= 100) "%.0f" else "%.2f";
     var value_buf: [32]u8 = undefined;
     const display = spectrum_ed.formatValue(&app.core, &value_buf, &unit.payload, index);
-    var name_buf: [64]u8 = undefined;
-    const name = spectrum_ed.formatParamName(&name_buf, &unit.payload, index);
-    var label_buf: [80]u8 = undefined;
-    const label = std.fmt.bufPrintZ(&label_buf, "{s}##gui-fx-{d}", .{ name, index }) catch return;
+    var name_buf: [512]u8 = undefined;
+    const name = completeUtf8Prefix(spectrum_ed.formatParamName(&name_buf, &unit.payload, index));
+    var label_buf: [40]u8 = undefined;
+    const label = std.fmt.bufPrintZ(&label_buf, "##gui-fx-{d}", .{index}) catch return;
     const focused = app.core.fx_param == index;
     const knob_args: widgets.Knob = .{
         .v = &value,
@@ -979,15 +1003,14 @@ fn drawParam(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, index
         .diameter = knob_diameter,
         .logarithmic = perceptualParam(name, range),
     };
-    if (stacked) |cell| {
-        const result = widgets.stackedKnob(name, label, knob_args, cell.w, nameInk(app, unit, index, focused, knob_args.accent));
-        applyParamResult(app, target, unit, index, value, result);
-        return;
-    }
-    const control_width = knob_diameter + 120;
-    const spare = zgui.getContentRegionAvail()[0] - control_width;
-    if (spare > 0) zgui.setCursorPosX(zgui.getCursorPosX() + spare * 0.5);
-    const result = widgets.paramKnob(name, label, knob_args);
+    var lower_buf: [512]u8 = undefined;
+    var short_buf: [64]u8 = undefined;
+    const caption = switch (unit.kind()) {
+        .clap, .vst3 => fitLabel(std.ascii.lowerString(&lower_buf, name), cell.w, &short_buf, &textWidth),
+        else => name,
+    };
+    const result = widgets.stackedKnob(caption, label, knob_args, cell.w, nameInk(app, unit, index, focused, knob_args.accent));
+    if (caption.ptr == short_buf[0..].ptr) fullLabel(name);
     applyParamResult(app, target, unit, index, value, result);
 }
 
@@ -1048,27 +1071,21 @@ fn perceptualParam(name: []const u8, range: [2]f32) bool {
     return std.mem.eql(u8, name, "q");
 }
 
-/// Two-option list param (`paramToggleNames`, e.g. a compressor's
-/// down/up mode) as a joined two-way switch in the dial's place, with the
-/// name and the chosen option beside it the way `paramKnob` lays out a
-/// knob, so it sits in the param grid like any other card.
-fn drawParamToggle(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, index: usize, names: [2][]const u8, knob_diameter: f32, stacked: ?Stacked) void {
+fn drawParamToggle(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, index: usize, names: [2][]const u8, cell: Stacked) void {
     const value = spectrum_ed.getParam(&unit.payload, index);
     const chosen: usize = @intFromBool(value >= 0.5);
     const focused = app.core.fx_param == index;
     const accent = kindAccent(unit.kind());
     // As wide as a list's stepper box, so the two read alike in a grid.
-    const pair_w: f32 = if (stacked) |cell| @min(cell.w - 8, 112) else 112;
+    const pair_w: f32 = @min(cell.w - 8, 112);
     const cell_origin = zgui.getCursorScreenPos();
-    const room = if (stacked) |cell| cell.w - pair_w else zgui.getContentRegionAvail()[0] - (pair_w + 120);
+    const room = cell.w - pair_w;
     if (room > 0) zgui.setCursorPosX(zgui.getCursorPosX() + room * 0.5);
 
-    const origin = zgui.getCursorScreenPos();
-    const band = if (stacked) |cell| cell.band else knob_diameter;
     var btn_buf: [40]u8 = undefined;
     const btn_id = std.fmt.bufPrintZ(&btn_buf, "##gui-fx-switch-{d}", .{index}) catch return;
     zgui.beginGroup();
-    const picked = widgets.segmentedBox(btn_id, &names, chosen, accent, focused, pair_w, band);
+    const picked = widgets.segmentedBox(btn_id, &names, chosen, accent, focused, pair_w, cell.band);
     zgui.endGroup();
     if (picked) |i| {
         history.noteFxNudge(&app.core, target, app.core.fx_focus, index);
@@ -1079,38 +1096,9 @@ fn drawParamToggle(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit,
     }
     var name_buf: [64]u8 = undefined;
     const name = spectrum_ed.formatParamName(&name_buf, &unit.payload, index);
-    if (stacked) |cell| {
-        zgui.setCursorScreenPos(cell_origin);
-        zgui.dummy(.{ .w = cell.w, .h = cell.band });
-        widgets.cellName(name, nameInk(app, unit, index, focused, accent), cell.w);
-        return;
-    }
-    zgui.setCursorScreenPos(origin);
-    zgui.dummy(.{ .w = pair_w, .h = knob_diameter });
-    zgui.sameLine(.{ .spacing = 8 });
-    zgui.beginGroup();
-    zgui.textColored(if (focused) accent else theme.fg1, "{s}", .{name});
-    zgui.textDisabled("{s}", .{names[chosen]});
-    zgui.endGroup();
-}
-
-/// List-entry param (`isListParam`, e.g. Sidechain's source
-/// track/pad) as a prev/next stepper showing the resolved name instead of a
-/// knob - see `widgets.listStepper`.
-fn drawParamList(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, index: usize) void {
-    var value = spectrum_ed.getParam(&unit.payload, index);
-    const range = spectrum_ed.paramRange(&app.core, &unit.payload, index);
-    var name_buf: [64]u8 = undefined;
-    const name = spectrum_ed.formatParamName(&name_buf, &unit.payload, index);
-    var label_buf: [80]u8 = undefined;
-    const label = std.fmt.bufPrintZ(&label_buf, "{s}##gui-fx-{d}", .{ name, index }) catch return;
-    var value_buf: [32]u8 = undefined;
-    const display = spectrum_ed.formatValue(&app.core, &value_buf, &unit.payload, index);
-    const focused = app.core.fx_param == index;
-    const spare = zgui.getContentRegionAvail()[0] - 190;
-    if (spare > 0) zgui.setCursorPosX(zgui.getCursorPosX() + spare * 0.5);
-    const result = widgets.listStepper(name, label, .{ .v = &value, .min = range[0], .max = range[1], .display = display, .accent = kindAccent(unit.kind()), .focused = focused });
-    applyParamResult(app, target, unit, index, value, result);
+    zgui.setCursorScreenPos(cell_origin);
+    zgui.dummy(.{ .w = cell.w, .h = cell.band });
+    widgets.cellName(name, nameInk(app, unit, index, focused, accent), cell.w);
 }
 
 fn applyParamResult(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, index: usize, value: f32, result: widgets.KnobResult) void {
@@ -1246,6 +1234,32 @@ test "effect display uses truthful curve types" {
     // 3-bit crush: 2^2 = 4 steps, so 0.3 lands on 0.25.
     var crush = ws.dsp.Crusher{ .bits = 3 };
     try std.testing.expectApproxEqAbs(@as(f32, 0.25), crushDisplayValue(&crush, 0.3), 1e-6);
+}
+
+test "plugin grid keeps sixteen controls in two rows and balances partial rows" {
+    const room = 960 - 2 * style.space_md - 2 * style.space_sm;
+    const cell = 17 * 5.2;
+    try std.testing.expectEqual(@as(usize, 0), pluginGrid(0, room, cell).rows);
+    try std.testing.expectEqual(@as(usize, 2), pluginGrid(16, room, cell).rows);
+    try std.testing.expectEqual(@as(usize, 5), pluginGrid(9, room, cell).columns);
+    const many = pluginGrid(64, room, cell);
+    try std.testing.expectEqual(@as(?usize, 63), many.index(many.rows - 1, many.columns - 1));
+}
+
+test "short effect labels keep UTF-8 boundaries and the identifying suffix" {
+    const measure = struct {
+        fn width(text: []const u8) f32 {
+            return @floatFromInt(std.unicode.utf8CountCodepoints(text) catch unreachable);
+        }
+    }.width;
+    var buf: [64]u8 = undefined;
+    try std.testing.expectEqualStrings("gain", fitLabel("gain", 4, &buf, &measure));
+    try std.testing.expectEqualStrings("Música… 24", fitLabel("Música channel 24", 10, &buf, &measure));
+    try std.testing.expectEqualStrings("…", fitLabel("long", 1, &buf, &measure));
+    try std.testing.expectEqualStrings("", fitLabel("long", 0, &buf, &measure));
+    const small = fitLabel("ññññññññéé", 11, buf[0..11], &measure);
+    try std.testing.expect(std.unicode.utf8ValidateSlice(small));
+    try std.testing.expect(std.mem.endsWith(u8, small, "éé"));
 }
 
 test "effect panels keep three meters and two rows above the 600 px status bar" {
