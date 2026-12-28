@@ -1114,18 +1114,13 @@ fn drawAudioRegionControls(app: anytype, selection: ClipSelection, length_ticks:
     });
     if (stretch.reset) region.stretch_ratio = 1;
 
-    // Reverse and the fade curve are switches, not quantities, so neither
-    // gets a dial (see the knob/list-param split the synth panels follow).
-    zgui.sameLine(.{ .spacing = 10 });
-    zgui.beginGroup();
-    if (widgets.activeIconButton(icons.loop ++ "##clip-reverse", "Reverse playback  :clip-reverse", region.reverse, theme.audio)) {
-        region.reverse = !region.reverse;
-    }
-    const equal_power = region.fade_curve == .equal_power;
-    if (widgets.activeIconButton(icons.phase ++ "##clip-fade-curve", "Equal-power fades  :clip-fade", equal_power, theme.audio)) {
-        region.fade_curve = if (equal_power) .linear else .equal_power;
-    }
-    zgui.endGroup();
+    const switch_w = 2 * widgets.knobCellW();
+    zgui.sameLine(.{ .spacing = 6 });
+    if (widgets.segmentedCell("direction", "##clip-reverse", &.{ "Forward", "Reverse" }, @intFromBool(region.reverse), theme.audio, false, switch_w)) |index|
+        region.reverse = index == 1;
+    zgui.sameLine(.{ .spacing = 6 });
+    if (widgets.segmentedCell("fade curve", "##clip-fade-curve", &.{ "Linear", "Equal power" }, @intFromBool(region.fade_curve == .equal_power), theme.audio, false, switch_w)) |index|
+        region.fade_curve = if (index == 1) .equal_power else .linear;
 
     applyAudioEdit(app, region, zgui.isMouseDown(.left) and !zgui.isMouseClicked(.left));
 }
