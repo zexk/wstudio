@@ -552,6 +552,8 @@ pub fn drawParamPicker(app: anytype) void {
     paramHeader(width, app.core.pickerTargetName(), match_count, filter);
     zgui.spacing();
     if (match_count == 0) {
+        zgui.pushTextWrapPos(0);
+        defer zgui.popTextWrapPos();
         picker.emptyRow(filter.len > 0, filter, "No parameters");
         return;
     }
