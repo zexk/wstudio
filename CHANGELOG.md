@@ -137,6 +137,24 @@ history lives in [FORMAT.md](FORMAT.md).
   nothing. Tab completes more names and options.
 - Piano and automation rulers follow 6/8, 7/8 and other meters.
 - Save As, MIDI export and freeze leave neighbouring files alone.
+- GUI panels fit a 960x600 window: every multiband, EQ and plug-in control, the
+  piano controller lane, the pad bank and the clip inspector stay in view.
+- The mouse wheel reaches the end of long track lists, editors and pickers, and
+  long effect chains scroll to the selected effect.
+- Long track, pad, preset and file names no longer cover other controls. They
+  end in an ellipsis and show in full on hover.
+- Long commands and searches scroll with the caret, and suggestions wrap.
+- Oscillators B and C, filter 2 and the arpeggiator show their on/off switch in
+  the GUI. Two-way choices show both options.
+- Clicking or dragging overlapping clips in the GUI acts on the one on top, and
+  the clip inspector edits the clip that was clicked. One drag of an audio clip
+  dial is one undo.
+- Tempo, meter and section labels in the arrangement ruler have separate rows.
+- Gate filters, formants, loudness targets and attacks under 1 ms show the
+  right units and values.
+- Redo keeps later edits to tracks that were added, copied or moved.
+- Patina Light has dark sharps and light naturals on the piano, and clearer
+  switches, scrollbars, meter marks and secondary text.
 
 ## v1.0.0-beta.11
 
