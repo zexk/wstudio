@@ -111,9 +111,11 @@ fn writeCursor(w: *std.Io.Writer, buf: []const u8, cursor: usize) !void {
     try w.writeAll(buf[0..cursor]);
     if (cursor < buf.len) {
         try w.writeAll(style.sel);
-        try w.writeByte(buf[cursor]);
+        var end = cursor + 1;
+        while (end < buf.len and buf[end] & 0xc0 == 0x80) end += 1;
+        try w.writeAll(buf[cursor..end]);
         try w.writeAll(style.rst);
-        try w.writeAll(buf[cursor + 1 ..]);
+        try w.writeAll(buf[end..]);
     } else {
         try w.writeAll(style.sel ++ " " ++ style.rst);
     }

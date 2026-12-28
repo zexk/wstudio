@@ -1282,6 +1282,30 @@ test "prompt behavior slicer commands prefer the open grid over another slicer" 
     try std.testing.expectEqual(@as(u8, 0), app.session.racks.items[0].instrument.slicer.slice_count);
 }
 
+test "prompt behavior movement and deletion preserve UTF-8 in both prompts" {
+    var app = try testApp();
+    defer app.deinit();
+    for ([_][]const u8{ ":rename ", "/" }) |prefix| {
+        typeKeys(&app, prefix);
+        typeKeys(&app, "für");
+        app.handleKey(.arrow_left, 0);
+        app.handleKey(.arrow_left, 0);
+        try std.testing.expectEqualStrings("ür", app.modal.cmd_buf[app.modal.cmd_cursor..app.modal.cmd_len]);
+        var out: [256]u8 = undefined;
+        var writer = std.Io.Writer.fixed(&out);
+        try cmd_mod.writeSearchPrompt(&writer, app.modal.cmd_buf[0..app.modal.cmd_len], app.modal.cmd_cursor);
+        try std.testing.expect(std.unicode.utf8ValidateSlice(writer.buffered()));
+        app.handleKey(.arrow_right, 0);
+        app.handleKey(.backspace, 0);
+        try std.testing.expect(std.mem.endsWith(u8, app.modal.cmd_buf[0..app.modal.cmd_len], "fr"));
+        typeKeys(&app, "楽");
+        app.handleKey(.arrow_left, 0);
+        app.handleKey(.delete, 0);
+        try std.testing.expect(std.mem.endsWith(u8, app.modal.cmd_buf[0..app.modal.cmd_len], "fr"));
+        app.handleKey(.escape, 0);
+    }
+}
+
 test ":export-midi protects project and failed-write destinations" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

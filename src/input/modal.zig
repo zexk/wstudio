@@ -352,32 +352,30 @@ pub const ModalInput = struct {
         }
     }
 
+    fn previousChar(self: *const ModalInput) usize {
+        var i = self.cmd_cursor -| 1;
+        while (i > 0 and self.cmd_buf[i] & 0xc0 == 0x80) i -= 1;
+        return i;
+    }
+
+    fn nextChar(self: *const ModalInput) usize {
+        var i = @min(self.cmd_cursor + 1, self.cmd_len);
+        while (i < self.cmd_len and self.cmd_buf[i] & 0xc0 == 0x80) i += 1;
+        return i;
+    }
+
     /// Shared readline-style editing for the `:` and `/` prompts: insert/
     /// delete chars at the cursor, move it, and readline-style deletion.
     /// `.enter` are mode-specific (submit vs. cancel differently) and always
     /// intercepted by the caller before this is reached.
     fn editLine(self: *ModalInput, key: Key) Action {
         switch (key) {
-            .backspace => {
-                if (self.cmd_cursor == 0) return .none;
-                std.mem.copyForwards(
-                    u8,
-                    self.cmd_buf[self.cmd_cursor - 1 .. self.cmd_len - 1],
-                    self.cmd_buf[self.cmd_cursor..self.cmd_len],
-                );
-                self.cmd_len -= 1;
-                self.cmd_cursor -= 1;
-                return .none;
-            },
-            .delete => {
-                if (self.cmd_len == 0) return .none;
-                if (self.cmd_cursor == self.cmd_len) self.cmd_cursor -= 1;
-                std.mem.copyForwards(
-                    u8,
-                    self.cmd_buf[self.cmd_cursor .. self.cmd_len - 1],
-                    self.cmd_buf[self.cmd_cursor + 1 .. self.cmd_len],
-                );
-                self.cmd_len -= 1;
+            .backspace, .delete => {
+                if (self.cmd_len == 0 or (key == .backspace and self.cmd_cursor == 0)) return .none;
+                if (key == .backspace or self.cmd_cursor == self.cmd_len) self.cmd_cursor = self.previousChar();
+                const end = self.nextChar();
+                std.mem.copyForwards(u8, self.cmd_buf[self.cmd_cursor..], self.cmd_buf[end..self.cmd_len]);
+                self.cmd_len -= end - self.cmd_cursor;
                 return .none;
             },
             .char => |c| {
@@ -393,11 +391,11 @@ pub const ModalInput = struct {
                 return .none;
             },
             .arrow_left => {
-                self.cmd_cursor -|= 1;
+                self.cmd_cursor = self.previousChar();
                 return .none;
             },
             .arrow_right => {
-                if (self.cmd_cursor < self.cmd_len) self.cmd_cursor += 1;
+                self.cmd_cursor = self.nextChar();
                 return .none;
             },
             .word_left => {
