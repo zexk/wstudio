@@ -67,9 +67,12 @@ pub fn beginOverlay() void {
 }
 
 pub fn endOverlay() void {
-    // Still inside the panel child - the one that scrolls the entry list -
-    // so this is where the cursor row has to be brought on screen.
-    scroll.scrollFocusIntoView();
+    // The panel child is shared. Start at its heading on reopening, then
+    // follow the cursor if the initial selection is farther down the list.
+    if (zgui.isWindowAppearing()) {
+        scroll.clearFocusRow();
+        zgui.setScrollY(0);
+    } else scroll.scrollFocusIntoView();
     zgui.endChild();
     zgui.popStyleColor(.{});
     zgui.end();
@@ -188,16 +191,45 @@ pub fn dismiss(app: anytype, now_ns: i96) void {
     app.core.handleKey(.escape, now_ns);
 }
 
+/// Submitting a filter selects the first match. Preview that same result
+/// while typing, leaving the old cursor intact for Escape.
+fn displayCursor(cursor: usize, count: usize, searching: bool) usize {
+    return if (searching) 0 else @min(cursor, count -| 1);
+}
+
+test "picker preview selects the first match and cancellation restores the original cursor" {
+    try std.testing.expectEqual(0, displayCursor(18, 3, true));
+    try std.testing.expectEqual(0, displayCursor(2, 8, true));
+    try std.testing.expectEqual(18, displayCursor(18, 24, false));
+    try std.testing.expectEqual(2, displayCursor(18, 3, false));
+    try std.testing.expectEqual(0, displayCursor(18, 0, false));
+}
+
+/// Reaching the first result from below also brings the heading into view.
+/// Leave the usual scroll margin alone while the row is still on screen.
+fn focusTop(ordinal: usize, row_y: f32, panel_y: f32, offset: f32) f32 {
+    return if (ordinal == 0 and row_y < panel_y) panel_y - offset else row_y;
+}
+
+test "picker jumps include the heading only above the first off-screen result" {
+    try std.testing.expectEqual(@as(f32, -480), focusTop(0, -360, 120, 600));
+    try std.testing.expectEqual(@as(f32, -360), focusTop(1, -360, 120, 600));
+    try std.testing.expectEqual(@as(f32, 180), focusTop(0, 180, 120, 60));
+}
+
 pub fn drawInstrument(app: anytype) void {
     var item_buf: [app_mod.instrument_picker_items.len]app_mod.InstrumentPickerItem = undefined;
     const items = app.core.filteredInstrumentPickerItems(&item_buf);
     const filter = app.core.activeInstrumentFilter();
+    const external_count = app.core.filteredInstrumentPluginCount();
+    const total_count = items.len + external_count;
+    const cursor = displayCursor(app.core.picker_cursor, total_count, app.core.modal.mode == .search);
     header(
         theme.focus,
         if (app.core.picker_replace) icons.instrument ++ "  REPLACE INSTRUMENT" else icons.instrument ++ "  INSERT INSTRUMENT",
         app.core.pickerTargetName(),
         if (app.core.picker_replace) "Keeps notes when instrument types match" else "",
-        items.len + app.core.filteredInstrumentPluginCount(),
+        total_count,
         filter,
     );
     zgui.spacing();
@@ -216,19 +248,19 @@ pub fn drawInstrument(app: anytype) void {
             .slicer => theme.audio,
             else => theme.focus,
         };
-        if (drawCard(id, entry.label, entry.description, accent, app.core.picker_cursor == i, width, filter)) {
+        if (drawCard(id, entry.label, entry.description, accent, i, cursor, width, filter)) {
             selectInstrument(app, i, std.Io.Timestamp.now(app.core.io, .awake).nanoseconds);
+            return;
         }
     }
     zgui.spacing();
     groupHeader("external", "CLAP / VST3");
     drawPluginScanButton(app);
-    const external_count = app.core.filteredInstrumentPluginCount();
     var clipper = zgui.ListClipper.init();
     clipper.begin(@intCast(external_count), card_pitch);
     defer clipper.end();
-    if (app.core.picker_cursor >= items.len and app.core.picker_cursor < items.len + external_count)
-        clipper.includeItemsByIndex(@intCast(app.core.picker_cursor - items.len), @intCast(app.core.picker_cursor - items.len + 1));
+    if (cursor >= items.len and cursor < total_count)
+        clipper.includeItemsByIndex(@intCast(cursor - items.len), @intCast(cursor - items.len + 1));
     while (clipper.step()) {
         for (@intCast(clipper.DisplayStart)..@intCast(clipper.DisplayEnd)) |external_i| {
             const plugin = app.core.filteredInstrumentPluginAt(external_i).?;
@@ -238,7 +270,7 @@ pub fn drawInstrument(app: anytype) void {
             const format = ws.plugin_catalog.formatLabel(plugin.format);
             const desc = std.fmt.bufPrint(&desc_buf, "{s}  |  {s}", .{ format, plugin.vendor }) catch format;
             const ordinal = items.len + external_i;
-            const clicked = drawCard(id, plugin.name, desc, theme.focus, app.core.picker_cursor == ordinal, width, filter);
+            const clicked = drawCard(id, plugin.name, desc, theme.focus, ordinal, cursor, width, filter);
             if (clicked) {
                 selectInstrument(app, ordinal, std.Io.Timestamp.now(app.core.io, .awake).nanoseconds);
                 return;
@@ -255,9 +287,9 @@ pub fn drawFx(app: anytype) void {
     const available = overlayWidth();
     const count = kinds.len;
     const total_count = count + spectrum_ed.externalPickerCount(&app.core);
-    if (total_count > 0) {
-        app.core.fx_picker_cursor = @intCast(@min(app.core.fx_picker_cursor, total_count - 1));
-    }
+    const searching = app.core.modal.mode == .search;
+    const cursor = displayCursor(app.core.fx_picker_cursor, total_count, searching);
+    if (!searching and total_count > 0) app.core.fx_picker_cursor = cursor;
     header(theme.focus, icons.eq ++ "  INSERT EFFECT", app.core.pickerTargetName(), "", total_count, filter);
     zgui.spacing();
     // Single column, matching the TUI list's flat j/k stepping - see
@@ -268,11 +300,11 @@ pub fn drawFx(app: anytype) void {
         const kind = kinds[i];
         var id_buf: [48]u8 = undefined;
         const id = std.fmt.bufPrintZ(&id_buf, "fx-picker-card-{d}", .{i}) catch continue;
-        const selected = app.core.fx_picker_cursor == i;
         var desc_buf: [96]u8 = undefined;
         const desc = std.fmt.bufPrint(&desc_buf, "{s}  |  {s}", .{ spectrum_ed.pickerCategory(kind), spectrum_ed.pickerDescription(kind) }) catch spectrum_ed.pickerDescription(kind);
-        if (drawCard(id, spectrum_ed.unitLabel(kind), desc, fxAccent(kind), selected, width, filter)) {
+        if (drawCard(id, spectrum_ed.unitLabel(kind), desc, fxAccent(kind), i, cursor, width, filter)) {
             app.core.clickFxPickerItem(i, std.Io.Timestamp.now(app.core.io, .awake).nanoseconds);
+            return;
         }
     }
     zgui.spacing();
@@ -282,8 +314,8 @@ pub fn drawFx(app: anytype) void {
     var clipper = zgui.ListClipper.init();
     clipper.begin(@intCast(external_count), card_pitch);
     defer clipper.end();
-    if (app.core.fx_picker_cursor >= count and app.core.fx_picker_cursor < total_count)
-        clipper.includeItemsByIndex(@intCast(app.core.fx_picker_cursor - count), @intCast(app.core.fx_picker_cursor - count + 1));
+    if (cursor >= count and cursor < total_count)
+        clipper.includeItemsByIndex(@intCast(cursor - count), @intCast(cursor - count + 1));
     while (clipper.step()) {
         for (@intCast(clipper.DisplayStart)..@intCast(clipper.DisplayEnd)) |external_i| {
             const plugin = spectrum_ed.externalPickerAt(&app.core, external_i).?;
@@ -293,7 +325,7 @@ pub fn drawFx(app: anytype) void {
             const format = ws.plugin_catalog.formatLabel(plugin.format);
             const desc = std.fmt.bufPrint(&desc_buf, "{s}  |  {s}", .{ format, plugin.vendor }) catch format;
             const ordinal = count + external_i;
-            const clicked = drawCard(id, plugin.name, desc, theme.focus, app.core.fx_picker_cursor == ordinal, width, filter);
+            const clicked = drawCard(id, plugin.name, desc, theme.focus, ordinal, cursor, width, filter);
             if (clicked) {
                 app.core.clickFxPickerItem(ordinal, std.Io.Timestamp.now(app.core.io, .awake).nanoseconds);
                 return;
@@ -318,16 +350,18 @@ const fxAccent = style.fxKindAccent;
 const accent_bar_w: f32 = 4;
 const card_pitch: f32 = 60;
 
-fn drawCard(id: [:0]const u8, label: []const u8, desc: ?[]const u8, accent: [4]f32, selected: bool, width: f32, filter: []const u8) bool {
+fn drawCard(id: [:0]const u8, label: []const u8, desc: ?[]const u8, accent: [4]f32, ordinal: usize, cursor: usize, width: f32, filter: []const u8) bool {
+    const selected = ordinal == cursor;
     const height: f32 = if (desc == null) 26 else 52;
     const origin = zgui.getCursorScreenPos();
     const clicked = zgui.invisibleButton(id, .{ .w = width, .h = height });
     // Every card offers its label to the clipboard, not just the plugin rows
     // that used to ask for it at the call site.
     widgets.copyContext(label);
-    // Pager-style, not `setScrollHereY`: re-centring every frame would pin
-    // the list to the cursor and leave the wheel with nothing to do.
-    scroll.noteFocusRow(selected, origin[1], height);
+    if (selected) {
+        const top = focusTop(ordinal, origin[1], zgui.getWindowPos()[1], zgui.getScrollY());
+        scroll.noteFocusRow(true, top, origin[1] + height - top);
+    }
     if (!zgui.isItemVisible()) return clicked;
     const hovered = zgui.isItemHovered(.{});
     const draw_list = zgui.getWindowDrawList();
@@ -365,6 +399,7 @@ pub fn drawPreset(app: anytype) void {
     var rows_buf: [preset_ed.max_display_rows]preset_ed.DisplayRow = undefined;
     const rows = preset_ed.buildDisplayRows(&app.core, &rows_buf);
     const count = preset_ed.entryCountOf(rows);
+    const cursor = displayCursor(app.core.preset_picker_cursor, count, app.core.modal.mode == .search);
     const kind_accent = switch (app.core.preset_picker_kind) {
         .synth => theme.focus,
         .drum, .drum_hit => theme.rhythm,
@@ -399,7 +434,6 @@ pub fn drawPreset(app: anytype) void {
         .entry => |entry| {
             var id_buf: [48]u8 = undefined;
             const id = std.fmt.bufPrintZ(&id_buf, "preset-card-{d}", .{row_index}) catch continue;
-            const selected = app.core.preset_picker_cursor == ordinal;
             // Soundfont entries carry no author text (no user/factory split
             // for presets inside a loaded font) - show the program number
             // in that slot instead, formatted here since it only needs to
@@ -409,7 +443,7 @@ pub fn drawPreset(app: anytype) void {
                 std.fmt.bufPrint(&desc_buf, "prog {d}", .{program}) catch entry.author
             else
                 entry.author;
-            const clicked = drawCard(id, entry.name, if (kind == .drum_hit) null else desc, kind_accent, selected, overlayWidth(), filter);
+            const clicked = drawCard(id, entry.name, if (kind == .drum_hit) null else desc, kind_accent, ordinal, cursor, overlayWidth(), filter);
             if (clicked) {
                 app.core.preset_picker_cursor = ordinal;
                 if (presetCardAction(zgui.isKeyDown(.mod_shift)) == .audition)
