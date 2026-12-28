@@ -266,7 +266,7 @@ fn drawEqBandStrip(app: anytype, unit: *ws.FxUnit, selected_band: usize, compact
     for (unit.payload.eq.bands, 0..) |band, i| {
         if (i % columns != 0) zgui.sameLine(.{ .spacing = gap });
         const selected = i == selected_band;
-        const accent = eqBandColor(i);
+        const accent = if (band.enabled) eqBandColor(i) else theme.fg3;
         var freq_buf: [12]u8 = undefined;
         const freq = spectrum_ed.compactHz(&freq_buf, band.freq);
         var name_buf: [24]u8 = undefined;
@@ -278,6 +278,12 @@ fn drawEqBandStrip(app: anytype, unit: *ws.FxUnit, selected_band: usize, compact
             app.core.eq_band_select = false;
         }
     }
+}
+
+fn bandChoice(label: [:0]const u8, active: bool, accent: [4]f32, focused: bool, height: f32) bool {
+    const clicked = widgets.choiceButton(label, active, accent, .{ .h = height });
+    if (focused) widgets.focusRect(zgui.getWindowDrawList(), zgui.getItemRectMin(), zgui.getItemRectMax(), style.item_rounding, accent);
+    return clicked;
 }
 
 fn drawEqBandControls(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, band_index: usize, compact: bool) void {
@@ -301,11 +307,13 @@ fn drawEqBandControls(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUn
         zgui.setCursorPosX(zgui.getCursorPosX() + @max(0, zgui.getContentRegionAvail()[0] - (choices_w - 5)));
     } else widgets.rule();
 
-    const kind_idx = band_index * spectrum_ed.eq_fields_per_band + spectrum_ed.eq_field_kind;
+    const base = band_index * spectrum_ed.eq_fields_per_band;
+    const focus: ?usize = if (app.core.eq_band_select) null else app.core.fx_param;
+    const kind_idx = base + spectrum_ed.eq_field_kind;
     for (spectrum_ed.eq_kind_specs, 0..) |entry, i| {
         if (i > 0) zgui.sameLine(.{ .spacing = 5 });
         const active = @intFromEnum(band.kind) == i;
-        if (widgets.choiceButton(entry.action_label, active, accent, .{ .h = if (compact) 0 else 32 }) and !active) {
+        if (bandChoice(entry.action_label, active, accent, active and focus == kind_idx, if (compact) 0 else 32) and !active) {
             history.noteFxNudge(&app.core, target, app.core.fx_focus, kind_idx);
             spectrum_ed.setParam(&app.core, &unit.payload, kind_idx, @floatFromInt(i));
             app.core.fx_param = kind_idx;
@@ -315,9 +323,12 @@ fn drawEqBandControls(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUn
     }
     if (!compact) zgui.spacing();
 
-    const freq_idx = band_index * spectrum_ed.eq_fields_per_band + spectrum_ed.eq_field_freq;
-    const q_idx = band_index * spectrum_ed.eq_fields_per_band + spectrum_ed.eq_field_q;
-    const gain_idx = band_index * spectrum_ed.eq_fields_per_band + spectrum_ed.eq_field_gain;
+    const freq_idx = base + spectrum_ed.eq_field_freq;
+    const q_idx = base + spectrum_ed.eq_field_q;
+    const gain_idx = base + spectrum_ed.eq_field_gain;
+    const dyn_idx = base + spectrum_ed.eq_field_dyn_enabled;
+    const threshold_idx = base + spectrum_ed.eq_field_dyn_threshold;
+    const amount_idx = base + spectrum_ed.eq_field_dyn_amount;
     // One strip, the way an EQ band's controls sit on hardware: a second row
     // is height the graph above has to give up.
     drawEqKnob(app, target, unit, freq_idx, "freq", "%.0f Hz", true);
@@ -328,33 +339,41 @@ fn drawEqBandControls(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUn
         drawEqKnob(app, target, unit, gain_idx, "gain", "%.1f dB", false);
         if (band.dyn_enabled) {
             zgui.sameLine(.{ .spacing = style.space_md });
-            drawEqKnob(app, target, unit, band_index * spectrum_ed.eq_fields_per_band + spectrum_ed.eq_field_dyn_threshold, "dyn thresh", "%.1f dB", false);
+            drawEqKnob(app, target, unit, threshold_idx, "dyn thresh", "%.1f dB", false);
             zgui.sameLine(.{ .spacing = style.space_md });
-            drawEqKnob(app, target, unit, band_index * spectrum_ed.eq_fields_per_band + spectrum_ed.eq_field_dyn_amount, "dyn amount", "%.1f dB", false);
+            drawEqKnob(app, target, unit, amount_idx, "dyn amount", "%.1f dB", false);
         }
     } else drawEqSlope(app, target, unit, gain_idx);
+    // Keyboard navigation still visits the saved dynamic settings when
+    // their dials are hidden. Show the focused value in the reserved space.
+    if (!band.dyn_enabled and (focus == threshold_idx or focus == amount_idx)) {
+        const threshold = focus == threshold_idx;
+        var buf: [24]u8 = undefined;
+        var display_buf: [32]u8 = undefined;
+        const value = spectrum_ed.formatValue(&app.core, &buf, &unit.payload, focus.?);
+        zgui.sameLine(.{ .spacing = style.space_md });
+        zgui.alignTextToFramePadding();
+        zgui.textColored(accent, "{s} {s}", .{ if (threshold) "dyn thresh" else "dyn amount", widgets.setNumber(&display_buf, value) });
+    }
     if (compact) {
         // Reserve all five cells so toggling dynamics never moves its button.
         zgui.sameLine(.{ .spacing = style.space_md });
         zgui.setCursorPosX(zgui.getStyle().window_padding[0] + 5 * (widgets.knobCellW() + style.space_md));
-        zgui.setCursorPosY(zgui.getCursorPosY() + @floor((widgets.knob_diameter - zgui.getFrameHeight()) * 0.5));
     } else zgui.spacing();
 
-    zgui.beginGroup();
-    defer zgui.endGroup();
-    const solo_idx = band_index * spectrum_ed.eq_fields_per_band + spectrum_ed.eq_field_solo;
-    if (widgets.choiceButton("solo", band.solo, theme.rhythm, .{})) {
+    const solo_idx = base + spectrum_ed.eq_field_solo;
+    if (bandChoice("solo", band.solo, accent, focus == solo_idx, 0)) {
         history.recordFx(&app.core, target);
         spectrum_ed.setParam(&app.core, &unit.payload, solo_idx, if (band.solo) 0 else 1);
         app.core.fx_param = solo_idx;
         app.core.dirty = true;
     }
 
-    const stereo_idx = band_index * spectrum_ed.eq_fields_per_band + spectrum_ed.eq_field_stereo_mode;
+    const stereo_idx = base + spectrum_ed.eq_field_stereo_mode;
     inline for (.{ "stereo", "mid", "side" }, 0..) |name, i| {
         zgui.sameLine(.{ .spacing = 5 });
         const active = @intFromEnum(band.stereo_mode) == i;
-        if (widgets.choiceButton(name, active, accent, .{}) and !active) {
+        if (bandChoice(name, active, accent, active and focus == stereo_idx, 0) and !active) {
             history.recordFx(&app.core, target);
             spectrum_ed.setParam(&app.core, &unit.payload, stereo_idx, @floatFromInt(i));
             app.core.fx_param = stereo_idx;
@@ -363,14 +382,17 @@ fn drawEqBandControls(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUn
     }
 
     if (ws.dsp.eq.usesGain(band.kind)) {
-        const dyn_idx = band_index * spectrum_ed.eq_fields_per_band + spectrum_ed.eq_field_dyn_enabled;
-        zgui.sameLine(.{ .spacing = 16 });
-        if (widgets.choiceButton("dynamic", band.dyn_enabled, accent, .{})) {
+        zgui.sameLine(.{ .spacing = style.space_md });
+        if (bandChoice("dynamic", band.dyn_enabled, accent, focus == dyn_idx, 0)) {
             history.recordFx(&app.core, target);
             spectrum_ed.setParam(&app.core, &unit.payload, dyn_idx, if (band.dyn_enabled) 0 else 1);
             app.core.fx_param = dyn_idx;
             app.core.dirty = true;
         }
+    } else if (focus == dyn_idx) {
+        zgui.sameLine(.{ .spacing = style.space_md });
+        zgui.alignTextToFramePadding();
+        zgui.textColored(accent, "dynamic unavailable", .{});
     }
 }
 
