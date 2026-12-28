@@ -96,5 +96,5 @@ fn drawSliceState(app: anytype, slicer: *const ws.dsp.Slicer) void {
     zgui.sameLine(.{ .spacing = 18 });
     zgui.text("cut {d:.3}-{d:.3}s   pitch {d:.1} st   stretch {d:.2}x   gain {d:.2}   pan {d:.2}", .{ slice.seconds(slice.start_norm, slicer.sample_rate), slice.seconds(slice.end_norm, slicer.sample_rate), slice.pitch_semitones, slice.stretch_ratio, slice.gain, slice.pan });
     zgui.sameLine(.{ .spacing = 18 });
-    zgui.textColored(if (slice.reverse) theme.fg0 else theme.fg3, "{s}   choke {d}", .{ if (slice.reverse) "REVERSE" else "FORWARD", slicer.choke_group[index] });
+    zgui.textColored(if (slice.reverse) theme.fg0 else theme.fg2, "{s}   choke {d}", .{ if (slice.reverse) "REVERSE" else "FORWARD", slicer.choke_group[index] });
 }

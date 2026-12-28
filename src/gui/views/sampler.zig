@@ -364,7 +364,7 @@ fn drawTargetBank(app: anytype, track: u16, kind: PadTargetKind, selected: u8) v
     const bank_start: u8 = bank * 8;
     widgets.sectionTitle(if (kind == .drum) "PAD BANK" else "SLICE MAP", if (kind == .drum) theme.rhythm else theme.audio);
     zgui.sameLine(.{ .spacing = style.space_md });
-    zgui.textDisabled("bank {d}/{d}", .{ bank + 1, bank_count });
+    zgui.textColored(theme.fg2, "bank {d}/{d}", .{ bank + 1, bank_count });
     zgui.sameLine(.{ .spacing = 8 });
     zgui.beginDisabled(.{ .disabled = bank == 0 });
     if (widgets.iconButton(icons.prev ++ "##target-bank-prev", "Previous bank")) setTargetIndex(app, kind, selected -| 8);
@@ -397,7 +397,7 @@ fn drawTargetBank(app: anytype, track: u16, kind: PadTargetKind, selected: u8) v
         const accent = if (kind == .drum) theme.rhythm else theme.audio;
         var number_buf: [8]u8 = undefined;
         const lines = [2][]const u8{ std.fmt.bufPrint(&number_buf, "{d:0>2}", .{index + 1}) catch "", if (name.len > 0) name else "--" };
-        if (widgets.choiceButtonLines(id, lines, active, accent, .{ .w = width, .h = 46, .idle_ink = if (exists) theme.fg1 else theme.fg3 })) setTargetIndex(app, kind, index);
+        if (widgets.choiceButtonLines(id, lines, active, accent, .{ .w = width, .h = 46, .idle_ink = if (exists) theme.fg1 else theme.fg2 })) setTargetIndex(app, kind, index);
         zgui.endDisabled();
     }
     drawTargetSummary(app, track, kind, selected);
@@ -411,40 +411,42 @@ fn setTargetIndex(app: anytype, kind: PadTargetKind, index: u8) void {
 }
 
 fn drawTargetSummary(app: anytype, track: u16, kind: PadTargetKind, selected: u8) void {
+    zgui.pushStyleColor4f(.{ .idx = .text, .c = theme.fg2 });
+    defer zgui.popStyleColor(.{});
     switch (kind) {
         .drum => {
             const drum = &app.core.session.racks.items[track].instrument.drum_machine;
             const sampler = if (drum.pads[selected]) |*pad| pad else {
-                zgui.textDisabled("pad {d}  empty  |  :load adds a sample", .{selected + 1});
+                zgui.text("pad {d}  empty  |  :load adds a sample", .{selected + 1});
                 return;
             };
             const seconds = @as(f32, @floatFromInt(sampler.pad.samples.len)) / @as(f32, @floatFromInt(@max(drum.sample_rate, 1)));
-            zgui.textDisabled("{s}  |  {d:.2}s  |  choke ", .{ sampler.clipName(), seconds });
+            zgui.text("{s}  |  {d:.2}s  |  choke ", .{ sampler.clipName(), seconds });
             zgui.sameLine(.{ .spacing = 0 });
             if (drum.choke_group[selected] == 0)
-                zgui.textDisabled("off", .{})
+                zgui.text("off", .{})
             else
-                zgui.textDisabled("group {d}", .{drum.choke_group[selected]});
+                zgui.text("group {d}", .{drum.choke_group[selected]});
             zgui.sameLine(.{ .spacing = 0 });
             if (drum.pad_len[selected] == 0)
-                zgui.textDisabled("  |  loop follows pattern", .{})
+                zgui.text("  |  loop follows pattern", .{})
             else
-                zgui.textDisabled("  |  loop {d}/{d} steps", .{ drum.pad_len[selected], drum.step_count });
+                zgui.text("  |  loop {d}/{d} steps", .{ drum.pad_len[selected], drum.step_count });
         },
         .slice => {
             const slicer = &app.core.session.racks.items[track].instrument.slicer;
             if (selected >= slicer.slice_count) return;
             const slice = slicer.slices[selected];
-            zgui.textDisabled("source {d:.3}-{d:.3}s  |  length {d:.3}s  |  choke ", .{
+            zgui.text("source {d:.3}-{d:.3}s  |  length {d:.3}s  |  choke ", .{
                 slice.seconds(slice.start_norm, slicer.sample_rate),
                 slice.seconds(slice.end_norm, slicer.sample_rate),
                 slice.seconds(slice.end_norm - slice.start_norm, slicer.sample_rate),
             });
             zgui.sameLine(.{ .spacing = 0 });
             if (slicer.choke_group[selected] == 0)
-                zgui.textDisabled("off", .{})
+                zgui.text("off", .{})
             else
-                zgui.textDisabled("group {d}", .{slicer.choke_group[selected]});
+                zgui.text("group {d}", .{slicer.choke_group[selected]});
         },
     }
 }
@@ -698,7 +700,7 @@ fn drawWaveformRegion(app: anytype, target: Target, samples: []const f32) void {
     }
 
     const clip_s = total_f / sr_f;
-    zgui.textDisabled("region {d:.3}-{d:.3}s of {d:.2}s", .{ start * clip_s, end * clip_s, clip_s });
+    zgui.textColored(theme.fg2, "region {d:.3}-{d:.3}s of {d:.2}s", .{ start * clip_s, end * clip_s, clip_s });
     zgui.sameLine(.{});
     widgets.hoverHelp("Drag markers to trim; drag fade dots to shape fades");
 }
