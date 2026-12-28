@@ -1185,9 +1185,20 @@ fn selectedTick(app: anytype, selection: ClipSelection) ?u32 {
     const lane = &app.core.session.arrangement.lanes.items[selection.track];
     const cursor = app.core.arr_cursor_bar *| app.core.arr_grid.ticks();
     if (lane.clipIndexAt(cursor) == selection.clip) return cursor;
-    const hit = selection.hit_tick orelse selection.start_tick;
-    if (lane.clipIndexAt(hit) == selection.clip) return hit;
-    return null;
+    if (selection.hit_tick) |hit| {
+        if (lane.clipIndexAt(hit) == selection.clip) return hit;
+    }
+    // A move or a copy can put the start under another clip. Walk the
+    // higher clips in start order to find the first exposed tick.
+    const end = lane.clips.items[selection.clip].endTick();
+    var tick = selection.start_tick;
+    for (lane.clips.items) |other| {
+        if (other.start_tick > tick) break;
+        if (other.layer <= selection.layer) continue;
+        tick = @max(tick, other.endTick());
+        if (tick >= end) return null;
+    }
+    return tick;
 }
 
 fn crossfadeSelection(app: anytype, selection: ClipSelection) void {
@@ -1255,6 +1266,15 @@ test "arrangement drag moves the grabbed layer even when another covers its star
     try std.testing.expect(lane.clipStartingAt(128, 0) != null);
     history.doRedo(&app.core);
     try std.testing.expect(lane.clipStartingAt(192, 0) != null);
+    try std.testing.expectEqual(256, selectedTick(&app, app.arrangement_clip.?).?);
+    applyInspectorAction(&app, app.arrangement_clip.?, 'a');
+    try std.testing.expectEqual(192, app.core.automation_clip.?.start_tick);
+    try std.testing.expectEqual(0, app.core.automation_clip.?.layer);
+    // A second cover starting where the first ends hides the rest.
+    var cover = try ws.Clip.initMelodic(allocator, 256, 320, &.{}, 1.0);
+    cover.layer = 1;
+    try lane.place(allocator, cover);
+    try std.testing.expect(selectedTick(&app, app.arrangement_clip.?) == null);
 }
 
 test "arrangement inspector edits the short clip clicked inside a grid cell" {
