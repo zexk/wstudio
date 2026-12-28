@@ -267,6 +267,10 @@ fn ellipsizeToWidth(text: []const u8, max_width: f32, scratch: []u8, measure: *c
 fn measureValue(text: []const u8) f32 {
     gui_style.pushFont(.heading);
     defer gui_style.popFont();
+    return textWidth(text);
+}
+
+fn textWidth(text: []const u8) f32 {
     return zgui.calcTextSize(text, .{})[0];
 }
 
@@ -523,12 +527,33 @@ fn drawCommandSuggestions(app: anytype, active: tui_cmd.Scope, filter: []const u
     }
 }
 
+// Keep the caret near the middle when editing a long line. At either
+// end, show as much of the line as fits, including the one-pixel caret.
+fn promptScroll(width: f32, input: f32, cursor: f32) f32 {
+    return @max(0, @min(@floor(cursor - width / 2), input + 1 - width));
+}
+
+test "GUI prompt scroll keeps the caret in view at both ends and mid-line" {
+    try std.testing.expectEqual(@as(f32, 0), promptScroll(80, 60, 60));
+    try std.testing.expectEqual(@as(f32, 0), promptScroll(80, 200, 0));
+    try std.testing.expectEqual(@as(f32, 60), promptScroll(80, 200, 100));
+    try std.testing.expectEqual(@as(f32, 121), promptScroll(80, 200, 200));
+    try std.testing.expectEqual(@as(f32, 1), promptScroll(80, 80, 80));
+}
+
 fn drawCommandBar(app: anytype, draw: zgui.DrawList, pos: [2]f32, size: [2]f32) void {
-    const prompt: []const u8 = if (app.core.modal.mode == .command) ":" else "/";
+    const is_command = app.core.modal.mode == .command;
+    const prompt: []const u8 = if (is_command) ":" else "/";
+    const hint: []const u8 = if (is_command) "TAB complete   ESC close" else "ENTER search";
     const text_y = pos[1] + (size[1] - zgui.getTextLineHeight()) / 2;
     const prompt_x = pos[0] + 13;
-    const input_x = prompt_x + zgui.calcTextSize(prompt, .{})[0] + 4;
+    const input_x = prompt_x + textWidth(prompt) + 4;
+    const hint_x = pos[0] + size[0] - textWidth(hint) - 13;
+    const input_end = hint_x - gui_style.space_md;
     const input = app.core.modal.cmd_buf[0..app.core.modal.cmd_len];
+    const input_w = textWidth(input);
+    const cursor = textWidth(input[0..app.core.modal.cmd_cursor]);
+    const scroll = promptScroll(input_end - input_x, input_w, cursor);
 
     draw.addRectFilled(.{
         .pmin = pos,
@@ -536,27 +561,26 @@ fn drawCommandBar(app: anytype, draw: zgui.DrawList, pos: [2]f32, size: [2]f32) 
         .col = color(theme.bg3),
     });
     draw.addText(.{ prompt_x, text_y }, color(theme.focus), "{s}", .{prompt});
-    draw.addText(.{ input_x, text_y }, color(theme.fg0), "{s}", .{input});
+    draw.addText(.{ hint_x, text_y }, color(theme.fg2), "{s}", .{hint});
+    draw.pushClipRect(.{ .pmin = .{ input_x, pos[1] }, .pmax = .{ input_end, pos[1] + size[1] }, .intersect_with_current = true });
+    defer draw.popClipRect();
+    draw.addText(.{ input_x - scroll, text_y }, color(theme.fg0), "{s}", .{input});
 
-    if (app.core.modal.mode == .command) {
+    const desc_x = input_x + input_w + gui_style.space_md;
+    if (is_command and desc_x + textWidth("…") <= input_end) {
         if (std.mem.indexOfScalar(u8, input, ' ')) |space| {
             const name = input[0..space];
             for (app.core.allCmds()) |command| {
                 if (!std.mem.eql(u8, command.name, name)) continue;
-                const hint_x = input_x + zgui.calcTextSize(input, .{})[0] + 18;
-                draw.addText(.{ hint_x, text_y }, color(theme.fg3), "{s}", .{command.desc});
+                var buf: [256]u8 = undefined;
+                const desc = ellipsizeToWidth(command.desc, input_end - desc_x, &buf, textWidth);
+                draw.addText(.{ desc_x, text_y }, color(theme.fg2), "{s}", .{desc});
                 break;
             }
         }
-        const hint = "TAB complete   ESC close";
-        draw.addText(.{ pos[0] + size[0] - zgui.calcTextSize(hint, .{})[0] - 13, text_y }, color(theme.fg3), "{s}", .{hint});
-    } else {
-        const hint = "ENTER search";
-        draw.addText(.{ pos[0] + size[0] - zgui.calcTextSize(hint, .{})[0] - 13, text_y }, color(theme.fg3), "{s}", .{hint});
     }
 
-    const before_cursor = input[0..app.core.modal.cmd_cursor];
-    const cursor_x = input_x + zgui.calcTextSize(before_cursor, .{})[0];
+    const cursor_x = input_x + cursor - scroll;
     draw.addRectFilled(.{
         .pmin = .{ cursor_x, text_y },
         .pmax = .{ cursor_x + 1, text_y + zgui.getTextLineHeight() },
