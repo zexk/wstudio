@@ -35,6 +35,19 @@ pub const bank_h: f32 = min_row_h * shared_step_grid.rows_per_bank + ruler_h;
 
 const CellRange = struct { first: usize, count: usize };
 
+fn rulerLabelEnd(x: f32, label_w: f32, clear_from: f32, grid_right: f32) ?f32 {
+    const end = x + label_w + 10;
+    return if (x >= clear_from and end <= grid_right) end else null;
+}
+
+test "GUI step grid leaves room for three-digit bars and skips a clipped final label" {
+    const end = rulerLabelEnd(148, 24, 148, 944).?;
+    try std.testing.expectEqual(null, rulerLabelEnd(166, 24, end, 944));
+    try std.testing.expectEqual(218, rulerLabelEnd(184, 24, end, 944).?);
+    try std.testing.expectEqual(null, rulerLabelEnd(926, 24, end, 944));
+    try std.testing.expectEqual(944, rulerLabelEnd(926, 8, end, 944).?);
+}
+
 // Page in whole banks, as in the TUI. A loaded sample with no cuts has
 // no rows yet, so it has no ruler or painting targets either.
 fn visibleRowRange(total: usize, cursor: usize, height: f32) ?CellRange {
@@ -277,14 +290,26 @@ pub fn draw(
         }
     }
 
+    // On short bars every cell can start a bar. Keep all grid lines but
+    // reserve enough space in the ruler for the widest number on the page.
+    const grid_right = origin[0] + canvas_w;
+    const last_bar = (first_cell + step_count - 1) * meter_denominator / bar_units + 1;
+    var label_buf: [24]u8 = undefined;
+    const label_w = zgui.calcTextSize(std.fmt.bufPrint(&label_buf, "{d}", .{last_bar}) catch unreachable, .{})[0];
+    var clear_from = grid_x;
     for (0..step_count + 1) |step| {
         const x = grid_x + @as(f32, @floatFromInt(step)) * cell_w;
         const absolute_step = first_cell + step;
         const on_beat = absolute_step % steps_per_beat == 0;
         const position_units = absolute_step * meter_denominator;
         const on_bar = position_units % bar_units == 0;
-        draw_list.addLine(.{ .p1 = .{ x, if (on_beat) origin[1] else grid_y }, .p2 = .{ x, origin[1] + canvas_h }, .col = color(if (on_bar) theme.fg3 else if (on_beat) theme.bg5 else theme.line_soft), .thickness = if (on_bar) 2 else if (on_beat) 1.5 else 1 });
-        if (on_bar and step < step_count) draw_list.addText(.{ x + 5, origin[1] + 5 }, color(theme.fg2), "{d}", .{position_units / bar_units + 1});
+        const label_end = if (on_bar and step < step_count) rulerLabelEnd(x, label_w, clear_from, grid_right) else null;
+        const tick = label_end != null or (on_beat and x >= clear_from);
+        draw_list.addLine(.{ .p1 = .{ x, if (tick) origin[1] else grid_y }, .p2 = .{ x, origin[1] + canvas_h }, .col = color(if (on_bar) theme.fg3 else if (on_beat) theme.bg5 else theme.line_soft), .thickness = if (on_bar) 2 else if (on_beat) 1.5 else 1 });
+        if (label_end) |end| {
+            draw_list.addText(.{ x + 5, origin[1] + 5 }, color(theme.fg2), "{d}", .{position_units / bar_units + 1});
+            clear_from = end;
+        }
     }
 
     if (play_step) |step| {
@@ -300,7 +325,6 @@ pub fn draw(
     // last one drawn is on top. Never paint a shifted note into the gutter.
     var hovered_head: ?u16 = null;
     var hovered_edge = false;
-    const grid_right = origin[0] + canvas_w;
     draw_list.pushClipRect(.{ .pmin = .{ grid_x, grid_y }, .pmax = .{ grid_right, origin[1] + canvas_h }, .intersect_with_current = true });
     for (row_start..row_end, 0..) |row, display_row| {
         const notes = instrument.midi[row];
