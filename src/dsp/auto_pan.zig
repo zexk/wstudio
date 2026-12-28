@@ -5,6 +5,7 @@ const types = @import("../core/types.zig");
 const dsp = @import("device.zig");
 const Lfo = @import("lfo.zig").Lfo;
 const Transport = @import("../transport.zig").Transport;
+const BeatCursor = @import("../time_map.zig").BeatCursor;
 
 pub const AutoPan = struct {
     sample_rate: f32,
@@ -39,13 +40,26 @@ pub const AutoPan = struct {
     }
 
     pub fn processBlock(self: *AutoPan, buf: []types.Sample) void {
+        self.processBlockAt(buf, 0);
+    }
+
+    pub fn processBlockAt(self: *AutoPan, buf: []types.Sample, frame_offset: u32) void {
         const rate_hz = dsp.sanitizeParam(self.rate_hz, 0.05, 20, 1);
         const beats = dsp.sanitizeParam(self.beats, 0.25, 16, 1);
         const synced = dsp.sanitizeParam(self.sync, 0, 1, 1) >= 0.5;
-        const rate = if (synced and self.transport != null)
-            @as(f32, @floatCast(1.0 / (self.transport.?.framesPerBeat() * beats)))
-        else
-            rate_hz / self.sample_rate;
+        var rate = rate_hz / self.sample_rate;
+        var cursor: ?BeatCursor = null;
+        var frame: u64 = 0;
+        var beat: f64 = 0;
+        var sr: f64 = self.sample_rate;
+        if (synced) if (self.transport) |t| {
+            if (t.playing and t.tempo_point_count > 0) {
+                cursor = BeatCursor.init(t.tempoPoints(), t.tempo_bpm);
+                frame = t.position_frames +| frame_offset;
+                sr = @floatFromInt(@max(t.sample_rate, 1));
+                beat = cursor.?.at(@as(f64, @floatFromInt(frame)) / sr);
+            } else rate = @floatCast(1.0 / (t.framesPerBeat() * beats));
+        };
         self.lfo.sanitize();
 
         var i: usize = 0;
@@ -55,6 +69,12 @@ pub const AutoPan = struct {
             const right = dsp.sanitizeParam(buf[i + 1], -16, 16, 0);
             buf[i] = left * gains_now[0];
             buf[i + 1] = right * gains_now[1];
+            if (cursor) |*clock| {
+                frame +|= 1;
+                const next = clock.at(@as(f64, @floatFromInt(frame)) / sr);
+                rate = @floatCast((next - beat) / beats);
+                beat = next;
+            }
             self.lfo.tick(rate);
         }
     }
