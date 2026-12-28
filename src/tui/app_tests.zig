@@ -4763,6 +4763,55 @@ test "arrangement e on an empty bar starts a new linked phrase" {
     try std.testing.expect(lane.clipAt(0).?.content.melodic.notes[0].pitch != 64);
 }
 
+test "linked step stamp undo and redo survive reopening the live grid" {
+    var app = try slicerGridApp();
+    defer app.deinit();
+    try installSlicerTestClip(&app);
+    app.slicerInst().sliceInto(2);
+    for ([_]u16{ 2, 0 }) |track| {
+        try app.session.stampClip(track, 0);
+        app.view = .arrangement;
+        app.cursor = track;
+        typeKeys(&app, "e");
+        const before = try savedProject(&app);
+        defer std.testing.allocator.free(before);
+        app.handleKey(.enter, 0);
+        app.tick(0);
+        const edited = try savedProject(&app);
+        defer std.testing.allocator.free(edited);
+        try std.testing.expect(!std.mem.eql(u8, before, edited));
+
+        app.openStepEditor(track);
+        try std.testing.expect(app.stamp_link == null);
+        history.doUndo(&app);
+        app.tick(0);
+        try expectSavedProject(&app, before);
+        history.doRedo(&app);
+        app.tick(0);
+        try expectSavedProject(&app, edited);
+    }
+}
+
+test "linked step stamp undo of opening never overwrites the original stamp" {
+    var app = try arrangementApp();
+    defer app.deinit();
+    app.cursor = 2;
+    try app.session.stampClip(2, 0);
+    app.session.racks.items[2].instrument.drum_machine.toggleStep(0, 0);
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
+    typeKeys(&app, "e");
+    app.tick(0);
+    const opened = try savedProject(&app);
+    defer std.testing.allocator.free(opened);
+    history.doUndo(&app);
+    app.tick(0);
+    try expectSavedProject(&app, before);
+    history.doRedo(&app);
+    app.tick(0);
+    try expectSavedProject(&app, opened);
+}
+
 test "arrangement e on a drum stamp edits that stamp only" {
     var app = try testApp();
     defer app.deinit();

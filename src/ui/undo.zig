@@ -61,6 +61,18 @@ pub const MidiImportState = struct {
     }
 };
 
+/// The live grid and an arrangement stamp have separate lifetimes. Opening
+/// another editor can clear the link without changing which stamp was edited.
+pub const StampState = struct {
+    link: ?ClipLocation = null,
+    clip: ?struct { location: ClipLocation, content: Clip.Drum } = null,
+
+    pub fn deinit(self: *StampState, allocator: std.mem.Allocator) void {
+        if (self.clip) |*c| DrumMachine.freeMidi(allocator, &c.content.midi);
+        self.clip = null;
+    }
+};
+
 /// One drum machine's whole pattern bank, active slot read from the live
 /// state. Each captured slot's `midi` is a heap-owned deep copy (see
 /// `history.captureDrum`) - `deinit` frees `variants[0..variant_count]`
@@ -69,6 +81,7 @@ pub const MidiImportState = struct {
 /// Swing is a param, not captured.
 pub const DrumState = struct {
     track: u16,
+    stamp: StampState = .{},
     variants: [DrumMachine.max_variants]DrumMachine.Variant,
     variant_count: u8,
     variant: u8,
@@ -78,6 +91,7 @@ pub const DrumState = struct {
     pad_len: [DrumMachine.max_pads]u16,
 
     pub fn deinit(self: *DrumState, allocator: std.mem.Allocator) void {
+        self.stamp.deinit(allocator);
         for (self.variants[0..self.variant_count]) |*v| DrumMachine.freeMidi(allocator, &v.midi);
     }
 };
@@ -98,6 +112,7 @@ pub const DrumState = struct {
 /// frees `variants[0..variant_count]` for the same reason.
 pub const SlicerState = struct {
     track: u16,
+    stamp: StampState = .{},
     slice_count: u8,
     slices: [Slicer.max_slices]Pad,
     choke_group: ?[Slicer.max_slices]u8 = null,
@@ -109,6 +124,7 @@ pub const SlicerState = struct {
     slice_len: [Slicer.max_slices]u16,
 
     pub fn deinit(self: *SlicerState, allocator: std.mem.Allocator) void {
+        self.stamp.deinit(allocator);
         for (self.variants[0..self.variant_count]) |*v| Slicer.freeMidi(allocator, &v.midi);
     }
 };

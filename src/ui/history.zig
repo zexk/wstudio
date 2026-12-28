@@ -118,6 +118,43 @@ fn restoreMelodic(app: *App, m: undo_mod.MelodicState, displaced: *undo_mod.Melo
     }
 }
 
+fn stampAt(app: *App, track: u16, loc: undo_mod.ClipLocation) ?*ws.Clip.Drum {
+    const lane = app.session.arrangement.lane(track) orelse return null;
+    const clip = lane.clipStartingAt(loc.tick, loc.layer) orelse return null;
+    return if (clip.content == .drum) &clip.content.drum else null;
+}
+
+fn captureStamp(app: *App, track: u16) !undo_mod.StampState {
+    const link = app.stamp_link orelse return .{};
+    if (link.track != track) return .{};
+    const loc = undo_mod.ClipLocation{ .tick = link.start_tick, .layer = link.layer };
+    var copy = (stampAt(app, track, loc) orelse return .{}).*;
+    copy.midi = try ws.dsp.DrumMachine.dupeMidi(app.allocator, &copy.midi);
+    return .{ .link = loc, .clip = .{ .location = loc, .content = copy } };
+}
+
+fn restoreStamp(app: *App, track: u16, saved: undo_mod.StampState, displaced: *undo_mod.StampState) void {
+    // Redo must swap this same stamp even if a different one is open now.
+    displaced.deinit(app.allocator);
+    if (saved.clip) |c| {
+        if (stampAt(app, track, c.location)) |live| {
+            displaced.clip = .{ .location = c.location, .content = live.* };
+            live.* = c.content;
+            if (app.session.song_mode) app.session.rebuildSongData();
+        } else {
+            var orphan = c.content;
+            ws.dsp.DrumMachine.freeMidi(app.allocator, &orphan.midi);
+        }
+    }
+    if (app.stamp_link) |link| {
+        if (link.track == track) app.stamp_link = null;
+    }
+    if (saved.link) |loc| {
+        if (stampAt(app, track, loc) != null)
+            app.stamp_link = .{ .track = track, .start_tick = loc.tick, .layer = loc.layer };
+    }
+}
+
 /// Snapshot one drum machine's whole pattern bank. Every captured slot's
 /// `midi` is a fresh, independent heap copy (`variantData` itself returns a
 /// borrowed view into the live machine, so this dupes before storing) -
@@ -147,6 +184,10 @@ pub fn captureDrum(app: *App, track: u16) ?undo_mod.Entry {
             .steps_per_beat = v.steps_per_beat,
         };
     }
+    st.stamp = captureStamp(app, track) catch {
+        st.deinit(app.allocator);
+        return null;
+    };
     return .{ .drum = st };
 }
 
@@ -198,6 +239,10 @@ pub fn captureSlicer(app: *App, track: u16) ?undo_mod.Entry {
             .steps_per_beat = v.steps_per_beat,
         };
     }
+    st.stamp = captureStamp(app, track) catch {
+        st.deinit(app.allocator);
+        return null;
+    };
     return .{ .slicer = st };
 }
 
@@ -386,6 +431,9 @@ fn restoreLane(app: *App, l: undo_mod.LaneState) void {
     // A linked clip may have been replaced or removed.
     if (app.piano_clip_link) |link| {
         if (link.track == l.track) app.piano_clip_link = null;
+    }
+    if (app.stamp_link) |link| {
+        if (link.track == l.track) app.stamp_link = null;
     }
 }
 
@@ -794,7 +842,7 @@ fn applyEntry(app: *App, entry: undo_mod.Entry) ?undo_mod.Entry {
             return displaced;
         },
         .drum => |d| {
-            const displaced = captureDrum(app, d.track) orelse return null;
+            var displaced = captureDrum(app, d.track) orelse return null;
             const dm = &app.session.racks.items[d.track].instrument.drum_machine;
             // `d` is being consumed here (see this function's doc comment):
             // free the live bank's current slices, then transfer ownership
@@ -810,6 +858,7 @@ fn applyEntry(app: *App, entry: undo_mod.Entry) ?undo_mod.Entry {
             dm.applyVariant(dm.variants[dm.variant]);
             // The edit setter would clear loops longer than the active variant.
             dm.pad_len = d.pad_len;
+            restoreStamp(app, d.track, d.stamp, &displaced.drum.stamp);
             step_grid.clampToGrid(&app.drum_cursor[1], app.drum_grid.ticks(), dm.step_count);
             return displaced;
         },
@@ -838,6 +887,7 @@ fn applyEntry(app: *App, entry: undo_mod.Entry) ?undo_mod.Entry {
             sl.variant = @min(d.variant, d.variant_count - 1);
             sl.applyVariant(sl.variants[sl.variant]);
             sl.slice_len = d.slice_len;
+            restoreStamp(app, d.track, d.stamp, &displaced.slicer.stamp);
             sl.resetAll(); // ringing tails would finish through relocated slices
             app.slicer_cursor[0] = @min(app.slicer_cursor[0], sl.slice_count -| 1);
             app.slicer_cursor[1] = @min(app.slicer_cursor[1], sl.step_count -| 1);
