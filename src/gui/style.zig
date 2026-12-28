@@ -233,7 +233,7 @@ pub fn setTheme(border: config_mod.PanelBorder) void {
     const rounding: f32 = if (border == .rounded) 6 else 0;
     if (palette.light) zgui.styleColorsLight(style) else zgui.styleColorsDark(style);
     style.setColor(.text, palette.fg0);
-    style.setColor(.text_disabled, mixColor(palette.fg3, palette.bg2, 0.22));
+    style.setColor(.text_disabled, palette.fg3);
     style.setColor(.window_bg, palette.bg1);
     style.setColor(.child_bg, palette.bg1);
     style.setColor(.popup_bg, palette.bg2);
