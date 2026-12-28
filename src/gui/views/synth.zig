@@ -740,9 +740,18 @@ fn drawParam(app: anytype, synth: *ws.dsp.PolySynth, id: u16, label_text: []cons
         return;
     }
 
-    if (ws.dsp.PolySynth.isToggleParam(id)) {
-        flow.cell();
-        drawParamToggle(app, id, label_text, value >= 0.5, accent);
+    if (switchNames(id)) |names| {
+        var cell = switchFlow(flow.*, zgui.calcTextSize(names[0], .{})[0] + zgui.calcTextSize(names[1], .{})[0]);
+        cell.cell();
+        flow.used = cell.used;
+        var id_buf: [40]u8 = undefined;
+        const widget_id = std.fmt.bufPrintZ(&id_buf, "##gui-synth-toggle-{d}", .{id}) catch return;
+        const picked = widgets.segmentedCell(label_text, widget_id, &names, @intFromBool(value >= 0.5), accent, focused, cell.cell_w);
+        if (picked) |choice| {
+            nudgeParam(app, id, if (choice == 0) 'h' else 'l');
+        } else if (ws.dsp.PolySynth.isCycleParam(id)) {
+            wheelSwitch(app, id, widgets.knob_diameter + widgets.cell_line_gap + zgui.getFontSize());
+        }
         return;
     }
     // Everything else is a list-valued param, and it flows in the same grid
@@ -790,14 +799,44 @@ fn zeroSkewParam(id: u16) bool {
     return id == 33 or id == 265 or id == 266 or id == 267;
 }
 
-/// A boolean param as an off/on switch cell in the knob grid - `nudgeParam`'s
-/// h-step flips a toggle just like it would any other stepped value, so
-/// clicking it reuses the same command path an `h`/`l` keypress would.
-fn drawParamToggle(app: anytype, id: u16, label_text: []const u8, active: bool, accent: [4]f32) void {
-    var id_buf: [40]u8 = undefined;
-    const widget_id = std.fmt.bufPrintZ(&id_buf, "##gui-synth-toggle-{d}", .{id}) catch return;
-    const names = [_][]const u8{ "off", "on" };
-    if (widgets.segmentedCell(label_text, widget_id, &names, @intFromBool(active), accent, app.core.synth_cursor == id, 0) != null) nudgeParam(app, id, 'h');
+fn switchNames(id: u16) ?[2][]const u8 {
+    return switch (id) {
+        35 => .{ "sine", "sqr" },
+        49 => .{ "series", "parallel" },
+        else => if (ws.dsp.PolySynth.isToggleParam(id)) .{ "off", "on" } else null,
+    };
+}
+
+/// Let the two names widen their own slot without changing the knob grid.
+fn switchFlow(flow: widgets.Flow, names_w: f32) widgets.Flow {
+    var cell = flow;
+    cell.cell_w = @max(cell.cell_w, names_w + 2 * gui_style.space_sm);
+    cell.slot_w = @max(cell.slot_w, cell.cell_w + widgets.Flow.gap);
+    return cell;
+}
+
+/// Keep the old stepper's wheel gesture inside the switch, clear of the
+/// caption below. Both gestures use the same edit path as h and l.
+fn wheelSwitch(app: anytype, id: u16, band: f32) void {
+    if (gui_style.wheel_delta == 0 or !zgui.isItemHovered(.{})) return;
+    const box_h = zgui.getFontSize() + 8;
+    const pad = @max(0, (band - box_h) * 0.5);
+    const y = zgui.getMousePos()[1] - zgui.getItemRectMin()[1];
+    if (y < pad or y >= pad + box_h) return;
+    gui_style.wheel_consumed = true;
+    nudgeParam(app, id, if (gui_style.wheel_delta > 0) 'l' else 'h');
+}
+
+test "synth switches include two-way enums and give routing both full labels" {
+    const grid: widgets.Flow = .{ .cell_w = 88, .slot_w = 94, .avail = 376, .start_x = 0 };
+    try std.testing.expectEqualStrings("sqr", switchNames(35).?[1]);
+    try std.testing.expectEqualStrings("parallel", switchNames(49).?[1]);
+    try std.testing.expectEqualStrings("off", switchNames(121).?[0]);
+    try std.testing.expect(switchNames(32) == null);
+    try std.testing.expectEqual(grid, switchFlow(grid, 58));
+    const wide = switchFlow(grid, 96);
+    try std.testing.expectEqual(96 + 2 * gui_style.space_sm, wide.cell_w);
+    try std.testing.expectEqual(wide.cell_w + widgets.Flow.gap, wide.slot_w);
 }
 
 fn isOscPositionParam(id: u16) bool {
