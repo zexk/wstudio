@@ -732,6 +732,8 @@ pub const Session = struct {
             const copied = try dm.pads[pad_idx].?.dupe();
             fresh.deinit();
             fresh.* = copied;
+            // A drum pad ignores temperament, a pitched track follows it.
+            fresh.tuning = self.project.tuning;
             // A standalone sampler has no kit to regenerate this hit from.
             fresh.pad.user_sample = fresh.pad.samples.len != 0;
 

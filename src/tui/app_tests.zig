@@ -7151,6 +7151,8 @@ fn splitDrumsApp() !App {
 test "split-drums undo restores the kit and the edits before the split" {
     var app = try splitDrumsApp();
     defer app.deinit();
+    const tuning = ws.dsp.tuning.Preset.just_major.tuning(2);
+    app.session.setTuning(tuning);
     const initial = try savedProject(&app);
     defer std.testing.allocator.free(initial);
     commands.run(&app, "rename 3 hats");
@@ -7158,7 +7160,9 @@ test "split-drums undo restores the kit and the edits before the split" {
     defer std.testing.allocator.free(before);
     commands.run(&app, "split-drums");
     try std.testing.expectEqual(@as(usize, 5), app.session.racks.items.len);
+    for (app.session.racks.items[1..4]) |rack| try std.testing.expectEqualDeep(tuning, rack.instrument.sampler.tuning);
     try expectUndoRedo(&app, before);
+    for (app.session.racks.items[1..4]) |rack| try std.testing.expectEqualDeep(tuning, rack.instrument.sampler.tuning);
     history.doUndo(&app);
     history.doUndo(&app);
     try expectSavedProject(&app, initial);
