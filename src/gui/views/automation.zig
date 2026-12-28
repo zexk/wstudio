@@ -181,19 +181,21 @@ fn drawCurve(app: anytype, clip: *ws.Clip, length_beats: f32, value_range: [2]f3
     zgui.setCursorScreenPos(origin);
     zgui.dummy(.{ .w = width, .h = height });
 
-    const beats_per_bar: u8 = app.core.session.project.beats_per_bar;
-    const grid_strides = beatGridStrides(length_beats, plot_size[0]);
+    const grid = barGrid(&app.core.session.project);
+    const length_units = length_beats * @as(f32, @floatFromInt(grid.per_quarter));
+    const grid_strides = beatGridStrides(length_units, plot_size[0]);
     const line_stride = grid_strides[0];
     const label_stride = grid_strides[1];
-    const last_beat: u32 = @intFromFloat(@floor(length_beats));
-    for (0..last_beat / line_stride + 1) |line_index| {
-        const beat_index: u32 = @intCast(line_index * line_stride);
-        const beat: f32 = @floatFromInt(beat_index);
-        const x = plot_origin[0] + beat / length_beats * plot_size[0];
-        const bar_line = beat_index % beats_per_bar == 0;
+    const last_unit: u32 = @intFromFloat(@floor(length_units));
+    for (0..last_unit / line_stride + 1) |line_index| {
+        const unit: u32 = @intCast(line_index * line_stride);
+        const bar_line = unit % grid.per_bar == 0;
+        const quarter = unit % grid.per_quarter == 0;
+        if (!bar_line and !quarter) continue;
+        const x = plot_origin[0] + @as(f32, @floatFromInt(unit)) / length_units * plot_size[0];
         draw_list.addLine(.{ .p1 = .{ x, plot_origin[1] }, .p2 = .{ x, plot_end[1] }, .col = color(if (bar_line) theme.bg5 else theme.line), .thickness = if (bar_line) 1.5 else 1 });
-        if (beat_index % label_stride == 0) {
-            draw_list.addText(.{ x + 4, plot_end[1] + 7 }, color(if (bar_line) theme.fg2 else theme.fg3), "{d}", .{beat_index + 1});
+        if (quarter and unit % label_stride == 0) {
+            draw_list.addText(.{ x + 4, plot_end[1] + 7 }, color(if (bar_line) theme.fg2 else theme.fg3), "{d}", .{unit / grid.per_quarter + 1});
         }
     }
     for (1..4) |i| {
@@ -265,6 +267,30 @@ fn drawCurve(app: anytype, clip: *ws.Clip, length_beats: f32, value_range: [2]f3
         draw_list.addText(.{ badge[0] + 7, badge[1] + 2 }, color(theme.fg1), "INSERT  {d:.2}  {d:.2}", .{ cursor_beat, cursor_value });
     }
     draw_list.addRect(.{ .pmin = plot_origin, .pmax = plot_end, .col = color(theme.bg5), .rounding = style.panel_rounding, .thickness = 1 });
+}
+
+fn barGrid(project: *const ws.Project) struct { per_bar: u32, per_quarter: u32 } {
+    // The ruler labels quarters, but a 7/8 bar also needs a line between two labels.
+    const ticks = @max(1, ws.time_grid.barTicks(@max(project.beats_per_bar, 1), project.meter_denominator));
+    const unit = std.math.gcd(ticks, ws.time_grid.ticks_per_beat);
+    return .{ .per_bar = ticks / unit, .per_quarter = ws.time_grid.ticks_per_beat / unit };
+}
+
+test "GUI automation grid accents whole and fractional bars in quarter-note time" {
+    var project = ws.Project.init(std.testing.allocator);
+    defer project.deinit();
+    project.beats_per_bar = 6;
+    project.meter_denominator = 8;
+    var grid = barGrid(&project);
+    try std.testing.expectEqual(3 * grid.per_quarter, grid.per_bar);
+    project.beats_per_bar = 7;
+    grid = barGrid(&project);
+    try std.testing.expectEqual(7, grid.per_bar);
+    try std.testing.expectEqual(2, grid.per_quarter);
+    project.beats_per_bar = 3;
+    project.meter_denominator = 2;
+    grid = barGrid(&project);
+    try std.testing.expectEqual(6 * grid.per_quarter, grid.per_bar);
 }
 
 fn beatGridStrides(length_beats: f32, width: f32) [2]u32 {
