@@ -208,7 +208,29 @@ test "a pen stamps and resizes by the visible grid stride" {
     try std.testing.expectEqual(@as(u16, 8), pen.duration_steps);
 }
 
+const scale_labels: [:0]const u8 = blk: {
+    var labels: [:0]const u8 = "";
+    for (std.meta.tags(ws.theory.ScaleType)) |kind| labels = labels ++ kind.label() ++ "\x00";
+    break :blk labels;
+};
+
+fn gridControlsWidth(frame_h: f32, division_w: f32) f32 {
+    // Four square icon buttons and the gaps in widgets.noteGridControls.
+    return 4 * (frame_h + 2 * gui_style.space_sm) + 3 * gui_style.space_xs + 12 + division_w;
+}
+
+test "GUI piano scale choices keep their enum order and reserve the grid controls" {
+    var names = std.mem.tokenizeScalar(u8, scale_labels, 0);
+    for (std.meta.tags(ws.theory.ScaleType), 0..) |kind, index| {
+        try std.testing.expectEqual(index, @intFromEnum(kind));
+        try std.testing.expectEqualStrings(kind.label(), names.next().?);
+    }
+    try std.testing.expectEqual(null, names.next());
+    try std.testing.expectEqual(224, gridControlsWidth(25, 36));
+}
+
 fn drawToolbar(app: anytype) void {
+    const right = zgui.getCursorScreenPos()[0] + zgui.getContentRegionAvail()[0];
     var scale_on = app.core.session.project.scale != null;
     if (widgets.toggle("SCALE", &scale_on)) {
         app.core.setScale(if (scale_on) .{} else null);
@@ -216,7 +238,10 @@ fn drawToolbar(app: anytype) void {
     if (app.core.session.project.scale) |scale| {
         zgui.sameLine(.{ .spacing = 8 });
         var root: i32 = scale.root;
-        zgui.setNextItemWidth(72);
+        const combo_padding = zgui.getFrameHeight() + 2 * zgui.getStyle().frame_padding[0];
+        var root_w: f32 = 0;
+        for (0..12) |pc| root_w = @max(root_w, zgui.calcTextSize(ws.theory.pitchClassName(@intCast(pc)), .{})[0]);
+        zgui.setNextItemWidth(root_w + combo_padding);
         if (zgui.combo("##piano-scale-root", .{
             .current_item = &root,
             .items_separated_by_zeros = "C\x00C#\x00D\x00D#\x00E\x00F\x00F#\x00G\x00G#\x00A\x00A#\x00B\x00",
@@ -227,11 +252,13 @@ fn drawToolbar(app: anytype) void {
         }
 
         zgui.sameLine(.{ .spacing = 8 });
-        var kind = scale.kind;
-        zgui.setNextItemWidth(112);
-        if (zgui.comboFromEnum("##piano-scale-kind", &kind)) {
+        var kind: i32 = @intFromEnum(scale.kind);
+        var scale_w: f32 = 0;
+        for (std.meta.tags(ws.theory.ScaleType)) |item| scale_w = @max(scale_w, zgui.calcTextSize(item.label(), .{})[0]);
+        zgui.setNextItemWidth(scale_w + combo_padding);
+        if (zgui.combo("##piano-scale-kind", .{ .current_item = &kind, .items_separated_by_zeros = scale_labels })) {
             var next = scale;
-            next.kind = kind;
+            next.kind = @enumFromInt(kind);
             app.core.setScale(next);
         }
     }
@@ -248,8 +275,11 @@ fn drawToolbar(app: anytype) void {
         app.core.handleKey(.{ .char = 'T' }, std.Io.Timestamp.now(app.core.io, .awake).nanoseconds);
     }
 
-    zgui.sameLine(.{ .spacing = 8 });
-    widgets.noteGridControls(&app.core, app.core.pianoGridLabel(), true);
+    const division = app.core.pianoGridLabel();
+    const grid_w = gridControlsWidth(zgui.getFrameHeight(), zgui.calcTextSize(division, .{})[0]);
+    if (zgui.getItemRectMax()[0] + gui_style.space_sm + grid_w <= right)
+        zgui.sameLine(.{ .spacing = gui_style.space_sm });
+    widgets.noteGridControls(&app.core, division, true);
 }
 
 const ruler_h: f32 = 24;
