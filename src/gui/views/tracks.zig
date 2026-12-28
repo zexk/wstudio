@@ -21,7 +21,6 @@ const theme = &gui_style.palette;
 /// stretches. This is also what keeps the info block *pinned* to the true
 /// right edge instead of the old `width - <magic offset>` scheme, which
 /// left a growing dead gap on wide windows.
-const strip_w: f32 = 32;
 const block_w: f32 = 252;
 const block_margin: f32 = 8;
 
@@ -260,19 +259,32 @@ fn chipTop(origin_y: f32, height: f32) f32 {
     return origin_y + (height - 2 - chip_h) / 2;
 }
 
+fn stripWidth(number_w: f32) f32 {
+    return @max(32, accent_bar_w + number_w + gui_style.space_xs);
+}
+
+test "four-digit track numbers have space on both sides of the strip" {
+    try std.testing.expectEqual(32, stripWidth(16));
+    try std.testing.expectEqual(32, stripWidth(24));
+    try std.testing.expectEqual(40, stripWidth(32));
+}
+
 pub fn draw(app: anytype) void {
     app.core.tracksRowSync();
     const row_count = app.core.trackRows().len + 1;
+    const tracks = app.core.session.project.tracks.items.len;
+    const digits = if (tracks >= 1000) "0000" else if (tracks >= 100) "000" else "00";
+    const strip_w = stripWidth(textWidth(digits));
     const available_height = zgui.getContentRegionAvail()[1];
     const row_height = std.math.clamp((available_height - zgui.getStyle().item_spacing[1] * @as(f32, @floatFromInt(row_count))) / @as(f32, @floatFromInt(row_count)), row_min_h, row_max_h);
     for (app.core.trackRows(), 0..) |row, display_row| {
         switch (row) {
-            .track => |track_index| drawMixerRow(app, track_index, display_row, row_height),
-            .group => |group_index| drawGroupRow(app, group_index, display_row, row_height),
+            .track => |track_index| drawMixerRow(app, track_index, display_row, row_height, strip_w),
+            .group => |group_index| drawGroupRow(app, group_index, display_row, row_height, strip_w),
         }
     }
     widgets.rule();
-    drawMasterRow(app, row_height);
+    drawMasterRow(app, row_height, strip_w);
 }
 
 /// Shared chrome for one row in the track overview: hit-test button,
@@ -364,7 +376,7 @@ test "track mouse bindings cover both buttons and modifiers" {
 /// block and fought the content drawn next to it.
 const accent_bar_w: f32 = 4;
 
-fn drawSideStrip(draw_list: zgui.DrawList, origin: [2]f32, height: f32, accent: [4]f32, comptime fmt: []const u8, args: anytype) void {
+fn drawSideStrip(draw_list: zgui.DrawList, origin: [2]f32, height: f32, strip_w: f32, accent: [4]f32, comptime fmt: []const u8, args: anytype) void {
     draw_list.addRectFilled(.{
         .pmin = origin,
         .pmax = .{ origin[0] + strip_w, origin[1] + height - 2 },
@@ -402,7 +414,7 @@ fn drawInfoBlockBg(draw_list: zgui.DrawList, origin: [2]f32, width: f32, height:
     return x0;
 }
 
-fn drawMixerRow(app: anytype, track_index: u16, display_row: usize, height: f32) void {
+fn drawMixerRow(app: anytype, track_index: u16, display_row: usize, height: f32, strip_w: f32) void {
     const track = app.core.session.project.tracks.items[track_index];
     const rack = app.core.session.racks.items[track_index];
     var id_buf: [32]u8 = undefined;
@@ -428,7 +440,7 @@ fn drawMixerRow(app: anytype, track_index: u16, display_row: usize, height: f32)
     const origin = chrome.origin;
     const width = chrome.width;
 
-    drawSideStrip(draw_list, origin, height, accent, "{d:0>2}", .{track_index + 1});
+    drawSideStrip(draw_list, origin, height, strip_w, accent, "{d:0>2}", .{track_index + 1});
 
     const grouped = if (track.group) |group| group < ws.engine.max_groups and app.core.session.groups[group] != null else false;
     const text_x = origin[0] + strip_w + gui_style.space_md + @as(f32, if (grouped) gui_style.space_md else 0);
@@ -518,7 +530,7 @@ fn drawMixerRow(app: anytype, track_index: u16, display_row: usize, height: f32)
     zgui.setCursorScreenPos(.{ origin[0], origin[1] + height });
 }
 
-fn drawGroupRow(app: anytype, group_index: u8, display_row: usize, height: f32) void {
+fn drawGroupRow(app: anytype, group_index: u8, display_row: usize, height: f32, strip_w: f32) void {
     const group = &app.core.session.groups[group_index].?;
     var id_buf: [32]u8 = undefined;
     const id = std.fmt.bufPrintZ(&id_buf, "group-row-{d}", .{group_index}) catch return;
@@ -535,7 +547,7 @@ fn drawGroupRow(app: anytype, group_index: u8, display_row: usize, height: f32) 
     const width = chrome.width;
     const accent = theme.routing;
 
-    drawSideStrip(draw_list, origin, height, accent, "{s}", .{if (group.folded) icons.fold_closed else icons.fold_open});
+    drawSideStrip(draw_list, origin, height, strip_w, accent, "{s}", .{if (group.folded) icons.fold_closed else icons.fold_open});
 
     var member_count: usize = 0;
     for (app.core.session.project.tracks.items) |track| if (track.group == group_index) {
@@ -595,7 +607,7 @@ fn drawGroupRow(app: anytype, group_index: u8, display_row: usize, height: f32) 
     zgui.setCursorScreenPos(.{ origin[0], origin[1] + height });
 }
 
-fn drawMasterRow(app: anytype, height: f32) void {
+fn drawMasterRow(app: anytype, height: f32, strip_w: f32) void {
     const chrome = drawRowChrome(app, "master-row", app.core.track_rows_len, false, height);
     if (chrome.left_clicked or chrome.right_clicked) spectrum_ed.switchToMaster(&app.core);
     const draw_list = chrome.draw;
@@ -603,7 +615,7 @@ fn drawMasterRow(app: anytype, height: f32) void {
     const width = chrome.width;
     const accent = theme.audio;
 
-    drawSideStrip(draw_list, origin, height, accent, icons.master, .{});
+    drawSideStrip(draw_list, origin, height, strip_w, accent, icons.master, .{});
 
     const text_x = origin[0] + strip_w + gui_style.space_md;
     const block_x0 = drawInfoBlockBg(draw_list, origin, width, height);
