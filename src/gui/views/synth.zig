@@ -225,17 +225,59 @@ fn drawTabbedCardSized(app: anytype, synth: *ws.dsp.PolySynth, g: synth_layout.T
             if (i > 0) zgui.sameLine(.{ .spacing = 5 });
             const active = i == slot;
             var label_buf: [48]u8 = undefined;
-            const off = synth_layout.sectionOff(tab_section, synth);
+            const off = !active and synth_layout.sectionOff(tab_section, synth);
             const label = std.fmt.bufPrintZ(&label_buf, "{s}{s}##{s}-{d}", .{ tab_section.title, if (off) " off" else "", child_id, i }) catch continue;
-            if (widgets.choiceButton(label, active, if (off) theme.fg2 else theme.focus, .{ .idle_ink = if (off) theme.fg3 else null })) {
+            if (widgets.choiceButton(label, active, theme.focus, .{ .idle_ink = if (off) theme.fg3 else null })) {
                 tab.* = @intCast(i);
                 app.core.synth_cursor = tab_section.params[0].id;
             }
         }
+        drawSectionGate(app, synth, section);
         drawSectionBody(app, synth, section);
         if (content_h) |h| h.* = widgets.cardContentHeight();
     }
     widgets.endCard();
+}
+
+fn drawSectionGate(app: anytype, synth: *ws.dsp.PolySynth, section: synth_layout.SectionDef) void {
+    const id = synth_layout.sectionGate(section) orelse return;
+    const header_w = zgui.getContentRegionAvail()[0];
+    const label_w = zgui.getItemRectMax()[0] - zgui.getCursorScreenPos()[0];
+    const gate_w = widgets.knobCellW();
+    if (gateSpacing(header_w, label_w, gate_w)) |gap| zgui.sameLine(.{ .spacing = gap });
+    const on = !synth_layout.sectionOff(section, synth);
+    if (widgets.segmentedBox("##synth-gate", &.{ "off", "on" }, @intFromBool(on), instrument_accent.*, app.core.synth_cursor == id, gate_w, 0) != null)
+        nudgeParam(app, id, 'h');
+}
+
+/// Keep the switch on its own line when the tabs need the full header.
+fn gateSpacing(available: f32, label_w: f32, gate_w: f32) ?f32 {
+    const gap = available - label_w - gate_w;
+    return if (gap >= gui_style.space_sm) gap else null;
+}
+
+test "synth tab gates fit beside the tabs or wrap clear of them" {
+    try std.testing.expectEqual(@as(?f32, 144), gateSpacing(424, 192, 88));
+    try std.testing.expectEqual(@as(?f32, gui_style.space_sm), gateSpacing(288, 192, 88));
+    try std.testing.expectEqual(@as(?f32, null), gateSpacing(287, 192, 88));
+}
+
+test "synth tab and ARP switches edit the enabled parameter of the displayed module" {
+    var app: @import("../app.zig").App = .{ .core = try @import("../../ui/app.zig").App.init(std.testing.allocator, std.testing.io) };
+    defer app.deinit();
+    try app.core.session.setInstrument(0, .poly_synth);
+    app.core.openTrack(0);
+    const synth = &app.core.session.racks.items[0].instrument.poly_synth;
+    var block: [64]ws.types.Sample = undefined;
+    app.core.session.engine.process(&block);
+    for ([_]u16{ 6, 50, 45, 116 }) |id| {
+        const section = synth_layout.mainSectionOf(id).?.*;
+        const was_off = synth_layout.sectionOff(section, synth);
+        nudgeParam(&app, synth_layout.sectionGate(section).?, 'h');
+        app.core.session.engine.process(&block);
+        try std.testing.expectEqual(id, app.core.synth_cursor);
+        try std.testing.expectEqual(!was_off, synth_layout.sectionOff(section, synth));
+    }
 }
 
 /// Which section owns `cursor`, for `z`'s isolate-one-card mode.
@@ -284,19 +326,8 @@ fn drawCardSized(
 }
 
 fn drawSectionCard(app: anytype, synth: *ws.dsp.PolySynth, section: synth_layout.SectionDef) void {
-    const accent = instrument_accent.*;
-    const gate = synth_layout.sectionGate(section);
-    if (gate) |id| {
-        var gate_buf: [32]u8 = undefined;
-        const gate_id = std.fmt.bufPrintZ(&gate_buf, "synth-gate-{d}", .{id}) catch "synth-gate";
-        const on = (synth.paramValue(id) orelse 0) >= 0.5;
-        if (widgets.sectionTitleGate(section.title, accent, .{ .id = gate_id, .on = on, .focused = app.core.synth_cursor == id })) {
-            nudgeParam(app, id, 'h');
-        }
-    } else {
-        widgets.sectionTitle(section.title, accent);
-    }
-
+    widgets.sectionTitle(section.title, instrument_accent.*);
+    drawSectionGate(app, synth, section);
     drawSectionBody(app, synth, section);
 }
 
@@ -304,13 +335,11 @@ fn drawSectionBody(app: anytype, synth: *ws.dsp.PolySynth, section: synth_layout
     // One accent for every control, so the page reads as one instrument;
     // a section's own colour stays on its display (wave, curve).
     const accent = instrument_accent.*;
-    const tone = sectionColor(section.tone);
     const gate = synth_layout.sectionGate(section);
-    // A gated-off module still shows its settings, greyed - the same
-    // "these are here but doing nothing" cue the TUI's dimmed rows give.
+    // Settings remain editable with the module off. Mute its trace and
+    // idle controls while keeping values, captions and focus legible.
     const gated_off = synth_layout.sectionOff(section, synth);
-    if (gated_off) zgui.pushStyleVar1f(.{ .idx = .alpha, .v = 0.45 });
-    defer if (gated_off) zgui.popStyleVar(.{});
+    const tone = if (gated_off) theme.fg3 else sectionColor(section.tone);
 
     for (section.params) |entry| {
         if (isOscPositionParam(entry.id)) drawOscDisplay(synth, entry.id, tone);
@@ -346,7 +375,8 @@ fn drawSectionBody(app: anytype, synth: *ws.dsp.PolySynth, section: synth_layout
             flow.brk();
         }
         var label_buf: [48]u8 = undefined;
-        drawParam(app, synth, entry.id, synth_ed.paramLabelFor(synth, entry.id, &label_buf), accent, &flow);
+        const ink = if (gated_off and app.core.synth_cursor != entry.id) theme.fg2 else accent;
+        drawParam(app, synth, entry.id, synth_ed.paramLabelFor(synth, entry.id, &label_buf), ink, &flow);
     }
 }
 
@@ -584,33 +614,54 @@ fn sectionColor(tone: synth_layout.Tone) [4]f32 {
     };
 }
 
-/// One mod-matrix slot on one line - slot number, source, destination,
-/// depth - instead of three stacked `source`/`dest`/`depth` rows. Every
-/// synth's matrix is a table, and for good reason: the routing only means
-/// anything read across, and 8 slots stacked three-deep is 24 rows of
-/// column-0 real estate.
+const depth_diameter: f32 = 20;
+
+/// Keep the polarity column fixed even when an unused slot says "off"
+/// instead of showing a signed depth.
+fn matrixDepthLayout(depth_x: f32, row_y: f32, unit: f32, value_w: f32) struct { dial_y: f32, text_x: f32, polarity_x: f32 } {
+    const text_x = depth_x + depth_diameter + 6;
+    return .{
+        .dial_y = row_y + @floor((unit + 8 - depth_diameter) / 2),
+        .text_x = text_x,
+        .polarity_x = text_x + value_w + gui_style.space_sm,
+    };
+}
+
+test "synth matrix centres the dial and reserves a full signed depth before polarity" {
+    const row = matrixDepthLayout(417, 141, 17, 36);
+    try std.testing.expectEqual(143, row.dial_y);
+    try std.testing.expectEqual(443, row.text_x);
+    try std.testing.expectEqual(487, row.polarity_x);
+    const large = matrixDepthLayout(610, 200, 24, 50);
+    try std.testing.expectEqual(206, large.dial_y);
+    try std.testing.expectEqual(50 + gui_style.space_sm, large.polarity_x - large.text_x);
+}
+
+/// One mod-matrix slot per line, with all controls centred on the steppers.
 fn drawMatrixRow(app: anytype, synth: *ws.dsp.PolySynth, base_id: u16, accent: [4]f32) void {
     const slot = (ws.dsp.PolySynth.matrixParamAddr(base_id) orelse return).row;
     if (slot >= synth.mod_matrix.len) return;
     const row = synth.mod_matrix[slot];
     const on = row.source != .none;
     const unit = zgui.getFontSize();
-    const start_x = zgui.getCursorPos()[0];
-    const src_x = start_x + unit * 1.7;
+    const start = zgui.getCursorPos();
+    const src_x = start[0] + unit * 1.7;
     const dest_x = src_x + unit * 8.6;
     const depth_x = dest_x + unit * 12.4;
+    const value_w = @max(zgui.calcTextSize("+0.00", .{})[0], zgui.calcTextSize("-0.00", .{})[0], zgui.calcTextSize("off", .{})[0]);
+    const layout = matrixDepthLayout(depth_x, start[1], unit, value_w);
 
+    zgui.beginGroup();
+    defer zgui.endGroup();
+    zgui.alignTextToFramePadding();
     zgui.textColored(if (on) theme.fg2 else theme.fg3, "{d}", .{slot + 1});
-    zgui.sameLine(.{ .spacing = 0 });
-    zgui.setCursorPosX(src_x);
+    zgui.setCursorPos(.{ src_x, start[1] });
     drawSlotStepper(app, base_id, synth_layout.modSourceName(row.source), unit * 7.6, accent);
-    zgui.sameLine(.{ .spacing = 0 });
-    zgui.setCursorPosX(dest_x);
+    zgui.setCursorPos(.{ dest_x, start[1] });
     var target_buf: [80]u8 = undefined;
     const rack = app.core.session.racks.items[app.core.synth_track];
     drawSlotStepper(app, base_id + 1, synth_ed.modTargetLabel(rack, row, &target_buf), unit * 11.4, accent);
-    zgui.sameLine(.{ .spacing = 0 });
-    zgui.setCursorPosX(depth_x);
+    zgui.setCursorPos(.{ depth_x, layout.dial_y });
 
     const depth_id = base_id + 2;
     const param = ws.dsp.PolySynth.findAutomatableParam(depth_id) orelse return;
@@ -624,7 +675,7 @@ fn drawMatrixRow(app: anytype, synth: *ws.dsp.PolySynth, base_id: u16, accent: [
         .cfmt = "%.2f",
         .accent = if (on) accent else theme.fg3,
         .focused = app.core.synth_cursor == depth_id,
-        .diameter = 20,
+        .diameter = depth_diameter,
     });
     if (result.changed) sendParam(app, depth_id, depth);
     if (result.activated) app.core.synth_cursor = depth_id;
@@ -632,7 +683,8 @@ fn drawMatrixRow(app: anytype, synth: *ws.dsp.PolySynth, base_id: u16, accent: [
         app.core.synth_cursor = depth_id;
         synth_ed.resetParam(&app.core);
     }
-    zgui.sameLine(.{ .spacing = 6 });
+    zgui.setCursorPos(.{ layout.text_x, start[1] });
+    zgui.alignTextToFramePadding();
     if (on) {
         const sign: []const u8 = if (row.depth >= 0.0) "+" else "";
         zgui.textColored(theme.fg2, "{s}{d:.2}", .{ sign, row.depth });
@@ -640,10 +692,18 @@ fn drawMatrixRow(app: anytype, synth: *ws.dsp.PolySynth, base_id: u16, accent: [
         zgui.textColored(theme.fg3, "off", .{});
     }
 
-    // Polarity: a stepper, not a knob - it's a two-state list param.
-    zgui.sameLine(.{ .spacing = 8 });
+    zgui.setCursorPos(.{ layout.polarity_x, start[1] });
     const pol_id: u16 = @intCast(ws.dsp.PolySynth.mod_unipolar_id_base + slot);
-    drawSlotStepper(app, pol_id, if (row.unipolar) "uni" else "bi", unit * 3.4, if (on and row.source.isBipolar()) accent else theme.fg3);
+    const focused = app.core.synth_cursor == pol_id;
+    const pol_ink = if (focused or (on and row.source.isBipolar())) accent else theme.fg2;
+    var pol_buf: [32]u8 = undefined;
+    const pol_widget = std.fmt.bufPrintZ(&pol_buf, "##synth-polarity-{d}", .{slot}) catch return;
+    zgui.beginGroup();
+    const picked = widgets.segmentedBox(pol_widget, &.{ "bipolar", "unipolar" }, @intFromBool(row.unipolar), pol_ink, focused, unit * 7.6, 0);
+    zgui.endGroup();
+    if (picked) |choice| {
+        nudgeParam(app, pol_id, if (choice == 0) 'h' else 'l');
+    } else wheelSwitch(app, pol_id, 0);
 }
 
 /// A matrix slot's source or destination: the same boxed stepper the param
@@ -701,9 +761,18 @@ fn drawParam(app: anytype, synth: *ws.dsp.PolySynth, id: u16, label_text: []cons
         return;
     }
 
-    if (ws.dsp.PolySynth.isToggleParam(id)) {
-        flow.cell();
-        drawParamToggle(app, id, label_text, value >= 0.5, accent);
+    if (switchNames(id)) |names| {
+        var cell = switchFlow(flow.*, zgui.calcTextSize(names[0], .{})[0] + zgui.calcTextSize(names[1], .{})[0]);
+        cell.cell();
+        flow.used = cell.used;
+        var id_buf: [40]u8 = undefined;
+        const widget_id = std.fmt.bufPrintZ(&id_buf, "##gui-synth-toggle-{d}", .{id}) catch return;
+        const picked = widgets.segmentedCell(label_text, widget_id, &names, @intFromBool(value >= 0.5), accent, focused, cell.cell_w);
+        if (picked) |choice| {
+            nudgeParam(app, id, if (choice == 0) 'h' else 'l');
+        } else if (ws.dsp.PolySynth.isCycleParam(id)) {
+            wheelSwitch(app, id, widgets.knob_diameter + widgets.cell_line_gap + zgui.getFontSize());
+        }
         return;
     }
     // Everything else is a list-valued param, and it flows in the same grid
@@ -751,14 +820,44 @@ fn zeroSkewParam(id: u16) bool {
     return id == 33 or id == 265 or id == 266 or id == 267;
 }
 
-/// A boolean param as an off/on switch cell in the knob grid - `nudgeParam`'s
-/// h-step flips a toggle just like it would any other stepped value, so
-/// clicking it reuses the same command path an `h`/`l` keypress would.
-fn drawParamToggle(app: anytype, id: u16, label_text: []const u8, active: bool, accent: [4]f32) void {
-    var id_buf: [40]u8 = undefined;
-    const widget_id = std.fmt.bufPrintZ(&id_buf, "##gui-synth-toggle-{d}", .{id}) catch return;
-    const names = [_][]const u8{ "off", "on" };
-    if (widgets.segmentedCell(label_text, widget_id, &names, @intFromBool(active), accent, app.core.synth_cursor == id, 0) != null) nudgeParam(app, id, 'h');
+fn switchNames(id: u16) ?[2][]const u8 {
+    return switch (id) {
+        35 => .{ "sine", "sqr" },
+        49 => .{ "series", "parallel" },
+        else => if (ws.dsp.PolySynth.isToggleParam(id)) .{ "off", "on" } else null,
+    };
+}
+
+/// Let the two names widen their own slot without changing the knob grid.
+fn switchFlow(flow: widgets.Flow, names_w: f32) widgets.Flow {
+    var cell = flow;
+    cell.cell_w = @max(cell.cell_w, names_w + 2 * gui_style.space_sm);
+    cell.slot_w = @max(cell.slot_w, cell.cell_w + widgets.Flow.gap);
+    return cell;
+}
+
+/// Keep the old stepper's wheel gesture inside the switch, clear of the
+/// caption below. Both gestures use the same edit path as h and l.
+fn wheelSwitch(app: anytype, id: u16, band: f32) void {
+    if (gui_style.wheel_delta == 0 or !zgui.isItemHovered(.{})) return;
+    const box_h = zgui.getFontSize() + 8;
+    const pad = @max(0, (band - box_h) * 0.5);
+    const y = zgui.getMousePos()[1] - zgui.getItemRectMin()[1];
+    if (y < pad or y >= pad + box_h) return;
+    gui_style.wheel_consumed = true;
+    nudgeParam(app, id, if (gui_style.wheel_delta > 0) 'l' else 'h');
+}
+
+test "synth switches include two-way enums and give routing both full labels" {
+    const grid: widgets.Flow = .{ .cell_w = 88, .slot_w = 94, .avail = 376, .start_x = 0 };
+    try std.testing.expectEqualStrings("sqr", switchNames(35).?[1]);
+    try std.testing.expectEqualStrings("parallel", switchNames(49).?[1]);
+    try std.testing.expectEqualStrings("off", switchNames(121).?[0]);
+    try std.testing.expect(switchNames(32) == null);
+    try std.testing.expectEqual(grid, switchFlow(grid, 58));
+    const wide = switchFlow(grid, 96);
+    try std.testing.expectEqual(96 + 2 * gui_style.space_sm, wide.cell_w);
+    try std.testing.expectEqual(wide.cell_w + widgets.Flow.gap, wide.slot_w);
 }
 
 fn isOscPositionParam(id: u16) bool {

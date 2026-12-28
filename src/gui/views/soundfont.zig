@@ -75,6 +75,21 @@ fn stepPreset(app: anytype, step: i32) void {
     soundfont_ed.adjustParam(&app.core, step);
 }
 
+fn presetArrows(index: usize, count: usize) struct { prev: bool, next: bool } {
+    return .{ .prev = index > 0, .next = index + 1 < count };
+}
+
+test "GUI SoundFont arrows are disabled for missing neighbours" {
+    const only = presetArrows(0, 1);
+    try std.testing.expect(!only.prev and !only.next);
+    const first = presetArrows(0, 3);
+    try std.testing.expect(!first.prev and first.next);
+    const middle = presetArrows(1, 3);
+    try std.testing.expect(middle.prev and middle.next);
+    const last = presetArrows(2, 3);
+    try std.testing.expect(last.prev and !last.next);
+}
+
 test "GUI SoundFont arrows stop at the ends and preserve queued clicks" {
     var app: @import("../app.zig").App = .{ .core = try @import("../../ui/app.zig").App.init(std.testing.allocator, std.Io.failing) };
     defer app.deinit();
@@ -105,16 +120,14 @@ fn drawPresetRow(app: anytype, sf: *ws.dsp.SoundfontPlayer) void {
     const count = sf.presetCount();
     const idx = sf.preset_index;
     const focused = app.core.soundfont_param == 3;
-    zgui.pushStyleColor4f(.{ .idx = .text, .c = if (focused) theme.focus else theme.fg2 });
-    widgets.valueText("{s}  ({d}/{d})", .{ sf.presetName(), idx + 1, count });
-    zgui.popStyleColor(.{ .count = 1 });
+    widgets.coloredValue(if (focused) theme.focus else theme.fg0, "{s}  ({d}/{d})", .{ sf.presetName(), idx + 1, count });
     if (sf.presetBankProgram()) |bp| {
-        zgui.textDisabled("bank {d}  prog {d}", .{ bp.bank, bp.program });
+        zgui.textColored(theme.fg2, "bank {d}  prog {d}", .{ bp.bank, bp.program });
         if (sf.presetKeyRange()) |kr| {
             var lo_buf: [5]u8 = undefined;
             var hi_buf: [5]u8 = undefined;
             zgui.sameLine(.{ .spacing = 14 });
-            zgui.textDisabled("keys {s}-{s}  ({d} region{s})", .{
+            zgui.textColored(theme.fg2, "keys {s}-{s}  ({d} region{s})", .{
                 ws.midi.noteName(@intCast(@min(kr.lo, 127)), &lo_buf),
                 ws.midi.noteName(@intCast(@min(kr.hi, 127)), &hi_buf),
                 kr.region_count,
@@ -122,13 +135,18 @@ fn drawPresetRow(app: anytype, sf: *ws.dsp.SoundfontPlayer) void {
             });
         }
     }
+    const arrows = presetArrows(idx, count);
+    zgui.beginDisabled(.{ .disabled = !arrows.prev });
     if (widgets.iconButton(icons.prev ++ "##soundfont-preset-prev", "Previous preset  h")) {
         stepPreset(app, -1);
     }
+    zgui.endDisabled();
     zgui.sameLine(.{});
+    zgui.beginDisabled(.{ .disabled = !arrows.next });
     if (widgets.iconButton(icons.next ++ "##soundfont-preset-next", "Next preset  l")) {
         stepPreset(app, 1);
     }
+    zgui.endDisabled();
     zgui.sameLine(.{ .spacing = 8 });
     if (zgui.button("Browse presets", .{})) app.core.handleKey(.{ .char = 'f' }, app.core.now_ns);
     zgui.sameLine(.{ .spacing = 8 });

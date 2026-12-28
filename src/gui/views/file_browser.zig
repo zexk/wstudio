@@ -8,7 +8,6 @@ const std = @import("std");
 const zgui = @import("zgui");
 const picker = @import("picker.zig");
 const style = @import("../style.zig");
-const scroll = @import("../scroll.zig");
 const widgets = @import("../widgets.zig");
 const icons = @import("../../ui/icons.zig");
 
@@ -34,7 +33,7 @@ pub fn draw(app: anytype) void {
     var purpose_buf: [64]u8 = undefined;
     widgets.coloredTitle(theme.focus, icons.browse ++ "  BROWSE", .{});
     widgets.besideTitle(style.space_sm);
-    zgui.textDisabled("{s}", .{app.core.browser_purpose.displayLabel(&purpose_buf)});
+    zgui.textColored(theme.fg2, "{s}", .{app.core.browser_purpose.displayLabel(&purpose_buf)});
     if (app.core.browser_purpose == .load_pad) {
         widgets.besideTitle(style.space_md);
         if (zgui.smallButton("Factory drums")) {
@@ -44,13 +43,10 @@ pub fn draw(app: anytype) void {
         }
     }
     const pattern = app.core.searchPattern();
-    // "search", not "filter": `/` here moves the cursor to the next match, it
-    // does not narrow the listing the way a picker's filter does.
-    if (pattern.len > 0) {
-        widgets.besideTitle(style.space_md);
-        zgui.textColored(theme.focus, "search: {s}", .{pattern});
-    }
-    zgui.textDisabled("{s}", .{app.core.browser_dir});
+    zgui.pushTextWrapPos(0);
+    if (pattern.len > 0) picker.searchLabel(pattern, null, false);
+    zgui.textColored(theme.fg2, "{s}", .{app.core.browser_dir});
+    zgui.popTextWrapPos();
     widgets.rule();
     zgui.spacing();
 
@@ -154,9 +150,7 @@ fn drawEntry(name: []const u8, is_dir: bool, selected: bool, in_visual: bool, in
     var id_buf: [48]u8 = undefined;
     const id = std.fmt.bufPrintZ(&id_buf, "browser-entry-{d}", .{index}) catch return false;
     const clicked = zgui.invisibleButton(id, .{ .w = width, .h = height });
-    // Pager-style, not `setScrollHereY`: re-centring every frame would pin
-    // the list to the cursor and leave the wheel with nothing to do.
-    scroll.noteFocusRow(selected, origin[1], height);
+    if (selected) picker.noteFocusRow(index, origin[1], height);
     const hovered = zgui.isItemHovered(.{});
     const draw_list = zgui.getWindowDrawList();
     picker.rowSurface(draw_list, origin, .{ width, height }, selected, hovered or in_visual, theme.focus);
@@ -176,6 +170,6 @@ fn drawEntry(name: []const u8, is_dir: bool, selected: bool, in_visual: bool, in
     // Same match highlight the TUI browser paints in reverse video: the `/`
     // search only moves the cursor, so without it there's nothing showing
     // *why* a row matched.
-    picker.drawFuzzyLabel(draw_list, .{ origin[0] + 34, origin[1] + 4 }, name, filter, if (selected) theme.fg0 else theme.fg1);
+    picker.drawRowText(draw_list, .{ origin[0] + 34, origin[1] + 4 }, width - 34 - 12, name, filter, if (selected) theme.fg0 else theme.fg1);
     return clicked;
 }

@@ -5,11 +5,9 @@
 //! in `ui/app.zig` (they just move `help_scroll`/`help_search_hit`); this
 //! file only has to render the window those fields point at.
 //!
-//! Rows are painted straight onto the draw list at a fixed `line_h` pitch
-//! rather than flowed as ImGui text: the model is a flat line list with a
-//! caller-owned scroll offset, so every row has to occupy exactly the height
-//! the viewport math assumed, and the key column has to line up under a
-//! proportional font (space padding does not).
+//! The scroll offset counts bindings, including one whose description wraps
+//! over several lines. Measure and draw with the same wrap width so search
+//! hits, section jumps and the last page all use the shared line indices.
 
 const std = @import("std");
 const zgui = @import("zgui");
@@ -28,21 +26,28 @@ const nav_w: f32 = 208;
 /// Below this workspace width the nav column costs more room than it earns,
 /// so the body gets everything (the `{`/`}` jumps still work).
 const nav_min_width: f32 = 1100;
+const nav_gap: f32 = 10;
 const desc_col: f32 = 176;
 const row_pad: f32 = 12;
+const bar_space: f32 = 12;
 
 pub fn draw(app: anytype) void {
     var t = help_model.HelpText{};
     help_model.buildHelp(&t, app.core.allCmds(), app.core.userKeymapsSlice());
     if (t.count == 0) return;
 
-    // Measured, not the hardcoded 20 this used to assume: at the default
-    // font a line is 24px, so the window claimed ~35 lines fit where 30 did
-    // and the body overflowed its child.
+    const available = zgui.getContentRegionAvail();
+    const show_nav = available[0] >= nav_min_width;
+    const width = available[0] - bar_space - (if (show_nav) nav_w + nav_gap else 0);
     const line_h = @max(1.0, zgui.getTextLineHeightWithSpacing());
-    const body_h = @max(200, zgui.getContentRegionAvail()[1]);
-    const visible: usize = @intFromFloat(@max(1.0, body_h / line_h));
-    var viewport = help_model.viewport(t.count, visible, &app.core.help_scroll);
+    const body_h = @max(1, available[1]);
+    var last = Page{ .room = body_h };
+    while (last.count < t.count) {
+        var buf: [512]u8 = undefined;
+        const row = layoutRow(t.line(t.count - 1 - last.count), width, line_h, &buf);
+        if (!last.fit(row.h)) break;
+    }
+    var viewport = help_model.viewport(t.count, last.count, &app.core.help_scroll);
 
     // The wheel scrolls the same `help_scroll` window `j`/`k` do. Claim it
     // before ImGui can: this body renders a fixed slice of lines rather than
@@ -55,20 +60,43 @@ pub fn draw(app: anytype) void {
         const delta: isize = if (style.wheel_delta > 0) -step else step;
         const next = @as(isize, @intCast(app.core.help_scroll)) + delta;
         app.core.help_scroll = @intCast(std.math.clamp(next, 0, @as(isize, @intCast(viewport.max_scroll))));
-        viewport = help_model.viewport(t.count, visible, &app.core.help_scroll);
+        viewport = help_model.viewport(t.count, last.count, &app.core.help_scroll);
     }
 
-    // The line one past the top is what the reader is actually looking at:
-    // a section jump parks the scroll on the blank spacer above the title.
-    const anchor = @min(viewport.off + 1, t.count - 1);
-    const current_section = t.sectionLineAt(anchor);
-
-    if (zgui.getContentRegionAvail()[0] >= nav_min_width) {
-        drawNav(app, &t, current_section, body_h, line_h);
-        zgui.sameLine(.{ .spacing = 10 });
+    if (show_nav) {
+        drawNav(app, &t, t.sectionLineAt(navAnchor(viewport)), body_h, line_h);
+        zgui.sameLine(.{ .spacing = nav_gap });
     }
     drawBody(app, &t, viewport, body_h, line_h);
 }
+
+/// Jumps put the spacer above a title at the top. On the last page the
+/// scroll limit can leave the preceding section there instead.
+fn navAnchor(view: help_model.Viewport) usize {
+    if (view.off > 0 and view.off == view.max_scroll) return view.end - 1;
+    return @min(view.off + 1, view.end - 1);
+}
+
+test "help navigation reaches a short final section when its title cannot scroll to the top" {
+    var offset: usize = 6;
+    try std.testing.expectEqual(7, navAnchor(help_model.viewport(20, 6, &offset)));
+    offset = 17;
+    try std.testing.expectEqual(19, navAnchor(help_model.viewport(20, 6, &offset)));
+    try std.testing.expectEqual(1, navAnchor(help_model.viewport(5, 6, &offset)));
+}
+
+const Page = struct {
+    room: f32,
+    count: usize = 0,
+
+    fn fit(self: *Page, h: f32) bool {
+        // Even a single oversized user binding must allow scrolling past it.
+        if (self.count > 0 and h > self.room) return false;
+        self.room -= h;
+        self.count += 1;
+        return true;
+    }
+};
 
 /// Clickable table of contents. Every section the model emits is listed, so
 /// what the reference covers is visible at a glance instead of only
@@ -126,13 +154,19 @@ fn drawBody(app: anytype, t: *const help_model.HelpText, viewport: help_model.Vi
     const draw_list = zgui.getWindowDrawList();
     const origin = zgui.getCursorScreenPos();
     const width = zgui.getContentRegionAvail()[0];
-    var i = viewport.off;
-    while (i < viewport.end) : (i += 1) {
-        const y = origin[1] + @as(f32, @floatFromInt(i - viewport.off)) * line_h;
+    var shown = viewport;
+    var page = Page{ .room = body_h };
+    shown.end = viewport.off;
+    while (shown.end < t.count) : (shown.end += 1) {
+        const i = shown.end;
+        var buf: [512]u8 = undefined;
+        const row = layoutRow(t.line(i), width - bar_space, line_h, &buf);
+        const y = origin[1] + body_h - page.room;
+        if (!page.fit(row.h)) break;
         const hit = if (app.core.help_search_hit) |h| h == i else false;
-        drawRow(draw_list, t.line(i), .{ .x = origin[0], .y = y, .w = width - 12, .h = line_h, .hit = hit });
+        drawRow(draw_list, row, .{ origin[0], y }, line_h, hit);
     }
-    drawPositionBar(draw_list, origin, width, body_h, t.count, viewport);
+    drawPositionBar(draw_list, origin, width, body_h, t.count, shown);
     zgui.endChild();
 }
 
@@ -161,81 +195,111 @@ fn drawPositionBar(draw_list: zgui.DrawList, origin: [2]f32, width: f32, body_h:
     });
 }
 
-const Row = struct { x: f32, y: f32, w: f32, h: f32, hit: bool };
+const Row = struct {
+    kind: enum { section, heading, binding, prose },
+    keys: []const u8 = "",
+    key_w: f32 = 0,
+    text: []const u8,
+    indent: f32 = desc_col,
+    w: f32,
+    h: f32,
 
-/// Classifies one already-ANSI-formatted help line by which of
-/// `ui/help.zig`'s row builders (`section`/`group`/`key`) produced it, and
-/// paints the GUI equivalent of that styling - same shared text, a
-/// GUI-appropriate treatment instead of terminal SGR codes.
-fn drawRow(draw_list: zgui.DrawList, raw: []const u8, row: Row) void {
-    if (raw.len == 0) return;
-    const pad = (row.h - zgui.getTextLineHeight()) / 2;
-    var buf: [512]u8 = undefined;
+    fn wrapWidth(self: Row) f32 {
+        return @max(1, self.w - self.indent);
+    }
+};
 
-    if (row.hit) draw_list.addRectFilled(.{
-        .pmin = .{ row.x, row.y },
-        .pmax = .{ row.x + row.w, row.y + row.h },
-        .col = color(.{ theme.focus[0], theme.focus[1], theme.focus[2], 0.28 }),
+fn layoutRow(raw: []const u8, width: f32, line_h: f32, buf: *[512]u8) Row {
+    var row = Row{ .kind = .prose, .text = "", .w = width, .h = line_h };
+    if (raw.len == 0) return row;
+
+    if (help_model.isSectionLine(raw)) {
+        row.kind = .section;
+        row.indent = row_pad;
+        row.text = help_model.sectionTitle(raw);
+    } else if (std.mem.startsWith(u8, raw, ansi.dim)) {
+        row.text = std.mem.trimStart(u8, ansi.stripAnsi(raw, buf), " ");
+        if (isHeading(row.text)) {
+            row.kind = .heading;
+            row.indent = row_pad;
+        }
+    } else {
+        const split = std.mem.indexOf(u8, raw, ansi.rst) orelse raw.len;
+        row.keys = std.mem.trim(u8, ansi.stripAnsi(raw[0..split], buf[0..64]), " ");
+        if (split < raw.len) row.text = std.mem.trimStart(u8, ansi.stripAnsi(raw[split + ansi.rst.len ..], buf[64..]), " ");
+        if (row.keys.len > 0) {
+            row.kind = .binding;
+            row.key_w = zgui.calcTextSize(row.keys, .{})[0];
+            row.indent = @max(desc_col, row_pad + row.key_w + 26);
+        }
+    }
+    const text_h = zgui.calcTextSize(row.text, .{ .wrap_width = row.wrapWidth() })[1];
+    row.h += @max(0, text_h - zgui.getTextLineHeight());
+    return row;
+}
+
+fn drawRow(draw_list: zgui.DrawList, row: Row, pos: [2]f32, line_h: f32, hit: bool) void {
+    const x = pos[0];
+    const y = pos[1];
+    const top = y + (line_h - zgui.getTextLineHeight()) / 2;
+    if (hit or row.kind == .section) draw_list.addRectFilled(.{
+        .pmin = pos,
+        .pmax = .{ x + row.w, y + row.h },
+        .col = color(if (hit) .{ theme.focus[0], theme.focus[1], theme.focus[2], 0.28 } else theme.bg2),
         .rounding = style.item_rounding,
     });
 
-    if (help_model.isSectionLine(raw)) {
-        const title = help_model.sectionTitle(raw);
-        if (!row.hit) draw_list.addRectFilled(.{
-            .pmin = .{ row.x, row.y },
-            .pmax = .{ row.x + row.w, row.y + row.h },
-            .col = color(theme.bg2),
-            .rounding = style.item_rounding,
-        });
-        draw_list.addRectFilled(.{
-            .pmin = .{ row.x, row.y },
-            .pmax = .{ row.x + 3, row.y + row.h },
+    switch (row.kind) {
+        .section => draw_list.addRectFilled(.{
+            .pmin = pos,
+            .pmax = .{ x + 3, y + row.h },
             .col = color(theme.focus),
-        });
-        draw_list.addText(.{ row.x + row_pad, row.y + pad }, color(theme.focus), "{s}", .{title});
-        return;
+        }),
+        .heading => {
+            const rule_x = x + row.indent + zgui.calcTextSize(row.text, .{})[0] + 10;
+            const mid = y + row.h / 2;
+            if (rule_x < x + row.w) draw_list.addLine(.{ .p1 = .{ rule_x, mid }, .p2 = .{ x + row.w, mid }, .col = color(theme.line), .thickness = 1 });
+        },
+        .binding => {
+            draw_list.addRectFilled(.{
+                .pmin = .{ x + row_pad, y + 1 },
+                .pmax = .{ x + row_pad + row.key_w + 16, y + line_h - 1 },
+                .col = color(theme.bg2),
+                .rounding = style.item_rounding,
+            });
+            draw_list.addTextUnformatted(.{ x + row_pad + 8, top }, color(theme.audio), row.keys);
+        },
+        .prose => {},
     }
+    const ink = if (hit) theme.fg0 else switch (row.kind) {
+        .section => theme.focus,
+        .heading => theme.fg2,
+        .binding => theme.fg1,
+        .prose => theme.fg3,
+    };
+    draw_list.addTextExtendedUnformatted(.{ x + row.indent, top }, color(ink), row.text, .{
+        .font = null,
+        .font_size = zgui.getFontSize(),
+        .wrap_width = row.wrapWidth(),
+    });
+}
 
-    // `group` headings and the few free-standing prose rows share the dim
-    // prefix; a heading is the all-caps one, and earns a rule out to the
-    // right margin so it reads as a divider rather than another sentence.
-    if (std.mem.startsWith(u8, raw, ansi.dim)) {
-        const text = std.mem.trimStart(u8, ansi.stripAnsi(raw, &buf), " ");
-        const heading = isHeading(text);
-        const x = if (heading) row.x + row_pad else row.x + desc_col;
-        const tone = if (row.hit) theme.fg0 else if (heading) theme.fg2 else theme.fg3;
-        draw_list.addText(.{ x, row.y + pad }, color(tone), "{s}", .{text});
-        if (heading) {
-            const rule_x = x + zgui.calcTextSize(text, .{})[0] + 10;
-            const mid = row.y + row.h / 2;
-            draw_list.addLine(.{ .p1 = .{ rule_x, mid }, .p2 = .{ row.x + row.w, mid }, .col = color(theme.line), .thickness = 1 });
-        }
-        return;
-    }
+test "help pages count whole bindings even when the last description wraps" {
+    var last = Page{ .room = 100 };
+    try std.testing.expect(last.fit(25));
+    try std.testing.expect(last.fit(42));
+    try std.testing.expect(last.fit(25));
+    try std.testing.expect(!last.fit(25));
+    var offset: usize = std.math.maxInt(usize);
+    const page = help_model.viewport(20, last.count, &offset);
+    try std.testing.expectEqual(@as(usize, 17), page.off);
+    try std.testing.expectEqual(@as(usize, 20), page.end);
 
-    // A `key()` row: the keys, then `rst`, then the description. The keys
-    // get a chip so the eye can scan the left column without reading it.
-    var key_buf: [64]u8 = undefined;
-    var desc_buf: [448]u8 = undefined;
-    const split = std.mem.indexOf(u8, raw, ansi.rst) orelse raw.len;
-    const keys = std.mem.trim(u8, ansi.stripAnsi(raw[0..split], &key_buf), " ");
-    const desc = std.mem.trimStart(u8, if (split < raw.len) ansi.stripAnsi(raw[split + ansi.rst.len ..], &desc_buf) else "", " ");
-    var desc_x = row.x + desc_col;
-    if (keys.len > 0) {
-        const key_w = zgui.calcTextSize(keys, .{})[0];
-        draw_list.addRectFilled(.{
-            .pmin = .{ row.x + row_pad, row.y + 1 },
-            .pmax = .{ row.x + row_pad + key_w + 16, row.y + row.h - 1 },
-            .col = color(theme.bg2),
-            .rounding = style.item_rounding,
-        });
-        draw_list.addText(.{ row.x + row_pad + 8, row.y + pad }, color(theme.audio), "{s}", .{keys});
-        desc_x = @max(desc_x, row.x + row_pad + key_w + 26);
-    }
-    // A key-less row is a continuation of the one above it (the model
-    // indents those); keeping it dim stops it reading as its own binding.
-    const desc_tone = if (row.hit) theme.fg0 else if (keys.len > 0) theme.fg1 else theme.fg3;
-    draw_list.addText(.{ desc_x, row.y + pad }, color(desc_tone), "{s}", .{desc});
+    var exact = Page{ .room = 67 };
+    try std.testing.expect(exact.fit(25) and exact.fit(42));
+    try std.testing.expect(!exact.fit(25));
+    var tiny = Page{ .room = 15 };
+    try std.testing.expect(tiny.fit(42) and !tiny.fit(25));
 }
 
 /// Section titles carry a parenthetical gloss ("FX CHAIN  (same chain view
