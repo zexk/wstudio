@@ -1331,6 +1331,17 @@ test "prompt behavior completes fixed options and optional track numbers" {
     }
 }
 
+test "prompt behavior describes visual transpose and both arpeggio orders" {
+    var app = try testApp();
+    defer app.deinit();
+    for (app.allCmds()) |def| {
+        if (std.mem.eql(u8, def.name, "transpose"))
+            try std.testing.expect(std.mem.indexOf(u8, def.desc, "+/-") != null);
+        if (std.mem.eql(u8, def.name, "arpeggiate"))
+            try std.testing.expect(std.mem.indexOf(u8, def.desc, "up|down") != null);
+    }
+}
+
 test ":export-midi protects project and failed-write destinations" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
