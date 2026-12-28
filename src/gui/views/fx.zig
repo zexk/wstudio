@@ -183,11 +183,16 @@ const kindAccent = style.fxKindAccent;
 
 fn drawEditor(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit) void {
     const accent = kindAccent(unit.kind());
+    const compact_eq = unit.kind() == .eq and fx_eq.compactLayout(zgui.getContentRegionAvail(), zgui.getTextLineHeight());
     zgui.alignTextToFramePadding();
     zgui.textColored(accent, "{s}", .{spectrum_ed.editorTitle(unit.kind())});
     if (unit.bypassed) {
         zgui.sameLine(.{ .spacing = style.space_md });
         zgui.textColored(theme.danger, "BYPASSED", .{});
+    }
+    if (compact_eq) {
+        zgui.sameLine(.{ .spacing = style.space_md });
+        fx_eq.drawSpectrumOptions(app, target, unit, accent);
     }
     // Window-control position: bypass and remove sit at the right edge, the
     // close-style x last, where a mouse user reaches for it.
@@ -202,17 +207,14 @@ fn drawEditor(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit) void
     zgui.popStyleColor(.{});
     if (removed) return;
     if (unit.kind() == .eq) {
-        widgets.rule();
-        const eq = &unit.payload.eq;
-        if (widgets.choiceButton("auto gain", eq.auto_gain, accent, .{})) spectrum_ed.toggleAutoGain(&app.core, target);
-        zgui.sameLine(.{ .spacing = 5 });
-        if (widgets.choiceButton("analog bells", eq.analog, accent, .{})) spectrum_ed.toggleAnalog(&app.core, target);
-        zgui.sameLine(.{ .spacing = 5 });
-        if (widgets.choiceButton("pre-EQ spectrum", app.core.eq_spectrum_pre, accent, .{})) spectrum_ed.toggleSpectrumPre(&app.core, target);
-        zgui.sameLine(.{ .spacing = 5 });
-        if (widgets.choiceButton("freeze", app.core.eq_spectrum_frozen, accent, .{})) spectrum_ed.toggleSpectrumFreeze(&app.core, target);
-        widgets.rule();
-        fx_eq.drawEqEditor(app, target, unit);
+        if (compact_eq) {
+            zgui.separator();
+        } else {
+            widgets.rule();
+            fx_eq.drawSpectrumOptions(app, target, unit, accent);
+            widgets.rule();
+        }
+        fx_eq.drawEqEditor(app, target, unit, compact_eq);
     } else {
         // Only the filter's display puts a spectrum behind its curve, so it is
         // the only non-EQ unit worth running the analyzer for.

@@ -26,17 +26,35 @@ const eq_freq_max: f32 = 20_000.0;
 const eq_db_min: f32 = -18.0;
 const eq_db_max: f32 = 18.0;
 
-pub fn drawEqEditor(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit) void {
+// The separate toolbars, band strip and detail card need about 26 text
+// lines below and above the graph. Keep eight more for the graph itself.
+pub fn compactLayout(room: [2]f32, line: f32) bool {
+    return room[1] < 34 * line and room[0] >= 49 * line;
+}
+
+pub fn drawSpectrumOptions(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, accent: [4]f32) void {
+    const eq = &unit.payload.eq;
+    if (widgets.choiceButton("auto gain", eq.auto_gain, accent, .{})) spectrum_ed.toggleAutoGain(&app.core, target);
+    zgui.sameLine(.{ .spacing = 5 });
+    if (widgets.choiceButton("analog bells", eq.analog, accent, .{})) spectrum_ed.toggleAnalog(&app.core, target);
+    zgui.sameLine(.{ .spacing = 5 });
+    if (widgets.choiceButton("pre-EQ spectrum", app.core.eq_spectrum_pre, accent, .{})) spectrum_ed.toggleSpectrumPre(&app.core, target);
+    zgui.sameLine(.{ .spacing = 5 });
+    if (widgets.choiceButton("freeze", app.core.eq_spectrum_frozen, accent, .{})) spectrum_ed.toggleSpectrumFreeze(&app.core, target);
+}
+
+pub fn drawEqEditor(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, compact: bool) void {
     ensureEqAnalyzer(app, target, unit);
     const selected_band = @min(app.core.fx_param / spectrum_ed.eq_fields_per_band, unit.payload.eq.bands.len - 1);
     drawEqGraph(app, target, unit, selected_band);
-    zgui.spacing();
+    if (!compact) zgui.spacing();
     const below_top = zgui.getCursorPosY();
-    drawEqBandStrip(app, unit, selected_band);
-    drawEqBandControls(app, target, unit, selected_band);
-    // The strip and the controls are the same height for every band, so the
-    // graph has one layout to fit into: no key needed.
-    eq_fit.settle(below_top, 0);
+    drawEqBandStrip(app, unit, selected_band, compact);
+    zgui.pushStyleVar2f(.{ .idx = .window_padding, .v = .{ style.space_sm, style.space_sm } });
+    if (widgets.beginCard("fx-eq-band", 0, 0)) drawEqBandControls(app, target, unit, selected_band, compact);
+    widgets.endCard();
+    zgui.popStyleVar(.{});
+    eq_fit.settle(below_top, @intFromBool(compact));
 }
 
 pub fn ensureEqAnalyzer(app: anytype, target: spectrum_ed.EqTarget, unit: ?*ws.FxUnit) void {
@@ -183,10 +201,15 @@ fn drawEqGraph(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, sel
     }
 }
 
-fn drawEqBandStrip(app: anytype, unit: *ws.FxUnit, selected_band: usize) void {
+fn drawEqBandStrip(app: anytype, unit: *ws.FxUnit, selected_band: usize, compact: bool) void {
+    const height: f32 = 46;
+    zgui.beginGroup();
+    if (compact) zgui.setCursorPosY(zgui.getCursorPosY() + @floor((height - zgui.getTextLineHeight()) * 0.5));
     zgui.textDisabled("BANDS", .{});
     zgui.sameLine(.{});
     widgets.hoverHelp("Drag a node for frequency and gain; hold it and scroll for Q");
+    zgui.endGroup();
+    if (compact) zgui.sameLine(.{ .spacing = style.space_sm });
     const gap: f32 = 5;
     const available = zgui.getContentRegionAvail()[0];
     const columns: usize = if (available < 600) 4 else 8;
@@ -201,21 +224,20 @@ fn drawEqBandStrip(app: anytype, unit: *ws.FxUnit, selected_band: usize) void {
         const name = std.fmt.bufPrint(&name_buf, "{d} {s}", .{ i + 1, spectrum_ed.eq_kind_specs[@intFromEnum(band.kind)].short_label }) catch continue;
         var id_buf: [24]u8 = undefined;
         const id = std.fmt.bufPrintZ(&id_buf, "##eq-band-{d}", .{i}) catch continue;
-        if (widgets.choiceButtonLines(id, .{ name, freq }, selected, accent, .{ .w = width, .h = 46, .idle_ink = accent })) {
+        if (widgets.choiceButtonLines(id, .{ name, freq }, selected, accent, .{ .w = width, .h = height, .idle_ink = accent })) {
             app.core.fx_param = i * spectrum_ed.eq_fields_per_band + spectrum_ed.eq_field_freq;
             app.core.eq_band_select = false;
         }
     }
 }
 
-fn drawEqBandControls(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, band_index: usize) void {
+fn drawEqBandControls(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, band_index: usize, compact: bool) void {
     const band = &unit.payload.eq.bands[band_index];
     const accent = eqBandColor(band_index);
-    zgui.alignTextToFramePadding();
-    zgui.textColored(accent, "BAND {d}", .{band_index + 1});
-    zgui.sameLine(.{});
-    zgui.textDisabled("{s}", .{spectrum_ed.eq_kind_specs[@intFromEnum(band.kind)].title});
-    zgui.sameLine(.{ .spacing = 16 });
+    var title_buf: [64]u8 = undefined;
+    const title = std.fmt.bufPrint(&title_buf, "Band {d}  {s}", .{ band_index + 1, spectrum_ed.eq_kind_specs[@intFromEnum(band.kind)].title }) catch return;
+    widgets.sectionTitle(title, accent);
+    zgui.sameLine(.{ .spacing = style.space_md });
     var enabled = band.enabled;
     if (widgets.toggle("ENABLED", &enabled)) {
         history.recordFx(&app.core, target);
@@ -223,13 +245,18 @@ fn drawEqBandControls(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUn
         app.core.dirty = true;
         fx_view.syncChain(app, target);
     }
-    widgets.rule();
+    if (compact) {
+        var choices_w: f32 = 0;
+        for (spectrum_ed.eq_kind_specs) |entry| choices_w += zgui.calcTextSize(entry.action_label, .{})[0] + 2 * zgui.getStyle().frame_padding[0] + 5;
+        zgui.sameLine(.{ .spacing = style.space_md });
+        zgui.setCursorPosX(zgui.getCursorPosX() + @max(0, zgui.getContentRegionAvail()[0] - (choices_w - 5)));
+    } else widgets.rule();
 
     const kind_idx = band_index * spectrum_ed.eq_fields_per_band + spectrum_ed.eq_field_kind;
     for (spectrum_ed.eq_kind_specs, 0..) |entry, i| {
         if (i > 0) zgui.sameLine(.{ .spacing = 5 });
         const active = @intFromEnum(band.kind) == i;
-        if (widgets.choiceButton(entry.action_label, active, accent, .{ .h = 32 }) and !active) {
+        if (widgets.choiceButton(entry.action_label, active, accent, .{ .h = if (compact) 0 else 32 }) and !active) {
             history.noteFxNudge(&app.core, target, app.core.fx_focus, kind_idx);
             spectrum_ed.setParam(&app.core, &unit.payload, kind_idx, @floatFromInt(i));
             app.core.fx_param = kind_idx;
@@ -237,7 +264,7 @@ fn drawEqBandControls(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUn
             fx_view.syncChain(app, target);
         }
     }
-    zgui.spacing();
+    if (!compact) zgui.spacing();
 
     const freq_idx = band_index * spectrum_ed.eq_fields_per_band + spectrum_ed.eq_field_freq;
     const q_idx = band_index * spectrum_ed.eq_fields_per_band + spectrum_ed.eq_field_q;
@@ -257,8 +284,15 @@ fn drawEqBandControls(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUn
             drawEqKnob(app, target, unit, band_index * spectrum_ed.eq_fields_per_band + spectrum_ed.eq_field_dyn_amount, "dyn amount", "%.1f dB", false);
         }
     } else drawEqSlope(app, target, unit, gain_idx);
-    zgui.spacing();
+    if (compact) {
+        // Reserve all five cells so toggling dynamics never moves its button.
+        zgui.sameLine(.{ .spacing = style.space_md });
+        zgui.setCursorPosX(zgui.getStyle().window_padding[0] + 5 * (widgets.knobCellW() + style.space_md));
+        zgui.setCursorPosY(zgui.getCursorPosY() + @floor((widgets.knob_diameter - zgui.getFrameHeight()) * 0.5));
+    } else zgui.spacing();
 
+    zgui.beginGroup();
+    defer zgui.endGroup();
     const solo_idx = band_index * spectrum_ed.eq_fields_per_band + spectrum_ed.eq_field_solo;
     if (widgets.choiceButton("solo", band.solo, theme.rhythm, .{})) {
         history.recordFx(&app.core, target);
@@ -384,6 +418,16 @@ fn combinedResponseDb(eq: *const ws.dsp.eq.ParametricEq, freq: f32) f32 {
     };
     const makeup = if (eq.auto_gain) eq.auto_gain_db else 0;
     return 20.0 * std.math.log10(@max(1.0e-6, total_mag)) + makeup;
+}
+
+test "EQ fits both minimum heights with the spectrum options on the title row" {
+    for ([_]f32{ 600, 700 }) |height| {
+        const remaining = height - 76 - 34 - 2 * style.space_md - (36 + 2 * style.space_sm);
+        try std.testing.expect(compactLayout(.{ 928, remaining }, 17));
+        try std.testing.expect(compactLayout(.{ 928, remaining - 12 }, 17));
+    }
+    try std.testing.expect(!compactLayout(.{ 1408, 706 }, 17));
+    try std.testing.expect(!compactLayout(.{ 700, 406 }, 17));
 }
 
 test "every EQ band gets a distinct color in every theme" {
