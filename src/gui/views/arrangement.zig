@@ -907,14 +907,37 @@ fn finishClipCopy(app: anytype, drag: ClipDrag) void {
     copy.start_tick = @min(drag.target_tick, std.math.maxInt(u32) - copy.length_ticks);
     // Snapshot before placing: the copy may evict a clip it lands on, and
     // undo has to bring that one back too.
-    history.recordLane(&app.core, @intCast(drag.selection.track));
+    var before = history.captureLane(&app.core, @intCast(drag.selection.track));
     lane.place(allocator, copy) catch {
-        copy.deinit(allocator);
+        // place owns the copy even on failure. Only the snapshot is ours.
+        if (before) |*entry| entry.deinit(allocator);
         app.core.setStatus("copy: out of memory", .{});
         return;
     };
+    history.push(&app.core, before);
     if (app.core.session.song_mode) app.core.session.rebuildSongData();
     followClip(app, drag.selection, copy.start_tick);
+}
+
+test "a failed clip copy leaves the original and undo stack intact" {
+    const allocator = std.testing.allocator;
+    var app: @import("../app.zig").App = .{ .core = try @import("../../ui/app.zig").App.init(allocator, std.testing.io) };
+    defer app.deinit();
+    const lane = &app.core.session.arrangement.lanes.items[0];
+    try lane.clips.ensureTotalCapacityPrecise(allocator, 1);
+    try lane.place(allocator, try ws.Clip.initMelodic(allocator, 0, 32, &.{.{ .pitch = 60, .start_beat = 0, .duration_beat = 0.25 }}, 1));
+    const selection: ClipSelection = .{ .track = 0, .clip = 0, .start_tick = 0, .rack = app.core.session.racks.items[0] };
+    // Let the notes and the two snapshot allocations succeed, then fail
+    // the growth of the full lane, including any in-place resize.
+    var failing = std.testing.FailingAllocator.init(allocator, .{ .fail_index = 3, .resize_fail_index = 0 });
+    app.core.allocator = failing.allocator();
+    defer app.core.allocator = allocator;
+    duplicateClip(&app, selection);
+    try std.testing.expect(failing.has_induced_failure);
+    try std.testing.expectEqual(1, lane.clips.items.len);
+    try std.testing.expectEqual(60, lane.clips.items[0].content.melodic.notes[0].pitch);
+    try std.testing.expectEqual(0, app.core.history.undo_stack.items.len);
+    try std.testing.expectEqual(failing.allocated_bytes, failing.freed_bytes);
 }
 
 // Moving or copying a clip can change its slot. A different layer can
