@@ -17,6 +17,35 @@ const min_waveform_h: f32 = 120;
 /// survives across frames while the mouse button is held.
 pub const RegionHandle = enum { start, end, fade_in, fade_out };
 
+fn regionHandleAt(mouse: [2]f32, top: f32, height: f32, trim: [2]f32, fades: ?[2]f32) ?RegionHandle {
+    if (mouse[1] < top or mouse[1] >= top + height) return null;
+    // At zero fade the dots sit on the trim lines. Only give the fade
+    // priority near the top dots, leaving the rest of each line for trim.
+    if (fades) |x| {
+        const left = @abs(mouse[0] - x[0]);
+        const right = @abs(mouse[0] - x[1]);
+        if (@abs(mouse[1] - (top + 8)) <= 10 and @min(left, right) <= 8)
+            return if (left <= right) .fade_in else .fade_out;
+    }
+    const left = @abs(mouse[0] - trim[0]);
+    const right = @abs(mouse[0] - trim[1]);
+    if (@min(left, right) > 8) return null;
+    return if (left <= right) .start else .end;
+}
+
+test "GUI sampler picks the exposed halves of the trim and fade handles" {
+    const edges = [2]f32{ 16, 944 };
+    try std.testing.expectEqual(RegionHandle.start, regionHandleAt(.{ 13, 236 }, 125, 120, edges, edges).?);
+    try std.testing.expectEqual(RegionHandle.end, regionHandleAt(.{ 947, 236 }, 125, 120, edges, edges).?);
+    try std.testing.expectEqual(RegionHandle.fade_in, regionHandleAt(.{ 13, 133 }, 125, 120, edges, edges).?);
+    try std.testing.expectEqual(RegionHandle.fade_out, regionHandleAt(.{ 947, 133 }, 125, 120, edges, edges).?);
+    try std.testing.expectEqual(RegionHandle.start, regionHandleAt(.{ 16, 133 }, 125, 120, edges, null).?);
+    try std.testing.expectEqual(RegionHandle.end, regionHandleAt(.{ 22, 185 }, 125, 120, .{ 16, 24 }, edges).?);
+    try std.testing.expectEqual(null, regionHandleAt(.{ 16, 124 }, 125, 120, edges, edges));
+    try std.testing.expectEqual(null, regionHandleAt(.{ 16, 245 }, 125, 120, edges, edges));
+    try std.testing.expectEqual(null, regionHandleAt(.{ 25, 133 }, 125, 120, edges, edges));
+}
+
 /// The waveform pane yields its height to the module panels under it (see
 /// scroll.PaneFit): they size to their own content, and a standalone sampler
 /// shows one section more than a pad target does. Only one sampler target
@@ -630,27 +659,20 @@ fn drawWaveformRegion(app: anytype, target: Target, samples: []const f32) void {
 
     const fade_in_x = origin[0] + (start + fade_in_norm) * width;
     const fade_out_x = origin[0] + (played_end - fade_out_norm) * width;
-    drawFadeLine(draw_list, start_x, fade_in_x, origin[1], mid_y, theme.focus, app.waveform_drag == .fade_in, fade_curve);
-    drawFadeLine(draw_list, played_end_x, fade_out_x, origin[1], mid_y, theme.focus, app.waveform_drag == .fade_out, fade_curve);
+    // At either end the dots straddle the invisible button's edge.
+    const in_margin = (mouse[0] < origin[0] or mouse[0] >= origin[0] + width) and zgui.isWindowHovered(.{});
+    const over = if (hovered or in_margin)
+        regionHandleAt(mouse, origin[1], height, .{ start_x, end_x }, if (sample_rate > 0) .{ fade_in_x, fade_out_x } else null)
+    else
+        null;
+    if (over != null and zgui.isMouseClicked(.left)) app.waveform_drag = over;
+    const hot = app.waveform_drag orelse over;
+    if (hot != null) zgui.setMouseCursor(.resize_ew);
+    drawFadeLine(draw_list, start_x, fade_in_x, origin[1], mid_y, theme.focus, hot == .fade_in, fade_curve);
+    drawFadeLine(draw_list, played_end_x, fade_out_x, origin[1], mid_y, theme.focus, hot == .fade_out, fade_curve);
+    drawRegionHandle(draw_list, start_x, origin[1], height, theme.rhythm, hot == .start);
+    drawRegionHandle(draw_list, end_x, origin[1], height, theme.rhythm, hot == .end);
 
-    drawRegionHandle(draw_list, start_x, origin[1], height, theme.rhythm, app.waveform_drag == .start);
-    drawRegionHandle(draw_list, end_x, origin[1], height, theme.rhythm, app.waveform_drag == .end);
-
-    const fade_y = origin[1] + 8;
-    const near_fade_in = hovered and sample_rate > 0 and @abs(mouse[0] - fade_in_x) <= 8 and @abs(mouse[1] - fade_y) <= 10;
-    const near_fade_out = hovered and sample_rate > 0 and @abs(mouse[0] - fade_out_x) <= 8 and @abs(mouse[1] - fade_y) <= 10;
-    const near_trim = hovered and (@abs(mouse[0] - start_x) <= 8 or @abs(mouse[0] - end_x) <= 8);
-    const near_handle = near_trim or near_fade_in or near_fade_out;
-    if (hovered and zgui.isMouseClicked(.left) and near_handle) {
-        app.waveform_drag = if (near_fade_in and (!near_fade_out or @abs(mouse[0] - fade_in_x) <= @abs(mouse[0] - fade_out_x)))
-            .fade_in
-        else if (near_fade_out)
-            .fade_out
-        else if (@abs(mouse[0] - start_x) <= @abs(mouse[0] - end_x))
-            .start
-        else
-            .end;
-    }
     if (app.waveform_drag) |handle| {
         if (zgui.isMouseDown(.left)) {
             const norm = std.math.clamp((mouse[0] - origin[0]) / width, 0, 1);
@@ -673,8 +695,6 @@ fn drawWaveformRegion(app: anytype, target: Target, samples: []const f32) void {
         } else {
             app.waveform_drag = null;
         }
-    } else if (near_handle) {
-        zgui.setMouseCursor(.resize_ew);
     }
 
     const clip_s = total_f / sr_f;
