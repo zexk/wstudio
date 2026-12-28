@@ -1031,6 +1031,21 @@ fn adsrSegFracs(attack: f32, decay: f32, release: f32) [3]f32 {
     return .{ avail * raw[0] / sum, avail * raw[1] / sum, avail * raw[2] / sum };
 }
 
+fn nudgeDuration(value: f32, delta: f32, range: [2]f32) f32 {
+    // A one-millisecond offset keeps a zero attack or decay movable on the exponential scale.
+    const offset: f32 = if (range[0] == 0) 0.001 else 0;
+    return std.math.clamp((value + offset) * @exp(delta) - offset, range[0], range[1]);
+}
+
+test "GUI envelope duration nudges can leave and return to zero" {
+    const range = [2]f32{ 0, 5 };
+    const up = nudgeDuration(0, 0.05, range);
+    try std.testing.expect(up > 0);
+    try std.testing.expectEqual(0, nudgeDuration(up, -0.1, range));
+    try std.testing.expectEqual(5, nudgeDuration(4, 1, range));
+    try std.testing.expectEqual(0.001, nudgeDuration(0.001, -1, .{ 0.001, 5 }));
+}
+
 fn adsrStageIs(stage: ?u2, n: u2) bool {
     return stage != null and stage.? == n;
 }
@@ -1080,7 +1095,7 @@ fn adsrNode(
         const d = if (range == null) delta[1] else delta[0];
         if (d != 0) {
             value.* = if (range) |r|
-                std.math.clamp(value.* * @exp(d / gui_style.envelope_drag_pixels), r[0], r[1])
+                nudgeDuration(value.*, d / gui_style.envelope_drag_pixels, r)
             else
                 std.math.clamp(value.* - d / gui_style.envelope_drag_pixels, 0, 1);
             result.changed[stage] = true;
@@ -1095,7 +1110,7 @@ fn adsrNode(
             result.curve_changed[curve_index] = true;
         } else {
             value.* = if (range) |r|
-                std.math.clamp(value.* * @exp(gui_style.wheel_delta * envelopeScrollStep()), r[0], r[1])
+                nudgeDuration(value.*, gui_style.wheel_delta * envelopeScrollStep(), r)
             else
                 std.math.clamp(value.* + gui_style.wheel_delta * 0.01, 0, 1);
             result.changed[stage] = true;
