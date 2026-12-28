@@ -146,10 +146,12 @@ fn drawSlot(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, index:
     const id = std.fmt.bufPrintZ(&id_buf, "fx-slot-{d}", .{index}) catch return null;
     const clicked = zgui.invisibleButton(id, .{ .w = width, .h = slot_h });
     const hovered = zgui.isItemHovered(.{});
+    if (hovered) zgui.setMouseCursor(.hand);
     const selected = app.core.fx_focus == index;
     const draw_list = zgui.getWindowDrawList();
     const accent = if (unit.bypassed) theme.fg3 else kindAccent(unit.kind());
-    draw_list.addRectFilled(.{ .pmin = origin, .pmax = .{ origin[0] + width, origin[1] + slot_h }, .col = color(if (selected) theme.bg4 else if (hovered) theme.bg3 else theme.bg2), .rounding = style.item_rounding });
+    const fill = if (selected) (if (hovered) theme.bg5 else theme.bg4) else if (hovered) theme.bg3 else theme.bg2;
+    draw_list.addRectFilled(.{ .pmin = origin, .pmax = .{ origin[0] + width, origin[1] + slot_h }, .col = color(fill), .rounding = style.item_rounding });
     draw_list.addRect(.{ .pmin = origin, .pmax = .{ origin[0] + width, origin[1] + slot_h }, .col = color(if (selected) theme.focus else theme.line), .rounding = style.item_rounding, .thickness = if (selected) 2 else 1 });
     draw_list.addText(.{ origin[0] + slot_text_x, origin[1] + @floor((slot_h - zgui.getTextLineHeight()) * 0.5) }, color(if (unit.bypassed) theme.fg3 else theme.fg0), "{s}", .{spectrum_ed.stripLabel(unit.kind())});
     // On the leading edge, where the pickers and the tracks view mark a row.
