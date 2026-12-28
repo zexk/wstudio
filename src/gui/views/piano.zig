@@ -632,7 +632,7 @@ fn drawVelocityLane(app: anytype, pp: *ws.dsp.PatternPlayer, width: f32, gutter_
     const grid_w = width - gutter_w;
     const beat_w = grid_w / beats;
     // Before the notes_lock block below: the edit path locks for itself.
-    if (dragging) dragVelocity(app, pp, origin, grid_x, beat_w, height);
+    if (dragging) dragVelocity(app, pp, origin, grid_x, beat_w, height, zgui.getMousePos());
     draw_list.addRectFilled(.{ .pmin = origin, .pmax = .{ origin[0] + width, origin[1] + height }, .col = color(theme.bg0) });
     draw_list.addRectFilled(.{ .pmin = origin, .pmax = .{ grid_x, origin[1] + height }, .col = color(theme.bg2) });
     const field = app.core.piano_note_field;
@@ -745,20 +745,41 @@ test "piano grids bound work for long patterns" {
 /// tracks the mouse exactly (see `bar_height` above), and the drag is one
 /// undo entry: the gesture flag clears in `App.draw` when the button comes
 /// up, the same split the automation lane's drag drawing uses.
-fn dragVelocity(app: anytype, pp: *ws.dsp.PatternPlayer, origin: [2]f32, grid_x: f32, beat_w: f32, height: f32) void {
-    const mouse = zgui.getMousePos();
+fn dragVelocity(app: anytype, pp: *ws.dsp.PatternPlayer, origin: [2]f32, grid_x: f32, beat_w: f32, height: f32, mouse: [2]f32) void {
     if (mouse[0] < grid_x) return;
     const steps_per_beat = app.core.pianoStepsPerBeat();
     const cell_w = beat_w / @as(f32, @floatFromInt(steps_per_beat));
-    const step_f = @floor((mouse[0] - grid_x) / cell_w);
-    if (step_f >= @as(f32, @floatCast(pp.length_beats)) * @as(f32, @floatFromInt(steps_per_beat))) return;
-    const step: u16 = ws.dsp.pattern.clampStep(step_f);
-    const note = velocityBarAt(pp, app.core.piano_cursor_pitch, step, steps_per_beat) orelse return;
+    const x = mouse[0] - grid_x;
+    if (x >= @as(f32, @floatCast(pp.length_beats)) * beat_w) return;
+    const note = velocityBarAt(pp, app.core.piano_cursor_pitch, x, beat_w, cell_w) orelse return;
     const field = app.core.piano_note_field;
     const wanted = field.fromNorm((origin[1] + height - mouse[1]) / (height - 16));
     if (@abs(wanted - field.get(note)) < 1e-4) return;
     recordVelocityGesture(app);
-    _ = piano_ed.setNoteField(&app.core, field, note.pitch, step, wanted);
+    _ = piano_ed.setNoteFieldAtBeat(&app.core, field, note.pitch, note.start_beat, wanted);
+}
+
+test "GUI velocity drags follow the exact off-grid note and keep a single undo" {
+    var app: @import("../app.zig").App = .{ .core = try @import("../../ui/app.zig").App.init(std.testing.allocator, std.Io.failing) };
+    defer app.deinit();
+    try app.core.session.setInstrument(0, .poly_synth);
+    app.core.view = .piano_roll;
+    app.core.piano_cursor_pitch = 60;
+    const pp = &app.core.session.racks.items[0].pattern_player.?;
+    for ([_]u7{ 64, 60 }) |pitch| {
+        pp.addNote(.{ .pitch = pitch, .start_beat = 0.4375, .duration_beat = 0.25, .velocity = 0.5 });
+    }
+
+    // One bar spans both sides of the grid line at x = 50.
+    dragVelocity(&app, pp, .{ 0, 0 }, 0, 100, 96, .{ 45, 16 });
+    try std.testing.expectEqual(1, pp.noteAt(60, 0.4375).?.velocity);
+    dragVelocity(&app, pp, .{ 0, 0 }, 0, 100, 96, .{ 61, 96 });
+    try std.testing.expectEqual(0.05, pp.noteAt(60, 0.4375).?.velocity);
+    try std.testing.expectEqual(0.5, pp.noteAt(64, 0.4375).?.velocity);
+    try std.testing.expectEqual(1, app.core.piano_cursor_step);
+    try std.testing.expectEqual(1, app.core.history.undo_stack.items.len);
+    history.doUndo(&app.core);
+    try std.testing.expectEqual(0.5, pp.noteAt(60, 0.4375).?.velocity);
 }
 
 pub fn recordVelocityGesture(app: anytype) void {
@@ -767,18 +788,20 @@ pub fn recordVelocityGesture(app: anytype) void {
     app.piano_velocity_edit_active = true;
 }
 
-/// The bar under the velocity lane's pointer: the note starting on `step`
-/// whose pitch is nearest the cursor's, since a chord stacks every voice's
-/// bar into one column.
-fn velocityBarAt(pp: *ws.dsp.PatternPlayer, cursor_pitch: u7, step: u16, steps_per_beat: usize) ?ws.dsp.pattern.Note {
+/// A chord stacks bars at one x position. Prefer the closest pitch, then the latest onset.
+fn velocityBarAt(pp: *ws.dsp.PatternPlayer, cursor_pitch: u7, x: f32, beat_w: f32, cell_w: f32) ?ws.dsp.pattern.Note {
     while (!pp.notes_lock.tryLock()) std.atomic.spinLoopHint();
     defer pp.notes_lock.unlock();
     var best: ?ws.dsp.pattern.Note = null;
+    var best_dist: u8 = std.math.maxInt(u8);
     for (pp.notes[0..pp.note_count]) |note| {
-        const start: u16 = ws.dsp.pattern.clampStep(@round(note.start_beat * @as(f64, @floatFromInt(steps_per_beat))));
-        if (start != step) continue;
-        const dist = @abs(@as(i32, note.pitch) - @as(i32, cursor_pitch));
-        if (best == null or dist < @abs(@as(i32, best.?.pitch) - @as(i32, cursor_pitch))) best = note;
+        const start = @as(f32, @floatCast(note.start_beat)) * beat_w;
+        if (x < start or x >= start + @max(3, cell_w)) continue;
+        const dist = @max(note.pitch, cursor_pitch) - @min(note.pitch, cursor_pitch);
+        if (dist < best_dist or (dist == best_dist and note.start_beat > best.?.start_beat)) {
+            best = note;
+            best_dist = dist;
+        }
     }
     return best;
 }

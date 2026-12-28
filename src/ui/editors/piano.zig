@@ -968,10 +968,14 @@ pub fn setVelocity(app: *App, pitch: u7, start_step: u16, velocity: f32) bool {
 /// `setVelocity` for any per-note field - what the GUI lane writes once it
 /// can draw more than velocity. Same no-undo contract.
 pub fn setNoteField(app: *App, field: ws.dsp.pattern.NoteField, pitch: u7, start_step: u16, value: f32) bool {
+    return setNoteFieldAtBeat(app, field, pitch, stepToBeat(app, start_step), value);
+}
+
+pub fn setNoteFieldAtBeat(app: *App, field: ws.dsp.pattern.NoteField, pitch: u7, start_beat: f64, value: f32) bool {
     const pp = currentPatternPlayer(app) orelse return false;
+    const note = pp.noteAt(pitch, start_beat) orelse return false;
     app.piano_cursor_pitch = pitch;
-    app.piano_cursor_step = start_step;
-    const note = pp.noteAt(pitch, stepToBeat(app, start_step)) orelse return false;
+    app.piano_cursor_step = pattern_mod.clampStep(@floor(start_beat * stepsPerBeatF(app)));
     const r = field.range();
     const wanted = std.math.clamp(value, r[0], r[1]);
     if (@abs(wanted - field.get(note.*)) < 1e-4) return false;
