@@ -225,17 +225,56 @@ fn drawTabbedCardSized(app: anytype, synth: *ws.dsp.PolySynth, g: synth_layout.T
             if (i > 0) zgui.sameLine(.{ .spacing = 5 });
             const active = i == slot;
             var label_buf: [48]u8 = undefined;
-            const off = synth_layout.sectionOff(tab_section, synth);
+            const off = !active and synth_layout.sectionOff(tab_section, synth);
             const label = std.fmt.bufPrintZ(&label_buf, "{s}{s}##{s}-{d}", .{ tab_section.title, if (off) " off" else "", child_id, i }) catch continue;
-            if (widgets.choiceButton(label, active, if (off) theme.fg2 else theme.focus, .{ .idle_ink = if (off) theme.fg3 else null })) {
+            if (widgets.choiceButton(label, active, theme.focus, .{ .idle_ink = if (off) theme.fg3 else null })) {
                 tab.* = @intCast(i);
                 app.core.synth_cursor = tab_section.params[0].id;
             }
+        }
+        if (synth_layout.sectionGate(section)) |id| {
+            const header_w = zgui.getContentRegionAvail()[0];
+            const tabs_w = zgui.getItemRectMax()[0] - zgui.getCursorScreenPos()[0];
+            const gate_w = widgets.knobCellW();
+            if (gateSpacing(header_w, tabs_w, gate_w)) |gap| zgui.sameLine(.{ .spacing = gap });
+            const on = !synth_layout.sectionOff(section, synth);
+            if (widgets.segmentedBox("##synth-tab-gate", &.{ "off", "on" }, @intFromBool(on), theme.focus, app.core.synth_cursor == id, gate_w, 0) != null)
+                nudgeParam(app, id, 'h');
         }
         drawSectionBody(app, synth, section);
         if (content_h) |h| h.* = widgets.cardContentHeight();
     }
     widgets.endCard();
+}
+
+/// Keep the switch on its own line when the tabs need the full header.
+fn gateSpacing(available: f32, tabs_w: f32, gate_w: f32) ?f32 {
+    const gap = available - tabs_w - gate_w;
+    return if (gap >= gui_style.space_sm) gap else null;
+}
+
+test "synth tab gates fit beside the tabs or wrap clear of them" {
+    try std.testing.expectEqual(@as(?f32, 144), gateSpacing(424, 192, 88));
+    try std.testing.expectEqual(@as(?f32, gui_style.space_sm), gateSpacing(288, 192, 88));
+    try std.testing.expectEqual(@as(?f32, null), gateSpacing(287, 192, 88));
+}
+
+test "synth tab switches edit the enabled parameter of the displayed module" {
+    var app: @import("../app.zig").App = .{ .core = try @import("../../ui/app.zig").App.init(std.testing.allocator, std.testing.io) };
+    defer app.deinit();
+    try app.core.session.setInstrument(0, .poly_synth);
+    app.core.openTrack(0);
+    const synth = &app.core.session.racks.items[0].instrument.poly_synth;
+    var block: [64]ws.types.Sample = undefined;
+    app.core.session.engine.process(&block);
+    for ([_]u16{ 6, 50, 45 }) |id| {
+        const section = synth_layout.mainSectionOf(id).?.*;
+        const was_off = synth_layout.sectionOff(section, synth);
+        nudgeParam(&app, synth_layout.sectionGate(section).?, 'h');
+        app.core.session.engine.process(&block);
+        try std.testing.expectEqual(id, app.core.synth_cursor);
+        try std.testing.expectEqual(!was_off, synth_layout.sectionOff(section, synth));
+    }
 }
 
 /// Which section owns `cursor`, for `z`'s isolate-one-card mode.
