@@ -156,7 +156,7 @@ fn drawTargetStrip(app: anytype, clip: *ws.Clip) void {
     zgui.sameLine(.{ .spacing = style.space_sm });
     const disabled = automation_ed.instrumentAutomatableParams(&app.core).len == 0;
     zgui.beginDisabled(.{ .disabled = disabled });
-    if (widgets.iconButton(icons.plus ++ "##automation-param", "Add automation parameter  p"))
+    if (widgets.iconButton(icons.plus ++ "##automation-param", if (disabled) "" else "Add automation parameter  p"))
         app.core.handleKey(.{ .char = 'p' }, std.Io.Timestamp.now(app.core.io, .awake).nanoseconds);
     zgui.endDisabled();
     if (disabled and zgui.isItemHovered(.{ .allow_when_disabled = true, .for_tooltip = true }) and zgui.beginTooltip()) {
