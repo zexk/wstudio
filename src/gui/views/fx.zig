@@ -51,19 +51,66 @@ fn targetAccent(target: spectrum_ed.EqTarget) [4]f32 {
     };
 }
 
+const slot_text_x: f32 = 14;
+const ChainLayout = struct {
+    visible: usize,
+    pitch: f32,
+
+    fn init(room: f32, link: f32, label: f32, count: usize) ChainLayout {
+        const minimum = link + slot_text_x + label + style.space_sm;
+        const capacity: usize = @intFromFloat(@max(1, @floor(room / minimum)));
+        const visible = @min(capacity, count);
+        const fit = @floor(room / @as(f32, @floatFromInt(@max(visible, 1))));
+        return .{ .visible = visible, .pitch = @max(minimum, @min(link + 68, fit)) };
+    }
+
+    fn scrollTo(self: ChainLayout, index: usize, current: f32) f32 {
+        const left = @as(f32, @floatFromInt(index + 1 -| self.visible)) * self.pitch;
+        const right = @as(f32, @floatFromInt(index)) * self.pitch;
+        return std.math.clamp(current, left, right);
+    }
+};
+
+const ChainCursor = struct { index: usize, layout: ChainLayout };
+var last_chain_slot: ?ChainCursor = null;
+
 fn drawSignalChain(app: anytype, target: spectrum_ed.EqTarget, fx: *ws.Fx) void {
     chainText("IN", theme.fg3);
-    const gap: f32 = 4;
-    // Room for the family mark plus a four-character strip label (COMP, VERB).
-    const slot_w: f32 = 68;
+    const gap = style.space_xs;
+    const count = fx.units.items.len;
+    const can_add = count < ws.Fx.max_units;
     var slot_action: ?SlotAction = null;
-    for (fx.units.items, 0..) |unit, i| {
+    if (count > 0) {
         zgui.sameLine(.{ .spacing = gap });
-        chainText(icons.next, theme.fg3);
-        zgui.sameLine(.{ .spacing = gap });
-        slot_action = drawSlot(app, target, unit, i, slot_w) orelse slot_action;
+        const tail = zgui.calcTextSize("OUT", .{})[0] + style.space_sm +
+            (if (can_add) zgui.getFrameHeight() + 3 * style.space_sm else 0);
+        const link = zgui.calcTextSize(icons.next, .{})[0] + 2 * gap;
+        var widest: f32 = 0;
+        for (fx.units.items) |unit| widest = @max(widest, zgui.calcTextSize(spectrum_ed.stripLabel(unit.kind()), .{})[0]);
+        const layout = ChainLayout.init(zgui.getContentRegionAvail()[0] + gap - tail, link, widest, count);
+        const overflow = count > layout.visible;
+        // Only the slots scroll. IN, Add and OUT stay within reach at either end.
+        if (overflow) {
+            _ = zgui.beginChild("fx-chain", .{
+                .w = @as(f32, @floatFromInt(layout.visible)) * layout.pitch - gap,
+                .h = slot_h + zgui.getStyle().scrollbar_size,
+                .window_flags = .{ .horizontal_scrollbar = true, .no_background = true },
+            });
+            // Follow changes of focus, leaving the scrollbar free to browse by hand.
+            const cursor = ChainCursor{ .index = app.core.fx_focus, .layout = layout };
+            if (zgui.isWindowAppearing() or last_chain_slot == null or !std.meta.eql(last_chain_slot.?, cursor))
+                zgui.setScrollX(layout.scrollTo(cursor.index, zgui.getScrollX()));
+            last_chain_slot = cursor;
+        }
+        for (fx.units.items, 0..) |unit, i| {
+            if (i != 0) zgui.sameLine(.{ .spacing = gap });
+            chainText(icons.next, theme.fg3);
+            zgui.sameLine(.{ .spacing = gap });
+            slot_action = drawSlot(app, target, unit, i, layout.pitch - link) orelse slot_action;
+        }
+        if (overflow) zgui.endChild();
     }
-    if (fx.units.items.len < ws.Fx.max_units) {
+    if (can_add) {
         zgui.sameLine(.{ .spacing = style.space_sm });
         zgui.setCursorPosY(zgui.getCursorPosY() + @floor((slot_h - zgui.getFrameHeight()) * 0.5));
         if (widgets.iconButton(icons.plus ++ "##fx-chain-add", "")) spectrum_ed.openPicker(&app.core, target);
@@ -103,7 +150,7 @@ fn drawSlot(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, index:
     const accent = if (unit.bypassed) theme.fg3 else kindAccent(unit.kind());
     draw_list.addRectFilled(.{ .pmin = origin, .pmax = .{ origin[0] + width, origin[1] + slot_h }, .col = color(if (selected) theme.bg4 else if (hovered) theme.bg3 else theme.bg2), .rounding = style.item_rounding });
     draw_list.addRect(.{ .pmin = origin, .pmax = .{ origin[0] + width, origin[1] + slot_h }, .col = color(if (selected) theme.focus else theme.line), .rounding = style.item_rounding, .thickness = if (selected) 2 else 1 });
-    draw_list.addText(.{ origin[0] + 14, origin[1] + @floor((slot_h - zgui.getTextLineHeight()) * 0.5) }, color(if (unit.bypassed) theme.fg3 else theme.fg0), "{s}", .{spectrum_ed.stripLabel(unit.kind())});
+    draw_list.addText(.{ origin[0] + slot_text_x, origin[1] + @floor((slot_h - zgui.getTextLineHeight()) * 0.5) }, color(if (unit.bypassed) theme.fg3 else theme.fg0), "{s}", .{spectrum_ed.stripLabel(unit.kind())});
     // On the leading edge, where the pickers and the tracks view mark a row.
     widgets.accentMark(draw_list, .{ origin[0] + 5, origin[1] + 9 }, .{ origin[0] + 8, origin[1] + slot_h - 9 }, accent);
     if (clicked and !selected) spectrum_ed.setFocus(&app.core, target, index);
@@ -1138,6 +1185,22 @@ fn targetMonitorLabel(target: spectrum_ed.EqTarget) []const u8 {
         .master => "MASTER SPECTRUM",
         .group => "GROUP SPECTRUM",
     };
+}
+
+test "effect chain fits whole slots and follows focus at either end" {
+    try std.testing.expectEqual(@as(usize, 0), ChainLayout.init(830, 25, 0, 0).visible);
+    const nine = ChainLayout.init(830, 25, 38, 9);
+    try std.testing.expectEqual(@as(usize, 9), nine.visible);
+    try std.testing.expect(nine.pitch * 9 <= 830);
+    for ([_]f32{ 830, 1310 }) |room| {
+        const full = ChainLayout.init(room, 25, 38, ws.Fx.max_units);
+        try std.testing.expect(full.pitch >= 25 + slot_text_x + 38 + style.space_sm);
+        try std.testing.expect(full.pitch * @as(f32, @floatFromInt(full.visible)) <= room);
+        const end = full.scrollTo(ws.Fx.max_units - 1, 0);
+        try std.testing.expectEqual(@as(f32, @floatFromInt(ws.Fx.max_units - full.visible)) * full.pitch, end);
+        try std.testing.expectEqual(end, full.scrollTo(ws.Fx.max_units - 2, end));
+        try std.testing.expectEqual(@as(f32, 0), full.scrollTo(0, end));
+    }
 }
 
 test "filter display follows selected response mode" {
