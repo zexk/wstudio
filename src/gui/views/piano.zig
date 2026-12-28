@@ -416,10 +416,11 @@ pub fn draw(app: anytype) void {
     pp.notes_lock.unlock();
 
     if (app.core.piano_cursor_pitch >= bottom_pitch and app.core.piano_cursor_pitch <= top_pitch and app.core.piano_cursor_step < steps) {
-        const cursor_x = grid_x + @as(f32, @floatFromInt(app.core.piano_cursor_step)) * beat_w / @as(f32, @floatFromInt(steps_per_beat));
+        const onset = piano_ed.noteStartingInStep(&app.core, pp, app.core.piano_cursor_pitch, app.core.piano_cursor_step);
+        const cursor_beat = if (onset) |note| note.start_beat else @as(f64, @floatFromInt(app.core.piano_cursor_step)) / @as(f64, @floatFromInt(steps_per_beat));
+        const cursor_x = grid_x + @as(f32, @floatCast(cursor_beat)) * beat_w;
         const cursor_y = grid_y + @as(f32, @floatFromInt(top_pitch - app.core.piano_cursor_pitch)) * row_h;
-        const cursor_beat = @as(f64, @floatFromInt(app.core.piano_cursor_step)) / @as(f64, @floatFromInt(steps_per_beat));
-        const cursor_beats = if (pp.noteAt(app.core.piano_cursor_pitch, cursor_beat)) |note| note.duration_beat else app.core.piano_note_len;
+        const cursor_beats = if (onset) |note| note.duration_beat else app.core.piano_note_len;
         const cursor_w = @max(2, @as(f32, @floatCast(cursor_beats)) * beat_w);
         const cursor_right = @min(cursor_x + cursor_w - 1, origin[0] + canvas_w - 1);
         draw_list.addRectFilled(.{
@@ -581,8 +582,7 @@ pub fn draw(app: anytype) void {
 
 fn drawPitchBendOverlay(app: anytype, pp: *ws.dsp.PatternPlayer, grid_x: f32, grid_y: f32, beat_w: f32, row_h: f32, row_count: usize, top_pitch: u7, bottom_pitch: u7) void {
     const steps_per_beat = app.core.pianoStepsPerBeat();
-    const start_beat = @as(f64, @floatFromInt(app.core.piano_cursor_step)) / @as(f64, @floatFromInt(steps_per_beat));
-    const selected_ptr = pp.noteAt(app.core.piano_cursor_pitch, start_beat) orelse return;
+    const selected_ptr = piano_ed.noteStartingInStep(&app.core, pp, app.core.piano_cursor_pitch, app.core.piano_cursor_step) orelse return;
     const selected = selected_ptr.*;
     if (selected.duration_beat <= 0.0) return;
 

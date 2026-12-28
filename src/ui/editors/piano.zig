@@ -43,19 +43,24 @@ fn currentPatternPlayer(app: *App) ?*pattern_mod.PatternPlayer {
     return &app.session.racks.items[app.piano_track].pattern_player.?;
 }
 
+/// Expression handles follow the onset highlighted in the grid, even when
+/// an earlier note still covers the cell's left edge.
+pub fn noteStartingInStep(app: *App, pp: *pattern_mod.PatternPlayer, pitch: u7, step: u16) ?*pattern_mod.Note {
+    if (pp.noteAt(pitch, stepToBeat(app, step))) |exact| return exact;
+    const spb = stepsPerBeatF(app);
+    for (pp.notes[0..pp.note_count]) |*note| {
+        if (note.pitch == pitch and pattern_mod.clampStep(@floor(note.start_beat * spb)) == step) return note;
+    }
+    return null;
+}
+
 /// Resolve any occupied cell on the cursor row to its note onset. Piano-roll
 /// actions should target the visible note body, not require finding its left
 /// edge first.
 fn noteAtCursor(app: *App, pp: *pattern_mod.PatternPlayer) ?*pattern_mod.Note {
     const cursor_beat = stepToBeat(app, app.piano_cursor_step);
-    const note = pp.noteCovering(app.piano_cursor_pitch, cursor_beat) orelse blk: {
-        for (pp.notes[0..pp.note_count]) |*candidate| {
-            if (candidate.pitch == app.piano_cursor_pitch and
-                pattern_mod.clampStep(@floor(candidate.start_beat * stepsPerBeatF(app))) == app.piano_cursor_step)
-                break :blk candidate.*;
-        }
-        return null;
-    };
+    const note = pp.noteCovering(app.piano_cursor_pitch, cursor_beat) orelse
+        return noteStartingInStep(app, pp, app.piano_cursor_pitch, app.piano_cursor_step);
     app.piano_cursor_step = pattern_mod.clampStep(@floor(note.start_beat * stepsPerBeatF(app)));
     return pp.noteAt(note.pitch, note.start_beat);
 }
@@ -990,7 +995,7 @@ pub fn setNoteFieldAtBeat(app: *App, field: ws.dsp.pattern.NoteField, pitch: u7,
 /// dragged breakpoint reports one update per frame, matching `setNoteField`.
 pub fn setPitchBendPoint(app: *App, pitch: u7, start_step: u16, beat: f64, semitones: f32) bool {
     const pp = currentPatternPlayer(app) orelse return false;
-    const note = pp.noteAt(pitch, stepToBeat(app, start_step)) orelse return false;
+    const note = noteStartingInStep(app, pp, pitch, start_step) orelse return false;
     if (note.duration_beat <= 0.0) return false;
     const position: f32 = @floatCast(std.math.clamp(beat / note.duration_beat, 0.0, 1.0));
     if (!note.pitch_bend.setPoint(position, semitones)) {
@@ -1005,7 +1010,7 @@ pub fn setPitchBendPoint(app: *App, pitch: u7, start_step: u16, beat: f64, semit
 
 pub fn movePitchBendPoint(app: *App, pitch: u7, start_step: u16, index: usize, beat: f64, semitones: f32) bool {
     const pp = currentPatternPlayer(app) orelse return false;
-    const note = pp.noteAt(pitch, stepToBeat(app, start_step)) orelse return false;
+    const note = noteStartingInStep(app, pp, pitch, start_step) orelse return false;
     if (note.duration_beat <= 0.0) return false;
     const position: f32 = @floatCast(std.math.clamp(beat / note.duration_beat, 0.0, 1.0));
     if (!note.pitch_bend.movePoint(index, position, semitones)) return false;
@@ -1015,7 +1020,7 @@ pub fn movePitchBendPoint(app: *App, pitch: u7, start_step: u16, index: usize, b
 
 pub fn removePitchBendPoint(app: *App, pitch: u7, start_step: u16, beat: f64) bool {
     const pp = currentPatternPlayer(app) orelse return false;
-    const note = pp.noteAt(pitch, stepToBeat(app, start_step)) orelse return false;
+    const note = noteStartingInStep(app, pp, pitch, start_step) orelse return false;
     if (note.duration_beat <= 0.0) return false;
     const position: f32 = @floatCast(std.math.clamp(beat / note.duration_beat, 0.0, 1.0));
     if (!note.pitch_bend.removePoint(position)) return false;

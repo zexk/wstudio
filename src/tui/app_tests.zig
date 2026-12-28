@@ -10474,6 +10474,26 @@ test "sampler grid edits only the chosen fine note after zooming out" {
     try std.testing.expectEqual(0.125, pp.noteAt(60, 0).?.duration_beat);
 }
 
+test "GUI piano pitch bend edits stay on the off-grid onset in the selected step" {
+    var app = try pianoRollApp();
+    defer app.deinit();
+    const pp = &app.session.racks.items[0].pattern_player.?;
+    pp.addNote(.{ .pitch = 60, .start_beat = 0, .duration_beat = 0.4 });
+    pp.addNote(.{ .pitch = 60, .start_beat = 0.4375, .duration_beat = 0.5 });
+    const target = pp.noteAt(60, 0.4375).?;
+
+    try std.testing.expect(piano_ed.setPitchBendPoint(&app, 60, 1, 0.25, 2));
+    try std.testing.expectEqual(1, target.pitch_bend.count);
+    try std.testing.expectEqual(0.5, target.pitch_bend.points[0].position);
+    try std.testing.expect(piano_ed.movePitchBendPoint(&app, 60, 1, 0, 0.125, -1));
+    try std.testing.expectEqual(0.25, target.pitch_bend.points[0].position);
+    try std.testing.expectEqual(-1, target.pitch_bend.points[0].semitones);
+    try std.testing.expectEqual(0, pp.noteAt(60, 0).?.pitch_bend.count);
+    try std.testing.expect(piano_ed.removePitchBendPoint(&app, 60, 1, 0.125));
+    try std.testing.expectEqual(0, target.pitch_bend.count);
+    try std.testing.expect(!piano_ed.setPitchBendPoint(&app, 60, 2, 0.1, 1));
+}
+
 test "GUI piano adapters move and resize through editor history" {
     var app = try pianoRollApp();
     defer app.deinit();
