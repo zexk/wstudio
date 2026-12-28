@@ -13,6 +13,7 @@ const automation_ed = @import("../../ui/editors/automation.zig");
 const history = @import("../../ui/history.zig");
 const waveform = @import("../../ui/waveform.zig");
 const plot = @import("../plot.zig");
+const tracks = @import("tracks.zig");
 const commands = @import("../../ui/commands.zig");
 
 const color = gui_style.color;
@@ -95,6 +96,23 @@ fn drawClipWaveform(
     }
 }
 
+fn laneHeader(right: f32, mute_w: f32, solo_w: f32) struct { name_end: f32, mute: f32, solo: f32 } {
+    const solo = right - gui_style.space_sm - solo_w;
+    const mute = solo - (if (solo_w > 0) gui_style.space_xs else 0) - mute_w;
+    return .{ .name_end = mute - (if (mute_w > 0) gui_style.space_xs else 0), .mute = mute, .solo = solo };
+}
+
+test "arrangement lane names yield only to the badges in use" {
+    const full = laneHeader(148, 0, 0);
+    try std.testing.expectEqual(140, full.name_end);
+    try std.testing.expectEqual(128, laneHeader(148, 8, 0).name_end);
+    try std.testing.expectEqual(129, laneHeader(148, 0, 7).name_end);
+    const both = laneHeader(148, 8, 7);
+    try std.testing.expectEqual(both.name_end + gui_style.space_xs, both.mute);
+    try std.testing.expectEqual(both.mute + 8 + gui_style.space_xs, both.solo);
+    try std.testing.expectEqual(full.name_end, both.solo + 7);
+}
+
 pub fn draw(app: anytype) void {
     if (app.arrangement_clip) |selection| {
         if (!clipSelectionValid(&app.core.session, selection)) app.arrangement_clip = null;
@@ -156,6 +174,11 @@ pub fn draw(app: anytype) void {
     const any_soloed = for (app.core.session.project.tracks.items) |t| {
         if (t.soloed) break true;
     } else false;
+    const header_x = origin[0] + gui_style.space_md;
+    const digits = if (track_count >= 1000) "0000  " else if (track_count >= 100) "000  " else "00  ";
+    const name_x = header_x + zgui.calcTextSize(digits, .{})[0];
+    const mute_w = zgui.calcTextSize("M", .{})[0];
+    const solo_w = zgui.calcTextSize("S", .{})[0];
     var stamp_hint_y: ?f32 = null;
     for (0..track_count) |ti| {
         const y = origin[1] + ruler_h + @as(f32, @floatFromInt(ti)) * lane_h;
@@ -167,20 +190,25 @@ pub fn draw(app: anytype) void {
         // Same identity mark as the tracks view: the track color as a thin
         // bar on the header's outer edge.
         if (track.color > 0) draw_list.addRectFilled(.{ .pmin = .{ origin[0], y }, .pmax = .{ origin[0] + 4, y + lane_h }, .col = color(gui_style.trackColor(track.color)) });
-        const header_x = origin[0] + gui_style.space_md;
-        const number_w = zgui.calcTextSize("00  ", .{})[0];
+        const header = laneHeader(timeline_x, if (track.muted) mute_w else 0, if (track.soloed) solo_w else 0);
+        var buf: [128]u8 = undefined;
+        const name = tracks.fitLabel(track.name, header.name_end - name_x, &buf);
         draw_list.addText(.{ header_x, y + 11 }, color(theme.fg3), "{d:0>2}", .{ti + 1});
-        draw_list.addText(.{ header_x + number_w, y + 11 }, color(if (selected) theme.fg0 else theme.fg1), "{s}", .{track.name});
+        draw_list.addText(.{ name_x, y + 11 }, color(if (selected) theme.fg0 else theme.fg1), "{s}", .{name});
         const rack = app.core.session.racks.items[ti];
         const rack_label: []const u8 = if (std.meta.activeTag(rack.instrument) == .empty) "empty" else rack.label;
         const detail_y = y + 11 + zgui.getTextLineHeight() + 2;
         gui_style.pushFont(.caption);
-        draw_list.addText(.{ header_x + number_w, detail_y }, color(theme.fg2), "{s}", .{rack_label});
+        const detail = tracks.fitLabel(rack_label, timeline_x - gui_style.space_sm - name_x, &buf);
+        draw_list.addText(.{ name_x, detail_y }, color(theme.fg2), "{s}", .{detail});
         gui_style.popFont();
+        if (hovered and mouse[0] < timeline_x and mouse[1] >= y and mouse[1] < y + lane_h and
+            (name.ptr != track.name.ptr or detail.ptr != rack_label.ptr))
+            tracks.showLabelTooltip(track.name, rack_label);
         // Mute/solo badges, same colours the tracks view gives them - a lane
         // the mix can't hear used to look exactly like one it can.
-        if (track.muted) draw_list.addText(.{ origin[0] + 104, y + 11 }, color(theme.danger), "M", .{});
-        if (track.soloed) draw_list.addText(.{ origin[0] + 116, y + 11 }, color(theme.rhythm), "S", .{});
+        if (track.muted) draw_list.addText(.{ header.mute, y + 11 }, color(theme.danger), "M", .{});
+        if (track.soloed) draw_list.addText(.{ header.solo, y + 11 }, color(theme.rhythm), "S", .{});
         // Only the cursor's lane gets a hint. Labelling every other empty
         // lane "Empty lane" says nothing the blank row didn't already.
         const lane = app.core.session.arrangement.lane(@intCast(ti));
