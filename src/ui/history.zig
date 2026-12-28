@@ -407,6 +407,11 @@ pub fn clipName(track: u16, pad: ?u8, name: []const u8) undo_mod.Entry {
     return .{ .clip_name = .{ .track = track, .pad = pad, .name = ws.dsp.pad.fixedName(ws.dsp.Pad.name_len, name) } };
 }
 
+pub fn captureModulation(app: *App) undo_mod.Entry {
+    const p = &app.session.project;
+    return .{ .modulation = .{ .controllers = p.controllers, .bindings = p.cc_bindings } };
+}
+
 pub fn captureRouting(app: *App, track: u16) undo_mod.Entry {
     const t = &app.session.project.tracks.items[track];
     return .{ .routing = .{ .track = track, .group = t.group, .sends = t.sends } };
@@ -985,6 +990,13 @@ fn applyEntry(app: *App, entry: undo_mod.Entry) ?undo_mod.Entry {
             owned.deinit(app.allocator);
             restoreSections(app, ml.sections);
             if (app.session.song_mode) app.session.rebuildSongData();
+            return displaced;
+        },
+        .modulation => |m| {
+            const displaced = captureModulation(app);
+            app.session.project.controllers = m.controllers;
+            app.session.project.cc_bindings = m.bindings;
+            app.session.syncModulation();
             return displaced;
         },
         .routing => |r| {

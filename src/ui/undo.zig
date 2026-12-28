@@ -363,6 +363,10 @@ pub const Entry = union(enum) {
     swing: SwingState,
     mixer: MixerState,
     routing: struct { track: u16, group: ?u8, sends: [ws.max_sends_per_track]?ws.SendSlot },
+    modulation: struct {
+        controllers: @FieldType(ws.Project, "controllers"),
+        bindings: @FieldType(ws.Project, "cc_bindings"),
+    },
     rename: struct { target: MixerTarget, name: []u8 },
     clip_name: struct { track: u16, pad: ?u8, name: [Pad.name_len]u8 },
     macro_name: struct { track: u16, slot: u8, label: ws.dsp.synth.MacroLabel },
@@ -397,7 +401,7 @@ pub const Entry = union(enum) {
             .wavetable => |*w| ws.dsp.wavetable.deinit(&w.table, allocator),
             .mod_target => {},
             .swing => {},
-            .mixer, .routing, .clip_name, .macro_name => {},
+            .mixer, .routing, .modulation, .clip_name, .macro_name => {},
             .rename => |r| allocator.free(r.name),
             .track_insert => |*t| t.deinit(allocator),
             .track_delete => {},
@@ -419,6 +423,7 @@ pub const Entry = union(enum) {
             .meter => "meter",
             .fx => "fx",
             .routing => "routing",
+            .modulation => "modulation",
             .rename, .clip_name, .macro_name => "rename",
             .param_nudge => "param",
             .sample_bank => "sample bank",
@@ -563,7 +568,7 @@ fn dropGroupStack(stack: *std.ArrayListUnmanaged(Entry), allocator: std.mem.Allo
     return dropped;
 }
 
-/// Embedded sidechains name tracks as they will be when the snapshot is
+/// Embedded references name tracks as they will be when the snapshot is
 /// applied. Inserts and deletes unwind first, but a J/K swap persists.
 fn swapSavedReferences(entries: []Entry, live: TrackRemap) void {
     var op = live;
@@ -571,6 +576,14 @@ fn swapSavedReferences(entries: []Entry, live: TrackRemap) void {
     while (i > 0) {
         i -= 1;
         switch (entries[i]) {
+            .modulation => |*m| {
+                for (&m.controllers) |*slot| {
+                    if (slot.*) |*c| c.remapTracks(op, TrackRemap.apply);
+                }
+                for (&m.bindings) |*slot| {
+                    if (slot.*) |*b| b.target.track = op.apply(b.target.track).?;
+                }
+            },
             .fx => |*f| op.applyFx(&f.fx),
             .track_kind_swap => |s| op.applyFx(&s.rack.fx),
             .track_insert => |*s| {
@@ -627,7 +640,7 @@ fn retargetStack(stack: *std.ArrayListUnmanaged(Entry), allocator: std.mem.Alloc
                 ml.lanes.shrinkRetainingCapacity(kept);
                 if (kept == 0) keep = false;
             },
-            .sections, .scale, .loop, .tempo, .meter => {}, // arrangement-wide, names no track
+            .sections, .scale, .loop, .tempo, .meter, .modulation => {},
             .param_nudge => |*p| if (remap.apply(p.track)) |nt| { p.track = nt; } else { keep = false; },
             inline .sample_bank, .wavetable, .clip_name, .macro_name => |*w| if (remap.apply(w.track)) |nt| { w.track = nt; } else { keep = false; },
             .mod_target => |*m| if (remap.apply(m.track)) |nt| { m.track = nt; } else { keep = false; },

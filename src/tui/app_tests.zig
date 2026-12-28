@@ -14023,6 +14023,63 @@ test "applying a synth preset defers the displaced FX chain's free until the aud
     try std.testing.expectEqual(@as(usize, 0), app.session.retired_fx.items.len);
 }
 
+test "modulation undo restores the controller shape, targets and cleared slots" {
+    var app = try synthEditorApp();
+    defer app.deinit();
+    app.synth_cursor = 21;
+    for ([_][]const u8{
+        "ctrl 2 saw 1.75 0.371 0.05", "ctrl-bind 2",
+        "ctrl 2 sine 0.01 1 1",       "ctrl-clear 2",
+    }) |cmd| {
+        const before = try savedProject(&app);
+        defer std.testing.allocator.free(before);
+        commands.run(&app, cmd);
+        try expectReopen(&app);
+        try expectUndoRedo(&app, before);
+    }
+    const count = app.history.undo_stack.items.len;
+    commands.run(&app, "ctrl-clear 2");
+    try std.testing.expectEqual(count, app.history.undo_stack.items.len);
+}
+
+test "modulation undo restores MIDI CC binding, learn, reassign and clear" {
+    var app = try synthEditorApp();
+    defer app.deinit();
+    app.synth_cursor = 21;
+    for ([_][]const u8{ "cc 74", "cc 7", "cc 74", "cc-clear 7", "cc-learn", "cc-clear" }, 0..) |cmd, i| {
+        if (i == 2) app.synth_cursor = 22;
+        const before = try savedProject(&app);
+        defer std.testing.allocator.free(before);
+        commands.run(&app, cmd);
+        if (std.mem.eql(u8, cmd, "cc-learn")) {
+            try std.testing.expect(app.session.engine.sendMidi(.{ .cc = .{ .track = 0, .cc = 43, .value = 100 } }));
+            processEdits(&app);
+            app.tick(2);
+        }
+        try expectReopen(&app);
+        try expectUndoRedo(&app, before);
+    }
+}
+
+test "modulation undo retargets stored controllers and CCs on track swap" {
+    var app = try synthEditorApp();
+    defer app.deinit();
+    app.synth_cursor = 21;
+    commands.run(&app, "ctrl 1 sine");
+    commands.run(&app, "ctrl-bind 1");
+    commands.run(&app, "cc 74");
+    commands.run(&app, "ctrl-clear 1");
+    commands.run(&app, "cc-clear");
+    app.view = .tracks;
+    typeKeys(&app, "J");
+    history.doUndo(&app);
+    history.doUndo(&app);
+    const p = &app.session.project;
+    try std.testing.expect(p.cc_bindings[0] != null);
+    try std.testing.expectEqual(@as(u16, 1), p.cc_bindings[0].?.target.track);
+    try std.testing.expectEqual(@as(u16, 1), p.controllers[0].?.targets[0].?.track);
+}
+
 test "cc-learn binds the armed param to the next controller message, not an earlier one" {
     var app = try testApp();
     defer app.deinit();

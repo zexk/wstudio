@@ -490,6 +490,13 @@ pub fn cmdRenamePad(app: *App, args: []const u8) void {
 const controller_mod = ws.dsp.controller;
 const lfo_mod = ws.dsp.lfo;
 
+fn setModulation(app: *App, slot: anytype, value: @TypeOf(slot.*)) void {
+    if (std.meta.eql(slot.*, value)) return;
+    history.push(app, history.captureModulation(app));
+    slot.* = value;
+    app.session.syncModulation();
+}
+
 /// The param the open editor's cursor is sitting on, as a controller target
 /// would address it - the synth/sampler editors' cursors are already raw
 /// param ids, and the FX chain view pairs its focused unit's `instance_id`
@@ -635,9 +642,7 @@ pub fn cmdController(app: *App, args: []const u8) void {
         }
     }
 
-    slot.* = c;
-    app.session.syncModulation();
-    app.dirty = true;
+    setModulation(app, slot, c);
     app.setStatus("ctrl {d}: {s}, {d:.2} beats, depth {d:.2}, phase {d:.2}", .{
         idx + 1, @tagName(c.shape), c.beats, c.depth, c.phase,
     });
@@ -688,9 +693,7 @@ pub fn cmdControllerBind(app: *App, args: []const u8) void {
     for (&slot.*.?.targets) |*existing| {
         const e = existing.* orelse continue;
         if (e.track != target.track or e.instance_id != target.instance_id or e.param_id != target.param_id) continue;
-        existing.* = target;
-        app.session.syncModulation();
-        app.dirty = true;
+        setModulation(app, existing, target);
         app.setStatus("ctrl {d}: re-centred on this param", .{idx + 1});
         return;
     }
@@ -698,9 +701,7 @@ pub fn cmdControllerBind(app: *App, args: []const u8) void {
         app.setStatus("ctrl {d}: full ({d} targets)", .{ idx + 1, controller_mod.max_targets });
         return;
     };
-    slot.*.?.targets[free] = target;
-    app.session.syncModulation();
-    app.dirty = true;
+    setModulation(app, &slot.*.?.targets[free], target);
     app.setStatus("ctrl {d} → track {d} param {d}", .{ idx + 1, target.track + 1, target.param_id });
 }
 
@@ -715,9 +716,7 @@ pub fn cmdControllerClear(app: *App, args: []const u8) void {
         return;
     }
     const idx = controllerArg(app, "ctrl-clear", trimmed) orelse return;
-    app.session.project.controllers[idx] = null;
-    app.session.syncModulation();
-    app.dirty = true;
+    setModulation(app, &app.session.project.controllers[idx], null);
     app.setStatus("ctrl {d}: cleared", .{idx + 1});
 }
 
@@ -767,9 +766,7 @@ fn bindCc(app: *App, cc: u7, target: controller_mod.Target) void {
     for (&app.session.project.cc_bindings, 0..) |*slot, i| {
         if (slot.*) |b| {
             if (b.cc == cc) {
-                slot.* = .{ .cc = cc, .target = target };
-                app.session.syncModulation();
-                app.dirty = true;
+                setModulation(app, slot, .{ .cc = cc, .target = target });
                 app.setStatus("CC{d} → track {d} param {d} (was bound, re-pointed)", .{ cc, target.track + 1, target.param_id });
                 return;
             }
@@ -781,9 +778,7 @@ fn bindCc(app: *App, cc: u7, target: controller_mod.Target) void {
         app.setStatus("cc: all {d} binding slots are in use", .{controller_mod.max_cc_bindings});
         return;
     };
-    app.session.project.cc_bindings[idx] = .{ .cc = cc, .target = target };
-    app.session.syncModulation();
-    app.dirty = true;
+    setModulation(app, &app.session.project.cc_bindings[idx], .{ .cc = cc, .target = target });
     app.setStatus("CC{d} → track {d} param {d}", .{ cc, target.track + 1, target.param_id });
 }
 
@@ -827,9 +822,7 @@ pub fn pollCcLearn(app: *App) void {
 pub fn cmdCcClear(app: *App, args: []const u8) void {
     const trimmed = std.mem.trim(u8, args, " ");
     if (trimmed.len == 0) {
-        app.session.project.cc_bindings = @splat(null);
-        app.session.syncModulation();
-        app.dirty = true;
+        setModulation(app, &app.session.project.cc_bindings, @splat(null));
         app.setStatus("midi bindings: all cleared", .{});
         return;
     }
@@ -840,9 +833,7 @@ pub fn cmdCcClear(app: *App, args: []const u8) void {
     for (&app.session.project.cc_bindings) |*slot| {
         const b = slot.* orelse continue;
         if (b.cc != cc) continue;
-        slot.* = null;
-        app.session.syncModulation();
-        app.dirty = true;
+        setModulation(app, slot, null);
         app.setStatus("CC{d}: unbound", .{cc});
         return;
     }
