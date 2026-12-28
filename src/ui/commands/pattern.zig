@@ -370,10 +370,14 @@ pub fn cmdTranspose(app: *App, args: []const u8) void {
     piano_ed.syncLinkedClip(app);
 }
 
+fn editClock(app: *App, track: usize) pattern_mod.EditClock {
+    const tick = if (app.piano_clip_link) |link| if (link.track == track) link.start_tick else 0 else 0;
+    return .{ .project = &app.session.project, .origin = ws.time_grid.tickToBeat(tick) };
+}
+
 /// `:strum <ms>` - stagger every chord (notes sharing a start) by `ms` per
 /// rank: positive strums low-to-high (bass note on the beat, a down-strum),
-/// negative high-to-low (an up-strum). Tempo-aware - `ms` converts to beats
-/// via the project's current BPM, same source `:seek` reads. Melodic only:
+/// negative high-to-low (an up-strum). Melodic only:
 /// a drum hit has no fractional timing to offset into, same reasoning as
 /// `:legato`/`:transpose`.
 pub fn cmdStrum(app: *App, args: []const u8) void {
@@ -390,10 +394,8 @@ pub fn cmdStrum(app: *App, args: []const u8) void {
         app.setStatus("strum: expected milliseconds, e.g. :strum 20", .{});
         return;
     };
-    const bpm = @max(app.session.project.tempo_bpm, 1.0);
-    const offset_beats = ms / 60_000.0 * bpm;
     history.recordMelodic(app, @intCast(m.track));
-    const touched = m.pp.strum(0.0, m.pp.length_beats, offset_beats);
+    const touched = m.pp.strumTimed(0.0, m.pp.length_beats, ms / 1000, editClock(app, m.track));
     if (touched == 0) {
         app.setStatus("strum: no chords in the pattern", .{});
         return;
@@ -428,9 +430,8 @@ pub fn cmdFlam(app: *App, args: []const u8) void {
         app.setStatus("flam: repeats must be 1-8", .{});
         return;
     }
-    const offset_beats = ms / 60_000.0 * @max(app.session.project.tempo_bpm, 1.0);
     var entry = history.captureMelodic(app, @intCast(m.track));
-    const added = m.pp.flam(.{ .lo_beat = 0.0, .hi_beat = m.pp.length_beats }, offset_beats, repeats) orelse {
+    const added = m.pp.flamTimed(.{ .lo_beat = 0.0, .hi_beat = m.pp.length_beats }, ms / 1000, repeats, editClock(app, m.track)) orelse {
         if (entry) |*e| e.deinit(app.allocator);
         app.setStatus("flam: would exceed {d} notes", .{pattern_mod.max_notes});
         return;

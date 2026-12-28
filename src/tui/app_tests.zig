@@ -584,6 +584,42 @@ test "pattern-mode transport position readout wraps at the content length" {
     try std.testing.expectEqual(@as(u8, 7), display.currentMeter().numerator);
 }
 
+test "pattern millisecond timing keeps a strum across a tempo point" {
+    var app = try pianoRollApp();
+    defer app.deinit();
+    try app.session.project.setTempoPoint(.{ .beat = 1, .bpm = 60 });
+    const pp = &app.session.racks.items[0].pattern_player.?;
+    for ([_]u7{ 60, 64, 67 }) |key| pp.addNote(.{ .pitch = key, .start_beat = 0.9, .duration_beat = 0.5 });
+    commands.run(&app, "strum 100");
+    try std.testing.expect(pp.noteAt(60, 0.9) != null);
+    try std.testing.expect(pp.noteAt(64, 1.05) != null);
+    try std.testing.expect(pp.noteAt(67, 1.15) != null);
+}
+
+test "pattern millisecond timing places grace notes on both sides of a tempo change" {
+    var app = try pianoRollApp();
+    defer app.deinit();
+    try app.session.project.setTempoPoint(.{ .beat = 1, .bpm = 60 });
+    const pp = &app.session.racks.items[0].pattern_player.?;
+    pp.addNote(.{ .pitch = 60, .start_beat = 1.15, .duration_beat = 0.5 });
+    commands.run(&app, "flam -100 2");
+    try std.testing.expect(pp.noteAt(60, 1.05) != null);
+    const first = pp.noteAt(60, 0.9) orelse return error.MissingGraceNote;
+    try std.testing.expectApproxEqAbs(0.15, first.duration_beat, 1e-9);
+}
+
+test "pattern millisecond timing starts from the linked clip" {
+    var app = try pianoRollApp();
+    defer app.deinit();
+    try app.session.project.setTempoPoint(.{ .beat = 1, .bpm = 60 });
+    const pp = &app.session.racks.items[0].pattern_player.?;
+    pp.addNote(.{ .pitch = 60, .start_beat = 0, .duration_beat = 0.5 });
+    try app.session.stampClipAtTick(0, 64);
+    app.piano_clip_link = .{ .track = 0, .start_tick = 64 };
+    commands.run(&app, "flam 100");
+    try std.testing.expect(pp.noteAt(60, 0.1) != null);
+}
+
 test ":humanize jitters the cursor track's pattern and is undoable" {
     var app = try testApp();
     defer app.deinit();
