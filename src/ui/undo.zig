@@ -555,8 +555,10 @@ pub const History = struct {
             retargetStack(&self.redo_stack, allocator, remap);
     }
 
-    /// Newer redo entries already refer to the split layout.
-    pub fn retargetBeforeSplit(self: *History, allocator: std.mem.Allocator, remap: TrackRemap) void {
+    /// Redo targets already name tracks as they will be when replayed.
+    /// Moving them with the live layout would discard edits to a track
+    /// temporarily removed by undoing its creation.
+    pub fn retargetOlder(self: *History, allocator: std.mem.Allocator, remap: TrackRemap) void {
         _ = retargetStack(&self.undo_stack, allocator, remap);
     }
 

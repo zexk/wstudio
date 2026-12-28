@@ -8052,6 +8052,32 @@ test "track delete pushes its own undo entry that fully restores the track" {
     try std.testing.expectEqual(InstrumentKind.sampler, std.meta.activeTag(app.session.racks.items[1].instrument));
 }
 
+test "track creation redo keeps subsequent edits to the new track" {
+    for ([_][]const u8{ "a", "Y" }) |key| {
+        var app = try testApp();
+        defer app.deinit();
+        const before = try savedProject(&app);
+        defer std.testing.allocator.free(before);
+        typeKeys(&app, key);
+        const created = try savedProject(&app);
+        defer std.testing.allocator.free(created);
+        commands.run(&app, "rename verse");
+        const renamed = try savedProject(&app);
+        defer std.testing.allocator.free(renamed);
+        try std.testing.expect(!std.mem.eql(u8, created, renamed));
+        for (0..2) |_| {
+            history.doUndo(&app);
+            try expectSavedProject(&app, created);
+            history.doUndo(&app);
+            try expectSavedProject(&app, before);
+            history.doRedo(&app);
+            try expectSavedProject(&app, created);
+            history.doRedo(&app);
+            try expectSavedProject(&app, renamed);
+        }
+    }
+}
+
 test "track delete undo entries stay correctly ordered across two deletes and two undos" {
     var app = try testApp();
     defer app.deinit();

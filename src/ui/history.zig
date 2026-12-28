@@ -892,7 +892,7 @@ fn remapSplit(app: *App, split: *const undo_mod.DrumSplit, undoing: bool) void {
     for (rows) |row| {
         const op: undo_mod.TrackRemap = if (undoing) .{ .delete = row } else .{ .insert = row };
         app.remapTrackFields(op);
-        if (row != first) app.history.retargetBeforeSplit(app.allocator, op);
+        if (row != first) app.history.retargetOlder(app.allocator, op);
     }
     if (undoing) app.remapTrackFields(.{ .insert = kit });
     app.cursor = if (undoing) kit else first;
@@ -1318,7 +1318,7 @@ fn applyEntry(app: *App, entry: undo_mod.Entry) ?undo_mod.Entry {
             const remap: undo_mod.TrackRemap = .{ .insert = s.track };
             app.remapTrackFields(remap);
             retargetPending(app, remap);
-            _ = app.history.retarget(app.allocator, remap);
+            app.history.retargetOlder(app.allocator, remap);
             app.cursor = s.track;
             app.invalidateTrackRow();
             app.emitEvent(.{ .TrackAdd = .{ .track = s.track + 1 } });
@@ -1334,7 +1334,7 @@ fn applyEntry(app: *App, entry: undo_mod.Entry) ?undo_mod.Entry {
             const remap: undo_mod.TrackRemap = .{ .delete = idx };
             app.remapTrackFields(remap);
             retargetPending(app, remap);
-            _ = app.history.retarget(app.allocator, remap);
+            app.history.retargetOlder(app.allocator, remap);
             const last = app.session.project.tracks.items.len - 1;
             app.cursor = @min(app.cursor, last);
             app.invalidateTrackRow();
