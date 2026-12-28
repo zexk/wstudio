@@ -3328,7 +3328,7 @@ pub const App = struct {
     fn appendTake(self: *App, take: *RecordingTake, start: u64, samples: []const f32) !void {
         if (self.recording_capture_base_frame == null) self.recording_capture_base_frame = start;
         const relative = start -| self.recording_capture_base_frame.?;
-        if (self.recording_resample and relative > take.frames) {
+        if (relative > take.frames) {
             if (self.recording_first_dropout_frame == null) self.recording_first_dropout_frame = take.frames;
             self.recording_dropout_frames += relative - take.frames;
         }
@@ -3339,25 +3339,27 @@ pub const App = struct {
     /// called every tick while a pass is active, and once more at the very
     /// end of `finishRecording` to pick up the tail.
     fn drainRecording(self: *App) void {
-        while (!self.recording_resample) {
-            const dropout = self.audio_input.popDropout() orelse break;
-            if (self.recording_first_dropout_frame == null) self.recording_first_dropout_frame = dropout.start_frame;
-            self.recording_dropout_frames += dropout.frames;
+        var input_end: u64 = 0;
+        if (!self.recording_resample) {
+            input_end = self.audio_input.stoppedFrame() orelse 0;
+            while (self.audio_input.popDropout()) |dropout|
+                input_end = @max(input_end, dropout.start_frame +| dropout.frames);
         }
         const punch = self.punchBounds();
         while (if (!self.recording_resample) self.audio_input.pop() else self.session.engine.popResample()) |block| {
             const sample_count = block.frames * block.channels;
             self.recording_channel_count = block.channels;
+            if (!self.recording_resample and self.recording_input_origin == null) {
+                // Anchor at punch-in even if the first in-range block is lost.
+                self.recording_input_origin = block.start_frame;
+                const skip = if (punch) |bounds| bounds.start -| self.recording_input_position else 0;
+                self.recording_capture_base_frame = block.start_frame +| skip;
+            }
             if (!self.recording_resample and self.input_monitor != .off) self.session.engine.monitorInputInterleaved(block.samples[0..sample_count], block.channels);
             var first: usize = 0;
             var last: usize = block.frames;
             if (punch) |bounds| {
-                // Input devices have their own clock. Anchor it once, even
-                // when the first block arrives entirely before punch-in.
-                const position = block.position_frames orelse blk: {
-                    if (self.recording_input_origin == null) self.recording_input_origin = block.start_frame;
-                    break :blk self.recording_input_position +| (block.start_frame -| self.recording_input_origin.?);
-                };
+                const position = block.position_frames orelse self.recording_input_position +| (block.start_frame -| self.recording_input_origin.?);
                 first = @intCast(@min(block.frames, bounds.start -| position));
                 last = @intCast(@min(block.frames, bounds.end -| position));
                 if (first >= last) continue;
@@ -3369,6 +3371,15 @@ pub const App = struct {
                 // Synthetic tests and callers without a capture device.
                 self.recording_accum.appendSlice(self.allocator, samples) catch break;
             }
+        }
+        // A later block normally exposes the gap. A final dropout has no
+        // such block, and only its intersection with the punch belongs here.
+        if (input_end > 0) {
+            const origin = self.recording_input_origin orelse return;
+            const take = if (self.recording_take) |*t| t else return;
+            if (punch) |bounds| input_end = @min(input_end, origin +| (bounds.end -| self.recording_input_position));
+            if (input_end -| self.recording_capture_base_frame.? > take.frames)
+                self.appendTake(take, input_end, &.{}) catch |err| return self.failTakeWrite(err);
         }
     }
 

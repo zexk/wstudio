@@ -1041,6 +1041,67 @@ test "punch recording trims queued input by capture frames" {
     try std.testing.expectEqualSlices(f32, &.{ 4, 5, 6, 7 }, app.recording_accum.items);
 }
 
+fn checkPunchDropout(gap: enum { leading, trailing, overflow }) !void {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const trailing = gap != .leading;
+    var app = try testApp();
+    defer app.deinit();
+    app.io = std.testing.io;
+    try app.session.setInstrument(1, .audio);
+    app.session.project.tempo_bpm = 60.0 * @as(f64, @floatFromInt(app.session.project.sample_rate));
+    app.recording_active_buf[0] = 1;
+    app.recording_active_len = 1;
+    app.recording_punch_start_bar = 1;
+    app.recording_punch_end_bar = 2;
+    app.input_monitor = .on;
+    app.audio_input.stopped = .alsa;
+    const nonce: u64 = @truncate(@as(u96, @bitCast(std.Io.Clock.real.now(app.io).nanoseconds)));
+    const take = try @import("../ui/recording_take.zig").RecordingTake.start(app.io, nonce, 48_000, 2);
+    defer take.discard();
+    app.recording_take = take;
+
+    // Monitoring started 90 frames ago. Only [94, 98) belongs to this take.
+    var block: ws.audio_input.CaptureBlock = .{ .frames = if (trailing) 5 else 2, .start_frame = 90 };
+    @memset(&block.samples, 0.25);
+    try std.testing.expect(app.audio_input.alsa.queue.push(block));
+    if (gap == .overflow) {
+        // The helper has no PCM handle or thread. Only its final clock
+        // survives a full capture queue and a full dropout queue.
+        app.input_monitor = .off;
+        app.audio_input.active = .alsa;
+        app.audio_input.alsa.next_frame = 100;
+    } else if (trailing) {
+        try std.testing.expect(app.audio_input.alsa.dropouts.push(.{ .start_frame = 95, .frames = 5 }));
+    } else {
+        try std.testing.expect(app.audio_input.alsa.dropouts.push(.{ .start_frame = 92, .frames = 4 }));
+        block.start_frame = 96;
+        try std.testing.expect(app.audio_input.alsa.queue.push(block));
+    }
+    app.finishRecording();
+    const audio = app.session.arrangement.lane(1).?.clips.items[0].content.audio;
+    const source = app.session.project.audioSource(audio.source_id).?;
+    const status = app.status_buf[0..app.status_len];
+    if (trailing) {
+        try std.testing.expectEqualSlices(f32, &.{ 0.25, 0.25, 0, 0, 0, 0, 0, 0 }, source.samples);
+        try std.testing.expect(std.mem.indexOf(u8, status, "dropout 3 frames at frame 1") != null);
+    } else {
+        try std.testing.expectEqualSlices(f32, &.{ 0, 0, 0, 0, 0.25, 0.25, 0.25, 0.25 }, source.samples);
+        try std.testing.expect(std.mem.indexOf(u8, status, "dropout 2 frames at frame 0") != null);
+    }
+}
+
+test "input recording pads a dropout at punch-out and reports take-relative frames" {
+    try checkPunchDropout(.trailing);
+}
+
+test "input recording pads a dropout at punch-in without sliding later audio" {
+    try checkPunchDropout(.leading);
+}
+
+test "input recording pads the last gap when the dropout queue was also full" {
+    try checkPunchDropout(.overflow);
+}
+
 test "input monitor keeps draining without reporting input dropouts on a resampled take" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var app = try testApp();
