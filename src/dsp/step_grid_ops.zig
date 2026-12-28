@@ -509,7 +509,8 @@ fn scanSteps(self: anytype, lane_len: []const u16, lane_count: usize, frames: u3
     // half a step ahead of its boundary, so a step whose boundary is still in
     // the future has to be considered early. The hits themselves are emitted
     // by `drainRolls` once their real positions land in a block.
-    const end = pos_f + @as(f64, @floatFromInt(frames));
+    // framesAtBeats saturates at the last frame. The scan must too.
+    const end: f64 = @floatFromInt(self.last_pos_frames);
     while (true) {
         const step_k = swingStep(rank, steps_per_beat, swing_pct);
         const fire_beat = @as(f64, @floatFromInt(step_k)) * step_beats + swingDelay(step_k, step_beats, steps_per_beat, swing_pct);
@@ -755,6 +756,19 @@ fn checkSongSeek(resolution: u8, frame: u64, step: u16) !void {
 
 test "step grid song timing keeps triplets between song ticks" {
     try checkSongSeek(3, 8000, 1);
+}
+
+test "step grid stops scanning at the last transport frame" {
+    var transport: @import("../transport.zig").Transport = .{
+        .sample_rate = 48_000,
+        .playing = true,
+        .position_frames = std.math.maxInt(u64) - 1,
+    };
+    var grid = try DrumMachine.init(std.testing.allocator, 48_000, &transport);
+    defer grid.deinit();
+    var out = [_]f32{0} ** (@import("../core/types.zig").max_block_frames * 2);
+    grid.processBlock(&out);
+    try std.testing.expectEqual(std.math.maxInt(u64), grid.last_pos_frames);
 }
 
 test "step grid song timing handles long clips without overflowing scaled ticks" {
