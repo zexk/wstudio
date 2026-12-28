@@ -289,6 +289,17 @@ const RowChrome = struct {
     right_clicked: bool,
 };
 
+fn rowSize(width: f32, height: f32) [2]f32 {
+    return .{ @max(1, width - block_margin), height - 2 };
+}
+
+test "mixer row hit area excludes the right margin and the gap below" {
+    const size = rowSize(928, row_min_h);
+    try std.testing.expectEqual(rowRight(16, 928), 16 + size[0]);
+    try std.testing.expectEqual(50, size[1]);
+    try std.testing.expectEqual(62, rowSize(1408, row_max_h)[1]);
+}
+
 fn drawRowChrome(app: anytype, id: [:0]const u8, display_row: usize, in_visual: bool, height: f32) RowChrome {
     const width = zgui.getContentRegionAvail()[0];
     const origin = zgui.getCursorScreenPos();
@@ -297,19 +308,20 @@ fn drawRowChrome(app: anytype, id: [:0]const u8, display_row: usize, in_visual: 
     // themselves instead of this larger, earlier button eating it first
     // (ImGui's default; see widgets.curveEditor's node buttons for the same
     // fix applied to the same problem).
+    const size = rowSize(width, height);
     zgui.setNextItemAllowOverlap();
-    const clicked = zgui.invisibleButton(id, .{ .w = width, .h = height });
+    const clicked = zgui.invisibleButton(id, .{ .w = size[0], .h = size[1] });
     const hovered = zgui.isItemHovered(.{});
     const right_clicked = hovered and zgui.isMouseClicked(.right);
     const selected = app.core.track_row == display_row;
     // `j`/`k` past the fold have to bring the viewport with them, or the
     // cursor walks into clipped content and the view looks stuck.
-    scroll.noteFocusRow(selected, origin[1], height);
+    scroll.noteFocusRow(selected, origin[1], size[1]);
     const draw_list = zgui.getWindowDrawList();
     const row_bg = if (hovered and !selected) theme.bg4 else theme.bg3;
     draw_list.addRectFilled(.{
         .pmin = origin,
-        .pmax = .{ rowRight(origin[0], width), origin[1] + height - 2 },
+        .pmax = .{ origin[0] + size[0], origin[1] + size[1] },
         .col = color(row_bg),
         .rounding = gui_style.item_rounding,
     });
