@@ -711,7 +711,11 @@ pub fn cmdTempoPoint(app: *App, args: []const u8) void {
         return;
     };
     const shape = words.next() orelse "step";
-    if (words.next() != null or (!std.mem.eql(u8, shape, "step") and !std.mem.eql(u8, shape, "ramp"))) {
+    if (words.next() != null) {
+        app.setStatus("tempo-point: expected <beat> <bpm> [step|ramp]", .{});
+        return;
+    }
+    if (!std.mem.eql(u8, shape, "step") and !std.mem.eql(u8, shape, "ramp")) {
         app.setStatus("tempo-point: shape must be step or ramp", .{});
         return;
     }
@@ -1072,7 +1076,7 @@ pub fn cmdClipFade(app: *App, args: []const u8) void {
     }
     var it = std.mem.tokenizeScalar(u8, arg, ' ');
     const in_s = parseFiniteFloat(f64, it.next() orelse "") catch {
-        app.setStatus("clip-fade: expected <in-seconds> <out-seconds>", .{});
+        app.setStatus("clip-fade: expected <in-seconds> <out-seconds> [linear|equal_power]", .{});
         return;
     };
     const out_s = parseFiniteFloat(f64, it.next() orelse "") catch {
@@ -1083,7 +1087,11 @@ pub fn cmdClipFade(app: *App, args: []const u8) void {
         app.setStatus("clip-fade: curve must be linear or equal_power", .{});
         return;
     } else audio.fade_curve;
-    if (it.next() != null or in_s < 0 or out_s < 0 or in_s > 3600 or out_s > 3600) {
+    if (it.next() != null) {
+        app.setStatus("clip-fade: expected <in-seconds> <out-seconds> [linear|equal_power]", .{});
+        return;
+    }
+    if (in_s < 0 or out_s < 0 or in_s > 3600 or out_s > 3600) {
         app.setStatus("clip-fade: seconds must be between 0 and 3600", .{});
         return;
     }

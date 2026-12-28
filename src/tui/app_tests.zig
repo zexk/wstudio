@@ -968,6 +968,23 @@ test "argument audit send status matches applied level" {
     try std.testing.expect(std.mem.endsWith(u8, app.status_buf[0..app.status_len], "@ -60.0dB"));
 }
 
+test "argument audit reports extra fields on tempo points and fades" {
+    var app = try arrangementApp();
+    defer app.deinit();
+    try app.session.arrangement.lane(0).?.place(app.allocator, ws.Clip.initAudio(0, 32, .{
+        .source_id = 1,
+        .source_start_frame = 0,
+        .source_length_frames = 96_000,
+    }));
+    commands.run(&app, "tempo-point 1 120 step junk");
+    try std.testing.expect(std.mem.endsWith(u8, app.status_buf[0..app.status_len], "[step|ramp]"));
+    for ([_][]const u8{ "clip-fade 0 0 linear junk", "clip-fade foo", "clip-fade 1" }) |line| {
+        commands.run(&app, line);
+        try std.testing.expect(std.mem.endsWith(u8, app.status_buf[0..app.status_len], "[linear|equal_power]"));
+    }
+    try std.testing.expect(!app.dirty);
+}
+
 test ":export-midi protects project and failed-write destinations" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
