@@ -529,13 +529,15 @@ fn drawTimeline(app: anytype, ruler_h: f32, tempo_h: f32, map_h: f32) void {
             }
             // A label drops its detail before its name, and stops at the
             // clip's edge or the automation mark.
-            const label_end = @min(pmax[0], ruler.xAt(item.label_end));
-            const label_right = label_end - @as(f32, if (automationPreviewTarget(app, &clip) != null) 18 else 4);
+            const label_pos = [2]f32{ @max(pmin[0], ruler.xAt(item.span.start)), pmin[1] };
+            const label_end = @min(pmax[0], ruler.xAt(item.span.end));
+            const preview = automationPreviewTarget(app, &clip);
+            const label_right = label_end - @as(f32, if (preview != null) 18 else 4);
             draw_list.pushClipRect(.{ .pmin = pmin, .pmax = pmax, .intersect_with_current = true });
             switch (clip.content) {
                 .melodic => |melodic| {
                     var label_buf: [32]u8 = undefined;
-                    drawClipLabel(draw_list, pmin, label_right, label_ink, std.fmt.bufPrint(&label_buf, "MIDI  {d}", .{melodic.notes.len}) catch "MIDI", "MIDI");
+                    drawClipLabel(draw_list, label_pos, label_right, label_ink, std.fmt.bufPrint(&label_buf, "MIDI  {d}", .{melodic.notes.len}) catch "MIDI", "MIDI");
                     var min_pitch: u7 = 127;
                     var max_pitch: u7 = 0;
                     for (melodic.notes) |note| {
@@ -574,8 +576,8 @@ fn drawTimeline(app: anytype, ruler_h: f32, tempo_h: f32, map_h: f32) void {
                     var label_buf: [48]u8 = undefined;
                     const full = std.fmt.bufPrint(&label_buf, "PATTERN {c}  {d} bars", .{ variant, @round(pattern_bars * 100) / 100 }) catch "";
                     const name = full[0..@min(full.len, "PATTERN A".len)];
-                    const name_fits = pmin[0] + 7 + zgui.calcTextSize(name, .{})[0] <= label_right;
-                    drawClipLabel(draw_list, pmin, label_right, label_ink, full, if (name_fits) name else &.{variant});
+                    const name_fits = label_pos[0] + 7 + zgui.calcTextSize(name, .{})[0] <= label_right;
+                    drawClipLabel(draw_list, label_pos, label_right, label_ink, full, if (name_fits) name else &.{variant});
                     // step_px is fixed by beat_w/steps_per_beat, not the clip's box
                     // width, so a chopped (shortened) clip truncates the pattern
                     // instead of squeezing every step into the smaller box, and a
@@ -616,7 +618,7 @@ fn drawTimeline(app: anytype, ruler_h: f32, tempo_h: f32, map_h: f32) void {
                 .audio => |region| {
                     const source_rate: f32 = if (proj.audioSource(region.source_id)) |source| @floatFromInt(@max(source.sample_rate, 1)) else @floatFromInt(@max(proj.sample_rate, 1));
                     var label_buf: [64]u8 = undefined;
-                    drawClipLabel(draw_list, pmin, label_right, label_ink, std.fmt.bufPrint(&label_buf, "AUDIO  {d:.2} s  {d:.1} dB  T{d}/{d}", .{ @as(f32, @floatFromInt(region.source_length_frames)) / source_rate, region.gain_db, region.takeNumber(), region.takeCount() }) catch "AUDIO", "AUDIO");
+                    drawClipLabel(draw_list, label_pos, label_right, label_ink, std.fmt.bufPrint(&label_buf, "AUDIO  {d:.2} s  {d:.1} dB  T{d}/{d}", .{ @as(f32, @floatFromInt(region.source_length_frames)) / source_rate, region.gain_db, region.takeNumber(), region.takeCount() }) catch "AUDIO", "AUDIO");
                     const mid = (pmin[1] + 22 + pmax[1]) * 0.5;
                     drawClipWaveform(proj, draw_list, region, pmin[0], pmax[0], mid, (pmax[1] - pmin[1] - 22) * 0.5, ink);
                     // Fade ramps (`:clip-fade`, and the pair `:crossfade` writes)
@@ -635,7 +637,10 @@ fn drawTimeline(app: anytype, ruler_h: f32, tempo_h: f32, map_h: f32) void {
                     }
                 },
             }
-            drawAutomationPreview(app, draw_list, &clip, pmin, pmax);
+            if (preview) |target| {
+                drawAutomationPreview(app, draw_list, &clip, pmin, pmax, target);
+                if (label_end - label_pos[0] >= 20) draw_list.addText(.{ label_end - 16, pmin[1] + 4 }, color(theme.modulation), "A", .{});
+            }
             draw_list.popClipRect();
         }
     }
@@ -778,6 +783,16 @@ const PaintOrder = struct {
     layers: std.StaticBitSet(256) = .empty,
     index: usize = 0,
     cover: usize = 0,
+    covered_until: u32 = 0,
+
+    const Span = struct {
+        start: u32,
+        end: u32,
+
+        fn consider(self: *Span, left: u32, right: u32) void {
+            if (right -| left > self.end - self.start) self.* = .{ .start = left, .end = right };
+        }
+    };
 
     fn init(clips: []const ws.Clip) PaintOrder {
         var order = PaintOrder{ .clips = clips };
@@ -785,26 +800,30 @@ const PaintOrder = struct {
         return order;
     }
 
-    fn next(self: *PaintOrder) ?struct { index: usize, label_end: u32 } {
+    fn next(self: *PaintOrder) ?struct { index: usize, span: Span } {
         while (self.layers.findFirstSet()) |layer| {
             while (self.index < self.clips.len) {
                 const index = self.index;
                 self.index += 1;
                 const clip = &self.clips[index];
                 if (clip.layer != layer) continue;
-                var label_end = clip.endTick();
+                // Use the widest exposed part of the header. A long upper
+                // clip can cover several consecutive clips in this layer.
+                var span = Span{ .start = clip.start_tick, .end = clip.start_tick };
                 while (self.cover < self.clips.len) : (self.cover += 1) {
                     const other = &self.clips[self.cover];
-                    if (other.start_tick >= label_end) break;
-                    if (other.layer <= layer or other.endTick() <= clip.start_tick) continue;
-                    label_end = @max(clip.start_tick, other.start_tick);
-                    break;
+                    if (other.start_tick >= clip.endTick()) break;
+                    if (other.layer <= layer) continue;
+                    span.consider(@max(clip.start_tick, self.covered_until), other.start_tick);
+                    self.covered_until = @max(self.covered_until, other.endTick());
                 }
-                return .{ .index = index, .label_end = label_end };
+                span.consider(@max(clip.start_tick, self.covered_until), clip.endTick());
+                return .{ .index = index, .span = span };
             }
             self.layers.unset(layer);
             self.index = 0;
             self.cover = 0;
+            self.covered_until = 0;
         }
         return null;
     }
@@ -816,15 +835,16 @@ test "arrangement paints by layer and stops labels before a higher clip" {
         try ws.Clip.initMelodic(allocator, 0, 128, &.{}, 1.0),
         try ws.Clip.initMelodic(allocator, 64, 144, &.{}, 1.0),
         try ws.Clip.initMelodic(allocator, 128, 48, &.{}, 1.0),
-        try ws.Clip.initMelodic(allocator, 224, 32, &.{}, 1.0),
+        try ws.Clip.initMelodic(allocator, 176, 80, &.{}, 1.0),
     };
     defer for (&clips) |*clip| clip.deinit(allocator);
     clips[1].layer = 2;
     var order = PaintOrder.init(&clips);
-    for ([_]usize{ 0, 2, 3, 1 }, [_]u32{ 64, 128, 256, 208 }) |index, end| {
+    for ([_]usize{ 0, 2, 3, 1 }, [_]u32{ 0, 128, 208, 64 }, [_]u32{ 64, 128, 256, 208 }) |index, start, end| {
         const item = order.next().?;
         try std.testing.expectEqual(index, item.index);
-        try std.testing.expectEqual(end, item.label_end);
+        try std.testing.expectEqual(start, item.span.start);
+        try std.testing.expectEqual(end, item.span.end);
     }
     try std.testing.expect(order.next() == null);
 }
@@ -867,8 +887,7 @@ fn automationPreviewTarget(app: anytype, clip: *const ws.Clip) ?automation_ed.Au
         null;
 }
 
-fn drawAutomationPreview(app: anytype, draw_list: anytype, clip: *const ws.Clip, pmin: [2]f32, pmax: [2]f32) void {
-    const target = automationPreviewTarget(app, clip) orelse return;
+fn drawAutomationPreview(app: anytype, draw_list: anytype, clip: *const ws.Clip, pmin: [2]f32, pmax: [2]f32, target: automation_ed.AutomationFocus) void {
     const points = automation_ed.curvePointsConst(clip, target);
     const range = automation_ed.curveRange(&app.core, target);
     const width = pmax[0] - pmin[0];
@@ -885,7 +904,6 @@ fn drawAutomationPreview(app: anytype, draw_list: anytype, clip: *const ws.Clip,
         if (previous) |from| draw_list.addLine(.{ .p1 = from, .p2 = point, .col = color(theme.modulation), .thickness = 2 });
         previous = point;
     }
-    if (width >= 20) draw_list.addText(.{ pmax[0] - 16, pmin[1] + 4 }, color(theme.modulation), "A", .{});
 }
 
 /// Shift-drag: leave the clip where it is and drop a copy at the target -
