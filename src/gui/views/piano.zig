@@ -370,15 +370,31 @@ pub fn draw(app: anytype) void {
     const subdivisions = rulerSubdivisions(steps_per_beat, app.core.session.project.meter_denominator);
     const ruler_spb = steps_per_beat * subdivisions;
     const ruler_stride = gridStride(steps * subdivisions, ruler_spb, grid_w);
+    // Thin the text independently of the grid and the pen. When a full
+    // beat label would touch its neighbour, label only the bars.
+    const project = &app.core.session.project;
+    const last_bar = rulerMark(project, steps * subdivisions - 1, ruler_spb).bar;
+    var label_buf: [32]u8 = undefined;
+    const longest = std.fmt.bufPrint(&label_buf, "{d}.{d}", .{ last_bar, project.beats_per_bar }) catch unreachable;
+    const show_beats = beatLabelsFit(beat_w, project.meter_denominator, zgui.calcTextSize(longest, .{})[0]);
+    var next_label = grid_x;
     for (0..steps * subdivisions / ruler_stride + 1) |line| {
         const step = line * ruler_stride;
-        const mark = rulerMark(&app.core.session.project, step, ruler_spb);
+        const mark = rulerMark(project, step, ruler_spb);
         if (!mark.on_beat and step % subdivisions != 0) continue;
         const x = grid_x + @as(f32, @floatFromInt(step)) * beat_w / @as(f32, @floatFromInt(ruler_spb));
+        if (x > grid_x + grid_w) break;
         const on_beat = mark.on_beat;
         const on_bar = mark.on_bar;
-        draw_list.addLine(.{ .p1 = .{ x, if (on_beat) origin[1] else grid_y }, .p2 = .{ x, origin[1] + canvas_h }, .col = color(if (on_bar) theme.bg5 else if (on_beat) theme.bg4 else theme.line), .thickness = if (on_bar) 2 else 1 });
-        if (on_beat and step < steps * subdivisions) draw_list.addText(.{ x + 5, origin[1] + 4 }, color(theme.fg2), "{d}.{d}", .{ mark.bar, mark.beat });
+        const tick = on_beat and (show_beats or on_bar) and x >= next_label;
+        draw_list.addLine(.{ .p1 = .{ x, if (tick) origin[1] else grid_y }, .p2 = .{ x, origin[1] + canvas_h }, .col = color(if (on_bar) theme.bg5 else if (on_beat) theme.bg4 else theme.line), .thickness = if (on_bar) 2 else 1 });
+        if (!tick or step >= steps * subdivisions) continue;
+        const label = if (show_beats)
+            std.fmt.bufPrint(&label_buf, "{d}.{d}", .{ mark.bar, mark.beat }) catch unreachable
+        else
+            std.fmt.bufPrint(&label_buf, "{d}", .{mark.bar}) catch unreachable;
+        next_label = x + zgui.calcTextSize(label, .{})[0] + 10;
+        if (next_label <= grid_x + grid_w) draw_list.addText(.{ x + 5, origin[1] + 4 }, color(theme.fg2), "{s}", .{label});
     }
 
     if (app.core.piano_ghost) {
@@ -699,6 +715,19 @@ fn drawVelocityLane(app: anytype, pp: *ws.dsp.PatternPlayer, width: f32, gutter_
             });
         }
     }
+}
+
+fn beatLabelsFit(quarter_w: f32, denominator: u8, label_w: f32) bool {
+    const beat_w = quarter_w * 4 / @as(f32, @floatFromInt(@max(1, denominator)));
+    return beat_w >= label_w + 10;
+}
+
+test "GUI piano ruler uses the space between metrical beats for its labels" {
+    try std.testing.expect(beatLabelsFit(862.0 / 16.0, 4, 24));
+    try std.testing.expect(!beatLabelsFit(862.0 / 96.0, 4, 32));
+    try std.testing.expect(!beatLabelsFit(1342.0 / 96.0, 4, 32));
+    try std.testing.expect(!beatLabelsFit(60, 8, 24));
+    try std.testing.expect(beatLabelsFit(68, 8, 24));
 }
 
 // Even a coarse editing grid needs a ruler mark halfway through a quarter in 7/8.
