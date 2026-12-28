@@ -89,6 +89,14 @@ pub const Limiter = struct {
     tp_delay: [2][tp_frames]Sample = .{ [_]Sample{0.0} ** tp_frames, [_]Sample{0.0} ** tp_frames },
     tp_idx: usize = 0,
     tp_active: bool = false,
+    render_delay: ?struct {
+        fixed: Detector,
+        saved_ms: f32,
+        saved_tp: f32,
+        tp_controls: [tp_frames]Detector = @splat(.{}),
+    } = null,
+
+    const Detector = struct { window: usize = 0, true_peak: bool = false };
 
     pub fn init(allocator: std.mem.Allocator, sample_rate: u32) !Limiter {
         const safe_rate = @max(sample_rate, 1);
@@ -122,6 +130,11 @@ pub const Limiter = struct {
     }
 
     pub fn reset(self: *Limiter) void {
+        if (self.render_delay) |*render| {
+            self.lookahead_ms = render.saved_ms;
+            self.true_peak = render.saved_tp;
+            self.render_delay = null;
+        }
         self.gain = 1.0;
         self.alr_env = 0.0;
         @memset(self.delay[0], 0.0);
@@ -146,15 +159,39 @@ pub const Limiter = struct {
         return self.peaks[self.deque[back] % self.peaks.len];
     }
 
+    fn detector(self: *const Limiter, ms: f32, tp: f32) Detector {
+        return .{
+            .window = @intFromFloat(dsp.sanitizeParam(ms, 0.0, max_lookahead_ms, 0.0) * 0.001 * self.sample_rate),
+            .true_peak = dsp.sanitizeParam(tp, 0.0, 1.0, 0.0) >= 0.5,
+        };
+    }
+
+    /// Moving the audio read head would skip or duplicate source frames.
+    /// During an automated bounce only the detector window changes.
+    pub fn prepareRender(self: *Limiter, max_ms: f32, max_tp: f32) void {
+        self.render_delay = .{
+            .fixed = self.detector(max_ms, max_tp),
+            .saved_ms = self.lookahead_ms,
+            .saved_tp = self.true_peak,
+        };
+    }
+
+    fn renderPeak(self: *const Limiter, read: usize) f32 {
+        const end = read + self.deque[read] + 1;
+        const left = std.mem.max(f32, self.peaks[read..@min(end, self.peaks.len)]);
+        return if (end > self.peaks.len) @max(left, std.mem.max(f32, self.peaks[0 .. end - self.peaks.len])) else left;
+    }
+
     /// Limit an interleaved stereo buffer in place.
     pub fn processBlock(self: *Limiter, buf: []Sample) void {
         const ceiling = dsp.sanitizeParam(self.ceiling, 0.25, 1.0, 0.955);
         const release_ms = dsp.sanitizeParam(self.release_ms, 1.0, 1000.0, 80.0);
-        const lookahead_ms = dsp.sanitizeParam(self.lookahead_ms, 0.0, max_lookahead_ms, 0.0);
         if (!std.math.isFinite(self.gain) or self.gain < 0.0 or self.gain > 1.0) self.gain = 1.0;
         const release = @exp(-1.0 / (release_ms * 0.001 * self.sample_rate));
-        const lookahead_frames: usize = @intFromFloat(lookahead_ms * 0.001 * self.sample_rate);
-        const true_peak = dsp.sanitizeParam(self.true_peak, 0.0, 1.0, 0.0) >= 0.5;
+        const requested = self.detector(self.lookahead_ms, self.true_peak);
+        const delay = if (self.render_delay) |*render| render.fixed else requested;
+        const lookahead_frames = delay.window;
+        const true_peak = delay.true_peak;
         if (self.tp_active and !true_peak) self.resetTruePeak();
         self.tp_active = true_peak;
         const cap = self.delay[0].len;
@@ -193,6 +230,7 @@ pub const Limiter = struct {
             // the pair stays on one iteration.
             var l = buf[i];
             var r = buf[i + 1];
+            var control = requested;
             const level = if (!true_peak)
                 @max(@abs(l), @abs(r))
             else blk: {
@@ -201,10 +239,14 @@ pub const Limiter = struct {
                 const dr = self.tp_delay[1][self.tp_idx];
                 self.tp_delay[0][self.tp_idx] = l;
                 self.tp_delay[1][self.tp_idx] = r;
+                if (self.render_delay) |*render| {
+                    control = render.tp_controls[self.tp_idx];
+                    render.tp_controls[self.tp_idx] = requested;
+                }
                 self.tp_idx = (self.tp_idx + 1) % tp_frames;
                 l = dl;
                 r = dr;
-                break :blk detected;
+                break :blk if (control.true_peak) detected else @max(@abs(l), @abs(r));
             };
             // Regulate before the brickwall reads its level, so what lands
             // in the lookahead ring is already the pre-conditioned signal.
@@ -231,23 +273,28 @@ pub const Limiter = struct {
             self.delay[1][write_idx] = r;
             self.peaks[write_idx] = regulated;
 
-            // Expire entries that fell out of the trailing window *before*
-            // pushing this frame, not after: the window holds at most
-            // `lookahead_frames + 1` entries and the ring is sized for exactly
-            // that, so pushing first can momentarily need one slot more than
-            // the ring has and overwrite the front (reachable at maximum
-            // lookahead on a level that decays monotonically for a whole
-            // window, which never pops anything off the back).
-            self.window_start = self.frame_counter -| lookahead_frames;
-            while (self.deque_len > 0 and self.deque[self.deque_head] < self.window_start) {
-                self.deque_head = (self.deque_head + 1) % cap;
-                self.deque_len -= 1;
-            }
+            if (self.render_delay != null) {
+                // Reuse the live deque for each source frame's window length.
+                self.deque[write_idx] = @min(control.window, lookahead_frames);
+            } else {
+                // Expire entries that fell out of the trailing window *before*
+                // pushing this frame, not after: the window holds at most
+                // `lookahead_frames + 1` entries and the ring is sized for exactly
+                // that, so pushing first can momentarily need one slot more than
+                // the ring has and overwrite the front (reachable at maximum
+                // lookahead on a level that decays monotonically for a whole
+                // window, which never pops anything off the back).
+                self.window_start = self.frame_counter -| lookahead_frames;
+                while (self.deque_len > 0 and self.deque[self.deque_head] < self.window_start) {
+                    self.deque_head = (self.deque_head + 1) % cap;
+                    self.deque_len -= 1;
+                }
 
-            // A newer peak at least as high outlasts the old one.
-            while (self.deque_len > 0 and self.dequeBackPeak() <= regulated) self.deque_len -= 1;
-            self.deque[(self.deque_head + self.deque_len) % cap] = self.frame_counter;
-            self.deque_len += 1;
+                // A newer peak at least as high outlasts the old one.
+                while (self.deque_len > 0 and self.dequeBackPeak() <= regulated) self.deque_len -= 1;
+                self.deque[(self.deque_head + self.deque_len) % cap] = self.frame_counter;
+                self.deque_len += 1;
+            }
 
             self.frame_counter += 1;
 
@@ -260,10 +307,10 @@ pub const Limiter = struct {
                 continue;
             }
 
-            const peak = self.peaks[self.deque[self.deque_head] % cap];
+            const read_idx = (self.frame_counter - 1 - lookahead_frames) % cap;
+            const peak = if (self.render_delay != null) self.renderPeak(read_idx) else self.peaks[self.deque[self.deque_head] % cap];
             const min_target: f32 = if (peak > ceiling) ceiling / peak else 1.0;
             self.gain = @min(min_target, 1.0 - release * (1.0 - self.gain));
-            const read_idx = (self.frame_counter - 1 - lookahead_frames) % cap;
             buf[i] = self.delay[0][read_idx] * self.gain;
             buf[i + 1] = self.delay[1][read_idx] * self.gain;
         }
@@ -273,10 +320,8 @@ pub const Limiter = struct {
     /// Recomputed from the live param each call rather than cached, same as
     /// every other value derived from a sanitized param here.
     pub fn latencyFrames(self: *const Limiter) u32 {
-        const lookahead_ms = dsp.sanitizeParam(self.lookahead_ms, 0.0, max_lookahead_ms, 0.0);
-        const lookahead: u32 = @intFromFloat(lookahead_ms * 0.001 * self.sample_rate);
-        const true_peak = dsp.sanitizeParam(self.true_peak, 0.0, 1.0, 0.0) >= 0.5;
-        return lookahead + if (true_peak) @as(u32, tp_frames) else 0;
+        const delay = if (self.render_delay) |*render| render.fixed else self.detector(self.lookahead_ms, self.true_peak);
+        return @intCast(delay.window + @as(usize, if (delay.true_peak) tp_frames else 0));
     }
 
     pub const device = dsp.deviceOf(@This());

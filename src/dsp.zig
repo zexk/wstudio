@@ -88,4 +88,5 @@ const std = @import("std");
 
 test {
     std.testing.refAllDecls(@This());
+    _ = @import("dsp/step_grid_ops.zig");
 }

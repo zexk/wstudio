@@ -100,6 +100,19 @@ fn synthEditorApp() !App {
     return app;
 }
 
+test ":capture-midi times stopped notes through tempo changes" {
+    var app = try pianoRollApp();
+    defer app.deinit();
+    try app.session.project.setTempoPoint(.{ .beat = 1, .bpm = 60 });
+    app.tick(100 * std.time.ns_per_s);
+    app.rememberMidiNote(0, 60, 127, 99 * std.time.ns_per_s, 0, false);
+    app.rememberMidiNote(0, 64, 127, 100 * std.time.ns_per_s, 0, false);
+    commands.run(&app, "capture-midi");
+    const pp = &app.session.racks.items[0].pattern_player.?;
+    try std.testing.expect(pp.noteAt(60, 0) != null);
+    try std.testing.expect(pp.noteAt(64, 1.5) != null);
+}
+
 test ":capture-midi recovers stopped and rolling notes as one undoable edit" {
     var app = try pianoRollApp();
     defer app.deinit();
@@ -505,6 +518,51 @@ test "renderBounce honors a nonzero start_frame and restores transport position"
     try std.testing.expectEqual(@as(u64, 12345), app.session.engine.transport.position_frames);
 }
 
+test "transport end and bounce include every frame of a rendered pattern" {
+    var app = try App.init(std.testing.allocator, std.Io.failing);
+    defer app.deinit();
+    try app.session.setInstrument(0, .audio);
+    app.session.racks.items[0].rendered_loop = true;
+    const samples = try app.allocator.alloc(f32, 96_001);
+    defer app.allocator.free(samples);
+    @memset(samples, 0.25);
+    const id = try app.session.project.addAudioSource("flattened", 48_000, 1, samples);
+    try app.session.arrangement.lane(0).?.place(app.allocator, ws.Clip.initAudio(0, 128, .{
+        .source_id = id,
+        .source_start_frame = 0,
+        .source_length_frames = samples.len,
+    }));
+    app.session.syncTrackAudio(0);
+    try std.testing.expectEqual(samples.len, ws.bounce.range(&app.session, 0).content_frames);
+    try std.testing.expectEqual(17, app.displayPositionFrames(samples.len + 17));
+    app.applyAction(.goto_end, 0);
+    app.session.engine.drainControls();
+    try std.testing.expectEqual(samples.len, app.session.engine.transport.position_frames);
+}
+
+test "transport end follows song clips and pending tempo edits" {
+    var app = try testApp();
+    defer app.deinit();
+    try app.session.arrangement.lane(0).?.place(app.allocator, try ws.Clip.initMelodic(app.allocator, 256, 32, &.{}, 1));
+    app.session.setSongMode(true);
+    try std.testing.expect(app.apiSetTempo(60));
+    app.applyAction(.goto_end, 0);
+    app.session.engine.drainControls();
+    try std.testing.expectEqual(9 * 48_000, app.session.engine.transport.position_frames);
+}
+
+test "pattern-mode transport position readout wraps in beats across tempo changes" {
+    var app = try testApp();
+    defer app.deinit();
+    commands.run(&app, "tempo-point 1 60");
+    app.session.engine.drainControls();
+    const length = app.contentBeats();
+    const project = &app.session.project;
+    try std.testing.expectEqual(0, app.displayPositionFrames(project.framesAtBeat(length * 2)));
+    try std.testing.expectEqual(24_000, app.displayPositionFrames(project.framesAtBeat(length + 1)));
+    try std.testing.expectEqual(72_000, app.displayPositionFrames(project.framesAtBeat(length * 2 + 2)));
+}
+
 test "pattern-mode transport position readout wraps at the content length" {
     var app = try testApp();
     defer app.deinit();
@@ -524,6 +582,42 @@ test "pattern-mode transport position readout wraps at the content length" {
     try std.testing.expectEqual(loop_frames + fpb, display.position_frames);
     try std.testing.expectEqual(@as(f64, 77), display.currentTempo());
     try std.testing.expectEqual(@as(u8, 7), display.currentMeter().numerator);
+}
+
+test "pattern millisecond timing keeps a strum across a tempo point" {
+    var app = try pianoRollApp();
+    defer app.deinit();
+    try app.session.project.setTempoPoint(.{ .beat = 1, .bpm = 60 });
+    const pp = &app.session.racks.items[0].pattern_player.?;
+    for ([_]u7{ 60, 64, 67 }) |key| pp.addNote(.{ .pitch = key, .start_beat = 0.9, .duration_beat = 0.5 });
+    commands.run(&app, "strum 100");
+    try std.testing.expect(pp.noteAt(60, 0.9) != null);
+    try std.testing.expect(pp.noteAt(64, 1.05) != null);
+    try std.testing.expect(pp.noteAt(67, 1.15) != null);
+}
+
+test "pattern millisecond timing places grace notes on both sides of a tempo change" {
+    var app = try pianoRollApp();
+    defer app.deinit();
+    try app.session.project.setTempoPoint(.{ .beat = 1, .bpm = 60 });
+    const pp = &app.session.racks.items[0].pattern_player.?;
+    pp.addNote(.{ .pitch = 60, .start_beat = 1.15, .duration_beat = 0.5 });
+    commands.run(&app, "flam -100 2");
+    try std.testing.expect(pp.noteAt(60, 1.05) != null);
+    const first = pp.noteAt(60, 0.9) orelse return error.MissingGraceNote;
+    try std.testing.expectApproxEqAbs(0.15, first.duration_beat, 1e-9);
+}
+
+test "pattern millisecond timing starts from the linked clip" {
+    var app = try pianoRollApp();
+    defer app.deinit();
+    try app.session.project.setTempoPoint(.{ .beat = 1, .bpm = 60 });
+    const pp = &app.session.racks.items[0].pattern_player.?;
+    pp.addNote(.{ .pitch = 60, .start_beat = 0, .duration_beat = 0.5 });
+    try app.session.stampClipAtTick(0, 64);
+    app.piano_clip_link = .{ .track = 0, .start_tick = 64 };
+    commands.run(&app, "flam 100");
+    try std.testing.expect(pp.noteAt(60, 0.1) != null);
 }
 
 test ":humanize jitters the cursor track's pattern and is undoable" {
@@ -854,7 +948,7 @@ test "finishRecording creates one audio source and region from synthetic capture
     app.recording_active_len = 1;
     app.recording_active_buf[0] = 1;
     try app.recording_accum.appendSlice(app.allocator, &[_]f32{ 0.1, 0.2, 0.3, 0.4, 0.5 });
-    app.arr_cursor_bar = 2;
+    app.recording_cursor_tick = 64;
 
     app.finishRecording();
 
@@ -947,6 +1041,67 @@ test "punch recording trims queued input by capture frames" {
     try std.testing.expectEqualSlices(f32, &.{ 4, 5, 6, 7 }, app.recording_accum.items);
 }
 
+fn checkPunchDropout(gap: enum { leading, trailing, overflow }) !void {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const trailing = gap != .leading;
+    var app = try testApp();
+    defer app.deinit();
+    app.io = std.testing.io;
+    try app.session.setInstrument(1, .audio);
+    app.session.project.tempo_bpm = 60.0 * @as(f64, @floatFromInt(app.session.project.sample_rate));
+    app.recording_active_buf[0] = 1;
+    app.recording_active_len = 1;
+    app.recording_punch_start_bar = 1;
+    app.recording_punch_end_bar = 2;
+    app.input_monitor = .on;
+    app.audio_input.stopped = .alsa;
+    const nonce: u64 = @truncate(@as(u96, @bitCast(std.Io.Clock.real.now(app.io).nanoseconds)));
+    const take = try @import("../ui/recording_take.zig").RecordingTake.start(app.io, nonce, 48_000, 2);
+    defer take.discard();
+    app.recording_take = take;
+
+    // Monitoring started 90 frames ago. Only [94, 98) belongs to this take.
+    var block: ws.audio_input.CaptureBlock = .{ .frames = if (trailing) 5 else 2, .start_frame = 90 };
+    @memset(&block.samples, 0.25);
+    try std.testing.expect(app.audio_input.alsa.queue.push(block));
+    if (gap == .overflow) {
+        // The helper has no PCM handle or thread. Only its final clock
+        // survives a full capture queue and a full dropout queue.
+        app.input_monitor = .off;
+        app.audio_input.active = .alsa;
+        app.audio_input.alsa.next_frame = 100;
+    } else if (trailing) {
+        try std.testing.expect(app.audio_input.alsa.dropouts.push(.{ .start_frame = 95, .frames = 5 }));
+    } else {
+        try std.testing.expect(app.audio_input.alsa.dropouts.push(.{ .start_frame = 92, .frames = 4 }));
+        block.start_frame = 96;
+        try std.testing.expect(app.audio_input.alsa.queue.push(block));
+    }
+    app.finishRecording();
+    const audio = app.session.arrangement.lane(1).?.clips.items[0].content.audio;
+    const source = app.session.project.audioSource(audio.source_id).?;
+    const status = app.status_buf[0..app.status_len];
+    if (trailing) {
+        try std.testing.expectEqualSlices(f32, &.{ 0.25, 0.25, 0, 0, 0, 0, 0, 0 }, source.samples);
+        try std.testing.expect(std.mem.indexOf(u8, status, "dropout 3 frames at frame 1") != null);
+    } else {
+        try std.testing.expectEqualSlices(f32, &.{ 0, 0, 0, 0, 0.25, 0.25, 0.25, 0.25 }, source.samples);
+        try std.testing.expect(std.mem.indexOf(u8, status, "dropout 2 frames at frame 0") != null);
+    }
+}
+
+test "input recording pads a dropout at punch-out and reports take-relative frames" {
+    try checkPunchDropout(.trailing);
+}
+
+test "input recording pads a dropout at punch-in without sliding later audio" {
+    try checkPunchDropout(.leading);
+}
+
+test "input recording pads the last gap when the dropout queue was also full" {
+    try checkPunchDropout(.overflow);
+}
+
 test "input monitor keeps draining without reporting input dropouts on a resampled take" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var app = try testApp();
@@ -1012,6 +1167,41 @@ fn failTakeHeader(_: ?*anyopaque, _: std.Io.File, _: []const u8, _: []const []co
     return error.NoSpaceLeft;
 }
 
+test "recording keeps every lane unchanged when the last loop pass cannot become a source" {
+    var app = try testApp();
+    defer app.deinit();
+    app.io = std.testing.io;
+    try app.session.setInstrument(1, .audio);
+    const project = &app.session.project;
+    // Leave room for just one more source ID in a two-pass take.
+    try project.addAudioSourceWithId(std.math.maxInt(u32) - 1, "original", 48_000, 1, &.{0.5});
+    const nonce: u64 = @truncate(@as(u96, @bitCast(std.Io.Clock.real.now(app.io).nanoseconds)));
+    const take = try @import("../ui/recording_take.zig").RecordingTake.start(app.io, nonce, 48_000, 2);
+    defer take.discard();
+    app.recording_take = take;
+    const samples = try app.allocator.alloc(f32, 96_001 * 2);
+    defer app.allocator.free(samples);
+    @memset(samples, 0.25);
+    try app.recording_take.?.appendAt(0, samples, 48_000);
+    app.recording_active_buf[0] = 1;
+    app.recording_active_len = 1;
+    app.recording_loop_start_bar = 0;
+    app.recording_loop_end_bar = 1;
+    app.dirty = false;
+    app.finishRecording();
+    const status = app.status_buf[0..app.status_len];
+    try std.testing.expect(std.mem.indexOf(u8, status, take.pathSlice()) != null);
+    try std.testing.expectEqual(0, app.session.arrangement.lane(1).?.clips.items.len);
+    try std.testing.expectEqual(1, project.audio_sources.items.len);
+    try std.testing.expectEqual(0, app.history.undo_stack.items.len);
+    try std.testing.expect(!app.dirty);
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(app.io, take.pathSlice(), app.allocator, .limited(1 << 20));
+    defer app.allocator.free(bytes);
+    const parsed = try ws.wav.parseInterleavedAlloc(app.allocator, bytes);
+    defer app.allocator.free(parsed.samples);
+    try std.testing.expectEqualSlices(f32, samples, parsed.samples);
+}
+
 test "recording keeps a partial recovery WAV and reports late write and sync failures" {
     for ([_]bool{ true, false }) |fail_sync| {
         var app = try testApp();
@@ -1068,6 +1258,9 @@ test "API stop cancels a queued or running count-in and restores the punch loop"
             engine.process(&out);
             try std.testing.expect(engine.uiSnapshot().pre_rolling);
             try std.testing.expect(!engine.transport.loop_enabled);
+            try std.testing.expect(app.apiSetTempo(60));
+            engine.process(&out);
+            try std.testing.expect(!engine.transport.loop_enabled);
         }
         try std.testing.expectEqual(1, app.recording_pending_len);
         app.apiStop();
@@ -1077,6 +1270,7 @@ test "API stop cancels a queued or running count-in and restores the punch loop"
         try std.testing.expect(app.recording_punch_start_bar == null);
         try std.testing.expect(app.recording_punch_end_bar == null);
         try std.testing.expect(engine.transport.loop_enabled);
+        try std.testing.expectEqual(app.session.project.frameAtBar(2), engine.transport.loop_end_frames);
         app.apiPlay();
         engine.process(&out);
         app.tick(1);
@@ -1162,6 +1356,57 @@ test "recording places the same take on every armed audio track beyond 32" {
         try std.testing.expectEqual(1, clips.len);
         try std.testing.expectEqual(app.session.project.audio_sources.items[0].id, clips[0].content.audio.source_id);
     }
+    history.doUndo(&app);
+    for (3..36) |ti| try std.testing.expectEqual(0, app.session.arrangement.lane(ti).?.clips.items.len);
+    history.doRedo(&app);
+    for (3..36) |ti| try std.testing.expectEqual(1, app.session.arrangement.lane(ti).?.clips.items.len);
+}
+
+test "master automation marks a recorded pass dirty while the manual fader stays temporary" {
+    var app = try testApp();
+    defer app.deinit();
+    app.session.setSongMode(true);
+    app.dirty = false;
+    app.apiSetMasterGainDb(-3);
+    try std.testing.expect(!app.dirty);
+    app.session.automation_record_mode = .write;
+    app.apiSetMasterGainDb(-4);
+    try std.testing.expect(!app.dirty);
+    try std.testing.expect(app.session.engine.send(.play));
+    var block: [256]types.Sample = undefined;
+    app.session.engine.process(&block);
+    app.apiSetMasterGainDb(-6);
+    try std.testing.expectEqual(1, app.session.mix_automation.items.len);
+    try std.testing.expectEqual(-6, app.session.mix_automation.items[0].points[0].value);
+    try std.testing.expect(app.dirty);
+}
+
+test "loop recording queues the seek and count-in together or leaves nothing armed" {
+    for ([_]bool{ false, true }) |one_slot| {
+        var app = try testApp();
+        defer app.deinit();
+        try app.session.setInstrument(1, .audio);
+        app.session.toggleArm(1);
+        app.session.setSongMode(true);
+        app.apiSetLoop(true, 1, 2);
+        app.resample_source = .master;
+        const engine = app.session.engine;
+        var out: [8]f32 = undefined;
+        engine.process(&out);
+        while (engine.send(.{ .set_master_gain = 1 })) {}
+        if (one_slot) _ = engine.commands.pop();
+        app.applyAction(.toggle_play, 0);
+        engine.process(&out);
+        try std.testing.expectEqual(one_slot, engine.uiSnapshot().pre_rolling);
+        if (one_slot) {
+            try std.testing.expectEqual(1, app.recording_pending_len);
+            try std.testing.expectEqual(app.session.project.frameAtBar(1), engine.transport.position_frames);
+        } else {
+            try std.testing.expectEqual(0, app.recording_pending_len);
+            try std.testing.expect(app.recording_loop_start_bar == null);
+            try std.testing.expectEqual(0, engine.transport.position_frames);
+        }
+    }
 }
 
 test "resample records the first playing block and excludes stopped callbacks" {
@@ -1172,8 +1417,11 @@ test "resample records the first playing block and excludes stopped callbacks" {
     app.session.toggleArm(1);
     app.resample_source = .master;
     app.count_in_bars = 0;
+    app.arr_cursor_bar = 2;
     const engine = app.session.engine;
     app.applyAction(.toggle_play, 0);
+    app.arr_grid = .eighth;
+    app.arr_cursor_bar = 5;
     engine.monitorInput(&.{ 0.1, 0.2 });
     var out: [4]f32 = undefined;
     engine.process(&out);
@@ -1185,8 +1433,9 @@ test "resample records the first playing block and excludes stopped callbacks" {
     app.applyAction(.toggle_play, 1);
     engine.process(&out);
     app.tick(1);
-    const audio = app.session.arrangement.lane(1).?.clips.items[0].content.audio;
-    const source = app.session.project.audioSource(audio.source_id).?;
+    const clip = app.session.arrangement.lane(1).?.clips.items[0];
+    try std.testing.expectEqual(64, clip.start_tick);
+    const source = app.session.project.audioSource(clip.content.audio.source_id).?;
     try std.testing.expectEqualSlices(f32, &.{ 0.1, 0.1, 0.2, 0.2, 0.3, 0.3, 0.4, 0.4 }, source.samples);
 }
 
@@ -1235,14 +1484,16 @@ test ":flatten replaces a MIDI rack with its rendered audio and remains undoable
         .render = Render.call,
         .ctx = app.session.engine,
     };
+    commands.run(&app, "tempo-point 1 60");
+    app.session.engine.drainControls();
     try backend.start(threaded.io());
     defer backend.stop();
     try app.session.setInstrument(0, .poly_synth);
     app.bounce_tail_seconds = 2;
     app.session.racks.items[0].pattern_player.?.addNote(.{
         .pitch = 60,
-        .start_beat = 0,
-        .duration_beat = 1,
+        .start_beat = 3.5,
+        .duration_beat = 0.25,
         .velocity = 1,
     });
 
@@ -1253,7 +1504,9 @@ test ":flatten replaces a MIDI rack with its rendered audio and remains undoable
     const clips = app.session.arrangement.lane(0).?.clips.items;
     try std.testing.expectEqual(@as(usize, 1), clips.len);
     const source = app.session.project.audioSource(clips[0].content.audio.source_id).?;
-    try std.testing.expect(std.mem.indexOfNone(f32, source.samples, &.{0}) != null);
+    try std.testing.expectEqual(168_000 * engine_mod.channels, source.samples.len);
+    try std.testing.expect(std.mem.max(f32, source.samples[144_000 * engine_mod.channels ..][0..4096]) > 0.001);
+    try std.testing.expectEqual(168_000, ws.bounce.range(&app.session, 0).content_frames);
 
     history.doUndo(&app);
     try std.testing.expect(app.session.racks.items[0].instrument == .poly_synth);
@@ -2063,6 +2316,21 @@ test "gN adds a blank pattern on both step grids, undone in one step" {
     try std.testing.expect(dm.stepActive(0, 0));
 }
 
+test ":slice with a beat count follows tempo changes and rejects excess beats" {
+    var app = try slicerGridApp();
+    defer app.deinit();
+    const sl = app.slicerInst();
+    const samples = try app.allocator.alloc(f32, 96_000);
+    @memset(samples, 0.1);
+    sl.setSamples(samples, "loop");
+    try app.session.project.setTempoPoint(.{ .beat = 1, .bpm = 60 });
+    commands.run(&app, "slice 4 2");
+    try std.testing.expectEqual(4, sl.slice_count);
+    try std.testing.expectEqual(0.75, sl.slices[3].end_norm);
+    commands.run(&app, "slice 2 3");
+    try std.testing.expectEqual(4, sl.slice_count);
+}
+
 test ":slice with a beat count leaves the clip's tail out" {
     var app = try slicerGridApp();
     defer app.deinit();
@@ -2108,6 +2376,10 @@ test ":bounce-stems renders across ticks, blocks edits and cancels cleanly" {
     _ = try app.session.addTrack("two");
     try app.session.setInstrument(1, .poly_synth);
     app.session.project.tracks.items[1].soloed = true;
+    const group = try app.session.addGroup("keys");
+    app.session.assignTrackGroup(1, group);
+    app.session.setGroupSoloed(group, true);
+    app.session.racks.items[1].pattern_player.?.addNote(.{ .pitch = 60, .start_beat = 0, .duration_beat = 0.5 });
 
     var cmd_buf: [256]u8 = undefined;
     const cmd = try std.fmt.bufPrint(&cmd_buf, "bounce-stems .zig-cache/tmp/{s}/stems", .{tmp.sub_path});
@@ -2125,8 +2397,13 @@ test ":bounce-stems renders across ticks, blocks edits and cancels cleanly" {
     var first: [96]u8 = undefined;
     var stem_buf: [64]u8 = undefined;
     const name = try std.fmt.bufPrint(&first, "stems/{s}.wav", .{ws.bounce.stemName(&stem_buf, app.session.project.tracks.items[0].name, 0)});
-    try tmp.dir.access(threaded.io(), name, .{});
-    try tmp.dir.access(threaded.io(), "stems/2-two.wav", .{});
+    for ([_][]const u8{ name, "stems/2-two.wav" }, 0..) |stem, i| {
+        const bytes = try tmp.dir.readFileAlloc(threaded.io(), stem, app.allocator, .limited(4 << 20));
+        defer app.allocator.free(bytes);
+        const parsed = try ws.wav.parseInterleavedAlloc(app.allocator, bytes);
+        defer app.allocator.free(parsed.samples);
+        try std.testing.expectEqual(i == 1, std.mem.max(f32, parsed.samples) > 0.001);
+    }
 
     // Long enough that one tick can't finish it; esc drops the partial file.
     app.bounce_tail_seconds = 60 * 60;
@@ -2137,6 +2414,9 @@ test ":bounce-stems renders across ticks, blocks edits and cancels cleanly" {
     app.handleKey(.escape, 0);
     try std.testing.expect(app.stem_job == null);
     try std.testing.expect(!app.session.engine.bounce_active.load(.acquire));
+    try std.testing.expect(app.session.groups[group].?.soloed);
+    try std.testing.expect(app.session.engine.groups[group].soloed);
+    try std.testing.expect(app.session.engine.trackAt(1).soloed);
     try std.testing.expectError(error.FileNotFound, tmp.dir.access(threaded.io(), name, .{}));
     var tmp_name: [104]u8 = undefined;
     try std.testing.expectError(error.FileNotFound, tmp.dir.access(threaded.io(), try std.fmt.bufPrint(&tmp_name, "{s}.tmp", .{name}), .{}));

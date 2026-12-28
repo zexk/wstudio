@@ -47,6 +47,22 @@ pub fn TapFadeFor(comptime T: type) type {
     };
 }
 
+/// During a bounce the dry signal and its mix value travel together,
+/// including through sections with a fully dry mix.
+pub fn RenderMix(comptime len: usize) type {
+    return struct {
+        saved: f32,
+        values: [len]f32 = @splat(0),
+
+        pub fn push(self: *@This(), pos: usize, mix: f32) f32 {
+            const index = pos % len;
+            const delayed = self.values[index];
+            self.values[index] = mix;
+            return delayed;
+        }
+    };
+}
+
 /// A pole at 1 holds the last sample as DC forever. Stop at 20 Hz,
 /// the bottom of the audible range, even at maximum damping.
 pub fn maxDamping(sample_rate: u32) f32 {

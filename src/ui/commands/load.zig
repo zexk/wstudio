@@ -711,15 +711,16 @@ pub fn cmdSlice(app: *App, args: []const u8) void {
         app.setStatus("slice: usage :slice <1-{d}> [beats]", .{Slicer.max_slices});
         return;
     }
-    const clip_beats = @as(f64, @floatFromInt(sl.samples.len)) / @as(f64, @floatFromInt(sl.sample_rate)) * app.session.project.tempo_bpm / 60.0;
+    const seconds = @as(f64, @floatFromInt(sl.samples.len)) / @as(f64, @floatFromInt(sl.sample_rate));
+    const clip_beats = app.session.project.beatAtSeconds(seconds);
     // A render's length rounds to whole frames, so its own beat count can
     // land a hair past the end.
     if (beats) |b| if (b > clip_beats + 0.01) {
-        app.setStatus("slice: clip is only {d:.2} beats at {d:.1} BPM", .{ clip_beats, app.session.project.tempo_bpm });
+        app.setStatus("slice: clip is only {d:.2} beats", .{clip_beats});
         return;
     };
     history.recordSlicerLayout(app, track);
-    sl.sliceSpan(@intCast(@min(n, Slicer.max_slices)), if (beats) |b| @floatCast(b / clip_beats) else 1.0);
+    sl.sliceSpan(@intCast(@min(n, Slicer.max_slices)), if (beats) |b| @floatCast(app.session.project.secondsAtBeat(b) / seconds) else 1.0);
     clampSlicerCursor(app, sl);
     app.dirty = true;
     if (beats) |b| app.setStatus("sliced the first {d} beats into {d}", .{ b, sl.slice_count }) else app.setStatus("sliced into {d}", .{sl.slice_count});

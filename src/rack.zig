@@ -353,7 +353,7 @@ pub const FxUnit = struct {
     /// Runs the payload, crossfading against the dry input while `wet` is
     /// travelling between bypassed and active. A settled bypass returns
     /// without touching the buffer or the payload at all.
-    fn processBlock(self: *FxUnit, buf: []types.Sample) void {
+    fn processBlock(self: *FxUnit, buf: []types.Sample, frame_offset: u32) void {
         self.pending_xover = null;
         const target: f32 = if (self.bypassed) 0.0 else 1.0;
         if (!std.math.isFinite(self.wet)) self.wet = target;
@@ -362,7 +362,7 @@ pub const FxUnit = struct {
                 if (self.payload == .sidechain) self.payload.sidechain.reset();
                 return;
             }
-            self.withModulation(.render, buf);
+            self.withModulation(.render, buf, frame_offset);
             return;
         }
         // Fading: keep a dry copy to blend against. Chunked so the copy is
@@ -381,7 +381,7 @@ pub const FxUnit = struct {
             if (detector) |d| {
                 self.payload.sidechain.detector = if (d.len == buf.len) d[off..][0..len] else null;
             }
-            self.withModulation(.render, slice);
+            self.withModulation(.render, slice, frame_offset +| @as(u32, @intCast(off / 2)));
             var f: usize = 0;
             while (f + 1 < len) : (f += 2) {
                 self.wet = if (target > self.wet)
@@ -401,7 +401,7 @@ pub const FxUnit = struct {
 
     /// Delay compensation must see the same effective knobs as rendering.
     /// Both calls run on the audio thread and restore the saved controls.
-    fn withModulation(self: *FxUnit, comptime action: enum { render, latency }, buf: []types.Sample) if (action == .render) void else u32 {
+    fn withModulation(self: *FxUnit, comptime action: enum { render, latency }, buf: []types.Sample, frame_offset: u32) if (action == .render) void else u32 {
         const max_params = 256;
         var modded_idx: [max_params]u16 = undefined;
         var modded_base: [max_params]f32 = undefined;
@@ -441,11 +441,8 @@ pub const FxUnit = struct {
             fx_params.setParamAbsolute(&self.payload, idx, value);
         }
 
-        const result = if (action == .latency) self.payload.device().latencyFrames() else switch (self.payload) {
-            .clap => |v| v.device().process(buf),
-            .vst3 => |v| v.device().process(buf),
-            inline else => |*v| v.processBlock(buf),
-        };
+        const payload = self.payload.device();
+        const result = if (action == .latency) payload.latencyFrames() else payload.processAt(buf, frame_offset);
 
         // Twice, because a setter can clamp against a sibling field that is
         // still holding *its* modulated value on the first pass - the same
@@ -479,6 +476,7 @@ pub const FxUnit = struct {
 
     fn reset(self: *FxUnit) void {
         self.pending_xover = null;
+        self.setBypassed(self.bypassed);
         self.payload.device().reset();
     }
 
@@ -495,7 +493,7 @@ pub const FxUnit = struct {
         // compensate for a unit that is not running.
         if (self.bypassed and self.wet == 0.0) return 0;
         if (self.mod_bus != null and self.mod_bus.?.count != 0 and self.latencyTarget() != null)
-            return self.withModulation(.latency, &.{});
+            return self.withModulation(.latency, &.{}, 0);
         return self.payload.device().latencyFrames();
     }
 
@@ -573,7 +571,13 @@ pub const FxUnit = struct {
         .process = struct {
             fn call(ptr: *anyopaque, buf: []types.Sample) void {
                 const self: *FxUnit = @ptrCast(@alignCast(ptr));
-                self.processBlock(buf);
+                self.processBlock(buf, 0);
+            }
+        }.call,
+        .process_at = struct {
+            fn call(ptr: *anyopaque, buf: []types.Sample, frame_offset: u32) void {
+                const self: *FxUnit = @ptrCast(@alignCast(ptr));
+                self.processBlock(buf, frame_offset);
             }
         }.call,
         .reset = struct {
@@ -1158,6 +1162,25 @@ test "removing an FX unit does not hand its identity to a survivor" {
     // A unit added afterwards must not inherit the dead id either.
     const added = try fx.insert(std.testing.allocator, 1, .delay, 48_000);
     try std.testing.expect(added.instance_id != dead_id);
+}
+
+test "rack auto-pan follows tempo changes inside blocks and automation slices" {
+    var transport: Transport = .{ .sample_rate = 8, .tempo_bpm = 120, .playing = true };
+    transport.setTempoPoint(.{ .beat = 1, .bpm = 60 });
+    var fx: Fx = .{};
+    defer fx.deinit(std.testing.allocator);
+    const unit = try fx.insert(std.testing.allocator, 0, .auto_pan, 8);
+    fx.attachTransport(&transport);
+    const dev = unit.device();
+    var whole = [_]f32{ 1, 1 } ** 8;
+    var split = whole;
+    dev.process(&whole);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), unit.payload.auto_pan.lfo.phase, 1e-6);
+    dev.reset();
+    dev.processAt(split[0..6], 0);
+    dev.processAt(split[6..], 3);
+    try std.testing.expectEqualSlices(f32, &whole, &split);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), unit.payload.auto_pan.lfo.phase, 1e-6);
 }
 
 test "rack FX consumes modulation for its stable instance only" {

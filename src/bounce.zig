@@ -15,6 +15,8 @@ pub const Range = struct {
     start_frame: u64,
     total_frames: u64,
     has_loop_region: bool,
+    /// Repeat the pattern's tempo map while warming up its effects.
+    repeat_frames: u64 = 0,
     /// Frames of actual musical content, before the trailing `tail_seconds`
     /// padding `range()` adds for FX decay - see `writeWav`'s use of this to
     /// stop the transport once content ends. Equal to `total_frames` when
@@ -49,6 +51,17 @@ pub fn stemName(buf: []u8, name: []const u8, index: usize) []const u8 {
     return buf[0..len];
 }
 
+/// The offline owner can switch all solos without overflowing the realtime
+/// command queue. A soloed bus would otherwise mix into every stem.
+pub fn soloStem(session: *Session, selected: ?usize) void {
+    const engine = session.engine;
+    engine.drainControls();
+    for (session.project.tracks.items, 0..) |track, i|
+        engine.trackAt(@intCast(i)).soloed = if (selected) |solo| i == solo else track.soloed;
+    for (&session.groups, &engine.groups) |group, *bus|
+        bus.soloed = selected == null and group != null and group.?.soloed;
+}
+
 pub fn contentBeats(session: *const Session) f64 {
     var max_beats: f64 = 0;
     for (0..session.racks.items.len) |track| max_beats = @max(max_beats, trackContentBeats(session, track));
@@ -66,17 +79,27 @@ pub fn trackContentBeats(session: *const Session, track: usize) f64 {
     };
 }
 
+pub fn contentFrames(session: *const Session) u64 {
+    const beats = if (session.song_mode) time_grid.tickToBeat(session.arrangement.lengthTicks()) else contentBeats(session);
+    var end = session.project.framesAtBeat(beats);
+    // Frozen and flattened loops play to the source boundary. Going through
+    // ticks or even fractional beats can lose their last frame.
+    for (session.racks.items, 0..) |rack, i| {
+        if (!rack.rendered_loop) continue;
+        const lane = session.engine.trackAt(@intCast(i)).audio_lane orelse continue;
+        for (lane.regions) |region| end = @max(end, region.end_frame);
+    }
+    return end;
+}
+
 pub fn range(session: *const Session, tail_seconds: f32) Range {
     const loop = session.engine.loopSelection();
     const has_loop_region = loop.enabled and loop.end_frames > loop.start_frames;
     const start_frame: u64 = if (has_loop_region) loop.start_frames else 0;
-    const content_frames: u64 = if (has_loop_region) loop.end_frames - loop.start_frames else blk: {
-        const max_beats = if (session.song_mode)
-            @max(1.0, time_grid.tickToBeat(session.arrangement.lengthTicks()))
-        else
-            @max(1.0, contentBeats(session));
-        break :blk session.project.framesAtBeat(max_beats);
-    };
+    const content_frames: u64 = if (has_loop_region)
+        loop.end_frames - loop.start_frames
+    else
+        @max(session.project.framesAtBeat(1), contentFrames(session));
     return .{
         .start_frame = start_frame,
         .total_frames = content_frames +| types.secondsToFrames(tail_seconds, session.project.sample_rate),
@@ -122,6 +145,69 @@ pub fn writeEncoded(
     while (run.next(&block)) |samples| try encoder.writeSamples(samples);
 }
 
+const ParameterRange = struct {
+    initial: ?f32 = null,
+    maximum: ?f32 = null,
+};
+
+/// Offline ownership lets us inspect the published curves before processing.
+fn parameterRange(session: *const Session, ti: usize, instance: u32, param: u32, beat: f64) ParameterRange {
+    const engine = session.engine;
+    var result: ParameterRange = .{};
+    for (&engine.automation[ti].synth_slots) |*slot| {
+        if (!slot.active.load(.acquire) or slot.instance_id.load(.acquire) != instance or slot.param_id.load(.acquire) != param) continue;
+        result.initial = slot.curve.valueAt(beat);
+        for (slot.curve.points) |point| result.maximum = @max(result.maximum orelse point.value, point.value);
+    }
+    for (&engine.controllers) |maybe| {
+        const ctrl = maybe orelse continue;
+        for (ctrl.targets) |target| {
+            const t = target orelse continue;
+            if (t.track != ti or t.instance_id != instance or t.param_id != param) continue;
+            result.initial = t.valueFor(ctrl.valueAt(beat));
+            result.maximum = @max(result.maximum orelse t.hi, t.hi);
+        }
+    }
+    // A synth modulation row can move a parameter through its full range.
+    const rack = session.racks.items[ti];
+    if (rack.instrument == .poly_synth) {
+        for (&rack.instrument.poly_synth.mod_matrix) |row| {
+            if (row.fx_instance_id == instance and row.dest == param and row.source != .none) result.maximum = std.math.floatMax(f32);
+        }
+    }
+    return result;
+}
+
+fn prepareLatency(session: *Session, start_frame: u64) void {
+    const beat = session.engine.transport.beatsAtFrames(start_frame);
+    for (session.racks.items, 0..) |rack, ti| {
+        for (rack.fx.units.items) |unit| switch (unit.payload) {
+            .limiter => |*lim| {
+                const lookahead = parameterRange(session, ti, unit.instance_id, 2, beat).maximum;
+                const true_peak = parameterRange(session, ti, unit.instance_id, 3, beat).maximum;
+                if (lookahead != null or true_peak != null)
+                    lim.prepareRender(lookahead orelse lim.lookahead_ms, true_peak orelse lim.true_peak);
+            },
+            inline .sat, .tape => |*effect, kind| {
+                const mix_id = if (kind == .sat) 2 else 4;
+                if (parameterRange(session, ti, unit.instance_id, mix_id, beat).maximum != null)
+                    effect.render_mix = .{ .saved = effect.mix };
+            },
+            .pitch_shift => |*pitch| {
+                var initial: [4]?f32 = undefined;
+                var automated = false;
+                for (&initial, 0..) |*value, param| {
+                    const control = parameterRange(session, ti, unit.instance_id, @intCast(param), beat);
+                    value.* = control.initial;
+                    automated = automated or control.maximum != null;
+                }
+                if (automated) pitch.prepareRender(initial);
+            },
+            else => {},
+        };
+    }
+}
+
 /// One offline render in progress: the transport state to put back, and how
 /// far through the range we are. Shared by every `write*` below so the tail
 /// rule and the restore live in one place.
@@ -131,6 +217,8 @@ const RenderRun = struct {
     was_playing: bool,
     saved_pos: u64,
     was_looping: bool,
+    saved_loop_start: u64,
+    saved_loop_end: u64,
     frames_left: u64,
     frames_rendered: u64 = 0,
     content_left: u64,
@@ -142,17 +230,24 @@ const RenderRun = struct {
         engine.drainControls();
         resetDevices(session);
         engine.limiter.reset();
+        prepareLatency(session, bounce_range.start_frame);
         var run: RenderRun = .{
             .session = session,
             .isolated_track = isolated_track,
             .was_playing = engine.transport.playing,
             .saved_pos = engine.transport.position_frames,
             .was_looping = engine.transport.loop_enabled,
+            .saved_loop_start = engine.transport.loop_start_frames,
+            .saved_loop_end = engine.transport.loop_end_frames,
             .frames_left = bounce_range.total_frames,
             .content_left = bounce_range.content_frames,
             .discard_frames = 0,
         };
-        engine.transport.loop_enabled = false;
+        engine.transport.loop_enabled = bounce_range.repeat_frames != 0;
+        if (engine.transport.loop_enabled) {
+            engine.transport.loop_start_frames = bounce_range.start_frame;
+            engine.transport.loop_end_frames = bounce_range.start_frame +| bounce_range.repeat_frames;
+        }
         engine.transport.seekFrames(bounce_range.start_frame);
         engine.transport.play();
         engine.prepareLatencyAutomation(engine.transport.positionBeats());
@@ -207,6 +302,8 @@ const RenderRun = struct {
         engine.limiter.reset();
         engine.transport.seekFrames(self.saved_pos);
         engine.transport.loop_enabled = self.was_looping;
+        engine.transport.loop_start_frames = self.saved_loop_start;
+        engine.transport.loop_end_frames = self.saved_loop_end;
         if (self.was_playing) engine.transport.play() else engine.transport.stop();
     }
 };
@@ -385,6 +482,286 @@ test "export preserves WAV and encoded destinations on a late disk error" {
             else => return err,
         };
         return error.MissingSync;
+    }
+}
+
+test "bounce keeps every source frame aligned through automated latency changes" {
+    const allocator = std.testing.allocator;
+    var session = try Session.initDefaultWithSampleRate(allocator, 48_000);
+    defer session.deinit();
+    const engine = session.engine;
+    const parallel = try session.addTrack("dry");
+    const rack = session.racks.items[0];
+    const fx = try rack.fx.insert(allocator, 0, .limiter, 48_000);
+    session.syncTrackChain(0, rack);
+    engine.setTrackSynthParam(0, 0, fx.instance_id, 2, &.{
+        .{ .beat = 0, .value = 0, .curve = .hold },
+        .{ .beat = 0.032, .value = 10, .curve = .hold },
+        .{ .beat = 0.064, .value = 0 },
+    });
+    engine.setTrackSynthParam(0, 1, fx.instance_id, 3, &.{
+        .{ .beat = 0, .value = 1, .curve = .hold },
+        .{ .beat = 0.016, .value = 0, .curve = .hold },
+        .{ .beat = 0.08, .value = 1 },
+    });
+    var source: [2305]types.Sample = undefined;
+    for (&source, 0..) |*s, i| s.* = @as(f32, @floatFromInt(i % 251 + 1)) / 1024;
+    for ([_]u16{ 0, parallel }) |ti| {
+        engine.trackAt(ti).pan = if (ti == 0) -1 else 1;
+        engine.setTrackAudioRegions(ti, &.{.{
+            .start_frame = 0,
+            .end_frame = source.len,
+            .source_start_frame = 0,
+            .source_length_frames = source.len,
+            .source_sample_rate = 48_000,
+            .channel_count = 1,
+            .samples = &source,
+        }});
+    }
+    var out: [source.len * engine_mod.channels]types.Sample = undefined;
+    for (0..2) |_| {
+        render(&session, &out, 0);
+        for (source, 0..) |sample, i| {
+            try std.testing.expectApproxEqAbs(sample, out[2 * i], 1e-6);
+            try std.testing.expectApproxEqAbs(sample, out[2 * i + 1], 1e-6);
+        }
+        try std.testing.expectEqual(0, engine.trackLatencyFrames(0));
+    }
+    renderTrack(&session, 0, &out, .{ .start_frame = 0, .content_frames = source.len, .total_frames = source.len, .has_loop_region = false });
+    for (source, 0..) |sample, i| try std.testing.expectEqual(sample, out[i * engine_mod.channels]);
+}
+
+test "bounce applies automated latency to the detector without repeating the signal" {
+    const allocator = std.testing.allocator;
+    var session = try Session.initDefaultWithSampleRate(allocator, 48_000);
+    defer session.deinit();
+    const engine = session.engine;
+    const rack = session.racks.items[0];
+    const fx = try rack.fx.insert(allocator, 0, .limiter, 48_000);
+    fx.payload.limiter.ceiling = 0.5;
+    fx.payload.limiter.release_ms = 1;
+    session.syncTrackChain(0, rack);
+    engine.setTrackSynthParam(0, 0, fx.instance_id, 2, &.{
+        .{ .beat = 0, .value = 0, .curve = .hold },
+        .{ .beat = 0.032, .value = 10, .curve = .hold },
+        .{ .beat = 0.064, .value = 0 },
+    });
+    var source = [_]types.Sample{0.125} ** 2305;
+    source[500] = 1;
+    source[1300] = 1;
+    source[1738] = 1;
+    engine.trackAt(0).pan = -1;
+    engine.setTrackAudioRegions(0, &.{.{
+        .start_frame = 0,
+        .end_frame = source.len,
+        .source_start_frame = 0,
+        .source_length_frames = source.len,
+        .source_sample_rate = 48_000,
+        .channel_count = 1,
+        .samples = &source,
+    }});
+    var out: [source.len * engine_mod.channels]types.Sample = undefined;
+    render(&session, &out, 0);
+    for ([_]usize{ 500, 1300, 1738 }) |frame| try std.testing.expectEqual(0.5, out[2 * frame]);
+    try std.testing.expectEqual(0.125, out[2 * 499]);
+    try std.testing.expect(out[2 * 819] > 0.12);
+    try std.testing.expectEqual(0.0625, out[2 * 820]);
+    try std.testing.expectEqual(0.0625, out[2 * 1535]);
+    try std.testing.expect(out[2 * 1737] > 0.12);
+}
+
+test "bounce settles a pending bypass before measuring latency" {
+    const allocator = std.testing.allocator;
+    var session = try Session.initDefaultWithSampleRate(allocator, 48_000);
+    defer session.deinit();
+    const rack = session.racks.items[0];
+    const fx = try rack.fx.insert(allocator, 0, .limiter, 48_000);
+    fx.payload.limiter.lookahead_ms = 10;
+    session.syncTrackChain(0, rack);
+    const engine = session.engine;
+    engine.trackAt(0).pan = -1;
+    engine.setTrackAudioRegions(0, &.{.{
+        .start_frame = 0,
+        .end_frame = 3,
+        .source_start_frame = 0,
+        .source_length_frames = 3,
+        .source_sample_rate = 48_000,
+        .channel_count = 1,
+        .samples = &.{ 0.25, 0, -0.5 },
+    }});
+    var out: [6]types.Sample = undefined;
+    for ([_]bool{ true, false }) |bypassed| {
+        fx.bypassed = bypassed;
+        render(&session, &out, 0);
+        try std.testing.expectEqual(0.25, out[0]);
+        try std.testing.expectEqual(-0.5, out[4]);
+    }
+}
+
+fn checkAutomatedMix(comptime kind: @import("rack.zig").FxKind, mix_id: u32) !void {
+    const allocator = std.testing.allocator;
+    var session = try Session.initDefaultWithSampleRate(allocator, 48_000);
+    defer session.deinit();
+    const engine = session.engine;
+    const rack = session.racks.items[0];
+    const fx = try rack.fx.insert(allocator, 0, kind, 48_000);
+    const effect = &@field(fx.payload, @tagName(kind));
+    effect.mix = 0;
+    if (kind == .pitch_shift) effect.semitones = 7;
+    session.syncTrackChain(0, rack);
+    engine.setTrackSynthParam(0, 0, fx.instance_id, mix_id, &.{
+        .{ .beat = 0, .value = 0, .curve = .hold },
+        .{ .beat = 0.032, .value = 1, .curve = .hold },
+        .{ .beat = 0.064, .value = 0 },
+    });
+    var source = [_]types.Sample{0} ** 2305;
+    for ([_]usize{ 0, 767, 1024, 1536, source.len - 1 }) |i| source[i] = 0.25;
+    engine.trackAt(0).pan = -1;
+    engine.setTrackAudioRegions(0, &.{.{
+        .start_frame = 0,
+        .end_frame = source.len,
+        .source_start_frame = 0,
+        .source_length_frames = source.len,
+        .source_sample_rate = 48_000,
+        .channel_count = 1,
+        .samples = &source,
+    }});
+    var out: [source.len * engine_mod.channels]types.Sample = undefined;
+    render(&session, &out, 0);
+    for (source, 0..) |sample, i| {
+        if (i < 768 or i >= 1536) try std.testing.expectEqual(sample, out[2 * i]);
+    }
+    try std.testing.expect(out[2 * 1024] != source[1024]);
+    try std.testing.expectEqual(0, engine.trackLatencyFrames(0));
+}
+
+test "automated mix keeps dry tape frames aligned" {
+    try checkAutomatedMix(.tape, 4);
+}
+
+test "automated mix keeps dry saturator frames aligned" {
+    try checkAutomatedMix(.sat, 2);
+}
+
+test "automated mix keeps dry pitch shifter frames aligned" {
+    try checkAutomatedMix(.pitch_shift, 3);
+}
+
+test "automated pitch shifter returns to unity without dropping the wet section" {
+    const allocator = std.testing.allocator;
+    var session = try Session.initDefaultWithSampleRate(allocator, 48_000);
+    defer session.deinit();
+    const engine = session.engine;
+    const rack = session.racks.items[0];
+    const fx = try rack.fx.insert(allocator, 0, .pitch_shift, 48_000);
+    session.syncTrackChain(0, rack);
+    engine.setTrackSynthParam(0, 0, fx.instance_id, 0, &.{
+        .{ .beat = 0, .value = 0, .curve = .hold },
+        .{ .beat = 0.128, .value = 7, .curve = .hold },
+        .{ .beat = 0.384, .value = 0 },
+    });
+    var source = [_]types.Sample{0} ** 12289;
+    for (&source, 0..) |*s, i| s.* = 0.25 * @sin(@as(f32, @floatFromInt(i)) * 0.1);
+    engine.trackAt(0).pan = -1;
+    engine.setTrackAudioRegions(0, &.{.{
+        .start_frame = 0,
+        .end_frame = source.len,
+        .source_start_frame = 0,
+        .source_length_frames = source.len,
+        .source_sample_rate = 48_000,
+        .channel_count = 1,
+        .samples = &source,
+    }});
+    var out: [source.len * engine_mod.channels]types.Sample = undefined;
+    render(&session, &out, 0);
+    for (source, 0..) |sample, i| {
+        if (i < 3072 or i >= 9216) try std.testing.expectEqual(sample, out[2 * i]);
+    }
+    try std.testing.expect(std.mem.max(f32, out[2 * 3072 .. 2 * 3840]) > 0.01);
+    try std.testing.expectEqual(0, engine.trackLatencyFrames(0));
+}
+
+test "bounce compensates audio tracks added after a latent insert" {
+    const allocator = std.testing.allocator;
+    var session = try Session.initDefaultWithSampleRate(allocator, 48_000);
+    defer session.deinit();
+    const rack = session.racks.items[0];
+    const fx = try rack.fx.insert(allocator, 0, .limiter, 48_000);
+    fx.payload.limiter.lookahead_ms = 10;
+    session.syncTrackChain(0, rack);
+    const dry = try session.addTrack("dry");
+    try session.setInstrument(dry, .audio);
+    const engine = session.engine;
+    engine.trackAt(dry).pan = -1;
+    engine.setTrackAudioRegions(dry, &.{.{
+        .start_frame = 0,
+        .end_frame = 3,
+        .source_start_frame = 0,
+        .source_length_frames = 3,
+        .source_sample_rate = 48_000,
+        .channel_count = 1,
+        .samples = &.{ 0.25, 0, -0.5 },
+    }});
+    var out: [3 * engine_mod.channels]types.Sample = undefined;
+    render(&session, &out, 0);
+    try std.testing.expectEqual(0.25, out[0]);
+    try std.testing.expectEqual(-0.5, out[4]);
+}
+
+test "bounce applies track, send, group and master automation to compensated samples" {
+    const allocator = std.testing.allocator;
+    var session = try Session.initDefaultWithSampleRate(allocator, 48_000);
+    defer session.deinit();
+    const engine = session.engine;
+    const rack = session.racks.items[0];
+    const track_fx = try rack.fx.insert(allocator, 0, .limiter, 48_000);
+    track_fx.payload.limiter.lookahead_ms = 10;
+    session.syncTrackChain(0, rack);
+    const group = try session.addGroup("rhythm");
+    const bus_fx = try session.groups[group].?.fx.insert(allocator, 0, .limiter, 48_000);
+    bus_fx.payload.limiter.lookahead_ms = 2;
+    session.syncGroupChain(group);
+    session.assignTrackGroup(0, group);
+    session.setTrackSend(0, 0, .master, -6, false);
+    const master_fx = try session.master_fx.insert(allocator, 0, .limiter, 48_000);
+    master_fx.payload.limiter.lookahead_ms = 1;
+    session.syncMasterChain();
+    const source = [_]f32{0.25} ** 1025;
+    engine.trackAt(0).pan = -1;
+    engine.setTrackAudioRegions(0, &.{.{
+        .start_frame = 0,
+        .end_frame = source.len,
+        .source_start_frame = 0,
+        .source_length_frames = source.len,
+        .source_sample_rate = 48_000,
+        .channel_count = 1,
+        .samples = &source,
+    }});
+    engine.setTrackAutomation(0, .gain, &.{
+        .{ .beat = 0, .value = 1, .curve = .hold },
+        .{ .beat = 0.008, .value = 0.5 },
+    });
+    engine.setMixAutomation(.{ .group_gain = group }, &.{
+        .{ .beat = 0, .value = 1, .curve = .hold },
+        .{ .beat = 0.016, .value = 0.5 },
+    });
+    engine.setMixAutomation(.{ .send_level = .{ .track = 0, .slot = 0 } }, &.{
+        .{ .beat = 0, .value = 0, .curve = .hold },
+        .{ .beat = 0.024, .value = 0.25 },
+    });
+    engine.setMixAutomation(.master_gain, &.{
+        .{ .beat = 0, .value = 1, .curve = .hold },
+        .{ .beat = 0.032, .value = 0.5 },
+    });
+
+    var out: [source.len * engine_mod.channels]types.Sample = undefined;
+    render(&session, &out, 0);
+    for (0..source.len) |i| {
+        const track: f32 = if (i < 192) 0.25 else 0.125;
+        const bus: f32 = if (i < 384) 1 else 0.5;
+        const send: f32 = if (i < 576) 0 else 0.25;
+        const master: f32 = if (i < 768) 1 else 0.5;
+        try std.testing.expectEqual(track * (bus + send) * master, out[2 * i]);
     }
 }
 

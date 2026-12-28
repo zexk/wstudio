@@ -38,7 +38,6 @@ pub fn apiPlay(self: *App) void {
 
 pub fn apiStop(self: *App) void {
     if (!self.session.engine.send(.stop)) return;
-    if (self.recording_punch_start_bar != null) self.session.syncLoop();
     self.stopPendingRecording();
 }
 

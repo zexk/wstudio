@@ -418,7 +418,7 @@ pub const DrumMachine = struct {
     // Audio-thread-only state:
     /// Monotonic counter of steps that have fired. Resynced on seek.
     next_step_k: u64,
-    /// Where the last scanned block started, so a rewind is recognisable.
+    /// Exclusive end of the last scanned block, before any loop wrap.
     last_pos_frames: u64,
 
     /// Current step index, published by the audio thread for UI display.

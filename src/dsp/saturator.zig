@@ -79,6 +79,7 @@ pub const Saturator = struct {
     stage: oversample.Stage2x = .{},
     dry_delay: [2 * oversample.latency_frames]Sample = @splat(0),
     dry_pos: usize = 0,
+    render_mix: ?@import("delay_line.zig").RenderMix(2 * oversample.latency_frames) = null,
 
     pub const device = dsp.deviceOf(@This());
 
@@ -90,11 +91,13 @@ pub const Saturator = struct {
 
     /// The oversampler's filters delay the signal; the engine compensates.
     pub fn latencyFrames(self: *const Saturator) u32 {
-        if (dsp.sanitizeParam(self.mix, 0.0, 1.0, 1.0) == 0) return 0;
+        if (self.render_mix == null and dsp.sanitizeParam(self.mix, 0.0, 1.0, 1.0) == 0) return 0;
         return oversample.latency_frames;
     }
 
     pub fn reset(self: *Saturator) void {
+        if (self.render_mix) |*render| self.mix = render.saved;
+        self.render_mix = null;
         self.dc_x1 = .{ 0.0, 0.0 };
         self.dc_y1 = .{ 0.0, 0.0 };
         self.stage.reset();
@@ -137,7 +140,7 @@ pub const Saturator = struct {
     /// Shape an interleaved stereo buffer in place.
     pub fn processBlock(self: *Saturator, buf: []Sample) void {
         const out_db = dsp.sanitizeParam(self.out_db, -24.0, 24.0, 0.0);
-        const mix = dsp.sanitizeParam(self.mix, 0.0, 1.0, 1.0);
+        const requested = dsp.sanitizeParam(self.mix, 0.0, 1.0, 1.0);
         const curve = self.curveFor(types.dbToGain(out_db));
         if (curve.kind != 1) {
             self.dc_x1 = @splat(0);
@@ -145,8 +148,7 @@ pub const Saturator = struct {
         }
         for (buf, 0..) |*s, i| {
             const ch = i % 2;
-            // Keep both paths primed during mix automation. Only a fully
-            // dry insert passes the current frame straight through.
+            const mix = if (self.render_mix) |*render| render.push(self.dry_pos, requested) else requested;
             const dry = self.dry_delay[self.dry_pos];
             self.dry_delay[self.dry_pos] = s.*;
             self.dry_pos = (self.dry_pos + 1) % self.dry_delay.len;
@@ -157,7 +159,7 @@ pub const Saturator = struct {
                 self.dc_y1[ch] = y0;
                 wet = y0;
             }
-            if (mix > 0) s.* = dry * (1.0 - mix) + wet * mix;
+            if (mix > 0 or self.render_mix != null) s.* = dry * (1.0 - mix) + wet * mix;
         }
     }
 };

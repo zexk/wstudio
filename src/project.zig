@@ -87,6 +87,12 @@ pub const AudioSource = struct {
     /// by `Project.allocator` rather than that save's arena. `null` until
     /// then, or forever on a build whose libsndfile can't write FLAC.
     cached_flac: ?[]const u8 = null,
+
+    fn deinit(self: AudioSource, allocator: std.mem.Allocator) void {
+        allocator.free(self.path);
+        allocator.free(self.samples);
+        if (self.cached_flac) |flac| allocator.free(flac);
+    }
 };
 
 pub const Project = struct {
@@ -149,11 +155,7 @@ pub const Project = struct {
         self.tracks.deinit(self.allocator);
         for (self.sections.items) |section| self.allocator.free(section.name);
         self.sections.deinit(self.allocator);
-        for (self.audio_sources.items) |source| {
-            self.allocator.free(source.path);
-            self.allocator.free(source.samples);
-            if (source.cached_flac) |flac| self.allocator.free(flac);
-        }
+        for (self.audio_sources.items) |source| source.deinit(self.allocator);
         self.audio_sources.deinit(self.allocator);
     }
 
@@ -288,6 +290,22 @@ pub const Project = struct {
         const id = self.next_audio_source_id;
         try self.addAudioSourceWithId(id, path, sample_rate, channel_count, samples);
         return id;
+    }
+
+    /// Publish all loop passes together, before replacing any existing clips.
+    pub fn addRecording(self: *Project, path: []const u8, channels: u16, samples: []const f32, loop_frames: usize) ![]const AudioSource {
+        if (channels == 0 or loop_frames == 0 or samples.len % channels != 0 or samples.len == 0)
+            return error.InvalidAudioSource;
+        const first = self.audio_sources.items.len;
+        const next_id = self.next_audio_source_id;
+        errdefer {
+            while (self.audio_sources.items.len > first) self.audio_sources.pop().?.deinit(self.allocator);
+            self.next_audio_source_id = next_id;
+        }
+        const span = @min(loop_frames, samples.len / channels) * channels;
+        var passes = std.mem.window(f32, samples, span, span);
+        while (passes.next()) |pass| _ = try self.addAudioSource(path, self.sample_rate, channels, pass);
+        return self.audio_sources.items[first..];
     }
 
     pub fn addAudioSourceWithId(self: *Project, id: u32, path: []const u8, sample_rate: u32, channel_count: u16, samples: []const f32) !void {

@@ -80,6 +80,18 @@ pub const AudioInput = struct {
         self.stopped = active;
     }
 
+    /// Only read the capture thread's clock after it has joined. It
+    /// includes dropped frames even if the dropout queue filled too.
+    pub fn stoppedFrame(self: *const AudioInput) ?u64 {
+        if (self.active != .none) return null;
+        return switch (self.stopped) {
+            .none => null,
+            .alsa => if (has_alsa) self.alsa.next_frame else unreachable,
+            .wasapi => if (has_wasapi) self.wasapi.next_frame else unreachable,
+            .coreaudio => if (has_coreaudio) self.coreaudio.next_frame else unreachable,
+        };
+    }
+
     /// Drains one queued block, if any - called every frame while a
     /// record pass has audio targets (`App.tick`).
     pub fn pop(self: *AudioInput) ?CaptureBlock {

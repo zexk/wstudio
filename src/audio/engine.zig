@@ -143,8 +143,8 @@ pub const Command = union(enum) {
     /// playback immediately. See Engine.firePreRoll and
     /// `wstudio.o.count_in_bars`.
     record: u8,
-    /// Arm the tap and start the transport in the same callback.
-    record_resample: struct { bars: u8, source: ResampleSource },
+    /// Apply capture and punch settings at the same time as the count-in.
+    record_pass: struct { bars: u8, source: ResampleSource, punch: bool = false, start_frame: ?u64 = null },
     /// Clears the master bus's integrated-LUFS accumulator so a fresh
     /// loudness measurement starts from this point (momentary/short-term
     /// keep reading through it). See `LoudnessMeter.resetIntegrated`.
@@ -505,6 +505,8 @@ pub const Engine = struct {
     spectrum_request_id: u32 = 0,
     /// The audio thread acknowledges a selection after resetting the tap.
     spectrum_applied_id: std.atomic.Value(u32) = .init(0),
+    /// Punch playback runs past B. Loop edits still apply on stop.
+    loop_after_punch: ?bool = null,
     /// `Spsc` is single-producer only, but the control/UI thread isn't the
     /// only one calling `send` - a live MIDI input device dispatches from
     /// its own reader thread (see `MidiIn.dispatch`/`sendMidi` below). A
@@ -586,6 +588,9 @@ pub const Engine = struct {
     route_scratch: [types.max_block_frames * channels]Sample = undefined,
     resample_scratch: [types.max_block_frames * channels]Sample = undefined,
     automation_beats: [types.max_block_frames]f64 = undefined,
+    fader_beats: [types.max_block_frames]f64 = undefined,
+    fader_delay: ?u64 = null,
+    offline_tail_frames: u64 = 0,
     automation_gain: [types.max_block_frames]f32 = undefined,
     automation_pan: [types.max_block_frames]f32 = undefined,
     automation_bus: [types.max_block_frames]f32 = undefined,
@@ -1022,6 +1027,7 @@ pub const Engine = struct {
     /// Skip a block number so every route discards its pending audio.
     pub fn clearDelays(self: *Engine) void {
         self.delay_block +%= 1;
+        self.offline_tail_frames = 0;
     }
 
     fn ensureDelay(self: *Engine, delay: *TrackDelay) void {
@@ -1437,7 +1443,7 @@ pub const Engine = struct {
             @memset(self.automation_beats[0..roll_frames], self.transport.positionBeats());
             for (&self.sidechain_captures) |*c| c.captured = false;
             self.firePreRoll(roll, roll_frames);
-            self.renderMaster(roll, roll_frames, true);
+            self.renderMaster(roll, roll_frames, null);
         }
         if (frames > roll_frames) self.renderPlayback(out[roll_frames * channels ..], frames - roll_frames, .live);
         self.publishBlock(out, track_count);
@@ -1456,7 +1462,7 @@ pub const Engine = struct {
             const source: ResampleSource = if (render_target == .live) self.resample_source else .off;
             const scratch = self.resample_scratch[0..span.len];
             if (render_target == .track or source == .track or source == .group) @memset(scratch, 0);
-            self.renderTracks(span, count, render_target);
+            const route_delay = self.renderTracks(span, count, render_target);
             if (render_target == .track) {
                 @memcpy(span, scratch);
             } else {
@@ -1467,7 +1473,7 @@ pub const Engine = struct {
                         self.metronome.active = false;
                     }
                 }
-                self.renderMaster(span, count, render_target == .live);
+                self.renderMaster(span, count, if (render_target == .mix) route_delay else null);
                 if (source != .off) self.captureResample(if (source == .master) span else scratch, count);
             }
             t.advance(count);
@@ -1475,20 +1481,40 @@ pub const Engine = struct {
         }
     }
 
-    fn renderMaster(self: *Engine, out: []Sample, frames: u32, live: bool) void {
+    // Export trims pipeline delay from the mix. Each fader must follow the
+    // source samples reaching it, even while the stopped transport drains.
+    fn faderBeats(self: *Engine, frames: u32, delay: u64) []const f64 {
+        if (delay == 0) return self.automation_beats[0..frames];
+        const beats = self.fader_beats[0..frames];
+        if (self.fader_delay == delay) return beats;
+        self.fader_delay = delay;
+        const t = &self.transport;
+        var cursor = time_map.BeatCursor.init(t.tempoPoints(), t.tempo_bpm);
+        const rate: f64 = @floatFromInt(@max(t.sample_rate, 1));
+        const start = t.position_frames +| self.offline_tail_frames;
+        for (beats, 0..) |*beat, i| {
+            const frame = (start +| i) -| delay;
+            const source = if (t.playing) frame else @min(frame, t.position_frames);
+            beat.* = cursor.at(@as(f64, @floatFromInt(source)) / rate);
+        }
+        return beats;
+    }
+
+    fn renderMaster(self: *Engine, out: []Sample, frames: u32, offline_delay: ?u32) void {
         const master_tap: ?SpectrumTap = if (self.active_spectrum_source == .master and self.active_spectrum_target != null)
             .{ .target = self.active_spectrum_target.?, .analyzer = &self.master_spectrum, .pre = self.spectrum_pre }
         else
             null;
         self.processChainWithSidechain(self.master_chain.slice(), &self.master_sidechain_sources, out, frames, master_tap, &.{});
 
-        if (live) {
+        if (offline_delay == null) {
             self.preview.processBlock(out);
             self.mixMonitoredInput(out);
         }
 
         const master_gains = self.automation_bus[0..frames];
-        const master_automated = self.master_gain_automation.fillAtBeats(master_gains, self.automation_beats[0..frames], 1, self.master_gain);
+        const delay = if (offline_delay) |d| @as(u64, d) + chainLatencyRaw(self.master_chain.slice()) else 0;
+        const master_automated = self.master_gain_automation.fillAtBeats(master_gains, self.faderBeats(frames, delay), 1, self.master_gain);
         for (0..frames) |frame| {
             const gain = if (master_automated) master_gains[frame] else self.master_gain;
             out[frame * channels] *= gain;
@@ -1557,7 +1583,9 @@ pub const Engine = struct {
         defer mode.restore();
 
         self.drainControls();
+        if (self.transport.playing) self.offline_tail_frames = 0;
         self.renderPlayback(out, frames, if (track) |ti| .{ .track = ti } else .mix);
+        if (!self.transport.playing) self.offline_tail_frames +|= frames;
     }
 
     fn lockGraph(self: *Engine) void {
@@ -1693,18 +1721,22 @@ pub const Engine = struct {
         }
     }
 
+    fn seekFrames(self: *Engine, frame: u64) void {
+        if (frame != self.transport.position_frames) self.clearDelays();
+        self.transport.seekFrames(frame);
+    }
+
     fn applyCommand(self: *Engine, cmd: Command) void {
         switch (cmd) {
             .play => self.transport.play(),
             .stop => {
                 self.transport.stop();
+                if (self.loop_after_punch) |enabled| self.transport.loop_enabled = enabled;
+                self.loop_after_punch = null;
                 self.resample_source = .off;
                 self.pre_roll_frames_remaining = 0; // cancel an in-flight count-in too
             },
-            .seek_frames => |f| {
-                if (f != self.transport.position_frames) self.clearDelays();
-                self.transport.seekFrames(f);
-            },
+            .seek_frames => |f| self.seekFrames(f),
             .set_tempo => |bpm| self.transport.tempo_bpm = bpm,
             .set_time_signature => |bpb| self.transport.time_signature.beats_per_bar = bpb,
             .set_meter_denominator => |denominator| self.transport.time_signature.beat_unit = denominator,
@@ -1796,7 +1828,10 @@ pub const Engine = struct {
                 self.groups[c.group].soloed = c.soloed;
             },
             .set_loop => |c| {
-                self.transport.loop_enabled = c.enabled;
+                if (self.loop_after_punch != null)
+                    self.loop_after_punch = c.enabled
+                else
+                    self.transport.loop_enabled = c.enabled;
                 self.transport.loop_start_frames = c.start_frames;
                 self.transport.loop_end_frames = c.end_frames;
             },
@@ -1808,9 +1843,16 @@ pub const Engine = struct {
                 self.limiter.ceiling = v.ceiling;
                 self.limiter.release_ms = v.release_ms;
             },
-            .record, .record_resample => {
-                const bars = if (cmd == .record) cmd.record else cmd.record_resample.bars;
-                self.resample_source = if (cmd == .record) .off else cmd.record_resample.source;
+            .record, .record_pass => {
+                const bars = if (cmd == .record) cmd.record else cmd.record_pass.bars;
+                self.resample_source = if (cmd == .record) .off else cmd.record_pass.source;
+                if (cmd == .record_pass) {
+                    if (cmd.record_pass.start_frame) |frame| self.seekFrames(frame);
+                    if (cmd.record_pass.punch and self.loop_after_punch == null) {
+                        self.loop_after_punch = self.transport.loop_enabled;
+                        self.transport.loop_enabled = false;
+                    }
+                }
                 if (bars == 0) {
                     self.transport.play();
                 } else {
@@ -2254,7 +2296,8 @@ pub const Engine = struct {
             break :blk delayed;
         } else scratch;
 
-        const beats = self.automation_beats[0..frames];
+        var fader_delay = if (render_target == .mix) max_route_latency -| self.destinationLatency(primaryTarget(track)) else 0;
+        const beats = self.faderBeats(frames, fader_delay);
         const gains = self.automation_gain[0..frames];
         const pans = self.automation_pan[0..frames];
         const gain_automated = auto.gain.fillAtBeats(gains, beats, 1, track.gain);
@@ -2330,8 +2373,15 @@ pub const Engine = struct {
             // at 0 to let the lane ride it up is the ordinary way to automate
             // one - gating on the manual level alone made those sends silent.
             const send_levels = self.automation_bus[0..frames];
-            const send_automated = auto.sends[slot].fillAtBeats(send_levels, beats, 1, snd.level);
+            const send_delay = if (render_target == .mix) max_route_latency -| self.destinationLatency(snd.target) else 0;
+            const send_beats = self.faderBeats(frames, send_delay);
+            const send_automated = auto.sends[slot].fillAtBeats(send_levels, send_beats, 1, snd.level);
             if (!send_automated and snd.level <= 0.0) continue;
+            if (automated and !snd.pre_fader and send_delay != fader_delay) {
+                _ = auto.gain.fillAtBeats(gains, send_beats, 1, track.gain);
+                _ = auto.pan.fillAtBeats(pans, send_beats, 1, track.pan);
+                fader_delay = send_delay;
+            }
             const send_dest: []Sample = switch (snd.target) {
                 .master => out,
                 .group => |gidx| blk: {
@@ -2436,8 +2486,9 @@ pub const Engine = struct {
         }
     }
 
-    fn renderTracks(self: *Engine, out: []Sample, frames: u32, render_target: RenderTarget) void {
+    fn renderTracks(self: *Engine, out: []Sample, frames: u32, render_target: RenderTarget) u32 {
         self.delay_block +%= 1;
+        self.fader_delay = null;
         const track_count = self.track_count.load(.acquire);
         // When any track OR any bus is soloed, only soloed tracks/buses are
         // audible - a bus solo is folded into the same global flag rather
@@ -2582,7 +2633,8 @@ pub const Engine = struct {
             }
 
             const group_gains = self.automation_bus[0..frames];
-            const group_automated = self.group_gain_automation[gi].fillAtBeats(group_gains, beats, 1, g.gain);
+            const group_beats = self.faderBeats(frames, if (render_target == .mix) max_route_latency else 0);
+            const group_automated = self.group_gain_automation[gi].fillAtBeats(group_gains, group_beats, 1, g.gain);
             // Post-fader submix peak, the group's own meter - kept here (in
             // locals, written back once) for the reason `renderOneTrack`'s
             // track peak gives.
@@ -2610,6 +2662,7 @@ pub const Engine = struct {
                 self.track_spectrum.analyze();
             }
         }
+        return max_route_latency;
     }
 };
 
@@ -4187,7 +4240,7 @@ test "resample follows a track through queued and active graph edits" {
     engine.applyInsertTrack(0, 0, 1, 0, false);
     engine.applyInsertTrack(1, 1, 1, 0, false);
     engine.setTrackChain(0, &.{impulse.device()});
-    try std.testing.expect(engine.send(.{ .record_resample = .{ .source = .{ .track = 0 }, .bars = 0 } }));
+    try std.testing.expect(engine.send(.{ .record_pass = .{ .source = .{ .track = 0 }, .bars = 0 } }));
     try std.testing.expect(engine.send(.{ .set_track_gain = .{ .track = 0, .gain = 0.5 } }));
     var out: [8]Sample = undefined;
     engine.swapTracks(0, 1);
@@ -4208,7 +4261,7 @@ test "resample detaches a deleted group before its slot is reused" {
     const engine = try testEngine();
     defer destroyTestEngine(engine);
     engine.setGroupChainState(0, true, &.{}, &.{});
-    try std.testing.expect(engine.send(.{ .record_resample = .{ .source = .{ .group = 0 }, .bars = 0 } }));
+    try std.testing.expect(engine.send(.{ .record_pass = .{ .source = .{ .group = 0 }, .bars = 0 } }));
     engine.setGroupChainState(0, false, &.{}, &.{});
     engine.setGroupChainState(0, true, &.{}, &.{});
     var out: [8]Sample = undefined;
@@ -4977,6 +5030,7 @@ test "a controller drives a synth param on whatever track its target names" {
     engine.setControllers(bank);
 
     var block: [512]Sample = undefined;
+    engine.setTrackSynthParam(1, 0, 0, 21, &.{.{ .beat = 0, .value = 5_000 }});
     // Beat 0: a sine is at zero, so the param sits at its centre.
     engine.process(&block);
     try std.testing.expectApproxEqAbs(@as(f32, 1_000.0), synth.filter_cutoff, 1.0);
@@ -4992,10 +5046,11 @@ test "a controller drives a synth param on whatever track its target names" {
     engine.setControllers(bank);
     synth.filter_cutoff = 1_000.0;
     engine.process(&block);
-    try std.testing.expectApproxEqAbs(@as(f32, 1_000.0), synth.filter_cutoff, 1.0);
+    try std.testing.expectApproxEqAbs(@as(f32, 5_000.0), synth.filter_cutoff, 1.0);
 
     // Clearing the bank stops driving it too.
     engine.setControllers(@splat(null));
+    engine.clearTrackSynthParams(1);
     synth.filter_cutoff = 1_000.0;
     engine.process(&block);
     try std.testing.expectApproxEqAbs(@as(f32, 1_000.0), synth.filter_cutoff, 1.0);

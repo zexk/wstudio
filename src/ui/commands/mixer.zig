@@ -280,8 +280,7 @@ fn startNextStem(app: *App, job: *StemJob) !bool {
         const i = job.track;
         job.track += 1;
         if (app.session.racks.items[i].instrument == .empty) continue;
-        for (0..tracks.len) |j|
-            _ = app.session.engine.send(.{ .set_track_solo = .{ .track = @intCast(j), .soloed = j == i } });
+        ws.bounce.soloStem(&app.session, i);
         var stem_buf: [64]u8 = undefined;
         var file_path_buf: [path_buf_len]u8 = undefined;
         const file_path = try std.fmt.bufPrint(&file_path_buf, "{s}/{s}.wav", .{ job.dir, ws.bounce.stemName(&stem_buf, tracks[i].name, i) });
@@ -311,8 +310,7 @@ fn endStems(app: *App) void {
     app.allocator.free(job.dir);
     app.stem_job = null;
     const engine = app.session.engine;
-    for (app.session.project.tracks.items, 0..) |t, i|
-        _ = engine.send(.{ .set_track_solo = .{ .track = @intCast(i), .soloed = t.soloed } });
+    ws.bounce.soloStem(&app.session, null);
     engine.bounce_active.store(false, .release);
     engine.bounce_parked.store(false, .release);
 }
@@ -365,7 +363,7 @@ fn renderCursorTrack(app: *App, command: []const u8) ?RenderedTrack {
     };
     const output_range = if (app.session.song_mode) computeBounceRange(app) else blk: {
         const beats = @max(1.0, ws.bounce.trackContentBeats(&app.session, track));
-        const frames = app.session.engine.transport.framesAtBeats(beats);
+        const frames = app.session.project.framesAtBeat(beats);
         break :blk ws.bounce.Range{
             .start_frame = 0,
             .total_frames = frames,
@@ -382,6 +380,7 @@ fn renderCursorTrack(app: *App, command: []const u8) ?RenderedTrack {
             .total_frames = frames,
             .content_frames = frames,
             .has_loop_region = false,
+            .repeat_frames = if (app.session.project.tempo_points.items.len != 0) output_range.total_frames else 0,
         };
     };
     const sample_count = std.math.mul(usize, std.math.cast(usize, render_range.total_frames) orelse {

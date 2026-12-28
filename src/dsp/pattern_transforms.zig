@@ -13,6 +13,20 @@ const PatternPlayer = pattern.PatternPlayer;
 const Sel = pattern.Sel;
 const max_notes = pattern.max_notes;
 
+/// Edits expressed in seconds use the project's tempo at each note.
+/// A linked clip's note positions are relative to its arrangement start.
+pub const EditClock = struct {
+    project: *const @import("../project.zig").Project,
+    origin: f64,
+};
+
+fn shiftedBeat(clock: ?EditClock, beat: f64, delta: f64) f64 {
+    const c = clock orelse return beat + delta;
+    const seconds = c.project.secondsAtBeat(c.origin + beat) + delta;
+    if (seconds < 0) return -1; // Drop grace notes before the timeline.
+    return c.project.beatAtSeconds(seconds) - c.origin;
+}
+
 /// Move every note `sel` covers by `dpitch` semitones and `dbeat` beats
 /// (UI thread) - the piano roll's visual-mode transpose (`+`/`-`) and
 /// time-slide (`<`/`>`). All-or-nothing: returns null without touching
@@ -183,8 +197,12 @@ pub fn legato(self: *PatternPlayer, lo_beat: f64, hi_beat: f64) u16 {
 /// here are similarly small, a manual feel pass rather than a
 /// structural edit). Returns the count of notes actually delayed.
 pub fn strum(self: *PatternPlayer, lo_beat: f64, hi_beat: f64, offset_beats: f64) u16 {
+    return strumTimed(self, lo_beat, hi_beat, offset_beats, null);
+}
+
+pub fn strumTimed(self: *PatternPlayer, lo_beat: f64, hi_beat: f64, offset: f64, clock: ?EditClock) u16 {
     if (!std.math.isFinite(lo_beat) or !std.math.isFinite(hi_beat) or hi_beat <= lo_beat) return 0;
-    if (!std.math.isFinite(offset_beats)) return 0;
+    if (!std.math.isFinite(offset)) return 0;
     while (!self.notes_lock.tryLock()) std.atomic.spinLoopHint();
     defer self.notes_lock.unlock();
 
@@ -212,10 +230,10 @@ pub fn strum(self: *PatternPlayer, lo_beat: f64, hi_beat: f64, offset_beats: f64
     var touched: u16 = 0;
     for (self.notes[0..n], 0..) |*note, i| {
         if (note.start_beat < lo_beat or note.start_beat >= hi_beat) continue;
-        const rank: u16 = if (offset_beats >= 0.0) rank_asc[i] else group_size[i] - 1 - rank_asc[i];
+        const rank: u16 = if (offset >= 0.0) rank_asc[i] else group_size[i] - 1 - rank_asc[i];
         if (rank == 0) continue;
-        const delay = @as(f64, @floatFromInt(rank)) * @abs(offset_beats);
-        note.start_beat = @min(note.start_beat + delay, hi_beat - eps);
+        const delay = @as(f64, @floatFromInt(rank)) * @abs(offset);
+        note.start_beat = @min(shiftedBeat(clock, note.start_beat, delay), hi_beat - eps);
         touched += 1;
     }
     return touched;
@@ -372,25 +390,28 @@ pub fn chop(self: *PatternPlayer, sel: Sel, step_beats: f64) ?u16 {
 /// dropped rather than piled onto beat 0. All-or-nothing on capacity
 /// like `chop`: returns null if the full set of copies wouldn't fit.
 pub fn flam(self: *PatternPlayer, sel: Sel, offset_beats: f64, repeats: u8) ?u16 {
-    if (!std.math.isFinite(offset_beats) or offset_beats == 0.0 or repeats == 0) return 0;
+    return flamTimed(self, sel, offset_beats, repeats, null);
+}
+
+pub fn flamTimed(self: *PatternPlayer, sel: Sel, offset: f64, repeats: u8, clock: ?EditClock) ?u16 {
+    if (!std.math.isFinite(offset) or offset == 0.0 or repeats == 0) return 0;
     while (!self.notes_lock.tryLock()) std.atomic.spinLoopHint();
     defer self.notes_lock.unlock();
     // Stage only in-bounds echoes in the unused tail. Publish the new
     // length once they all fit, so overflow leaves the pattern intact.
-    const step = @abs(offset_beats);
+    const step = @abs(offset);
     const original = self.note_count;
     var count = original;
     for (self.notes[0..original]) |n| {
         if (!sel.contains(n)) continue;
         for (1..@as(usize, repeats) + 1) |r| {
-            const delta = @as(f64, @floatFromInt(r)) * step;
-            const start = if (offset_beats > 0.0) n.start_beat + delta else n.start_beat - delta;
+            const start = shiftedBeat(clock, n.start_beat, @as(f64, @floatFromInt(r)) * offset);
             if (start < 0.0 or start >= self.length_beats) continue;
             if (count == max_notes) return null;
             const fade = 1.0 - 0.25 * @as(f32, @floatFromInt(r));
             var echo = n;
             echo.start_beat = start;
-            echo.duration_beat = @min(n.duration_beat, step);
+            echo.duration_beat = @min(n.duration_beat, if (clock == null) step else shiftedBeat(clock, start, step) - start);
             echo.velocity = @max(0.05, n.velocity * fade);
             self.notes[count] = PatternPlayer.sanitizeNote(echo);
             count += 1;

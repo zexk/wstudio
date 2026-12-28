@@ -1737,6 +1737,9 @@ test "buildSession restores independent mix automation lanes" {
     try testing.expectEqual(@as(usize, 2), session.mix_automation.items.len);
     try testing.expectApproxEqAbs(@as(f32, -6), session.mix_automation.items[0].points[0].value, 1e-6);
     try testing.expectEqual(automation_mod.Curve.hold, session.mix_automation.items[1].points[0].curve);
+    try testing.expect(!session.song_mode);
+    try testing.expectEqual(@as(?f32, types.dbToGain(-6)), session.engine.master_gain_automation.valueAt(2));
+    try testing.expectEqual(@as(?f32, types.dbToGain(-12)), session.engine.automation[0].sends[1].valueAt(3));
 }
 
 test "choke groups round-trip through DrumSnap" {

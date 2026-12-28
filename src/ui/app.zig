@@ -556,13 +556,15 @@ pub const App = struct {
     /// Backend-native capture device name. Empty selects the system default.
     audio_input_device: config_mod.PathBuf = .{},
     /// Audio-armed track indices resolved by `toggle_play` at the moment
-    /// `.record` is sent, before the pre-roll count-in even starts. Moved
+    /// `.record_pass` is sent, before the pre-roll count-in even starts. Moved
     /// into `recording_active` once the count-in actually completes (see
     /// `tick`'s playing-edge check) - so a count-in's clicks never bleed
     /// into the captured audio. Fixed buffer + length, same convention as
     /// `note_offs`/`note_off_len` above.
     recording_pending_buf: [engine_mod.max_tracks]u16 = undefined,
     recording_pending_len: usize = 0,
+    /// Destination for a pass without A/B bounds, locked with the targets.
+    recording_cursor_tick: u32 = 0,
     /// Audio-armed track indices actively capturing this record pass -
     /// non-empty only between the count-in finishing and the pass ending.
     recording_active_buf: [engine_mod.max_tracks]u16 = undefined,
@@ -1308,10 +1310,20 @@ pub const App = struct {
     /// uses the arrangement timeline and keeps the absolute position.
     pub fn displayPositionFrames(self: *App, position_frames: u64) u64 {
         if (self.session.song_mode) return position_frames;
-        const len_beats = self.contentBeats();
-        if (len_beats <= 0) return position_frames;
-        const loop_frames = self.session.engine.transport.framesAtBeats(len_beats);
-        return if (loop_frames > 0) position_frames % loop_frames else position_frames;
+        const loop_frames = ws.bounce.contentFrames(&self.session);
+        if (loop_frames == 0 or position_frames < loop_frames) return position_frames;
+        const project = &self.session.project;
+        if (project.tempo_points.items.len != 0) {
+            const length = self.contentBeats();
+            // Sequencers repeat in beats. Rendered audio repeats in frames.
+            if (length > 0 and project.framesAtBeat(length) == loop_frames) {
+                const beat = project.beatAtFrames(position_frames);
+                // A fractional boundary falls in the frame just before its beat.
+                if (project.framesAtBeat(@ceil(beat / length) * length) == position_frames) return 0;
+                return project.framesAtBeat(@mod(beat, length));
+            }
+        }
+        return position_frames % loop_frames;
     }
 
     pub fn displayTransport(self: *App, position_frames: u64) Transport {
@@ -1406,7 +1418,7 @@ pub const App = struct {
                 const start = first_stopped_ns orelse note.at_ns;
                 first_stopped_ns = start;
                 const seconds = @as(f64, @floatFromInt(note.at_ns - start)) / std.time.ns_per_s;
-                break :blk seconds * self.session.project.tempo_bpm / 60.0;
+                break :blk self.session.project.beatAtSeconds(seconds);
             };
             const start_beat = @mod(beat, pp.length_beats);
             if (pp.noteStartsAt(note.pitch, start_beat)) continue;
@@ -3175,10 +3187,11 @@ pub const App = struct {
     }
 
     /// Snapshots every currently audio-armed track into `recording_pending`
-    /// - called from `toggle_play` right before `.record` is sent, so the
+    /// - called from `toggle_play` right before `.record_pass` is sent, so the
     /// set of targets is locked in before the count-in (arming/disarming
     /// mid-pass doesn't retarget an in-flight recording).
     fn resolveArmedAudioTargets(self: *App) void {
+        self.recording_cursor_tick = self.arr_cursor_bar *| self.arr_grid.ticks();
         self.recording_resample = self.resample_source != .off;
         self.recording_pending_len = 0;
         for (0..self.session.racks.items.len) |i| {
@@ -3314,7 +3327,10 @@ pub const App = struct {
     }
 
     fn keepFailedTake(self: *App, err: anyerror) void {
-        self.setStatus("record: {s}, recovery take kept at {s}", .{ @errorName(err), self.recording_take.?.pathSlice() });
+        if (self.recording_take) |*take|
+            self.setStatus("record: {s}, recovery take kept at {s}", .{ @errorName(err), take.pathSlice() })
+        else
+            self.setStatus("record: {s}", .{@errorName(err)});
         self.recording_take = null;
         self.cancelActiveRecording();
     }
@@ -3327,7 +3343,7 @@ pub const App = struct {
     fn appendTake(self: *App, take: *RecordingTake, start: u64, samples: []const f32) !void {
         if (self.recording_capture_base_frame == null) self.recording_capture_base_frame = start;
         const relative = start -| self.recording_capture_base_frame.?;
-        if (self.recording_resample and relative > take.frames) {
+        if (relative > take.frames) {
             if (self.recording_first_dropout_frame == null) self.recording_first_dropout_frame = take.frames;
             self.recording_dropout_frames += relative - take.frames;
         }
@@ -3338,25 +3354,27 @@ pub const App = struct {
     /// called every tick while a pass is active, and once more at the very
     /// end of `finishRecording` to pick up the tail.
     fn drainRecording(self: *App) void {
-        while (!self.recording_resample) {
-            const dropout = self.audio_input.popDropout() orelse break;
-            if (self.recording_first_dropout_frame == null) self.recording_first_dropout_frame = dropout.start_frame;
-            self.recording_dropout_frames += dropout.frames;
+        var input_end: u64 = 0;
+        if (!self.recording_resample) {
+            input_end = self.audio_input.stoppedFrame() orelse 0;
+            while (self.audio_input.popDropout()) |dropout|
+                input_end = @max(input_end, dropout.start_frame +| dropout.frames);
         }
         const punch = self.punchBounds();
         while (if (!self.recording_resample) self.audio_input.pop() else self.session.engine.popResample()) |block| {
             const sample_count = block.frames * block.channels;
             self.recording_channel_count = block.channels;
+            if (!self.recording_resample and self.recording_input_origin == null) {
+                // Anchor at punch-in even if the first in-range block is lost.
+                self.recording_input_origin = block.start_frame;
+                const skip = if (punch) |bounds| bounds.start -| self.recording_input_position else 0;
+                self.recording_capture_base_frame = block.start_frame +| skip;
+            }
             if (!self.recording_resample and self.input_monitor != .off) self.session.engine.monitorInputInterleaved(block.samples[0..sample_count], block.channels);
             var first: usize = 0;
             var last: usize = block.frames;
             if (punch) |bounds| {
-                // Input devices have their own clock. Anchor it once, even
-                // when the first block arrives entirely before punch-in.
-                const position = block.position_frames orelse blk: {
-                    if (self.recording_input_origin == null) self.recording_input_origin = block.start_frame;
-                    break :blk self.recording_input_position +| (block.start_frame -| self.recording_input_origin.?);
-                };
+                const position = block.position_frames orelse self.recording_input_position +| (block.start_frame -| self.recording_input_origin.?);
                 first = @intCast(@min(block.frames, bounds.start -| position));
                 last = @intCast(@min(block.frames, bounds.end -| position));
                 if (first >= last) continue;
@@ -3368,6 +3386,15 @@ pub const App = struct {
                 // Synthetic tests and callers without a capture device.
                 self.recording_accum.appendSlice(self.allocator, samples) catch break;
             }
+        }
+        // A later block normally exposes the gap. A final dropout has no
+        // such block, and only its intersection with the punch belongs here.
+        if (input_end > 0) {
+            const origin = self.recording_input_origin orelse return;
+            const take = if (self.recording_take) |*t| t else return;
+            if (punch) |bounds| input_end = @min(input_end, origin +| (bounds.end -| self.recording_input_position));
+            if (input_end -| self.recording_capture_base_frame.? > take.frames)
+                self.appendTake(take, input_end, &.{}) catch |err| return self.failTakeWrite(err);
         }
     }
 
@@ -3428,28 +3455,31 @@ pub const App = struct {
             @intCast(@min(self.session.project.frameAtBar(self.recording_loop_end_bar.?) -| self.session.project.frameAtBar(self.recording_loop_start_bar.?), std.math.maxInt(usize)))
         else
             captured_frames;
-        const loop_samples = loop_frames * channel_count;
-        const take_count = (captured.len + loop_samples - 1) / loop_samples;
+        // All passes share one clip per target. Reserve every slot before
+        // adding sources or taking an undo snapshot.
+        for (targets) |track_idx| {
+            const lane = self.session.arrangement.lane(track_idx) orelse return self.keepFailedTake(error.MissingTrack);
+            lane.clips.ensureUnusedCapacity(self.allocator, 1) catch |err| return self.keepFailedTake(err);
+        }
+        const takes = self.session.project.addRecording(source_path, channel_count, captured, loop_frames) catch |err| return self.keepFailedTake(err);
+        const take_count = takes.len;
         const start_bar = self.recording_punch_start_bar orelse self.recording_loop_start_bar;
-        const start_tick = if (start_bar) |bar| self.session.project.tickAtBar(bar) else self.arr_cursor_bar *| self.arr_grid.ticks();
+        const start_tick = if (start_bar) |bar| self.session.project.tickAtBar(bar) else self.recording_cursor_tick;
         const start_frame = self.session.project.framesAtBeat(ws.time_grid.tickToBeat(start_tick));
-        for (targets) |track_idx| history.recordLane(self, track_idx);
+        history.push(self, if (targets.len == 1) history.captureLane(self, targets[0]) else history.captureLanesOf(self, targets));
 
         var clip_count: usize = 0;
         var take_cap_reached = false;
-        for (0..take_count) |take_index| {
-            const lo = take_index * loop_samples;
-            const hi = @min(lo + loop_samples, captured.len);
-            const take_samples = captured[lo..hi];
-            const take_frames = take_samples.len / channel_count;
+        for (takes) |take| {
+            const source_id = take.id;
+            const take_frames = take.samples.len / channel_count;
             const beats = self.session.project.beatAtFrames(start_frame +| take_frames) - self.session.project.beatAtFrames(start_frame);
             const length_ticks: u32 = if (loop_bars > 0 and take_frames == loop_frames)
                 @max(1, self.session.project.tickAtBar(self.recording_loop_end_bar.?) -| start_tick)
             else
                 @max(1, @as(u32, @intFromFloat(@ceil(beats * ws.time_grid.ticks_per_beat - 1e-9))));
-            const source_id = self.session.project.addAudioSource(source_path, self.session.project.sample_rate, channel_count, take_samples) catch continue;
             for (targets) |track_idx| {
-                const lane = self.session.arrangement.lane(track_idx) orelse continue;
+                const lane = self.session.arrangement.lane(track_idx).?;
                 if (lane.clipAt(start_tick)) |clip| {
                     const at_take_cap = switch (clip.content) {
                         .audio => |audio| audio.takeCount() == ws.arrangement.max_audio_takes,
@@ -3463,7 +3493,7 @@ pub const App = struct {
                     })) {
                         // A take longer than the one it joins grows the clip;
                         // reseat so it evicts rather than overlaps.
-                        if (lane.clipIndexAt(start_tick)) |idx| lane.reseat(self.allocator, idx) catch {};
+                        if (lane.clipIndexAt(start_tick)) |idx| lane.reseat(self.allocator, idx) catch |err| return self.keepFailedTake(err);
                         take_cap_reached = take_cap_reached or at_take_cap;
                         clip_count += 1;
                         continue;
@@ -3473,7 +3503,7 @@ pub const App = struct {
                     .source_id = source_id,
                     .source_start_frame = 0,
                     .source_length_frames = take_frames,
-                })) catch continue;
+                })) catch |err| return self.keepFailedTake(err);
                 clip_count += 1;
             }
         }
@@ -3957,7 +3987,7 @@ pub const App = struct {
         switch (action) {
             .none, .octave_up, .octave_down => {},
             .goto_end => {
-                const end_frames = self.session.engine.transport.framesAtBeats(self.contentBeats());
+                const end_frames = ws.bounce.contentFrames(&self.session);
                 _ = self.session.engine.send(.{ .seek_frames = end_frames });
             },
             .volume_delta => |delta| self.apiSetMasterGainDb(self.master_gain_db + @as(f32, @floatFromInt(delta))),
@@ -4019,20 +4049,17 @@ pub const App = struct {
                     self.recording_punch_end_bar = if (self.punch_enabled) self.session.project.loop_end_bar else null;
                     self.recording_loop_start_bar = if (!self.punch_enabled and self.session.project.loop_enabled) self.session.project.loop_start_bar else null;
                     self.recording_loop_end_bar = if (self.recording_loop_start_bar != null) self.session.project.loop_end_bar else null;
-                    if (self.punch_enabled) {
-                        _ = self.session.engine.send(.{ .set_loop = .{
-                            .enabled = false,
-                            .start_frames = self.session.project.frameAtBar(self.session.project.loop_start_bar),
-                            .end_frames = self.session.project.frameAtBar(self.session.project.loop_end_bar),
-                        } });
-                    } else if (self.recording_loop_start_bar) |start_bar| {
-                        _ = self.session.engine.send(.{ .seek_frames = self.session.project.frameAtBar(start_bar) });
-                    }
-                    if (self.recording_pending_len > 0 and self.recording_resample) {
-                        while (self.session.engine.popResample()) |_| {}
-                        _ = self.session.engine.send(.{ .record_resample = .{ .bars = self.count_in_bars, .source = self.resample_source } });
-                    } else {
-                        _ = self.session.engine.send(.{ .record = self.count_in_bars });
+                    const resample = self.recording_pending_len > 0 and self.recording_resample;
+                    if (resample) while (self.session.engine.popResample()) |_| {};
+                    if (!self.session.engine.send(.{ .record_pass = .{
+                        .bars = self.count_in_bars,
+                        .source = if (resample) self.resample_source else .off,
+                        .punch = self.punch_enabled,
+                        .start_frame = if (self.recording_loop_start_bar) |bar| self.session.project.frameAtBar(bar) else null,
+                    } })) {
+                        self.stopPendingRecording();
+                        self.setStatus("record: audio command queue full", .{});
+                        return;
                     }
                     if (self.count_in_bars > 0) self.setStatus("count-in...", .{});
                 } else {
@@ -4470,7 +4497,7 @@ pub const App = struct {
         }
         // Audio-input recording: a count-in's pre-roll must never land in
         // the captured take, so capture only starts on the exact frame
-        // playback goes live, not when `.record` was sent (see
+        // playback goes live, not when `.record_pass` was sent (see
         // `resolveArmedAudioTargets`/`toggle_play`). Symmetric on the other
         // edge: the pass ends the instant playback stops.
         if (playing and !was_playing) self.startPendingRecording();
@@ -5012,7 +5039,7 @@ pub const App = struct {
     pub fn apiSetMasterGainDb(self: *App, db: f32) void {
         self.master_gain_db = std.math.clamp(db, -40.0, 6.0);
         _ = self.session.engine.send(.{ .set_master_gain = types.dbToGain(self.master_gain_db) });
-        self.session.captureMixAutomation(.master_gain, self.master_gain_db);
+        if (self.session.captureMixAutomation(.master_gain, self.master_gain_db)) self.dirty = true;
     }
 
     /// `-`/`+` on the master row - same gesture as a track's gain step, but

@@ -1028,16 +1028,15 @@ pub const Session = struct {
         if (on) {
             self.rebuildSongData();
         } else {
-            // Automation is meaningless off the arrangement timeline - leave
-            // it armed and a stray transport position from live jamming
-            // could yank a track's gain/pan. Clearing falls back to the
-            // manual value, same as before automation existed.
+            // Clip lanes belong to the arrangement. Independent mixer
+            // lanes can also be recorded and saved in pattern mode.
             for (0..self.racks.items.len) |i| {
                 self.engine.setTrackAutomation(@intCast(i), .gain, &.{});
                 self.engine.setTrackAutomation(@intCast(i), .pan, &.{});
                 self.engine.clearTrackSynthParams(@intCast(i));
                 self.syncPatternAudio(@intCast(i));
             }
+            self.syncMixAutomation();
         }
         _ = self.engine.send(.all_notes_off);
         for (self.racks.items) |rack| setRackSongMode(rack, on);
@@ -1138,7 +1137,7 @@ pub const Session = struct {
             .pre_fader = pre_fader,
         };
         self.pushTrackSends(idx);
-        self.captureMixAutomation(.{ .send_level = .{ .track = idx, .slot = slot } }, level_db);
+        _ = self.captureMixAutomation(.{ .send_level = .{ .track = idx, .slot = slot } }, level_db);
     }
 
     /// Clear aux-send slot `slot` on track `idx` and push the change.
@@ -1313,7 +1312,7 @@ pub const Session = struct {
         if (self.groups[idx]) |*g| {
             g.gain_db = std.math.clamp(db, -60.0, 12.0);
             _ = self.engine.send(.{ .set_group_gain = .{ .group = idx, .gain = types.dbToGain(g.gain_db) } });
-            self.captureMixAutomation(.{ .group_gain = idx }, g.gain_db);
+            _ = self.captureMixAutomation(.{ .group_gain = idx }, g.gain_db);
         }
     }
 
@@ -1616,11 +1615,12 @@ pub const Session = struct {
         self.syncMixAutomationLane(lane.*);
     }
 
-    pub fn captureMixAutomation(self: *Session, target: automation_mod.MixTarget, value_db: f32) void {
-        if (self.automation_record_mode == .off) return;
+    pub fn captureMixAutomation(self: *Session, target: automation_mod.MixTarget, value_db: f32) bool {
+        if (self.automation_record_mode == .off) return false;
         const snapshot = self.engine.uiSnapshot();
-        if (!snapshot.playing) return;
-        self.setMixAutomationPoint(target, .{ .beat = self.project.beatAtFrames(snapshot.position_frames), .value = value_db }) catch return;
+        if (!snapshot.playing) return false;
+        self.setMixAutomationPoint(target, .{ .beat = self.project.beatAtFrames(snapshot.position_frames), .value = value_db }) catch return false;
+        return true;
     }
 
     fn syncMixAutomation(self: *Session) void {
