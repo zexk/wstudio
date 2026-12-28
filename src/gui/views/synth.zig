@@ -335,13 +335,11 @@ fn drawSectionBody(app: anytype, synth: *ws.dsp.PolySynth, section: synth_layout
     // One accent for every control, so the page reads as one instrument;
     // a section's own colour stays on its display (wave, curve).
     const accent = instrument_accent.*;
-    const tone = sectionColor(section.tone);
     const gate = synth_layout.sectionGate(section);
-    // A gated-off module still shows its settings, greyed - the same
-    // "these are here but doing nothing" cue the TUI's dimmed rows give.
+    // Settings remain editable with the module off. Mute its trace and
+    // idle controls while keeping values, captions and focus legible.
     const gated_off = synth_layout.sectionOff(section, synth);
-    if (gated_off) zgui.pushStyleVar1f(.{ .idx = .alpha, .v = 0.45 });
-    defer if (gated_off) zgui.popStyleVar(.{});
+    const tone = if (gated_off) theme.fg3 else sectionColor(section.tone);
 
     for (section.params) |entry| {
         if (isOscPositionParam(entry.id)) drawOscDisplay(synth, entry.id, tone);
@@ -377,7 +375,8 @@ fn drawSectionBody(app: anytype, synth: *ws.dsp.PolySynth, section: synth_layout
             flow.brk();
         }
         var label_buf: [48]u8 = undefined;
-        drawParam(app, synth, entry.id, synth_ed.paramLabelFor(synth, entry.id, &label_buf), accent, &flow);
+        const ink = if (gated_off and app.core.synth_cursor != entry.id) theme.fg2 else accent;
+        drawParam(app, synth, entry.id, synth_ed.paramLabelFor(synth, entry.id, &label_buf), ink, &flow);
     }
 }
 
