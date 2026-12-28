@@ -1142,6 +1142,14 @@ test "completion audit closes a cycle on editing, recall and prompt reentry" {
     try std.testing.expect(!app.completionActive());
 }
 
+test "completion audit offers canonical commands even when a key also invokes them" {
+    var app = try testApp();
+    defer app.deinit();
+    for ([_][]const u8{ "undo", "redo", "import-audio" }) |name| {
+        try std.testing.expectEqual(@as(usize, 1), cmd_mod.suggestionCount(app.allCmds(), name, .any));
+    }
+}
+
 test ":export-midi protects project and failed-write destinations" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
