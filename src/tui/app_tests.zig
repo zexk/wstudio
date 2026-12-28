@@ -7384,6 +7384,17 @@ test ":track-del command deletes a track" {
     try std.testing.expectEqual(before - 1, app.session.project.tracks.items.len);
 }
 
+test "synth macro names undo and redo a shorter label and clearing" {
+    var app = try testApp();
+    defer app.deinit();
+    for ([_][]const u8{ "synth-macro 2 brightness", "synth-macro 2 grit", "synth-macro 2" }) |cmd| {
+        const before = try savedProject(&app);
+        defer std.testing.allocator.free(before);
+        commands.run(&app, cmd);
+        try expectUndoRedo(&app, before);
+    }
+}
+
 test "rename undo follows a moved track selected by number" {
     var app = try testApp();
     defer app.deinit();

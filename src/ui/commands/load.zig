@@ -210,8 +210,12 @@ pub fn cmdSynthMacro(app: *App, args: []const u8) void {
         return;
     };
     const name = std.mem.trim(u8, trimmed[split..], " ");
-    s.macro_labels[slot - 1].set(name);
-    app.dirty = true;
+    const label = &s.macro_labels[slot - 1];
+    const next = ws.dsp.synth.MacroLabel.init(name);
+    if (!std.mem.eql(u8, label.slice(), next.slice())) {
+        history.push(app, .{ .macro_name = .{ .track = @intCast(app.cursor), .slot = slot - 1, .label = label.* } });
+        label.* = next;
+    }
     if (name.len == 0) {
         app.setStatus("macro {d}: name cleared", .{slot});
     } else {

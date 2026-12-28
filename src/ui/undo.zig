@@ -364,6 +364,7 @@ pub const Entry = union(enum) {
     mixer: MixerState,
     rename: struct { target: MixerTarget, name: []u8 },
     clip_name: struct { track: u16, pad: ?u8, name: [Pad.name_len]u8 },
+    macro_name: struct { track: u16, slot: u8, label: ws.dsp.synth.MacroLabel },
     /// A deleted track's full backup; applying re-inserts it (undo of a
     /// delete, or redo of a restore).
     track_insert: TrackFullState,
@@ -395,7 +396,7 @@ pub const Entry = union(enum) {
             .wavetable => |*w| ws.dsp.wavetable.deinit(&w.table, allocator),
             .mod_target => {},
             .swing => {},
-            .mixer, .clip_name => {},
+            .mixer, .clip_name, .macro_name => {},
             .rename => |r| allocator.free(r.name),
             .track_insert => |*t| t.deinit(allocator),
             .track_delete => {},
@@ -416,7 +417,7 @@ pub const Entry = union(enum) {
             .tempo => "tempo",
             .meter => "meter",
             .fx => "fx",
-            .rename, .clip_name => "rename",
+            .rename, .clip_name, .macro_name => "rename",
             .param_nudge => "param",
             .sample_bank => "sample bank",
             .wavetable => "wavetable",
@@ -625,7 +626,7 @@ fn retargetStack(stack: *std.ArrayListUnmanaged(Entry), allocator: std.mem.Alloc
             },
             .sections, .scale, .loop, .tempo, .meter => {}, // arrangement-wide, names no track
             .param_nudge => |*p| if (remap.apply(p.track)) |nt| { p.track = nt; } else { keep = false; },
-            inline .sample_bank, .wavetable, .clip_name => |*w| if (remap.apply(w.track)) |nt| { w.track = nt; } else { keep = false; },
+            inline .sample_bank, .wavetable, .clip_name, .macro_name => |*w| if (remap.apply(w.track)) |nt| { w.track = nt; } else { keep = false; },
             .mod_target => |*m| if (remap.apply(m.track)) |nt| { m.track = nt; } else { keep = false; },
             .swing => |*s| if (remap.apply(s.track)) |nt| { s.track = nt; } else { keep = false; },
             inline .mixer, .rename => |*m| switch (m.target) {

@@ -980,6 +980,14 @@ fn applyEntry(app: *App, entry: undo_mod.Entry) ?undo_mod.Entry {
             app.allocator.free(r.name);
             return displaced;
         },
+        .macro_name => |m| {
+            if (m.track >= app.session.racks.items.len) return null;
+            const inst = &app.session.racks.items[m.track].instrument;
+            if (inst.* != .poly_synth) return null;
+            var displaced = entry;
+            std.mem.swap(synth_mod.MacroLabel, &inst.poly_synth.macro_labels[m.slot], &displaced.macro_name.label);
+            return displaced;
+        },
         .clip_name => |r| {
             if (r.track >= app.session.racks.items.len) return null;
             const name = ws.dsp.pad.trimmedName(&r.name);
