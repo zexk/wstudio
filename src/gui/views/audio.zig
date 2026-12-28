@@ -10,6 +10,16 @@ const zgui = @import("zgui");
 
 const theme = &gui_style.palette;
 
+fn inlineDetails(width: f32, name_w: f32, details_w: f32) bool {
+    return name_w + gui_style.space_md + details_w <= width;
+}
+
+test "GUI audio file details wrap before the gap runs off the right edge" {
+    try std.testing.expect(inlineDetails(928, 412, 500));
+    try std.testing.expect(!inlineDetails(928, 413, 500));
+    try std.testing.expect(!inlineDetails(928, 1000, 500));
+}
+
 pub fn draw(app: anytype) void {
     const core = &app.core;
     if (core.audio_track >= core.session.project.tracks.items.len or core.audio_track >= core.session.arrangement.lanes.items.len) return;
@@ -52,9 +62,26 @@ pub fn draw(app: anytype) void {
     drawWaveform(app, source.samples[range.start..range.end]);
 
     const seconds = @as(f64, @floatFromInt(region.source_length_frames)) / @as(f64, @floatFromInt(@max(source.sample_rate, 1)));
-    zgui.text("{s}", .{std.fs.path.basename(source.path)});
-    zgui.sameLine(.{ .spacing = gui_style.space_md });
-    zgui.textDisabled("{d:.2} s  |  {d} Hz  |  {d} channel{s}  |  peak {d:.1} dBFS  |  gain {s}{d:.1} dB  |  stretch {d:.2}x{s}", .{ seconds, source.sample_rate, source.channel_count, if (source.channel_count == 1) "" else "s", audio_ed.selectedPeakDb(core) orelse -120, if (region.gain_db >= 0) "+" else "", region.gain_db, region.stretch_ratio, if (region.reverse) "  |  reversed" else "" });
+    const name = std.fs.path.basename(source.path);
+    var buf: [256]u8 = undefined;
+    const details = std.fmt.bufPrint(&buf, "{d:.2} s  |  {d} Hz  |  {d} channel{s}  |  peak {d:.1} dBFS  |  gain {s}{d:.1} dB  |  stretch {d:.2}x{s}", .{
+        seconds,
+        source.sample_rate,
+        source.channel_count,
+        if (source.channel_count == 1) "" else "s",
+        audio_ed.selectedPeakDb(core) orelse -120,
+        if (region.gain_db >= 0) "+" else "",
+        region.gain_db,
+        region.stretch_ratio,
+        if (region.reverse) "  |  reversed" else "",
+    }) catch unreachable;
+    const width = zgui.getContentRegionAvail()[0];
+    zgui.textWrapped("{s}", .{name});
+    if (inlineDetails(width, zgui.calcTextSize(name, .{})[0], zgui.calcTextSize(details, .{})[0]))
+        zgui.sameLine(.{ .spacing = gui_style.space_md });
+    zgui.pushStyleColor4f(.{ .idx = .text, .c = theme.fg2 });
+    zgui.textWrapped("{s}", .{details});
+    zgui.popStyleColor(.{});
     zgui.spacing();
     if (zgui.button("Normalize", .{})) audio_ed.normalizeSelected(core);
     zgui.sameLine(.{ .spacing = gui_style.space_sm });
