@@ -455,7 +455,7 @@ fn curvePoint(origin: [2]f32, size: [2]f32, beat: f32, value: f32, length_beats:
 /// curve's readout badge, and setting/deleting a point is the click and
 /// double-click right there, so there is no second editor panel.
 fn drawEditor(points: []const ws.dsp.automation.AutomationPoint) void {
-    zgui.textDisabled("{d} points", .{points.len});
+    zgui.textColored(theme.fg2, "{d} point{s}", .{ points.len, if (points.len == 1) "" else "s" });
     zgui.sameLine(.{});
     widgets.hoverHelp("Click to add; double-click to delete");
 }
