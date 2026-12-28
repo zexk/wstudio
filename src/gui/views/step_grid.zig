@@ -35,6 +35,18 @@ pub const bank_h: f32 = min_row_h * shared_step_grid.rows_per_bank + ruler_h;
 
 const CellRange = struct { first: usize, count: usize };
 
+fn retrigBand(height: f32, marked: bool) [2]f32 {
+    // Keep ticks below a condition dot or accent, even on quiet hits.
+    const top = if (marked) @min(9, height - 1) else 2;
+    return .{ top, @min(top + 4, height) };
+}
+
+test "GUI step grid separates retrigger ticks from the corner marks" {
+    try std.testing.expectEqual([2]f32{ 2, 6 }, retrigBand(8, false));
+    try std.testing.expectEqual([2]f32{ 7, 8 }, retrigBand(8, true));
+    try std.testing.expectEqual([2]f32{ 9, 13 }, retrigBand(26, true));
+}
+
 fn labelInset(height: f32, text_h: f32) f32 {
     return @max(0, @round((height - text_h) * 0.5));
 }
@@ -344,6 +356,10 @@ pub fn draw(
     // last one drawn is on top. Never paint a shifted note into the gutter.
     var hovered_head: ?u16 = null;
     var hovered_edge = false;
+    const regular_fill = if (kind == .drum) theme.focus else theme.audio;
+    const accent_fill = if (kind == .drum) theme.rhythm else theme.modulation;
+    const regular_ink = style.legibleOn(regular_fill);
+    const accent_ink = style.legibleOn(accent_fill);
     draw_list.pushClipRect(.{ .pmin = .{ grid_x, grid_y }, .pmax = .{ grid_right, origin[1] + canvas_h }, .intersect_with_current = true });
     for (row_start..row_end, 0..) |row, display_row| {
         const notes = instrument.midi[row];
@@ -362,12 +378,8 @@ pub fn draw(
             // Top of the same five bands the TUI grids print a glyph for,
             // so an "accented" hit means the same velocity in both.
             const accented = shared_step_grid.velocityBand(vel) == .accent;
-            const hit_color = if (kind == .drum)
-                if (accented) theme.rhythm else theme.focus
-            else if (accented)
-                theme.modulation
-            else
-                theme.audio;
+            const hit_color = if (accented) accent_fill else regular_fill;
+            const ink = if (accented) accent_ink else regular_ink;
             const pmin = [2]f32{ hit.left + inset, y + row_h - height - 3 };
             const pmax = [2]f32{ hit.right - inset, y + row_h - 3 };
             draw_list.addRectFilled(.{ .pmin = pmin, .pmax = pmax, .col = color(.{ hit_color[0], hit_color[1], hit_color[2], 0.62 + velocity * 0.38 }), .rounding = @min(3, width * 0.12) });
@@ -378,37 +390,38 @@ pub fn draw(
                 if (width >= 14 and hit.right <= grid_right)
                     draw_list.addLine(.{ .p1 = .{ pmax[0] - 2, pmin[1] + 2 }, .p2 = .{ pmax[0] - 2, pmax[1] - 2 }, .col = color(theme.bg0), .thickness = 2 });
             }
-            if (accented and width >= 14) {
+            const triangle = accented and width >= 14;
+            const conditional = width >= 12 and (instrument.stepProb(@intCast(row), tick) != 100 or
+                instrument.stepCond(@intCast(row), tick) != .always);
+            if (triangle) {
+                const left = if (conditional) @max(pmax[0] - 7, pmin[0] + 6) else pmax[0] - 7;
                 draw_list.addTriangleFilled(.{
-                    .p1 = .{ pmax[0] - 7, pmin[1] + 2 },
+                    .p1 = .{ left, pmin[1] + 2 },
                     .p2 = .{ pmax[0] - 2, pmin[1] + 2 },
                     .p3 = .{ pmax[0] - 2, pmin[1] + 7 },
-                    .col = color(theme.fg0),
+                    .col = color(ink),
                 });
             }
             // A conditional step (chance or a trig condition) gets a dot in
             // its top-left, opposite the accent triangle so a step can show
             // both. Which condition is on the status line.
-            if (width >= 12 and (instrument.stepProb(@intCast(row), tick) != 100 or
-                instrument.stepCond(@intCast(row), tick) != .always))
-            {
-                draw_list.addCircleFilled(.{
-                    .p = .{ pmin[0] + 4, pmin[1] + 4 },
-                    .r = 2.5,
-                    .col = color(theme.danger),
-                });
+            if (conditional) {
+                const centre = [2]f32{ pmin[0] + 3.5, pmin[1] + 4 };
+                draw_list.addCircleFilled(.{ .p = centre, .r = 2.5, .col = color(ink) });
+                draw_list.addCircleFilled(.{ .p = centre, .r = 1.5, .col = color(theme.danger) });
             }
             // A roll draws its hits as ticks along the top edge, so the
             // count reads without selecting the step.
             const hits = instrument.stepRetrig(@intCast(row), tick);
             if (hits >= 2 and width >= 8) {
                 const span = pmax[0] - pmin[0];
+                const band = retrigBand(height, triangle or conditional);
                 for (0..@min(hits, 8)) |h| {
                     const tx = pmin[0] + span * (@as(f32, @floatFromInt(h)) + 0.5) / @as(f32, @floatFromInt(@min(hits, 8)));
                     draw_list.addLine(.{
-                        .p1 = .{ tx, pmin[1] + 2 },
-                        .p2 = .{ tx, pmin[1] + 6 },
-                        .col = color(theme.fg0),
+                        .p1 = .{ tx, pmin[1] + band[0] },
+                        .p2 = .{ tx, pmin[1] + band[1] },
+                        .col = color(ink),
                         .thickness = 1,
                     });
                 }
