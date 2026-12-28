@@ -14622,6 +14622,13 @@ test ":import-audio drops a file on the cursor lane and makes the track an audio
     // An audio track is the only kind audio-input recording arms on.
     app.session.toggleArm(0);
     try std.testing.expect(app.session.isAudioArmed(0));
+
+    history.doUndo(&app);
+    try std.testing.expect(app.session.racks.items[0].instrument == .empty);
+    try std.testing.expectEqual(@as(usize, 0), app.session.arrangement.lane(0).?.clips.items.len);
+    history.doRedo(&app);
+    try std.testing.expect(app.session.racks.items[0].instrument == .audio);
+    try std.testing.expectEqual(@as(usize, 1), app.session.arrangement.lane(0).?.clips.items.len);
 }
 
 test "importing one sample repeatedly places clips over a single shared source" {

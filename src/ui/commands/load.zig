@@ -1145,10 +1145,14 @@ fn placeImportedClip(
         @as(f64, @floatFromInt(std.math.maxInt(u32) - start_tick)),
     ))));
 
-    if (app.session.racks.items[track].instrument == .empty) {
-        var backup = history.captureTrackKindSwap(app, track);
+    const promote = app.session.racks.items[track].instrument == .empty;
+    if (promote) {
+        var backup = history.captureTrackKindSwap(app, track) orelse {
+            app.setStatus("import-audio: out of memory backing up track", .{});
+            return;
+        };
         _ = app.session.changeInstrumentKind(track, .audio) catch |err| {
-            if (backup) |*b| b.deinit(app.allocator);
+            backup.deinit(app.allocator);
             app.setStatus("import-audio: {s}", .{@errorName(err)});
             return;
         };
@@ -1160,7 +1164,8 @@ fn placeImportedClip(
         app.setStatus("import-audio: track {d} has no lane", .{track + 1});
         return;
     };
-    history.recordLane(app, @intCast(track));
+    // The instrument swap already includes the original lane.
+    if (!promote) history.recordLane(app, @intCast(track));
     lane.place(app.allocator, ws.Clip.initAudio(start_tick, length_ticks, .{
         .source_id = source_id,
         .source_start_frame = 0,
