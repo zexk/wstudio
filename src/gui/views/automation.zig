@@ -256,66 +256,8 @@ fn drawCurve(app: anytype, clip: *ws.Clip, length_beats: f32, value_range: [2]f3
     const plot_size = [2]f32{ @max(1, width - inset - 14), height - 42 };
     const plot_end = [2]f32{ plot_origin[0] + plot_size[0], plot_origin[1] + plot_size[1] };
 
-    // The draggable/insertable/deletable curve itself - background, snap
-    // grid, connecting lines, and one node per point, all in one widget
-    // (widgets.zig's curveEditor). The view-specific chrome below (bar
-    // ruler, axis labels, zero line, cursor readout) draws on top of it.
-    const points = automation_ed.curvePointsConst(clip, target);
-    var trace_buf: [512]f32 = undefined;
-    const trace: ?[]const f32 = for (&trace_buf, 0..) |*value, i| {
-        const beat = @as(f64, @floatFromInt(i)) / (trace_buf.len - 1) * length_beats;
-        value.* = automation_ed.curveValue(&app.core, clip, target, beat) orelse break null;
-    } else &trace_buf;
-    zgui.setCursorScreenPos(plot_origin);
-    const curve_result = widgets.curveEditor("automation-curve", .{
-        .points = points,
-        .trace = trace,
-        // This view draws its own axes, cursor and rules over the same rect;
-        // the widget's own well would inset the curve against them.
-        .transparent = true,
-        .beat_hi = length_beats,
-        .value_lo = value_range[0],
-        .value_hi = value_range[1],
-        .snap_beats = 0.25,
-        .accent = theme.modulation,
-        .focused_index = focusedPointIndex(app, points),
-        .width = plot_size[0],
-        .height = plot_size[1],
-    });
-    if (curve_result.moved) |m| {
-        recordAutomationGesture(app);
-        const lane = editablePoints(app, clip) orelse return;
-        lane.*[m.index].beat = m.beat;
-        lane.*[m.index].value = m.value;
-        app.core.automation_cursor_step = @intFromFloat(@round(m.beat * 4));
-        app.core.dirty = true;
-    }
-    if (curve_result.inserted) |ins| {
-        app.core.automation_cursor_step = @intFromFloat(@round(ins.beat * 4));
-        setPointAt(app, clip, ins.beat, ins.value);
-    }
-    if (curve_result.removed) |beat| {
-        recordAutomationGesture(app);
-        const lane = editablePoints(app, clip) orelse return;
-        if (ws.dsp.automation.removePoint(app.core.allocator, lane, beat) catch {
-            app.core.setStatus("automation edit failed (out of memory)", .{});
-            return;
-        }) {
-            app.core.dirty = true;
-        }
-    }
-    if (curve_result.activated_index) |i| {
-        const now = automation_ed.curvePointsConst(clip, target);
-        if (i < now.len) app.core.automation_cursor_step = @intFromFloat(@round(now[i].beat * 4));
-    }
-
-    // The widget above only reserved plot_size's worth of layout space
-    // (it doesn't know about this view's outer margins) - reserve the rest
-    // so whatever draws after drawCurve starts below the full chrome, not
-    // wherever the widget's own cursor landed.
-    zgui.setCursorScreenPos(origin);
-    zgui.dummy(.{ .w = width, .h = height });
-
+    // Put the ruler, grid and frame behind the transparent curve.
+    // In front they break the trace and cut straight through its nodes.
     const grid = barGrid(&app.core.session.project);
     const length_units = length_beats * @as(f32, @floatFromInt(grid.per_quarter));
     const grid_strides = beatGridStrides(length_units, plot_size[0]);
@@ -372,6 +314,64 @@ fn drawCurve(app: anytype, clip: *ws.Clip, length_beats: f32, value_range: [2]f3
         draw_list.addRectFilled(.{ .pmin = .{ x1, plot_origin[1] }, .pmax = .{ @min(x2, plot_end[0]), plot_end[1] }, .col = color(.{ theme.rhythm[0], theme.rhythm[1], theme.rhythm[2], 0.12 }) });
     }
 
+    draw_list.addRect(.{ .pmin = plot_origin, .pmax = plot_end, .col = color(theme.bg5), .rounding = style.panel_rounding, .thickness = 1 });
+
+    const points = automation_ed.curvePointsConst(clip, target);
+    var trace_buf: [512]f32 = undefined;
+    const trace: ?[]const f32 = for (&trace_buf, 0..) |*value, i| {
+        const beat = @as(f64, @floatFromInt(i)) / (trace_buf.len - 1) * length_beats;
+        value.* = automation_ed.curveValue(&app.core, clip, target, beat) orelse break null;
+    } else &trace_buf;
+    zgui.setCursorScreenPos(plot_origin);
+    const curve_result = widgets.curveEditor("automation-curve", .{
+        .points = points,
+        .trace = trace,
+        // This view draws its own axes, cursor and rules over the same rect;
+        // the widget's own well would inset the curve against them.
+        .transparent = true,
+        .beat_hi = length_beats,
+        .value_lo = value_range[0],
+        .value_hi = value_range[1],
+        .snap_beats = 0.25,
+        .accent = theme.modulation,
+        .focused_index = focusedPointIndex(app, points),
+        .width = plot_size[0],
+        .height = plot_size[1],
+    });
+    if (curve_result.moved) |m| {
+        recordAutomationGesture(app);
+        const lane = editablePoints(app, clip) orelse return;
+        lane.*[m.index].beat = m.beat;
+        lane.*[m.index].value = m.value;
+        app.core.automation_cursor_step = @intFromFloat(@round(m.beat * 4));
+        app.core.dirty = true;
+    }
+    if (curve_result.inserted) |ins| {
+        app.core.automation_cursor_step = @intFromFloat(@round(ins.beat * 4));
+        setPointAt(app, clip, ins.beat, ins.value);
+    }
+    if (curve_result.removed) |beat| {
+        recordAutomationGesture(app);
+        const lane = editablePoints(app, clip) orelse return;
+        if (ws.dsp.automation.removePoint(app.core.allocator, lane, beat) catch {
+            app.core.setStatus("automation edit failed (out of memory)", .{});
+            return;
+        }) {
+            app.core.dirty = true;
+        }
+    }
+    if (curve_result.activated_index) |i| {
+        const now = automation_ed.curvePointsConst(clip, target);
+        if (i < now.len) app.core.automation_cursor_step = @intFromFloat(@round(now[i].beat * 4));
+    }
+
+    // The widget above only reserved plot_size's worth of layout space
+    // (it doesn't know about this view's outer margins) - reserve the rest
+    // so whatever draws after drawCurve starts below the full chrome, not
+    // wherever the widget's own cursor landed.
+    zgui.setCursorScreenPos(origin);
+    zgui.dummy(.{ .w = width, .h = height });
+
     if (playhead) |beat| {
         const x = plot_origin[0] + @as(f32, @floatCast(beat)) / length_beats * plot_size[0];
         plot.timeHead(draw_list, x, plot_origin[1], plot_end[1]);
@@ -408,10 +408,9 @@ fn drawCurve(app: anytype, clip: *ws.Clip, length_beats: f32, value_range: [2]f3
         const top = if (y - size[1] - 2 < plot_origin[1]) y + 2 else y - size[1] - 2;
         const right = plot_end[0] - size[0] - style.space_sm;
         const overlap = badge_end[0] > right and badge_end[1] > top and badge[1] < top + size[1];
-        const x = if (overlap) plot_origin[0] + style.space_sm else right;
+        const x = if (overlap) plot_origin[0] + 2 * style.space_md else right;
         draw_list.addText(.{ x, top }, color(theme.rhythm), "{s}", .{label});
     }
-    draw_list.addRect(.{ .pmin = plot_origin, .pmax = plot_end, .col = color(theme.bg5), .rounding = style.panel_rounding, .thickness = 1 });
 }
 
 fn barGrid(project: *const ws.Project) struct { per_bar: u32, per_quarter: u32 } {
