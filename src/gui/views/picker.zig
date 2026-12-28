@@ -396,7 +396,10 @@ fn drawCard(id: [:0]const u8, label: []const u8, desc: ?[]const u8, accent: [4]f
     const text_y = if (desc == null) (height - zgui.getTextLineHeight()) * 0.5 else style.space_sm;
     const text_w = width - 2 * style.space_md;
     drawRowText(draw_list, .{ origin[0] + style.space_md, origin[1] + text_y }, text_w, label, filter, if (selected) theme.fg0 else theme.fg1);
-    if (desc) |text| drawRowText(draw_list, .{ origin[0] + style.space_md, origin[1] + 29 }, text_w, text, "", theme.fg3);
+    if (desc) |text| {
+        const ink = if (selected or hovered) theme.fg2 else theme.fg3;
+        drawRowText(draw_list, .{ origin[0] + style.space_md, origin[1] + 29 }, text_w, text, "", ink);
+    }
     return clicked;
 }
 
