@@ -7384,6 +7384,64 @@ test ":track-del command deletes a track" {
     try std.testing.expectEqual(before - 1, app.session.project.tracks.items.len);
 }
 
+test "rename undo follows a moved track selected by number" {
+    var app = try testApp();
+    defer app.deinit();
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
+    commands.run(&app, "rename 2 new name");
+    try expectUndoRedo(&app, before);
+    try std.testing.expect(app.apiRenameTrack(1, "long " ** 20));
+    const renamed = try savedProject(&app);
+    defer std.testing.allocator.free(renamed);
+    typeKeys(&app, "J");
+    history.doUndo(&app);
+    try std.testing.expectEqualStrings("new name", app.session.project.tracks.items[0].name);
+    history.doRedo(&app);
+    typeKeys(&app, "K");
+    try expectSavedProject(&app, renamed);
+}
+
+test "rename undo restores a bus name and never renames a reused group slot" {
+    var app = try testApp();
+    defer app.deinit();
+    app.session.assignTrackGroup(1, try app.session.addGroup("bus"));
+    app.tracksRowSync();
+    for (app.trackRows(), 0..) |row, i| if (row == .group) {
+        app.setTrackRow(i);
+        break;
+    };
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
+    commands.run(&app, "rename 1 percussion");
+    try expectUndoRedo(&app, before);
+    commands.run(&app, "group-del 1");
+    _ = try app.session.addGroup("other");
+    history.doUndo(&app);
+    try std.testing.expectEqualStrings("other", app.session.groups[0].?.name);
+}
+
+test "rename undo restores the edited pad, sample and slicer names" {
+    var app = try slicerGridApp();
+    defer app.deinit();
+    for ([_]AppView{ .slicer_grid, .drum_grid, .sampler_editor }) |view| {
+        app.view = view;
+        app.cursor = switch (view) {
+            .drum_grid => 2,
+            .sampler_editor => 1,
+            else => 0,
+        };
+        app.drum_track = 2;
+        app.sampler_target = .{ .sampler = 1 };
+        const before = try savedProject(&app);
+        defer std.testing.allocator.free(before);
+        commands.run(&app, if (view == .drum_grid) "rename 4 open hat" else "rename one shot");
+        app.view = .tracks;
+        app.cursor = 0;
+        try expectUndoRedo(&app, before);
+    }
+}
+
 test ":rename <n> <name> renames a track" {
     var app = try App.init(std.testing.allocator, std.Io.failing);
     defer app.deinit();

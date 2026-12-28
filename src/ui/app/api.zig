@@ -192,9 +192,8 @@ pub fn apiSelectTrack(self: *App, idx: usize) void {
 }
 
 pub fn apiRenameTrack(self: *App, idx: usize, name: []const u8) bool {
-    self.session.project.renameTrack(idx, name) catch return false;
-    self.dirty = true;
-    return true;
+    if (idx >= self.session.project.tracks.items.len) return false;
+    return history.rename(self, .{ .track = @intCast(idx) }, name);
 }
 
 /// Null when the track limit is hit. TrackAdd fires after the requested

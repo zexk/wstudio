@@ -380,6 +380,33 @@ fn dupeSections(app: *App) ?[]ws.Section {
     return sections;
 }
 
+fn replaceName(app: *App, target: undo_mod.MixerTarget, name: []const u8) ?undo_mod.Entry {
+    const current = switch (target) {
+        .track => |idx| if (idx < app.session.project.tracks.items.len) app.session.project.tracks.items[idx].name else return null,
+        .group => |idx| (app.session.groups[idx] orelse return null).name,
+    };
+    const previous = app.allocator.dupe(u8, current) catch return null;
+    const result = switch (target) {
+        .track => |idx| app.session.project.renameTrack(idx, name),
+        .group => |idx| app.session.renameGroup(idx, name),
+    };
+    result catch {
+        app.allocator.free(previous);
+        return null;
+    };
+    return .{ .rename = .{ .target = target, .name = previous } };
+}
+
+pub fn rename(app: *App, target: undo_mod.MixerTarget, name: []const u8) bool {
+    const previous = replaceName(app, target, name) orelse return false;
+    push(app, previous);
+    return true;
+}
+
+pub fn clipName(track: u16, pad: ?u8, name: []const u8) undo_mod.Entry {
+    return .{ .clip_name = .{ .track = track, .pad = pad, .name = ws.dsp.pad.fixedName(ws.dsp.Pad.name_len, name) } };
+}
+
 pub fn captureLoop(app: *App) undo_mod.Entry {
     const p = &app.session.project;
     return .{ .loop = .{
@@ -947,6 +974,30 @@ fn applyEntry(app: *App, entry: undo_mod.Entry) ?undo_mod.Entry {
             restoreSections(app, ml.sections);
             if (app.session.song_mode) app.session.rebuildSongData();
             return displaced;
+        },
+        .rename => |r| {
+            const displaced = replaceName(app, r.target, r.name) orelse return null;
+            app.allocator.free(r.name);
+            return displaced;
+        },
+        .clip_name => |r| {
+            if (r.track >= app.session.racks.items.len) return null;
+            const name = ws.dsp.pad.trimmedName(&r.name);
+            switch (app.session.racks.items[r.track].instrument) {
+                inline .sampler, .slicer => |*s| {
+                    if (r.pad != null) return null;
+                    const displaced = clipName(r.track, null, s.clipName());
+                    s.rename(name);
+                    return displaced;
+                },
+                .drum_machine => |*dm| {
+                    const pad = &(dm.pads[r.pad orelse return null] orelse return null);
+                    const displaced = clipName(r.track, r.pad, pad.clipName());
+                    pad.rename(name);
+                    return displaced;
+                },
+                else => return null,
+            }
         },
         .loop => |loop| {
             const displaced = captureLoop(app);

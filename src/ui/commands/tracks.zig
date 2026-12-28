@@ -28,8 +28,6 @@ const commands = @import("../commands.zig");
 const path_buf_len = commands.path_buf_len;
 const parseFiniteFloat = commands.parseFiniteFloat;
 
-const cursorDrumMachine = cu.cursorDrumMachine;
-const cursorSlicer = cu.cursorSlicer;
 const cursorTrackIdx = cu.cursorTrackIdx;
 
 pub fn cmdTrackAdd(app: *App, args: []const u8) void {
@@ -107,12 +105,13 @@ pub fn cmdRenameSlicerClip(app: *App, args: []const u8) void {
         app.setStatus("usage: rename <name>", .{});
         return;
     }
-    const sl = cursorSlicer(app) orelse {
+    const track = cu.cursorSlicerTrack(app) orelse {
         app.setStatus("rename: no slicer here", .{});
         return;
     };
+    const sl = &app.session.racks.items[track].instrument.slicer;
+    history.push(app, history.clipName(track, null, sl.clipName()));
     sl.rename(name);
-    app.dirty = true;
     app.setStatus("slicer clip renamed: {s}", .{sl.clipName()});
 }
 
@@ -127,8 +126,8 @@ pub fn cmdRenameSamplerClip(app: *App, args: []const u8) void {
         app.setStatus("rename: no sampler here", .{});
         return;
     };
+    history.push(app, history.clipName(app.sampler_target.sampler, null, sampler.clipName()));
     sampler.rename(name);
-    app.dirty = true;
     app.setStatus("sample renamed: {s}", .{sampler.clipName()});
 }
 
@@ -171,11 +170,10 @@ pub fn cmdRenameTrack(app: *App, args: []const u8) void {
         app.setStatus("rename: cursor is on the master row - give a track number", .{});
         return;
     };
-    app.session.project.renameTrack(idx, parsed.name) catch {
+    if (!app.apiRenameTrack(idx, parsed.name)) {
         app.setStatus("out of memory", .{});
         return;
-    };
-    app.dirty = true;
+    }
     app.setStatus("track {d} renamed to \"{s}\"", .{ idx + 1, parsed.name });
 }
 
@@ -301,11 +299,10 @@ pub fn cmdRenameGroup(app: *App, cursor_group: u8, args: []const u8) void {
         app.setStatus("rename: group {d} doesn't exist", .{idx + 1});
         return;
     }
-    app.session.renameGroup(idx, name) catch {
+    if (!history.rename(app, .{ .group = idx }, name)) {
         app.setStatus("out of memory", .{});
         return;
-    };
-    app.dirty = true;
+    }
     app.setStatus("group {d} renamed to \"{s}\"", .{ idx + 1, name });
 }
 
@@ -471,16 +468,17 @@ pub fn cmdRenamePad(app: *App, args: []const u8) void {
     } else @intCast(app.drum_cursor[0]);
     const name = parsed.name;
 
-    const dm = cursorDrumMachine(app) orelse {
+    const track = cu.cursorDrumTrack(app) orelse {
         app.setStatus("rename: select a drum-machine track first", .{});
         return;
     };
+    const dm = &app.session.racks.items[track].instrument.drum_machine;
     if (dm.pads[pad_idx] == null) {
         app.setStatus("rename: pad {d} is empty - :load it first", .{pad_idx + 1});
         return;
     }
+    history.push(app, history.clipName(track, pad_idx, dm.pads[pad_idx].?.clipName()));
     dm.pads[pad_idx].?.rename(name);
-    app.dirty = true;
     app.setStatus("pad {d} renamed: {s}", .{ pad_idx + 1, dm.pads[pad_idx].?.clipName() });
 }
 
