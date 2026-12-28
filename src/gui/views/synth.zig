@@ -623,33 +623,54 @@ fn sectionColor(tone: synth_layout.Tone) [4]f32 {
     };
 }
 
-/// One mod-matrix slot on one line - slot number, source, destination,
-/// depth - instead of three stacked `source`/`dest`/`depth` rows. Every
-/// synth's matrix is a table, and for good reason: the routing only means
-/// anything read across, and 8 slots stacked three-deep is 24 rows of
-/// column-0 real estate.
+const depth_diameter: f32 = 20;
+
+/// Keep the polarity column fixed even when an unused slot says "off"
+/// instead of showing a signed depth.
+fn matrixDepthLayout(depth_x: f32, row_y: f32, unit: f32, value_w: f32) struct { dial_y: f32, text_x: f32, polarity_x: f32 } {
+    const text_x = depth_x + depth_diameter + 6;
+    return .{
+        .dial_y = row_y + @floor((unit + 8 - depth_diameter) / 2),
+        .text_x = text_x,
+        .polarity_x = text_x + value_w + gui_style.space_sm,
+    };
+}
+
+test "synth matrix centres the dial and reserves a full signed depth before polarity" {
+    const row = matrixDepthLayout(417, 141, 17, 36);
+    try std.testing.expectEqual(143, row.dial_y);
+    try std.testing.expectEqual(443, row.text_x);
+    try std.testing.expectEqual(487, row.polarity_x);
+    const large = matrixDepthLayout(610, 200, 24, 50);
+    try std.testing.expectEqual(206, large.dial_y);
+    try std.testing.expectEqual(50 + gui_style.space_sm, large.polarity_x - large.text_x);
+}
+
+/// One mod-matrix slot per line, with all controls centred on the steppers.
 fn drawMatrixRow(app: anytype, synth: *ws.dsp.PolySynth, base_id: u16, accent: [4]f32) void {
     const slot = (ws.dsp.PolySynth.matrixParamAddr(base_id) orelse return).row;
     if (slot >= synth.mod_matrix.len) return;
     const row = synth.mod_matrix[slot];
     const on = row.source != .none;
     const unit = zgui.getFontSize();
-    const start_x = zgui.getCursorPos()[0];
-    const src_x = start_x + unit * 1.7;
+    const start = zgui.getCursorPos();
+    const src_x = start[0] + unit * 1.7;
     const dest_x = src_x + unit * 8.6;
     const depth_x = dest_x + unit * 12.4;
+    const value_w = @max(zgui.calcTextSize("+0.00", .{})[0], zgui.calcTextSize("-0.00", .{})[0], zgui.calcTextSize("off", .{})[0]);
+    const layout = matrixDepthLayout(depth_x, start[1], unit, value_w);
 
+    zgui.beginGroup();
+    defer zgui.endGroup();
+    zgui.alignTextToFramePadding();
     zgui.textColored(if (on) theme.fg2 else theme.fg3, "{d}", .{slot + 1});
-    zgui.sameLine(.{ .spacing = 0 });
-    zgui.setCursorPosX(src_x);
+    zgui.setCursorPos(.{ src_x, start[1] });
     drawSlotStepper(app, base_id, synth_layout.modSourceName(row.source), unit * 7.6, accent);
-    zgui.sameLine(.{ .spacing = 0 });
-    zgui.setCursorPosX(dest_x);
+    zgui.setCursorPos(.{ dest_x, start[1] });
     var target_buf: [80]u8 = undefined;
     const rack = app.core.session.racks.items[app.core.synth_track];
     drawSlotStepper(app, base_id + 1, synth_ed.modTargetLabel(rack, row, &target_buf), unit * 11.4, accent);
-    zgui.sameLine(.{ .spacing = 0 });
-    zgui.setCursorPosX(depth_x);
+    zgui.setCursorPos(.{ depth_x, layout.dial_y });
 
     const depth_id = base_id + 2;
     const param = ws.dsp.PolySynth.findAutomatableParam(depth_id) orelse return;
@@ -663,7 +684,7 @@ fn drawMatrixRow(app: anytype, synth: *ws.dsp.PolySynth, base_id: u16, accent: [
         .cfmt = "%.2f",
         .accent = if (on) accent else theme.fg3,
         .focused = app.core.synth_cursor == depth_id,
-        .diameter = 20,
+        .diameter = depth_diameter,
     });
     if (result.changed) sendParam(app, depth_id, depth);
     if (result.activated) app.core.synth_cursor = depth_id;
@@ -671,7 +692,8 @@ fn drawMatrixRow(app: anytype, synth: *ws.dsp.PolySynth, base_id: u16, accent: [
         app.core.synth_cursor = depth_id;
         synth_ed.resetParam(&app.core);
     }
-    zgui.sameLine(.{ .spacing = 6 });
+    zgui.setCursorPos(.{ layout.text_x, start[1] });
+    zgui.alignTextToFramePadding();
     if (on) {
         const sign: []const u8 = if (row.depth >= 0.0) "+" else "";
         zgui.textColored(theme.fg2, "{s}{d:.2}", .{ sign, row.depth });
@@ -679,10 +701,18 @@ fn drawMatrixRow(app: anytype, synth: *ws.dsp.PolySynth, base_id: u16, accent: [
         zgui.textColored(theme.fg3, "off", .{});
     }
 
-    // Polarity: a stepper, not a knob - it's a two-state list param.
-    zgui.sameLine(.{ .spacing = 8 });
+    zgui.setCursorPos(.{ layout.polarity_x, start[1] });
     const pol_id: u16 = @intCast(ws.dsp.PolySynth.mod_unipolar_id_base + slot);
-    drawSlotStepper(app, pol_id, if (row.unipolar) "uni" else "bi", unit * 3.4, if (on and row.source.isBipolar()) accent else theme.fg3);
+    const focused = app.core.synth_cursor == pol_id;
+    const pol_ink = if (focused or (on and row.source.isBipolar())) accent else theme.fg2;
+    var pol_buf: [32]u8 = undefined;
+    const pol_widget = std.fmt.bufPrintZ(&pol_buf, "##synth-polarity-{d}", .{slot}) catch return;
+    zgui.beginGroup();
+    const picked = widgets.segmentedBox(pol_widget, &.{ "bipolar", "unipolar" }, @intFromBool(row.unipolar), pol_ink, focused, unit * 7.6, 0);
+    zgui.endGroup();
+    if (picked) |choice| {
+        nudgeParam(app, pol_id, if (choice == 0) 'h' else 'l');
+    } else wheelSwitch(app, pol_id, 0);
 }
 
 /// A matrix slot's source or destination: the same boxed stepper the param
