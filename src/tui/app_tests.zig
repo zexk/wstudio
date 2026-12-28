@@ -948,7 +948,7 @@ test "finishRecording creates one audio source and region from synthetic capture
     app.recording_active_len = 1;
     app.recording_active_buf[0] = 1;
     try app.recording_accum.appendSlice(app.allocator, &[_]f32{ 0.1, 0.2, 0.3, 0.4, 0.5 });
-    app.arr_cursor_bar = 2;
+    app.recording_cursor_tick = 64;
 
     app.finishRecording();
 
@@ -1417,8 +1417,11 @@ test "resample records the first playing block and excludes stopped callbacks" {
     app.session.toggleArm(1);
     app.resample_source = .master;
     app.count_in_bars = 0;
+    app.arr_cursor_bar = 2;
     const engine = app.session.engine;
     app.applyAction(.toggle_play, 0);
+    app.arr_grid = .eighth;
+    app.arr_cursor_bar = 5;
     engine.monitorInput(&.{ 0.1, 0.2 });
     var out: [4]f32 = undefined;
     engine.process(&out);
@@ -1430,8 +1433,9 @@ test "resample records the first playing block and excludes stopped callbacks" {
     app.applyAction(.toggle_play, 1);
     engine.process(&out);
     app.tick(1);
-    const audio = app.session.arrangement.lane(1).?.clips.items[0].content.audio;
-    const source = app.session.project.audioSource(audio.source_id).?;
+    const clip = app.session.arrangement.lane(1).?.clips.items[0];
+    try std.testing.expectEqual(64, clip.start_tick);
+    const source = app.session.project.audioSource(clip.content.audio.source_id).?;
     try std.testing.expectEqualSlices(f32, &.{ 0.1, 0.1, 0.2, 0.2, 0.3, 0.3, 0.4, 0.4 }, source.samples);
 }
 

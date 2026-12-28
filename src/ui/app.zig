@@ -555,13 +555,15 @@ pub const App = struct {
     /// Backend-native capture device name. Empty selects the system default.
     audio_input_device: config_mod.PathBuf = .{},
     /// Audio-armed track indices resolved by `toggle_play` at the moment
-    /// `.record` is sent, before the pre-roll count-in even starts. Moved
+    /// `.record_pass` is sent, before the pre-roll count-in even starts. Moved
     /// into `recording_active` once the count-in actually completes (see
     /// `tick`'s playing-edge check) - so a count-in's clicks never bleed
     /// into the captured audio. Fixed buffer + length, same convention as
     /// `note_offs`/`note_off_len` above.
     recording_pending_buf: [engine_mod.max_tracks]u16 = undefined,
     recording_pending_len: usize = 0,
+    /// Destination for a pass without A/B bounds, locked with the targets.
+    recording_cursor_tick: u32 = 0,
     /// Audio-armed track indices actively capturing this record pass -
     /// non-empty only between the count-in finishing and the pass ending.
     recording_active_buf: [engine_mod.max_tracks]u16 = undefined,
@@ -3173,10 +3175,11 @@ pub const App = struct {
     }
 
     /// Snapshots every currently audio-armed track into `recording_pending`
-    /// - called from `toggle_play` right before `.record` is sent, so the
+    /// - called from `toggle_play` right before `.record_pass` is sent, so the
     /// set of targets is locked in before the count-in (arming/disarming
     /// mid-pass doesn't retarget an in-flight recording).
     fn resolveArmedAudioTargets(self: *App) void {
+        self.recording_cursor_tick = self.arr_cursor_bar *| self.arr_grid.ticks();
         self.recording_resample = self.resample_source != .off;
         self.recording_pending_len = 0;
         for (0..self.session.racks.items.len) |i| {
@@ -3449,7 +3452,7 @@ pub const App = struct {
         const takes = self.session.project.addRecording(source_path, channel_count, captured, loop_frames) catch |err| return self.keepFailedTake(err);
         const take_count = takes.len;
         const start_bar = self.recording_punch_start_bar orelse self.recording_loop_start_bar;
-        const start_tick = if (start_bar) |bar| self.session.project.tickAtBar(bar) else self.arr_cursor_bar *| self.arr_grid.ticks();
+        const start_tick = if (start_bar) |bar| self.session.project.tickAtBar(bar) else self.recording_cursor_tick;
         const start_frame = self.session.project.framesAtBeat(ws.time_grid.tickToBeat(start_tick));
         history.push(self, if (targets.len == 1) history.captureLane(self, targets[0]) else history.captureLanesOf(self, targets));
 
@@ -4482,7 +4485,7 @@ pub const App = struct {
         }
         // Audio-input recording: a count-in's pre-roll must never land in
         // the captured take, so capture only starts on the exact frame
-        // playback goes live, not when `.record` was sent (see
+        // playback goes live, not when `.record_pass` was sent (see
         // `resolveArmedAudioTargets`/`toggle_play`). Symmetric on the other
         // edge: the pass ends the instant playback stops.
         if (playing and !was_playing) self.startPendingRecording();
