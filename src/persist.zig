@@ -1119,6 +1119,288 @@ test "save/load round-trip keeps every effect and pad parameter" {
     }
 }
 
+const param_positions = [_]f32{ 0, 0.371, 1 };
+
+fn paramAt(range: [2]f32, pos: f32) f32 {
+    return if (pos == 1) range[1] else range[0] + (range[1] - range[0]) * pos;
+}
+
+fn testCurve(points: *[]AutomationPoint, range: [2]f32) !void {
+    const aa = std.testing.allocator;
+    points.* = try aa.dupe(AutomationPoint, &.{
+        .{ .beat = 0, .value = range[0], .curve = .hold },
+        .{ .beat = 0.731, .value = paramAt(range, param_positions[1]), .curve = .ease },
+        .{ .beat = 4, .value = range[1], .curve = .linear },
+    });
+}
+
+test "parameter sweep: built-in effects and their automation survive reload and JSON" {
+    const testing = std.testing;
+    const fx_params = @import("dsp/fx_params.zig");
+    var path = TestProjectPath.init();
+    defer path.deinit();
+    for (param_positions) |pos| {
+        var session = try Session.initDefault(testing.allocator);
+        defer session.deinit();
+        try session.setInstrument(0, .poly_synth);
+        try session.stampClip(0, 0);
+        const clip = &session.arrangement.lane(0).?.clips.items[0];
+        const fx = &session.racks.items[0].fx;
+        for (std.enums.values(rack_mod.FxKind)) |kind| {
+            if (kind == .clap or kind == .vst3) continue;
+            const unit = try fx.insert(testing.allocator, fx.units.items.len, kind, session.project.sample_rate);
+            unit.setBypassed(pos == 1);
+            for (0..fx_params.paramCount(kind)) |idx| {
+                if (!fx_params.isAutomatable(kind, idx)) continue;
+                const range = fx_params.paramRange(&unit.payload, idx);
+                fx_params.setParamAbsolute(&unit.payload, idx, paramAt(range, pos));
+                try testCurve(try clip.automation.synthParamPoints(testing.allocator, unit.instance_id, @intCast(idx)), range);
+            }
+        }
+        const file = try path.get();
+        var loaded = try testRoundTrip(&session, file);
+        defer loaded.deinit();
+        for (fx.units.items, loaded.racks.items[0].fx.units.items) |a, b| {
+            const kind = a.kind();
+            try testing.expectEqual(kind, b.kind());
+            try testing.expectEqual(a.bypassed, b.bypassed);
+            try testing.expectEqual(a.instance_id, b.instance_id);
+            for (0..fx_params.paramCount(kind)) |idx| {
+                errdefer std.debug.print("{t} {s} at {d}\n", .{ kind, fx_params.paramName(&a.payload, idx), pos });
+                try testing.expectEqual(fx_params.getParam(&a.payload, idx), fx_params.getParam(&b.payload, idx));
+            }
+        }
+        const after = &loaded.arrangement.lane(0).?.clips.items[0];
+        try testing.expectEqualDeep(clip.automation.synth_params.items, after.automation.synth_params.items);
+        try expectDemoConversion(file);
+        try expectDemoResave(file);
+    }
+}
+
+// Ask the editor setters for the limits, including discrete rows that
+// have no entry in the automation picker.
+fn setTestParam(device: anytype, id: u16, pos: f32) void {
+    device.setParamAbsolute(id, -100_000);
+    const lo = device.paramValue(id).?;
+    device.setParamAbsolute(id, 100_000);
+    const hi = device.paramValue(id).?;
+    device.setParamAbsolute(id, paramAt(.{ lo, hi }, pos));
+}
+
+test "parameter sweep: instrument controls, notes and clip automation survive reload and JSON" {
+    const testing = std.testing;
+    const aa = testing.allocator;
+    var path = TestProjectPath.init();
+    defer path.deinit();
+    for (param_positions, 0..) |pos, pass| {
+        var session = try Session.initDefault(aa);
+        defer session.deinit();
+        const kinds = [_]rack_mod.InstrumentKind{ .poly_synth, .sampler, .drum_machine, .slicer, .soundfont, .acoustic };
+        for (kinds, 0..) |kind, i| {
+            if (i != 0) _ = try session.addTrack(@tagName(kind));
+            try session.setInstrument(i, kind);
+        }
+        const racks = session.racks.items;
+        const synth = &racks[0].instrument.poly_synth;
+        const table = ([_]synth_mod.BundledWavetable{ .basic, .formant, .analog })[pass];
+        try synth.selectBundledWavetables(table, table, table);
+        for (&synth.macro_labels) |*label| label.set("Grain / écho");
+        var param_ids: std.ArrayList(u16) = .empty;
+        defer param_ids.deinit(aa);
+        for (0..1 << 16) |n| {
+            const id: u16 = @intCast(n);
+            if (synth.paramValue(id) == null) continue;
+            // Only active points are project data. Compare those via SynthSnap.
+            if (id >= synth_mod.lfo_custom_id_base and id < synth_mod.lfo_custom_id_base + 3 * synth_mod.lfo_custom_ids_per_slot) continue;
+            if (id >= synth_mod.lfo_curve_id_base and id < synth_mod.lfo_wave_id_base) continue;
+            try param_ids.append(aa, id);
+            if (PolySynth.matrixParamAddr(id)) |addr| {
+                if (addr.field == 1) {
+                    const ids = PolySynth.mod_dest_ids;
+                    synth.setParamAbsolute(id, @floatFromInt(ids[@intFromFloat(pos * (ids.len - 1))]));
+                    continue;
+                }
+            }
+            setTestParam(synth, id, pos);
+        }
+        for (&synth.lfo_custom, &synth.lfo_custom_count) |*points, *count| {
+            count.* = @intFromFloat(@round(pos * synth_mod.max_lfo_shape_points));
+            for (points[0..count.*]) |*pt| pt.* = .{ .phase = pos, .value = pos * 2 - 1, .curve = 1 - pos * 2 };
+        }
+        const sampler = &racks[1].instrument.sampler;
+        const dm = &racks[2].instrument.drum_machine;
+        const sl = &racks[3].instrument.slicer;
+        try dm.loadKitVariant(drum_kit.byName("digital").?);
+        const samples = try aa.alloc(f32, 48_000);
+        @memset(samples, 0.125);
+        sampler.setSamples(samples, "sample");
+        sampler.pad.user_sample = true;
+        sl.setSamples(try aa.dupe(f32, samples), "break");
+        for (0..pad_mod.param_count) |n| {
+            const id: u16 = @intCast(n);
+            inline for (.{ sampler, dm, sl }) |device| setTestParam(device, id, pos);
+        }
+        setTestParam(sampler, Sampler.root_note_id, pos);
+        setTestParam(sampler, Sampler.mono_id, pos);
+        const sf2 = try soundfont_mod.buildTestSf2(aa, true, session.project.sample_rate);
+        defer aa.free(sf2);
+        try racks[4].instrument.soundfont.loadSf2(sf2);
+        try racks[5].instrument.acoustic.loadBuiltin(testing.io, .harpsichord);
+        for (0..4) |id| {
+            setTestParam(&racks[4].instrument.soundfont, @intCast(id), pos);
+            setTestParam(&racks[5].instrument.acoustic, @intCast(id), pos);
+        }
+
+        for (racks, 0..) |rack, i| {
+            const swing = 50 + pos * 25;
+            if (rack.pattern_player) |*pp| {
+                pp.setSwing(swing);
+                pp.addNote(.{
+                    .pitch = @intFromFloat(pos * 127),
+                    .start_beat = pos * 3,
+                    .duration_beat = 0.03125 + pos * 3,
+                    .velocity = pos,
+                    .channel = @intFromFloat(pos * 15),
+                    .midi_track = @intFromFloat(pos * 65535),
+                    .art = .{ .pan = pos * 2 - 1, .fine_cents = pos * 200 - 100, .release_scale = 0.1 + pos * 3.9 },
+                });
+            } else switch (rack.instrument) {
+                inline .drum_machine, .slicer => |*grid| {
+                    grid.setSwing(swing);
+                    grid.toggleStep(0, 0);
+                    grid.setStepVel(0, 0, @intFromFloat(pos * 127));
+                    grid.setStepTune(0, 0, @intFromFloat(pos * 48 - 24));
+                    grid.setStepProb(0, 0, @intFromFloat(pos * 100));
+                    grid.setStepMicro(0, 0, @intFromFloat(pos * 100 - 50));
+                    grid.setStepRetrig(0, 0, @intFromFloat(pos * 8));
+                    grid.setStepCond(0, 0, synth_mod.enumFromValue(DrumMachine.Cond, pos * (@typeInfo(DrumMachine.Cond).@"enum".fields.len - 1)));
+                },
+                else => unreachable,
+            }
+            try session.stampClip(i, 0);
+            const clip = &session.arrangement.lane(i).?.clips.items[0];
+            const params = switch (rack.instrument) {
+                .drum_machine => DrumMachine.automatableParams(0),
+                .slicer => Slicer.automatableParams(0),
+                else => rack.instrument.automatableParams(),
+            };
+            for (params) |param| {
+                try testCurve(try clip.automation.synthParamPoints(aa, 0, param.id), param.range);
+            }
+        }
+        const file = try path.get();
+        var loaded = try testRoundTrip(&session, file);
+        defer loaded.deinit();
+        const after = loaded.racks.items;
+        const restored = &after[0].instrument.poly_synth;
+        for (param_ids.items) |id| {
+            errdefer std.debug.print("synth {d} at {d}\n", .{ id, pos });
+            try testing.expectEqual(synth.paramValue(id), restored.paramValue(id));
+        }
+        try testing.expectEqualDeep(synthToSnap(synth), synthToSnap(restored));
+        for (0..pad_mod.param_count) |n| {
+            const id: u16 = @intCast(n);
+            errdefer std.debug.print("pad {d} at {d}\n", .{ id, pos });
+            try testing.expectEqual(sampler.paramValue(id), after[1].instrument.sampler.paramValue(id));
+            try testing.expectEqual(dm.paramValue(id), after[2].instrument.drum_machine.paramValue(id));
+            try testing.expectEqual(sl.paramValue(id), after[3].instrument.slicer.paramValue(id));
+        }
+        try testing.expectEqual(sampler.root_note, after[1].instrument.sampler.root_note);
+        try testing.expectEqual(sampler.mono, after[1].instrument.sampler.mono);
+        for (0..4) |i| {
+            const id: u16 = @intCast(i);
+            try testing.expectEqual(racks[4].instrument.soundfont.paramValue(id), after[4].instrument.soundfont.paramValue(id));
+            try testing.expectEqual(racks[5].instrument.acoustic.paramValue(id), after[5].instrument.acoustic.paramValue(id));
+        }
+        for (racks, 0..) |_, i| {
+            if (racks[i].pattern_player) |*pp| {
+                const restored_pp = &after[i].pattern_player.?;
+                try testing.expectEqual(pp.swing.load(.monotonic), restored_pp.swing.load(.monotonic));
+                try testing.expectEqualDeep(pp.notes[0..pp.note_count], restored_pp.notes[0..restored_pp.note_count]);
+            }
+            const a = session.arrangement.lane(i).?.clips.items[0];
+            const b = loaded.arrangement.lane(i).?.clips.items[0];
+            try testing.expectEqualDeep(a.content, b.content);
+            try testing.expectEqualDeep(a.automation.synth_params.items, b.automation.synth_params.items);
+        }
+        try expectDemoConversion(file);
+        try expectDemoResave(file);
+    }
+}
+
+test "parameter sweep: mixer, audio clips, takes and automation survive reload and JSON" {
+    const testing = std.testing;
+    const aa = testing.allocator;
+    var path = TestProjectPath.init();
+    defer path.deinit();
+    for (param_positions, 0..) |pos, pass| {
+        var session = try Session.initDefault(aa);
+        defer session.deinit();
+        const project = &session.project;
+        project.tempo_bpm = paramAt(.{ 20, 400 }, pos);
+        project.beats_per_bar = @intFromFloat(1 + 31 * pos);
+        project.meter_denominator = ([_]u8{ 1, 8, 32 })[pass];
+        try project.setSection(27, "Coda / ③");
+        try project.setTempoPoint(.{ .beat = 5.125, .bpm = project.tempo_bpm, .ramp_to_next = pos > 0 });
+        try project.setMeterPoint(.{ .beat = 8.375, .numerator = project.beats_per_bar, .denominator = project.meter_denominator });
+        try session.setInstrument(0, .audio);
+        const g = try session.addGroup("Bus");
+        const group = &session.groups[g].?;
+        const gain = paramAt(.{ -60, 12 }, pos);
+        session.setGroupGain(g, gain);
+        group.folded = pos != 0;
+        group.muted = pos == 1;
+        group.soloed = pos == 0;
+        session.assignTrackGroup(0, g);
+        const track = &project.tracks.items[0];
+        track.gain_db = gain;
+        track.pan = pos * 2 - 1;
+        track.muted = pos == 0;
+        track.soloed = pos == 1;
+        track.color = @intFromFloat(pos * track_color_count);
+        for (0..project_mod.max_sends_per_track) |i| {
+            session.setTrackSend(0, @intCast(i), if (i % 2 == 0) .master else .{ .group = g }, gain, pos != 0);
+        }
+        const source = try project.addAudioSource("lead", 48_000, 2, &.{ 0.125, -0.5, 0.25, 0.125, -0.375, 0.25 });
+        const alt = try project.addAudioSource("take", 44_100, 1, &.{ 0.125, -0.125 });
+        var clip = ws_arrangement.Clip.initAudio(13, 159, .{
+            .source_id = source,
+            .source_start_frame = @intFromFloat(@round(pos * 2)),
+            .source_length_frames = @intFromFloat(3 - @round(pos * 2)),
+            .gain_db = paramAt(.{ -60, 24 }, pos),
+            .fade_in_frames = @intFromFloat(pos * 207),
+            .fade_out_frames = @intFromFloat(pos * 349),
+            .fade_curve = if (pos == 0) .linear else .equal_power,
+            .stretch_ratio = paramAt(.{ 0.125, 8 }, pos),
+            .reverse = pos > 0,
+        });
+        clip.layer = @intFromFloat(pos * 255);
+        try testing.expect(clip.addAudioTake(.{ .source_id = alt, .source_start_frame = 0, .source_length_frames = 2, .length_ticks = 19 }));
+        const lane = session.arrangement.lane(0).?;
+        try lane.place(aa, clip);
+        const live = &lane.clips.items[0];
+        try testCurve(&live.automation.gain, .{ -60, 12 });
+        try testCurve(&live.automation.pan, .{ -1, 1 });
+        for ([_]automation_mod.MixTarget{ .master_gain, .{ .group_gain = g }, .{ .send_level = .{ .track = 0, .slot = 7 } } }) |target| {
+            for (live.automation.gain) |point| try session.setMixAutomationPoint(target, point);
+        }
+        session.setSongMode(pos > 0);
+
+        const file = try path.get();
+        var loaded = try testRoundTrip(&session, file);
+        defer loaded.deinit();
+        try testing.expectEqualDeep(track.*, loaded.project.tracks.items[0]);
+        try testing.expectEqualDeep(live.content, loaded.arrangement.lane(0).?.clips.items[0].content);
+        try testing.expectEqualDeep(session.mix_automation.items, loaded.mix_automation.items);
+        try testing.expectEqual(group.gain_db, loaded.groups[g].?.gain_db);
+        try testing.expectEqual(group.muted, loaded.groups[g].?.muted);
+        try testing.expectEqual(group.soloed, loaded.groups[g].?.soloed);
+        try testing.expectEqual(group.folded, loaded.groups[g].?.folded);
+        try expectDemoConversion(file);
+        try expectDemoResave(file);
+    }
+}
+
 test "save/load round-trip persists master FX" {
     const testing = std.testing;
     var project_path = TestProjectPath.init();
@@ -2012,6 +2294,26 @@ test "buildSession: clamps out-of-range pad and note values" {
     // The invariant adjustParam relies on: clamp bounds stay ordered.
     session.racks.items[0].instrument.drum_machine.adjustParam(DrumMachine.paramId(0, 0), 1);
     session.racks.items[0].instrument.drum_machine.adjustParam(DrumMachine.paramId(0, 1), -1);
+}
+
+test "save/load keeps melodic loops shorter than a beat" {
+    const testing = std.testing;
+    var path = TestProjectPath.init();
+    defer path.deinit();
+    var session = try Session.initDefault(testing.allocator);
+    defer session.deinit();
+    session.project.beats_per_bar = 1;
+    session.project.meter_denominator = 8;
+    try session.setInstrument(0, .poly_synth);
+    const pp = &session.racks.items[0].pattern_player.?;
+    pp.length_beats = session.project.quarterBeatsPerBar();
+    pp.addNote(.{ .pitch = 60, .start_beat = 0, .duration_beat = 0.25 });
+    try session.stampClip(0, 0);
+
+    var loaded = try testRoundTrip(&session, try path.get());
+    defer loaded.deinit();
+    try testing.expectEqual(0.5, loaded.racks.items[0].pattern_player.?.length_beats);
+    try testing.expectEqual(0.5, loaded.arrangement.lane(0).?.clips.items[0].content.melodic.length_beats);
 }
 
 test "buildSession: clamps a zero or negative pattern loop length" {

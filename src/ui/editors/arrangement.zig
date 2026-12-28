@@ -633,7 +633,8 @@ fn deleteSelection(app: *App) void {
 /// Delete selected time and shift later clips left.
 fn removeTimeSelection(app: *App) void {
     const lanes = laneRange(app);
-    if (lanes.height() > 1) history.recordLanes(app, lanes.lo, lanes.hi) else history.recordLane(app, @intCast(lanes.lo));
+    const whole_song = lanes.height() == app.session.project.tracks.items.len;
+    if (whole_song or lanes.height() > 1) history.recordLanes(app, lanes.lo, lanes.hi) else history.recordLane(app, @intCast(lanes.lo));
     const r = selectionRange(app);
     const hi = r.hi +| app.arr_grid.ticks();
     for (lanes.lo..lanes.hi + 1) |track| {
@@ -643,7 +644,7 @@ fn removeTimeSelection(app: *App) void {
             return;
         };
     }
-    if (lanes.height() == app.session.project.tracks.items.len) app.session.project.removeTime(r.lo, hi);
+    if (whole_song) app.session.project.removeTime(r.lo, hi);
     app.arr_cursor_bar = r.lo / app.arr_grid.ticks();
     if (app.session.song_mode) app.session.rebuildSongData();
     app.setStatus("removed {d} bar(s) across {d} lane(s)", .{ barsSpanned(&app.session.project, r.lo, hi - r.lo), lanes.height() });
@@ -672,11 +673,7 @@ fn loopSelection(app: *App) void {
     const r = selectionRange(app);
     const p = &app.session.project;
     // barAtTick, not a division by one bar length - see Project.barAtTick.
-    p.loop_start_bar = p.barAtTick(r.lo).bar;
-    p.loop_end_bar = barAfter(p, r.hi +| app.arr_grid.ticks());
-    app.session.project.loop_enabled = true;
-    app.dirty = true;
-    app.session.syncLoop();
+    app.apiSetLoop(true, p.barAtTick(r.lo).bar, barAfter(p, r.hi +| app.arr_grid.ticks()));
     app.setStatus("loop set from selection", .{});
     exitVisual(app);
 }
@@ -741,7 +738,8 @@ fn pasteSelection(app: *App, insert: bool) void {
         return;
     }
     const hi_lane = @min(lane_count - 1, base_lane + clip.lane_span - 1);
-    if (hi_lane > base_lane) {
+    const shift_sections = insert and clip.lane_span >= lane_count;
+    if (shift_sections or hi_lane > base_lane) {
         history.recordLanes(app, base_lane, hi_lane);
     } else history.recordLane(app, @intCast(base_lane));
     var pasted: u32 = 0;
@@ -754,7 +752,7 @@ fn pasteSelection(app: *App, insert: bool) void {
                 return;
             };
         }
-        if (clip.lane_span >= lane_count) app.session.project.insertTime(cursor_tick, clip.width_ticks);
+        if (shift_sections) app.session.project.insertTime(cursor_tick, clip.width_ticks);
     }
     var end_bar = cursor_tick;
     for (clip.clips, clip.lane_offsets) |c, off| {
@@ -1044,10 +1042,10 @@ fn editClip(app: *App) void {
             }
             history.push(app, pre);
             app.session.racks.items[track].pattern_player.?.setNotes(m.notes, m.length_beats);
-            app.piano_clip_link = .{ .track = track, .start_tick = clip.start_tick };
+            app.piano_clip_link = .{ .track = track, .start_tick = clip.start_tick, .layer = clip.layer };
             app.setStatus("editing clip @ bar {d} - edits land in the clip", .{app.session.project.barAtTick(clip.start_tick).bar + 1});
         },
-        .drum => |d| editStepStamp(app, clip.start_tick, d),
+        .drum => |d| editStepStamp(app, clip.start_tick, clip.layer, d),
         .audio => |audio| app.setStatus("audio region: {d} take(s); :take, :clip-gain, :clip-fade", .{audio.takeCount()}),
     }
 }
@@ -1056,7 +1054,7 @@ fn editClip(app: *App) void {
 /// the pattern it was stamped from, and link the two so grid edits land in
 /// this stamp. Other stamps own their own copies and never change; the pattern
 /// slot follows the grid, which the status line says, and undo restores it.
-fn editStepStamp(app: *App, start_tick: u32, stamp: ws.arrangement.Clip.Drum) void {
+fn editStepStamp(app: *App, start_tick: u32, layer: u8, stamp: ws.arrangement.Clip.Drum) void {
     const track: u16 = @intCast(app.cursor);
     const letter = DrumMachine.variantLetter(stamp.variant);
     switch (app.session.racks.items[track].instrument) {
@@ -1082,7 +1080,7 @@ fn editStepStamp(app: *App, start_tick: u32, stamp: ws.arrangement.Clip.Drum) vo
         },
         else => return,
     }
-    app.stamp_link = .{ .track = track, .start_tick = start_tick };
+    app.stamp_link = .{ .track = track, .start_tick = start_tick, .layer = layer };
     app.setStatus("stamp @ bar {d}: edits land here and in pattern {c}, not in other stamps", .{ app.session.project.barAtTick(start_tick).bar + 1, letter });
 }
 
@@ -1096,7 +1094,7 @@ fn newPhrase(app: *App) void {
         app.setStatus("no clip here - enter stamps one", .{});
         return;
     }
-    const pre = history.captureMelodic(app, track);
+    const pre = history.captureNewPhrase(app, track);
     piano.switchTo(app, track);
     if (app.view != .piano_roll) {
         // zig fmt: off
@@ -1108,7 +1106,6 @@ fn newPhrase(app: *App) void {
     const pp = &app.session.racks.items[track].pattern_player.?;
     pp.setNotes(&.{}, pp.length_beats);
     const tick = cursorTick(app);
-    history.recordLane(app, track);
     app.session.stampClipAtTick(track, tick) catch {
         app.setStatus("new phrase failed (out of memory)", .{});
         return;
@@ -1121,32 +1118,26 @@ fn newPhrase(app: *App) void {
 /// region arms the loop immediately (b toggles it after).
 fn setLoopStart(app: *App) void {
     const p = &app.session.project;
-    p.loop_start_bar = p.barAtTick(cursorTick(app)).bar;
-    if (p.loop_end_bar > p.loop_start_bar) {
-        app.arr_loop_start_pending = false;
-        p.loop_enabled = true;
+    const start = p.barAtTick(cursorTick(app)).bar;
+    app.apiSetLoop(p.loop_end_bar > start, start, p.loop_end_bar);
+    if (p.loop_enabled) {
         app.setStatus("loop: bars {d}–{d}", .{ p.loop_start_bar + 1, p.loop_end_bar });
     } else {
         app.arr_loop_start_pending = true;
         app.setStatus("loop start: bar {d} - ) sets the end", .{p.loop_start_bar + 1});
     }
-    app.dirty = true;
-    app.session.syncLoop();
 }
 
 /// ) sets the loop end after the cursor bar (the bar is included).
 fn setLoopEnd(app: *App) void {
     const p = &app.session.project;
-    p.loop_end_bar = p.barAtTick(cursorTick(app)).bar + 1;
-    if (p.loop_end_bar > p.loop_start_bar) {
-        app.arr_loop_start_pending = false;
-        p.loop_enabled = true;
+    const end = p.barAtTick(cursorTick(app)).bar + 1;
+    app.apiSetLoop(end > p.loop_start_bar, p.loop_start_bar, end);
+    if (p.loop_enabled) {
         app.setStatus("loop: bars {d}–{d}", .{ p.loop_start_bar + 1, p.loop_end_bar });
     } else {
         app.setStatus("loop end: bar {d} - ( sets the start", .{p.loop_end_bar});
     }
-    app.dirty = true;
-    app.session.syncLoop();
 }
 
 /// b toggles the loop on/off once a region exists.
@@ -1156,13 +1147,11 @@ fn toggleLoop(app: *App) void {
         app.setStatus("no loop region - ( and ) set one", .{});
         return;
     }
-    p.loop_enabled = !p.loop_enabled;
+    app.apiSetLoop(!p.loop_enabled, p.loop_start_bar, p.loop_end_bar);
     if (p.loop_enabled)
         app.setStatus("loop on: bars {d}–{d}", .{ p.loop_start_bar + 1, p.loop_end_bar })
     else
         app.setStatus("loop off", .{});
-    app.dirty = true;
-    app.session.syncLoop();
 }
 // zig fmt: off
 

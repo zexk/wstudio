@@ -377,9 +377,8 @@ pub const RepeatOp = union(enum) {
 
 /// Ableton-style clip editing: while set, the piano roll's pattern player
 /// holds a working copy of this arrangement clip and every edit is written
-/// straight back into it - the clip owns the data. Identified by track +
-/// start bar because clip pointers shift as lanes are edited.
-const ClipLink = struct { track: u16, start_tick: u32 };
+/// straight back into it. Clip pointers shift as lanes are edited.
+const ClipLink = struct { track: u16, start_tick: u32, layer: u8 = 0 };
 
 pub const App = struct {
     allocator: std.mem.Allocator,
@@ -965,7 +964,7 @@ pub const App = struct {
     /// arrangement; cleared when the roll opens on a live pattern instead.
     piano_clip_link: ?ClipLink = null,
     /// The arrangement clip the automation view is editing, relocated by
-    /// (track, start_tick) the same way `piano_clip_link` is - set by `a` on
+    /// (track, start_tick, layer) the same way `piano_clip_link` is - set by `a` on
     /// a clip in the arrangement view. See editors/automation.zig.
     automation_clip: ?ClipLink = null,
     /// The arrangement stamp the drum or slicer grid is editing, set by `e` on
@@ -1347,8 +1346,10 @@ pub const App = struct {
     }
 
     pub fn setScale(self: *App, scale: ?ws.theory.Scale) void {
-        self.session.project.scale = scale;
-        self.dirty = true;
+        if (!std.meta.eql(self.session.project.scale, scale)) {
+            history.push(self, .{ .scale = self.session.project.scale });
+            self.session.project.scale = scale;
+        }
         if (scale) |active|
             self.setStatus("scale: {s} {s}", .{ ws.theory.pitchClassName(active.root), active.kind.label() })
         else
@@ -2262,6 +2263,8 @@ pub const App = struct {
 
     fn handleKeyBuiltin(self: *App, key_in: modal_mod.Key, now_ns: i96) void {
         self.now_ns = now_ns;
+        // A second key can close the grid or save before the next tick.
+        defer step_grid.syncLinkedStamp(self);
         if (key_in == .ctrl_c) {
             if (self.modal.mode == .command or self.modal.mode == .search) {
                 self.applyAction(self.modal.handle(key_in), now_ns);
@@ -3466,7 +3469,9 @@ pub const App = struct {
         const start_bar = self.recording_punch_start_bar orelse self.recording_loop_start_bar;
         const start_tick = if (start_bar) |bar| self.session.project.tickAtBar(bar) else self.recording_cursor_tick;
         const start_frame = self.session.project.framesAtBeat(ws.time_grid.tickToBeat(start_tick));
-        history.push(self, if (targets.len == 1) history.captureLane(self, targets[0]) else history.captureLanesOf(self, targets));
+        if (targets.len == 1) {
+            history.recordLane(self, targets[0]);
+        } else history.push(self, history.captureLanesOf(self, targets));
 
         var clip_count: usize = 0;
         var take_cap_reached = false;
@@ -3751,13 +3756,15 @@ pub const App = struct {
             self.openTrack(self.cursor);
             return;
         }
+        var backup = history.captureTrackKindSwap(self, self.cursor);
         self.session.setInstrument(self.cursor, kind) catch {
+            if (backup) |*b| b.deinit(self.allocator);
             self.setStatus("insert failed (out of memory)", .{});
             self.view = .tracks;
             return;
         };
+        history.push(self, backup);
         const acoustic_ok = kind != .acoustic or self.loadDefaultAcoustic(self.cursor);
-        self.dirty = true;
         const hint: []const u8 = switch (kind) {
             .empty => "? help",
             .audio => "r arm  space record  ? help",

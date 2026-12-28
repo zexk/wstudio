@@ -57,6 +57,18 @@ pub const TrackRemap = union(enum) {
             .insert => |at| if (track >= at) track + 1 else track,
         };
     }
+
+    /// Keep each sidechain in a rack's `Fx` on its source track.
+    pub fn applyFx(self: TrackRemap, fx: anytype) void {
+        for (fx.units.items) |unit| {
+            if (unit.payload != .sidechain) continue;
+            const src = &unit.payload.sidechain.sidechain_source;
+            if (src.*) |*sc| {
+                if (sc.is_group) continue;
+                if (self.apply(sc.track)) |nt| sc.track = nt else src.* = null;
+            }
+        }
+    }
 };
 
 pub const Command = union(enum) {
@@ -69,6 +81,7 @@ pub const Command = union(enum) {
     set_tempo_point: time_map.TempoPoint,
     set_meter_point: time_map.MeterPoint,
     reset_tempo_map: f64,
+    reset_meter_map,
     set_master_gain: f32,
     set_track_gain: struct { track: u16, gain: f32 },
     set_track_pan: struct { track: u16, pan: f32 },
@@ -1742,6 +1755,7 @@ pub const Engine = struct {
             .set_meter_denominator => |denominator| self.transport.time_signature.beat_unit = denominator,
             .set_tempo_point => |point| self.transport.setTempoPoint(point),
             .set_meter_point => |point| self.transport.setMeterPoint(point),
+            .reset_meter_map => self.transport.meter_point_count = 0,
             .reset_tempo_map => |bpm| {
                 self.transport.tempo_bpm = bpm;
                 self.transport.tempo_point_count = 0;

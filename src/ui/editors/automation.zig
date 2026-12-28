@@ -71,7 +71,7 @@ pub fn switchTo(app: *App, track: u16, cursor_tick: u32) void {
         return;
     };
     const same_track = app.automation_track == track;
-    app.automation_clip = .{ .track = track, .start_tick = clip.start_tick };
+    app.automation_clip = .{ .track = track, .start_tick = clip.start_tick, .layer = clip.layer };
     app.automation_track = track;
     // The last param stays focused from clip to clip on one track, lane or
     // no lane, so a phrase-by-phrase curve needs no trip through the picker.
@@ -89,13 +89,13 @@ pub fn switchTo(app: *App, track: u16, cursor_tick: u32) void {
 }
 
 /// Resolve `app.automation_clip` to a live pointer, relocating by (track,
-/// start_tick) since clip storage can move as the lane is edited. Null if the
+/// start_tick, layer) since clip storage can move as the lane is edited. Null if the
 /// clip vanished from under the editor (deleted, moved) - `App.exitStaleEditors`
 /// bounces the view back to arrangement in that case.
 pub fn currentClip(app: anytype) ?*ws.Clip {
     const link = app.automation_clip orelse return null;
     const lane = app.session.arrangement.lane(link.track) orelse return null;
-    return lane.clipAt(link.start_tick);
+    return lane.clipStartingAt(link.start_tick, link.layer);
 }
 
 /// Last valid cursor step: the clip's own end, inclusive - lets a fade
@@ -555,9 +555,10 @@ fn pasteSelection(app: *App, clip: *ws.Clip) void {
     // there, silently collapsing the run to one unless it's called out.
     var placed: usize = 0;
     var last_beat: ?f64 = null;
+    const range = curveRange(app, app.automation_focus);
     for (rc.points) |p| {
         const beat = std.math.clamp(base_beat + p.beat, 0, max_beat);
-        automation_mod.setPoint(app.allocator, points, beat, p.value) catch {
+        automation_mod.setPoint(app.allocator, points, beat, std.math.clamp(p.value, range[0], range[1])) catch {
             app.setStatus("paste failed (out of memory)", .{});
             return;
         };
@@ -830,11 +831,20 @@ fn openParamPicker(app: *App) void {
 /// returns to the automation view.
 pub fn selectParam(app: *App, param_id: u32) void {
     const clip = currentClip(app) orelse return;
-    _ = clip.automation.synthParamPoints(app.allocator, 0, param_id) catch {
-        app.setStatus("couldn't add param lane (out of memory)", .{});
-        return;
-    };
-    app.automation_focus = .{ .synth_param = .{ .param_id = param_id } };
+    focusParam(app, clip, .{ .param_id = param_id });
+}
+
+fn focusParam(app: *App, clip: *ws.Clip, target: SynthParamTarget) void {
+    if (clip.automation.findSynthParam(target.instance_id, target.param_id) == null) {
+        var before = history.captureLane(app, app.automation_track);
+        _ = clip.automation.synthParamPoints(app.allocator, target.instance_id, target.param_id) catch {
+            if (before) |*entry| entry.deinit(app.allocator);
+            app.setStatus("couldn't add param lane (out of memory)", .{});
+            return;
+        };
+        history.push(app, before);
+    }
+    app.automation_focus = .{ .synth_param = target };
     app.view = .automation;
 }
 
@@ -857,12 +867,7 @@ pub fn addFxParamLane(app: *App, track: u16, instance_id: u32, param_id: u32) vo
         app.setStatus("that clip is gone", .{});
         return;
     };
-    _ = clip.automation.synthParamPoints(app.allocator, instance_id, param_id) catch {
-        app.setStatus("couldn't add param lane (out of memory)", .{});
-        return;
-    };
-    app.automation_focus = .{ .synth_param = .{ .instance_id = instance_id, .param_id = param_id } };
-    app.view = .automation;
+    focusParam(app, clip, .{ .instance_id = instance_id, .param_id = param_id });
 }
 
 /// One printed row of the param picker: either a section header (dim label

@@ -489,10 +489,7 @@ pub fn buildSession(allocator: std.mem.Allocator, snap: *const Snapshot) !Sessio
                 rack.instrument.poly_synth.attachTransport(&engine.transport);
                 rack.pattern_player = PatternPlayer.init(rack.instrument.device().?, &engine.transport);
                 try applyToSynth(&rack.instrument.poly_synth, &ss);
-                    // Same clamp the clip loader applies: a zero/negative/
-                    // non-finite loop length breaks the piano roll's step
-                    // math and the playback wrap.
-                    rack.pattern_player.?.length_beats = finiteClamp(f64, ss.pattern.length_beats, 1.0, std.math.floatMax(f64), 4.0);
+                    rack.pattern_player.?.length_beats = pattern_mod.sanitizeLoopLength(ss.pattern.length_beats, 4.0);
                     loadNotes(&rack.pattern_player.?, ss.pattern.notes);
                     rack.pattern_player.?.setMidiEvents(ss.pattern.midi_events);
                     rack.pattern_player.?.setSwing(ss.pattern.swing);
@@ -505,7 +502,7 @@ pub fn buildSession(allocator: std.mem.Allocator, snap: *const Snapshot) !Sessio
                     applyPadSnap(&s.pad, smp.pad);
                     s.root_note = @intCast(@min(smp.root_note, 127));
                     s.mono = smp.mono;
-                    rack.pattern_player.?.length_beats = finiteClamp(f64, smp.pattern.length_beats, 1.0, std.math.floatMax(f64), 4.0);
+                    rack.pattern_player.?.length_beats = pattern_mod.sanitizeLoopLength(smp.pattern.length_beats, 4.0);
                     loadNotes(&rack.pattern_player.?, smp.pattern.notes);
                     rack.pattern_player.?.setMidiEvents(smp.pattern.midi_events);
                     rack.pattern_player.?.setSwing(smp.pattern.swing);
@@ -647,7 +644,7 @@ pub fn buildSession(allocator: std.mem.Allocator, snap: *const Snapshot) !Sessio
                 rack.instrument = .{ .clap = plugin };
                 plugin_owned = false;
                 rack.pattern_player = PatternPlayer.init(rack.instrument.device().?, &engine.transport);
-                rack.pattern_player.?.length_beats = finiteClamp(f64, cs.pattern.length_beats, 1.0, std.math.floatMax(f64), 4.0);
+                rack.pattern_player.?.length_beats = pattern_mod.sanitizeLoopLength(cs.pattern.length_beats, 4.0);
                 loadNotes(&rack.pattern_player.?, cs.pattern.notes);
                 rack.pattern_player.?.setMidiEvents(cs.pattern.midi_events);
                 rack.pattern_player.?.setSwing(cs.pattern.swing);
@@ -662,7 +659,7 @@ pub fn buildSession(allocator: std.mem.Allocator, snap: *const Snapshot) !Sessio
                 rack.instrument = .{ .vst3 = plugin };
                 plugin_owned = false;
                 rack.pattern_player = PatternPlayer.init(rack.instrument.device().?, &engine.transport);
-                rack.pattern_player.?.length_beats = finiteClamp(f64, vs.pattern.length_beats, 1.0, std.math.floatMax(f64), 4.0);
+                rack.pattern_player.?.length_beats = pattern_mod.sanitizeLoopLength(vs.pattern.length_beats, 4.0);
                 loadNotes(&rack.pattern_player.?, vs.pattern.notes);
                 rack.pattern_player.?.setMidiEvents(vs.pattern.midi_events);
                 rack.pattern_player.?.setSwing(vs.pattern.swing);
@@ -677,7 +674,7 @@ pub fn buildSession(allocator: std.mem.Allocator, snap: *const Snapshot) !Sessio
                     // preset_index is restored by restoreSamples, after the
                     // cached .sf2 (if any) has actually loaded - loadSf2
                     // resets it to 0, so setting it here would be wiped.
-                    rack.pattern_player.?.length_beats = finiteClamp(f64, sfs.pattern.length_beats, 1.0, std.math.floatMax(f64), 4.0);
+                    rack.pattern_player.?.length_beats = pattern_mod.sanitizeLoopLength(sfs.pattern.length_beats, 4.0);
                     loadNotes(&rack.pattern_player.?, sfs.pattern.notes);
                     rack.pattern_player.?.setMidiEvents(sfs.pattern.midi_events);
                     rack.pattern_player.?.setSwing(sfs.pattern.swing);
@@ -879,7 +876,7 @@ fn clipFromSnapWithParams(allocator: std.mem.Allocator, cs: ClipSnap, params: []
                 start_tick,
                 length_ticks,
                 tmp[0..count],
-                finiteClamp(f64, m.length_beats, 1.0, std.math.floatMax(f64), 1.0),
+                m.length_beats,
             );
         },
         .drum => |snap| blk2: {

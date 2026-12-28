@@ -28,8 +28,6 @@ const commands = @import("../commands.zig");
 const path_buf_len = commands.path_buf_len;
 const parseFiniteFloat = commands.parseFiniteFloat;
 
-const cursorDrumMachine = cu.cursorDrumMachine;
-const cursorSlicer = cu.cursorSlicer;
 const cursorTrackIdx = cu.cursorTrackIdx;
 
 pub fn cmdTrackAdd(app: *App, args: []const u8) void {
@@ -46,7 +44,7 @@ pub fn cmdSplitDrums(app: *App, args: []const u8) void {
         app.setStatus("split-drums: select a drum track", .{});
         return;
     }
-    const count = app.session.splitDrumTrack(app.cursor) catch |err| {
+    const count = history.splitDrums(app, @intCast(app.cursor)) catch |err| {
         app.setStatus("split-drums: {s}", .{@errorName(err)});
         return;
     };
@@ -107,12 +105,13 @@ pub fn cmdRenameSlicerClip(app: *App, args: []const u8) void {
         app.setStatus("usage: rename <name>", .{});
         return;
     }
-    const sl = cursorSlicer(app) orelse {
+    const track = cu.cursorSlicerTrack(app) orelse {
         app.setStatus("rename: no slicer here", .{});
         return;
     };
+    const sl = &app.session.racks.items[track].instrument.slicer;
+    history.push(app, history.clipName(track, null, sl.clipName()));
     sl.rename(name);
-    app.dirty = true;
     app.setStatus("slicer clip renamed: {s}", .{sl.clipName()});
 }
 
@@ -127,8 +126,8 @@ pub fn cmdRenameSamplerClip(app: *App, args: []const u8) void {
         app.setStatus("rename: no sampler here", .{});
         return;
     };
+    history.push(app, history.clipName(app.sampler_target.sampler, null, sampler.clipName()));
     sampler.rename(name);
-    app.dirty = true;
     app.setStatus("sample renamed: {s}", .{sampler.clipName()});
 }
 
@@ -171,11 +170,10 @@ pub fn cmdRenameTrack(app: *App, args: []const u8) void {
         app.setStatus("rename: cursor is on the master row - give a track number", .{});
         return;
     };
-    app.session.project.renameTrack(idx, parsed.name) catch {
+    if (!app.apiRenameTrack(idx, parsed.name)) {
         app.setStatus("out of memory", .{});
         return;
-    };
-    app.dirty = true;
+    }
     app.setStatus("track {d} renamed to \"{s}\"", .{ idx + 1, parsed.name });
 }
 
@@ -301,11 +299,10 @@ pub fn cmdRenameGroup(app: *App, cursor_group: u8, args: []const u8) void {
         app.setStatus("rename: group {d} doesn't exist", .{idx + 1});
         return;
     }
-    app.session.renameGroup(idx, name) catch {
+    if (!history.rename(app, .{ .group = idx }, name)) {
         app.setStatus("out of memory", .{});
         return;
-    };
-    app.dirty = true;
+    }
     app.setStatus("group {d} renamed to \"{s}\"", .{ idx + 1, name });
 }
 
@@ -374,16 +371,17 @@ pub fn cmdTrackGroup(app: *App, args: []const u8) void {
         app.setStatus("track-group: track must be 1–{d}", .{app.session.project.tracks.items.len});
         return;
     }
-    const track_idx = track_1 - 1;
+    const track_idx: u16 = @intCast(track_1 - 1);
+    const before = history.captureRouting(app, track_idx);
     if (std.ascii.eqlIgnoreCase(group_str, "none")) {
         app.session.assignTrackGroup(track_idx, null);
-        app.dirty = true;
+        history.recordRoutingChange(app, before);
         app.setStatus("track {d}: ungrouped", .{track_1});
         return;
     }
     const idx = existingGroupArg(app, "track-group", group_str) orelse return;
     app.session.assignTrackGroup(track_idx, idx);
-    app.dirty = true;
+    history.recordRoutingChange(app, before);
     app.setStatus("track {d} → group {d}", .{ track_1, idx + 1 });
 }
 
@@ -419,10 +417,11 @@ pub fn cmdTrackSend(app: *App, args: []const u8) void {
         return;
     }
     const slot = slot_1 - 1;
+    const before = history.captureRouting(app, track_idx);
 
     if (std.ascii.eqlIgnoreCase(target_str, "none")) {
         app.session.clearTrackSend(track_idx, slot);
-        app.dirty = true;
+        history.recordRoutingChange(app, before);
         app.setStatus("track {d} send {d}: cleared", .{ track_1, slot_1 });
         return;
     }
@@ -443,13 +442,13 @@ pub fn cmdTrackSend(app: *App, args: []const u8) void {
 
     if (std.ascii.eqlIgnoreCase(target_str, "master")) {
         app.session.setTrackSend(track_idx, slot, .master, level_db, pre_fader);
-        app.dirty = true;
+        history.recordRoutingChange(app, before);
         app.setStatus("track {d} send {d} → master @ {d:.1}dB", .{ track_1, slot_1, level_db });
         return;
     }
     const idx = existingGroupArg(app, "track-send", target_str) orelse return;
     app.session.setTrackSend(track_idx, slot, .{ .group = idx }, level_db, pre_fader);
-    app.dirty = true;
+    history.recordRoutingChange(app, before);
     app.setStatus("track {d} send {d} → group {d} @ {d:.1}dB", .{ track_1, slot_1, idx + 1, level_db });
 }
 
@@ -471,16 +470,17 @@ pub fn cmdRenamePad(app: *App, args: []const u8) void {
     } else @intCast(app.drum_cursor[0]);
     const name = parsed.name;
 
-    const dm = cursorDrumMachine(app) orelse {
+    const track = cu.cursorDrumTrack(app) orelse {
         app.setStatus("rename: select a drum-machine track first", .{});
         return;
     };
+    const dm = &app.session.racks.items[track].instrument.drum_machine;
     if (dm.pads[pad_idx] == null) {
         app.setStatus("rename: pad {d} is empty - :load it first", .{pad_idx + 1});
         return;
     }
+    history.push(app, history.clipName(track, pad_idx, dm.pads[pad_idx].?.clipName()));
     dm.pads[pad_idx].?.rename(name);
-    app.dirty = true;
     app.setStatus("pad {d} renamed: {s}", .{ pad_idx + 1, dm.pads[pad_idx].?.clipName() });
 }
 
@@ -489,6 +489,13 @@ pub fn cmdRenamePad(app: *App, args: []const u8) void {
 
 const controller_mod = ws.dsp.controller;
 const lfo_mod = ws.dsp.lfo;
+
+fn setModulation(app: *App, slot: anytype, value: @TypeOf(slot.*)) void {
+    if (std.meta.eql(slot.*, value)) return;
+    history.push(app, history.captureModulation(app));
+    slot.* = value;
+    app.session.syncModulation();
+}
 
 /// The param the open editor's cursor is sitting on, as a controller target
 /// would address it - the synth/sampler editors' cursors are already raw
@@ -635,9 +642,7 @@ pub fn cmdController(app: *App, args: []const u8) void {
         }
     }
 
-    slot.* = c;
-    app.session.syncModulation();
-    app.dirty = true;
+    setModulation(app, slot, c);
     app.setStatus("ctrl {d}: {s}, {d:.2} beats, depth {d:.2}, phase {d:.2}", .{
         idx + 1, @tagName(c.shape), c.beats, c.depth, c.phase,
     });
@@ -688,9 +693,7 @@ pub fn cmdControllerBind(app: *App, args: []const u8) void {
     for (&slot.*.?.targets) |*existing| {
         const e = existing.* orelse continue;
         if (e.track != target.track or e.instance_id != target.instance_id or e.param_id != target.param_id) continue;
-        existing.* = target;
-        app.session.syncModulation();
-        app.dirty = true;
+        setModulation(app, existing, target);
         app.setStatus("ctrl {d}: re-centred on this param", .{idx + 1});
         return;
     }
@@ -698,9 +701,7 @@ pub fn cmdControllerBind(app: *App, args: []const u8) void {
         app.setStatus("ctrl {d}: full ({d} targets)", .{ idx + 1, controller_mod.max_targets });
         return;
     };
-    slot.*.?.targets[free] = target;
-    app.session.syncModulation();
-    app.dirty = true;
+    setModulation(app, &slot.*.?.targets[free], target);
     app.setStatus("ctrl {d} → track {d} param {d}", .{ idx + 1, target.track + 1, target.param_id });
 }
 
@@ -715,9 +716,7 @@ pub fn cmdControllerClear(app: *App, args: []const u8) void {
         return;
     }
     const idx = controllerArg(app, "ctrl-clear", trimmed) orelse return;
-    app.session.project.controllers[idx] = null;
-    app.session.syncModulation();
-    app.dirty = true;
+    setModulation(app, &app.session.project.controllers[idx], null);
     app.setStatus("ctrl {d}: cleared", .{idx + 1});
 }
 
@@ -767,9 +766,7 @@ fn bindCc(app: *App, cc: u7, target: controller_mod.Target) void {
     for (&app.session.project.cc_bindings, 0..) |*slot, i| {
         if (slot.*) |b| {
             if (b.cc == cc) {
-                slot.* = .{ .cc = cc, .target = target };
-                app.session.syncModulation();
-                app.dirty = true;
+                setModulation(app, slot, .{ .cc = cc, .target = target });
                 app.setStatus("CC{d} → track {d} param {d} (was bound, re-pointed)", .{ cc, target.track + 1, target.param_id });
                 return;
             }
@@ -781,9 +778,7 @@ fn bindCc(app: *App, cc: u7, target: controller_mod.Target) void {
         app.setStatus("cc: all {d} binding slots are in use", .{controller_mod.max_cc_bindings});
         return;
     };
-    app.session.project.cc_bindings[idx] = .{ .cc = cc, .target = target };
-    app.session.syncModulation();
-    app.dirty = true;
+    setModulation(app, &app.session.project.cc_bindings[idx], .{ .cc = cc, .target = target });
     app.setStatus("CC{d} → track {d} param {d}", .{ cc, target.track + 1, target.param_id });
 }
 
@@ -827,9 +822,7 @@ pub fn pollCcLearn(app: *App) void {
 pub fn cmdCcClear(app: *App, args: []const u8) void {
     const trimmed = std.mem.trim(u8, args, " ");
     if (trimmed.len == 0) {
-        app.session.project.cc_bindings = @splat(null);
-        app.session.syncModulation();
-        app.dirty = true;
+        setModulation(app, &app.session.project.cc_bindings, @splat(null));
         app.setStatus("midi bindings: all cleared", .{});
         return;
     }
@@ -840,9 +833,7 @@ pub fn cmdCcClear(app: *App, args: []const u8) void {
     for (&app.session.project.cc_bindings) |*slot| {
         const b = slot.* orelse continue;
         if (b.cc != cc) continue;
-        slot.* = null;
-        app.session.syncModulation();
-        app.dirty = true;
+        setModulation(app, slot, null);
         app.setStatus("CC{d}: unbound", .{cc});
         return;
     }

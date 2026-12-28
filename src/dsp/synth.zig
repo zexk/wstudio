@@ -1073,29 +1073,25 @@ pub const PolySynth = struct {
     /// slot's previous table only after the new one parses successfully,
     /// so a bad file leaves the old table intact.
     pub fn loadWavetable(self: *PolySynth, slot: OscSlot, wav_bytes: []const u8) !void {
-        const new_table = try wavetable.fromWav(self.allocator, wav_bytes);
+        var table = try wavetable.fromWav(self.allocator, wav_bytes);
+        var bundled: ?BundledWavetable = null;
+        self.swapWavetable(slot, &table, &bundled);
+        wavetable.deinit(&table, self.allocator);
+    }
+
+    /// Exchange ownership with the caller, which can retain the displaced
+    /// table for undo. A null bundled tag denotes imported audio.
+    pub fn swapWavetable(self: *PolySynth, slot: OscSlot, table: *Wavetable, bundled: *?BundledWavetable) void {
         while (!self.wt_lock.tryLock()) std.atomic.spinLoopHint();
         defer self.wt_lock.unlock();
-        switch (slot) {
-            .a => {
-                wavetable.deinit(&self.wt, self.allocator);
-                self.wt = new_table;
-                self.wt_user = true;
-                self.wt_bundled = null;
-            },
-            .b => {
-                wavetable.deinit(&self.osc_b_wt, self.allocator);
-                self.osc_b_wt = new_table;
-                self.osc_b_wt_user = true;
-                self.osc_b_wt_bundled = null;
-            },
-            .c => {
-                wavetable.deinit(&self.osc_c_wt, self.allocator);
-                self.osc_c_wt = new_table;
-                self.osc_c_wt_user = true;
-                self.osc_c_wt_bundled = null;
-            },
-        }
+        const live: struct { *Wavetable, *?BundledWavetable, *bool } = switch (slot) {
+            .a => .{ &self.wt, &self.wt_bundled, &self.wt_user },
+            .b => .{ &self.osc_b_wt, &self.osc_b_wt_bundled, &self.osc_b_wt_user },
+            .c => .{ &self.osc_c_wt, &self.osc_c_wt_bundled, &self.osc_c_wt_user },
+        };
+        std.mem.swap(Wavetable, live[0], table);
+        std.mem.swap(?BundledWavetable, live[1], bundled);
+        live[2].* = live[1].* == null;
     }
 
     /// The `wt.table` editor rows, one per oscillator, filling the 251-253

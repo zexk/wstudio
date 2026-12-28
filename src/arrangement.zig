@@ -2,7 +2,8 @@
 //! See docs/arrangement-playback.md for the ownership and playback design.
 
 const std = @import("std");
-const Note = @import("dsp/pattern.zig").Note;
+const pattern_mod = @import("dsp/pattern.zig");
+const Note = pattern_mod.Note;
 const DrumMachine = @import("dsp/drum_sampler.zig").DrumMachine;
 const step_grid_ops = @import("dsp/step_grid_ops.zig");
 const time_grid = @import("time_grid.zig");
@@ -271,10 +272,7 @@ pub const Clip = struct {
         const owned = try allocator.dupe(Note, notes);
         const safe_start = @min(start_tick, std.math.maxInt(u32) - 1);
         const safe_length = boundedLength(safe_start, length_ticks);
-        const safe_length_beats = if (std.math.isFinite(length_beats))
-            @max(1.0, length_beats)
-        else
-            1.0;
+        const safe_length_beats = pattern_mod.sanitizeLoopLength(length_beats, 1.0);
         return .{
             .start_tick = safe_start,
             .length_ticks = safe_length,
@@ -483,6 +481,18 @@ pub const Lane = struct {
         self.clips.deinit(allocator);
     }
 
+    pub fn usesAudioSource(self: *const Lane, id: u32) bool {
+        for (self.clips.items) |clip| {
+            if (clip.content != .audio) continue;
+            const audio = clip.content.audio;
+            if (audio.source_id == id) return true;
+            for (audio.alternate_takes) |slot| {
+                if (slot) |take| if (take.source_id == id) return true;
+            }
+        }
+        return false;
+    }
+
     /// Insert `clip`, first removing any existing clip it overlaps. Keeps the
     /// list sorted by `start_tick`. Takes ownership of the clip's content -
     /// including on failure, when the content is freed.
@@ -556,6 +566,16 @@ pub const Lane = struct {
     /// Pointer to the clip covering `tick`, or null.
     pub fn clipAt(self: *Lane, tick: u32) ?*Clip {
         return &self.clips.items[self.clipIndexAt(tick) orelse return null];
+    }
+
+    /// A link identifies the original clip even when another layer covers
+    /// its start. Looking up the topmost clip at that tick can pick a peer.
+    pub fn clipStartingAt(self: *Lane, tick: u32, layer: u8) ?*Clip {
+        for (self.clips.items) |*clip| {
+            if (clip.start_tick > tick) break;
+            if (clip.start_tick == tick and clip.layer == layer) return clip;
+        }
+        return null;
     }
 
     /// Remove every clip (e.g. when a track's instrument kind changes).

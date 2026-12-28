@@ -5,6 +5,7 @@
 const std = @import("std");
 const ws = @import("wstudio");
 const pattern_mod = ws.dsp.pattern;
+const synth_mod = ws.dsp.synth;
 const undo_mod = @import("undo.zig");
 const App = @import("app.zig").App;
 const step_grid = @import("editors/step_grid.zig");
@@ -14,6 +15,9 @@ const spectrum = @import("editors/fx_editor.zig");
 /// simply records nothing - undo is best-effort, never blocks the edit.
 /// The edit that follows happens either way, so the session goes dirty here.
 pub fn push(app: *App, entry: ?undo_mod.Entry) void {
+    // A different edit ends the previous batch even without a focus change.
+    flushParamNudge(app);
+    flushFxNudge(app);
     app.dirty = true;
     if (entry) |e| app.history.push(app.allocator, e);
 }
@@ -27,17 +31,28 @@ pub fn captureMelodic(app: *App, track: u16) ?undo_mod.Entry {
     var buf: [pattern_mod.max_notes]pattern_mod.Note = undefined;
     const count = pp.copyNotes(&buf);
     const notes = app.allocator.dupe(pattern_mod.Note, buf[0..count]) catch return null;
-    const link_bar: ?u32 = if (app.piano_clip_link) |l|
-        (if (l.track == track) l.start_tick else null)
+    const link: ?undo_mod.ClipLocation = if (app.piano_clip_link) |l|
+        (if (l.track == track) .{ .tick = l.start_tick, .layer = l.layer } else null)
     else
         null;
     return .{ .melodic = .{
         .track = track,
         .length_beats = pp.length_beats,
         .notes = notes,
-        .clip_start_tick = link_bar,
-        .clip = if (link_bar) |tick| .{ .tick = tick } else null,
+        .link = link,
+        .clip = if (link) |location| .{ .location = location } else null,
     } };
+}
+
+pub fn captureNewPhrase(app: *App, track: u16) ?undo_mod.Entry {
+    var entry = captureMelodic(app, track) orelse return null;
+    const lane = captureLane(app, track) orelse {
+        entry.deinit(app.allocator);
+        return null;
+    };
+    entry.melodic.clip = null; // the lane already owns this copy
+    entry.melodic.lane_clips = lane.lane.clips;
+    return entry;
 }
 
 /// Pre-edit wrapper for command-layer callers (`:clear`).
@@ -68,31 +83,75 @@ pub fn captureMidiImport(app: *App, track: u16) ?undo_mod.Entry {
     } };
 }
 
-fn melodicClipAt(app: *App, track: u16, tick: u32) ?*ws.Clip.Melodic {
+fn melodicClipAt(app: *App, track: u16, location: undo_mod.ClipLocation) ?*ws.Clip.Melodic {
     const lane = app.session.arrangement.lane(track) orelse return null;
-    const clip = lane.clipAt(tick) orelse return null;
-    if (clip.start_tick != tick or clip.content != .melodic) return null;
+    const clip = lane.clipStartingAt(location.tick, location.layer) orelse return null;
+    if (clip.content != .melodic) return null;
     return &clip.content.melodic;
 }
 
 fn restoreMelodic(app: *App, m: undo_mod.MelodicState, displaced: *undo_mod.MelodicState) void {
     const pp = &app.session.racks.items[m.track].pattern_player.?;
     pp.setNotes(m.notes, m.length_beats);
+    if (m.scale) |scale| {
+        displaced.scale = .{ .value = app.session.project.scale };
+        app.session.project.scale = scale.value;
+    }
     displaced.clip = null;
     if (m.clip) |clip| {
         const content = clip.displaced orelse ws.Clip.Melodic{ .notes = m.notes, .length_beats = m.length_beats };
         if (clip.displaced != null) app.allocator.free(m.notes);
-        if (melodicClipAt(app, m.track, clip.tick)) |live| {
-            displaced.clip = .{ .tick = clip.tick, .displaced = live.* };
+        if (melodicClipAt(app, m.track, clip.location)) |live| {
+            displaced.clip = .{ .location = clip.location, .displaced = live.* };
             live.* = content;
             if (app.session.song_mode) app.session.rebuildSongData();
         } else app.allocator.free(content.notes);
     } else app.allocator.free(m.notes);
-    if (m.clip_start_tick) |bar| {
+    if (m.link) |loc| {
         app.piano_track = m.track;
-        app.piano_clip_link = if (melodicClipAt(app, m.track, bar) != null) .{ .track = m.track, .start_tick = bar } else null;
+        app.piano_clip_link = if (melodicClipAt(app, m.track, loc) != null)
+            .{ .track = m.track, .start_tick = loc.tick, .layer = loc.layer }
+        else
+            null;
     } else if (app.piano_clip_link) |link| {
         if (link.track == m.track) app.piano_clip_link = null;
+    }
+}
+
+fn stampAt(app: *App, track: u16, loc: undo_mod.ClipLocation) ?*ws.Clip.Drum {
+    const lane = app.session.arrangement.lane(track) orelse return null;
+    const clip = lane.clipStartingAt(loc.tick, loc.layer) orelse return null;
+    return if (clip.content == .drum) &clip.content.drum else null;
+}
+
+fn captureStamp(app: *App, track: u16) !undo_mod.StampState {
+    const link = app.stamp_link orelse return .{};
+    if (link.track != track) return .{};
+    const loc = undo_mod.ClipLocation{ .tick = link.start_tick, .layer = link.layer };
+    var copy = (stampAt(app, track, loc) orelse return .{}).*;
+    copy.midi = try ws.dsp.DrumMachine.dupeMidi(app.allocator, &copy.midi);
+    return .{ .link = loc, .clip = .{ .location = loc, .content = copy } };
+}
+
+fn restoreStamp(app: *App, track: u16, saved: undo_mod.StampState, displaced: *undo_mod.StampState) void {
+    // Redo must swap this same stamp even if a different one is open now.
+    displaced.deinit(app.allocator);
+    if (saved.clip) |c| {
+        if (stampAt(app, track, c.location)) |live| {
+            displaced.clip = .{ .location = c.location, .content = live.* };
+            live.* = c.content;
+            if (app.session.song_mode) app.session.rebuildSongData();
+        } else {
+            var orphan = c.content;
+            ws.dsp.DrumMachine.freeMidi(app.allocator, &orphan.midi);
+        }
+    }
+    if (app.stamp_link) |link| {
+        if (link.track == track) app.stamp_link = null;
+    }
+    if (saved.link) |loc| {
+        if (stampAt(app, track, loc) != null)
+            app.stamp_link = .{ .track = track, .start_tick = loc.tick, .layer = loc.layer };
     }
 }
 
@@ -125,12 +184,30 @@ pub fn captureDrum(app: *App, track: u16) ?undo_mod.Entry {
             .steps_per_beat = v.steps_per_beat,
         };
     }
+    st.stamp = captureStamp(app, track) catch {
+        st.deinit(app.allocator);
+        return null;
+    };
     return .{ .drum = st };
 }
 
 /// Pre-edit wrapper for command-layer callers (`:euclid`, `:rotate`, ...).
 pub fn recordDrum(app: *App, track: u16) void {
     push(app, captureDrum(app, track));
+}
+
+pub fn captureDrumSpread(app: *App, track: u16) ?undo_mod.Entry {
+    if (track >= app.session.racks.items.len) return null;
+    const inst = &app.session.racks.items[track].instrument;
+    if (inst.* != .drum_machine) return null;
+    var state = undo_mod.DrumSpreadState{ .track = track };
+    for (&inst.drum_machine.pads, &state.pads) |*slot, *saved| {
+        const sampler = if (slot.*) |*s| s else continue;
+        var values: [undo_mod.DrumSpreadState.ids.len]f32 = undefined;
+        for (undo_mod.DrumSpreadState.ids, &values) |id, *v| v.* = sampler.paramValue(id).?;
+        saved.* = values;
+    }
+    return .{ .drum_spread = state };
 }
 
 /// Snapshot one slicer's chop layout + whole variant bank (see
@@ -162,6 +239,10 @@ pub fn captureSlicer(app: *App, track: u16) ?undo_mod.Entry {
             .steps_per_beat = v.steps_per_beat,
         };
     }
+    st.stamp = captureStamp(app, track) catch {
+        st.deinit(app.allocator);
+        return null;
+    };
     return .{ .slicer = st };
 }
 
@@ -299,6 +380,77 @@ fn dupeSections(app: *App) ?[]ws.Section {
     return sections;
 }
 
+fn replaceName(app: *App, target: undo_mod.MixerTarget, name: []const u8) ?undo_mod.Entry {
+    const current = switch (target) {
+        .track => |idx| if (idx < app.session.project.tracks.items.len) app.session.project.tracks.items[idx].name else return null,
+        .group => |idx| (app.session.groups[idx] orelse return null).name,
+    };
+    const previous = app.allocator.dupe(u8, current) catch return null;
+    const result = switch (target) {
+        .track => |idx| app.session.project.renameTrack(idx, name),
+        .group => |idx| app.session.renameGroup(idx, name),
+    };
+    result catch {
+        app.allocator.free(previous);
+        return null;
+    };
+    return .{ .rename = .{ .target = target, .name = previous } };
+}
+
+pub fn rename(app: *App, target: undo_mod.MixerTarget, name: []const u8) bool {
+    const previous = replaceName(app, target, name) orelse return false;
+    push(app, previous);
+    return true;
+}
+
+pub fn clipName(track: u16, pad: ?u8, name: []const u8) undo_mod.Entry {
+    return .{ .clip_name = .{ .track = track, .pad = pad, .name = ws.dsp.pad.fixedName(ws.dsp.Pad.name_len, name) } };
+}
+
+pub fn captureModulation(app: *App) undo_mod.Entry {
+    const p = &app.session.project;
+    return .{ .modulation = .{ .controllers = p.controllers, .bindings = p.cc_bindings } };
+}
+
+pub fn captureRouting(app: *App, track: u16) undo_mod.Entry {
+    const t = &app.session.project.tracks.items[track];
+    return .{ .routing = .{ .track = track, .group = t.group, .sends = t.sends } };
+}
+
+pub fn recordRoutingChange(app: *App, before: undo_mod.Entry) void {
+    const t = &app.session.project.tracks.items[before.routing.track];
+    if (t.group == before.routing.group and std.meta.eql(t.sends, before.routing.sends)) return;
+    if (t.group != before.routing.group) app.invalidateTrackRow();
+    push(app, before);
+}
+
+pub fn captureLoop(app: *App) undo_mod.Entry {
+    const p = &app.session.project;
+    return .{ .loop = .{
+        .enabled = p.loop_enabled,
+        .start = p.loop_start_bar,
+        .end = p.loop_end_bar,
+        .start_pending = app.arr_loop_start_pending,
+    } };
+}
+
+pub fn captureTempo(app: *App) ?undo_mod.Entry {
+    const p = &app.session.project;
+    return .{ .tempo = .{
+        .bpm = p.tempo_bpm,
+        .points = p.tempo_points.clone(app.allocator) catch return null,
+    } };
+}
+
+pub fn captureMeter(app: *App) ?undo_mod.Entry {
+    const p = &app.session.project;
+    return .{ .meter = .{
+        .numerator = p.beats_per_bar,
+        .denominator = p.meter_denominator,
+        .points = p.meter_points.clone(app.allocator) catch return null,
+    } };
+}
+
 /// Pre-edit wrapper for `:section` / `:section-del` and their Lua twins.
 pub fn recordSections(app: *App) void {
     push(app, if (dupeSections(app)) |sections| .{ .sections = sections } else null);
@@ -351,6 +503,82 @@ fn restoreLane(app: *App, l: undo_mod.LaneState) void {
     if (app.piano_clip_link) |link| {
         if (link.track == l.track) app.piano_clip_link = null;
     }
+    if (app.stamp_link) |link| {
+        if (link.track == l.track) app.stamp_link = null;
+    }
+}
+
+fn captureSidechains(app: *App, refs: *undo_mod.TrackReferences, track: u16, target: undo_mod.FxTarget) !void {
+    const fx = fxPtrFor(app, target) orelse return;
+    for (fx.units.items) |unit| {
+        if (unit.payload != .sidechain) continue;
+        const src = unit.payload.sidechain.sidechain_source orelse continue;
+        if (src.is_group or src.track != track) continue;
+        try refs.sidechains.append(app.allocator, .{ .target = target, .unit = unit.instance_id, .pad = src.pad });
+    }
+}
+
+/// Keep only what Session.remapTrackReferences will remove. Unrelated
+/// destinations, bindings and automation must survive the restore.
+fn captureTrackReferences(app: *App, track: u16) !undo_mod.TrackReferences {
+    var refs: undo_mod.TrackReferences = .{};
+    errdefer refs.deinit(app.allocator);
+    for (0..app.session.racks.items.len) |i| {
+        if (i != track) try captureSidechains(app, &refs, track, .{ .track = @intCast(i) });
+    }
+    for (0..app.session.groups.len) |i| try captureSidechains(app, &refs, track, .{ .group = @intCast(i) });
+    try captureSidechains(app, &refs, track, .master);
+    for (app.session.project.controllers, 0..) |slot, i| {
+        const c = slot orelse continue;
+        var index: usize = 0;
+        for (c.targets) |maybe| {
+            const t = maybe orelse continue;
+            if (t.track == track) try refs.targets.append(app.allocator, .{ .controller = i, .index = index, .target = t });
+            index += 1;
+        }
+    }
+    for (app.session.project.cc_bindings, 0..) |slot, i| {
+        const binding = slot orelse continue;
+        if (binding.target.track == track) try refs.bindings.append(app.allocator, .{ .index = i, .binding = binding });
+    }
+    for (app.session.mix_automation.items, 0..) |lane, i| {
+        if (lane.target != .send_level or lane.target.send_level.track != track) continue;
+        try refs.sends.ensureUnusedCapacity(app.allocator, 1);
+        var copy = lane;
+        copy.points = try app.allocator.dupe(ws.dsp.automation.AutomationPoint, lane.points);
+        refs.sends.appendAssumeCapacity(.{ .index = i, .lane = copy });
+    }
+    return refs;
+}
+
+/// Called after the surviving tracks have moved back to their old indices.
+fn restoreTrackReferences(app: *App, track: u16, refs: *undo_mod.TrackReferences) void {
+    for (refs.sidechains.items) |ref| {
+        const fx = fxPtrFor(app, ref.target) orelse continue;
+        const unit = fx.findInstance(ref.unit) orelse continue;
+        if (unit.payload != .sidechain or unit.payload.sidechain.sidechain_source != null) continue;
+        unit.payload.sidechain.sidechain_source = .{ .track = track, .pad = ref.pad };
+        syncFxTarget(app, ref.target);
+    }
+    for (refs.targets.items) |ref| {
+        const c = if (app.session.project.controllers[ref.controller]) |*c| c else continue;
+        const end = c.freeSlot() orelse continue;
+        const i = @min(end, ref.index);
+        std.mem.copyBackwards(?ws.dsp.controller.Target, c.targets[i + 1 .. end + 1], c.targets[i..end]);
+        c.targets[i] = ref.target;
+    }
+    for (refs.bindings.items) |ref| {
+        const slot = &app.session.project.cc_bindings[ref.index];
+        if (slot.* == null) slot.* = ref.binding;
+    }
+    if (refs.targets.items.len > 0 or refs.bindings.items.len > 0) app.session.syncModulation();
+    const lanes = &app.session.mix_automation;
+    for (refs.sends.items) |send| {
+        lanes.insertAssumeCapacity(@min(send.index, lanes.items.len), send.lane);
+        app.session.syncMixAutomationLane(send.lane);
+    }
+    refs.sends.clearRetainingCapacity(); // points now owned by the session
+    refs.deinit(app.allocator);
 }
 
 /// Snapshot `track_idx`'s full state (mixer metadata, deep-copied rack,
@@ -362,13 +590,19 @@ pub fn captureTrackFull(app: *App, track_idx: usize) ?undo_mod.TrackFullState {
     const src = app.session.project.tracks.items[track_idx];
 
     const name = app.allocator.dupe(u8, src.name) catch return null;
+    var refs = captureTrackReferences(app, @intCast(track_idx)) catch {
+        app.allocator.free(name);
+        return null;
+    };
     const content = dupeRackAndClips(app, track_idx) orelse {
+        refs.deinit(app.allocator);
         app.allocator.free(name);
         return null;
     };
 
     return .{
         .track = @intCast(track_idx),
+        .refs = refs,
         .name = name,
         .gain_db = src.gain_db,
         .pan = src.pan,
@@ -465,6 +699,7 @@ pub fn noteFxNudge(app: *App, target: spectrum.EqTarget, focus: usize, param: us
         .master => .master,
         .group => .{ .group = app.eq_group },
     };
+    flushParamNudge(app);
     if (app.pending_fx_nudge) |p| {
         if (undo_mod.FxTarget.eql(p.target, t) and p.focus == focus and p.param == param) return;
         flushFxNudge(app);
@@ -504,6 +739,55 @@ pub fn liveParamValue(app: *App, track: u16, id: u16) ?f32 {
     };
 }
 
+fn captureParam(app: *App, track: u16, id: u16) ?undo_mod.ParamNudgeState {
+    var state = undo_mod.ParamNudgeState{
+        .track = track,
+        .id = id,
+        .value = liveParamValue(app, track, id) orelse return null,
+    };
+    switch (app.session.racks.items[track].instrument) {
+        .poly_synth => |*s| if (id >= synth_mod.lfo_wave_id_base and id < synth_mod.lfo_wave_id_base + 3) {
+            const slot = id - synth_mod.lfo_wave_id_base;
+            state.lfo = .{ .points = s.lfo_custom[slot], .count = s.lfo_custom_count[slot] };
+        },
+        .sampler, .drum_machine, .slicer => if (ws.dsp.pad.affectsTimeRange(id & 0x1f)) {
+            var times: [undo_mod.ParamNudgeState.time_ids.len]f32 = undefined;
+            for (undo_mod.ParamNudgeState.time_ids, &times) |param, *time|
+                time.* = liveParamValue(app, track, (id & ~@as(u16, 0x1f)) | param) orelse return null;
+            state.times = times;
+        },
+        else => {},
+    }
+    return state;
+}
+
+/// A custom wave has no preset id to write back. Set the count last so the
+/// previous shape's neighbouring phases cannot clamp the restored points.
+fn restoreLfo(app: *App, track: u16, slot: u16, shape: synth_mod.LfoWaveShape) void {
+    const engine = app.session.engine;
+    const base = synth_mod.lfo_custom_id_base + slot * synth_mod.lfo_custom_ids_per_slot;
+    const count_id = base + synth_mod.max_lfo_shape_points * 2;
+    const curves = synth_mod.lfo_curve_id_base + slot * synth_mod.max_lfo_shape_points;
+    _ = engine.setTrackParam(track, count_id, 0);
+    for (shape.points, 0..) |point, i| {
+        const index: u16 = @intCast(i);
+        _ = engine.setTrackParam(track, base + index * 2, point.phase);
+        _ = engine.setTrackParam(track, base + index * 2 + 1, point.value);
+        _ = engine.setTrackParam(track, curves + index, point.curve);
+    }
+    _ = engine.setTrackParam(track, count_id, @floatFromInt(shape.count));
+}
+
+/// :bpm-sync sets stretch, warp mode and optionally pitch in one action.
+pub fn captureSamplerSync(app: *App, track: u16) ?undo_mod.ParamNudgeState {
+    var state = captureParam(app, track, ws.dsp.pad.stretch_id) orelse return null;
+    state.sync = .{
+        .pitch = liveParamValue(app, track, ws.dsp.pad.pitch_id) orelse return null,
+        .warp = liveParamValue(app, track, ws.dsp.pad.warp_method_id) orelse return null,
+    };
+    return state;
+}
+
 /// Note one nudge (`steps`, already signed) of param `id` on `track`,
 /// called right BEFORE the caller sends the live `set_track_param` command
 /// (so the captured before-value predates the nudge). Continues the open
@@ -511,12 +795,12 @@ pub fn liveParamValue(app: *App, track: u16, id: u16) ?f32 {
 /// and starts a new one by capturing the param's current absolute value.
 pub fn noteParamNudge(app: *App, track: u16, id: u16, steps: i32) void {
     if (steps == 0) return;
+    flushFxNudge(app);
     if (app.pending_param_nudge) |p| {
         if (p.track == track and p.id == id) return;
         flushParamNudge(app);
     }
-    const before = liveParamValue(app, track, id) orelse return;
-    app.pending_param_nudge = .{ .track = track, .id = id, .before = before };
+    app.pending_param_nudge = captureParam(app, track, id);
 }
 
 /// Record a one-shot absolute param write - a command that sets a value
@@ -524,10 +808,7 @@ pub fn noteParamNudge(app: *App, track: u16, id: u16, steps: i32) void {
 /// value back. Flushes any open nudge batch first, same ordering the
 /// editors use before any other history push.
 pub fn recordParamSet(app: *App, track: u16, id: u16) void {
-    flushParamNudge(app);
-    const before = liveParamValue(app, track, id) orelse return;
-    app.dirty = true;
-    app.history.push(app.allocator, .{ .param_nudge = .{ .track = track, .id = id, .value = before } });
+    push(app, .{ .param_nudge = captureParam(app, track, id) orelse return });
 }
 
 /// Commit the in-flight param-nudge batch (if any) to the undo stack,
@@ -537,7 +818,7 @@ pub fn flushParamNudge(app: *App) void {
     const p = app.pending_param_nudge orelse return;
     app.pending_param_nudge = null;
     app.dirty = true;
-    app.history.push(app.allocator, .{ .param_nudge = .{ .track = p.track, .id = p.id, .value = p.before } });
+    app.history.push(app.allocator, .{ .param_nudge = p });
 }
 
 /// Remap or drop the in-flight param/FX nudge batch (if any) after a
@@ -554,6 +835,7 @@ pub fn retargetPending(app: *App, remap: undo_mod.TrackRemap) void {
         }
     }
     if (app.pending_fx_nudge) |*p| {
+        if (remap == .swap) remap.applyFx(&p.before.fx);
         switch (p.target) {
             .track => |t| if (remap.apply(t)) |nt| {
                 // `before` embeds its own copy of the target (it's the
@@ -588,6 +870,114 @@ pub fn dropGroupPending(app: *App, idx: u8) usize {
     return app.history.dropGroup(app.allocator, idx);
 }
 
+fn insertBackup(app: *App, s: undo_mod.TrackFullState, at: u16) !void {
+    try app.session.mix_automation.ensureUnusedCapacity(app.allocator, s.refs.sends.items.len);
+    try app.session.restoreTrack(at, s.name, .{
+        // zig fmt: off
+        .gain_db = s.gain_db, .pan = s.pan, .muted = s.muted,
+        .soloed = s.soloed, .color = s.color, .group = s.group,
+        .sends = s.sends,
+        // zig fmt: on
+    }, s.rack, s.clips);
+    app.allocator.free(s.name);
+}
+
+fn remapSplit(app: *App, split: *const undo_mod.DrumSplit, undoing: bool) void {
+    const first = split.rows[0];
+    const kit = split.collapsed(first).?;
+    var buf: [ws.dsp.DrumMachine.max_pads]u16 = undefined;
+    const rows = split.sortedRows(&buf);
+    if (undoing) std.mem.reverse(u16, rows) else app.remapTrackFields(.{ .delete = kit });
+    for (rows) |row| {
+        const op: undo_mod.TrackRemap = if (undoing) .{ .delete = row } else .{ .insert = row };
+        app.remapTrackFields(op);
+        if (row != first) app.history.retargetBeforeSplit(app.allocator, op);
+    }
+    if (undoing) app.remapTrackFields(.{ .insert = kit });
+    app.cursor = if (undoing) kit else first;
+    app.invalidateTrackRow();
+    app.exitStaleEditors();
+}
+
+pub fn splitDrums(app: *App, track: u16) !u8 {
+    if (app.session.racks.items[track].instrument != .drum_machine) return error.NotDrumMachine;
+    flushParamNudge(app);
+    flushFxNudge(app);
+    var original = captureTrackFull(app, track) orelse return error.OutOfMemory;
+    errdefer original.deinit(app.allocator);
+    const count = try app.session.splitDrumTrack(track);
+    var split = undo_mod.DrumSplit{ .original = original, .count = count };
+    for (split.rows[0..count], 0..) |*row, i| row.* = track + @as(u16, @intCast(i));
+    remapSplit(app, &split, false);
+    push(app, .{ .drum_split = split });
+    return count;
+}
+
+/// A split produces consecutive tracks. Replay any subsequent J/K moves
+/// without changing the order of the other tracks.
+fn orderSplit(app: *App, split: *const undo_mod.DrumSplit, kit: u16) void {
+    const rows = split.rows[0..split.count];
+    var order: [ws.engine.max_tracks]u16 = undefined;
+    const tracks = order[0..app.session.racks.items.len];
+    for (tracks, 0..) |*t, i| t.* = @intCast(i);
+    var next: u16 = 0;
+    for (tracks, 0..) |*t, i| {
+        const wanted = if (std.mem.indexOfScalar(u16, rows, @intCast(i))) |pad|
+            kit + @as(u16, @intCast(pad))
+        else blk: {
+            if (next == kit) next += split.count;
+            next += 1;
+            break :blk next - 1;
+        };
+        if (t.* == wanted) continue;
+        const j = std.mem.indexOfScalarPos(u16, tracks, i + 1, wanted).?;
+        std.mem.swap(u16, t, &tracks[j]);
+        app.session.swapTracks(i, j);
+    }
+}
+
+fn applySplit(app: *App, saved: undo_mod.DrumSplit) ?undo_mod.Entry {
+    var split = saved;
+    if (split.original) |*s| {
+        const first = split.rows[0];
+        var buf: [ws.dsp.DrumMachine.max_pads]u16 = undefined;
+        const rows = split.sortedRows(&buf);
+        for (rows) |row| {
+            if (row >= app.session.racks.items.len or app.session.racks.items[row].instrument != .sampler) return null;
+        }
+        // Insert before deleting so allocation failure cannot leave half a kit.
+        // Its sidechains must temporarily count the sampler rows too.
+        app.session.retired_racks.ensureUnusedCapacity(app.allocator, rows.len) catch return null;
+        for (rows) |*row| {
+            if (row.* >= first) row.* += 1;
+            const insert = undo_mod.TrackRemap{ .insert = row.* };
+            insert.applyFx(&s.rack.fx);
+        }
+        insertBackup(app, s.*, first) catch return null;
+        std.mem.reverse(u16, rows);
+        for (rows) |row| app.session.deleteTrack(row) catch unreachable;
+        restoreTrackReferences(app, s.track, &s.refs);
+        split.original = null;
+        remapSplit(app, &split, true);
+    } else {
+        const kit = split.collapsed(split.rows[0]) orelse return null;
+        if (kit >= app.session.racks.items.len or app.session.racks.items[kit].instrument != .drum_machine) return null;
+        const dm = &app.session.racks.items[kit].instrument.drum_machine;
+        var count: u8 = 0;
+        for (dm.pads) |pad| count += @intFromBool(pad != null);
+        if (count != split.count) return null;
+        var original = captureTrackFull(app, kit) orelse return null;
+        _ = app.session.splitDrumTrack(kit) catch {
+            original.deinit(app.allocator);
+            return null;
+        };
+        split.original = original;
+        orderSplit(app, &split, kit);
+        remapSplit(app, &split, false);
+    }
+    return .{ .drum_split = split };
+}
+
 /// Swap `entry`'s state with the live one. On success the entry is
 /// consumed and the displaced state is returned for the opposite stack;
 /// null means the target no longer accepts it (track gone, kind changed)
@@ -595,7 +985,11 @@ pub fn dropGroupPending(app: *App, idx: u8) usize {
 fn applyEntry(app: *App, entry: undo_mod.Entry) ?undo_mod.Entry {
     switch (entry) {
         .melodic => |m| {
-            var displaced = captureMelodic(app, m.track) orelse return null;
+            var displaced = (if (m.lane_clips != null) captureNewPhrase(app, m.track) else captureMelodic(app, m.track)) orelse return null;
+            if (m.lane_clips) |clips| {
+                restoreLane(app, .{ .track = m.track, .clips = clips });
+                if (app.session.song_mode) app.session.rebuildSongData();
+            }
             restoreMelodic(app, m, &displaced.melodic);
             return displaced;
         },
@@ -614,8 +1008,20 @@ fn applyEntry(app: *App, entry: undo_mod.Entry) ?undo_mod.Entry {
             app.allocator.free(m.tempo_points);
             return displaced;
         },
+        .drum_spread => |d| {
+            const displaced = captureDrumSpread(app, d.track) orelse return null;
+            const dm = &app.session.racks.items[d.track].instrument.drum_machine;
+            for (&dm.pads, d.pads) |*slot, saved| {
+                const values = saved orelse continue;
+                const sampler = if (slot.*) |*s| s else continue;
+                while (!sampler.pad_lock.tryLock()) std.atomic.spinLoopHint();
+                defer sampler.pad_lock.unlock();
+                for (undo_mod.DrumSpreadState.ids, values) |id, v| sampler.setParamAbsolute(id, v);
+            }
+            return displaced;
+        },
         .drum => |d| {
-            const displaced = captureDrum(app, d.track) orelse return null;
+            var displaced = captureDrum(app, d.track) orelse return null;
             const dm = &app.session.racks.items[d.track].instrument.drum_machine;
             // `d` is being consumed here (see this function's doc comment):
             // free the live bank's current slices, then transfer ownership
@@ -631,6 +1037,7 @@ fn applyEntry(app: *App, entry: undo_mod.Entry) ?undo_mod.Entry {
             dm.applyVariant(dm.variants[dm.variant]);
             // The edit setter would clear loops longer than the active variant.
             dm.pad_len = d.pad_len;
+            restoreStamp(app, d.track, d.stamp, &displaced.drum.stamp);
             step_grid.clampToGrid(&app.drum_cursor[1], app.drum_grid.ticks(), dm.step_count);
             return displaced;
         },
@@ -659,6 +1066,7 @@ fn applyEntry(app: *App, entry: undo_mod.Entry) ?undo_mod.Entry {
             sl.variant = @min(d.variant, d.variant_count - 1);
             sl.applyVariant(sl.variants[sl.variant]);
             sl.slice_len = d.slice_len;
+            restoreStamp(app, d.track, d.stamp, &displaced.slicer.stamp);
             sl.resetAll(); // ringing tails would finish through relocated slices
             app.slicer_cursor[0] = @min(app.slicer_cursor[0], sl.slice_count -| 1);
             app.slicer_cursor[1] = @min(app.slicer_cursor[1], sl.step_count -| 1);
@@ -692,6 +1100,99 @@ fn applyEntry(app: *App, entry: undo_mod.Entry) ?undo_mod.Entry {
             if (app.session.song_mode) app.session.rebuildSongData();
             return displaced;
         },
+        .modulation => |m| {
+            const displaced = captureModulation(app);
+            app.session.project.controllers = m.controllers;
+            app.session.project.cc_bindings = m.bindings;
+            app.session.syncModulation();
+            return displaced;
+        },
+        .routing => |r| {
+            if (r.track >= app.session.project.tracks.items.len) return null;
+            const displaced = captureRouting(app, r.track);
+            if (r.group != displaced.routing.group) {
+                app.session.assignTrackGroup(r.track, r.group);
+                app.invalidateTrackRow();
+            }
+            // Keep the stored linear levels exact and don't write automation on undo.
+            app.session.project.tracks.items[r.track].sends = r.sends;
+            app.session.pushTrackSends(r.track);
+            return displaced;
+        },
+        .rename => |r| {
+            const displaced = replaceName(app, r.target, r.name) orelse return null;
+            app.allocator.free(r.name);
+            return displaced;
+        },
+        .macro_name => |m| {
+            if (m.track >= app.session.racks.items.len) return null;
+            const inst = &app.session.racks.items[m.track].instrument;
+            if (inst.* != .poly_synth) return null;
+            var displaced = entry;
+            std.mem.swap(synth_mod.MacroLabel, &inst.poly_synth.macro_labels[m.slot], &displaced.macro_name.label);
+            return displaced;
+        },
+        .clip_name => |r| {
+            if (r.track >= app.session.racks.items.len) return null;
+            const name = ws.dsp.pad.trimmedName(&r.name);
+            switch (app.session.racks.items[r.track].instrument) {
+                inline .sampler, .slicer => |*s| {
+                    if (r.pad != null) return null;
+                    const displaced = clipName(r.track, null, s.clipName());
+                    s.rename(name);
+                    return displaced;
+                },
+                .drum_machine => |*dm| {
+                    const pad = &(dm.pads[r.pad orelse return null] orelse return null);
+                    const displaced = clipName(r.track, r.pad, pad.clipName());
+                    pad.rename(name);
+                    return displaced;
+                },
+                else => return null,
+            }
+        },
+        .loop => |loop| {
+            const displaced = captureLoop(app);
+            const p = &app.session.project;
+            p.loop_enabled = loop.enabled;
+            p.loop_start_bar = loop.start;
+            p.loop_end_bar = loop.end;
+            app.arr_loop_start_pending = loop.start_pending;
+            app.session.syncLoop();
+            return displaced;
+        },
+        .tempo => {
+            var displaced = entry;
+            const p = &app.session.project;
+            std.mem.swap(f64, &p.tempo_bpm, &displaced.tempo.bpm);
+            std.mem.swap(@TypeOf(p.tempo_points), &p.tempo_points, &displaced.tempo.points);
+            app.session.syncTempoMap();
+            return displaced;
+        },
+        .meter => {
+            var displaced = entry;
+            const p = &app.session.project;
+            std.mem.swap(u8, &p.beats_per_bar, &displaced.meter.numerator);
+            std.mem.swap(u8, &p.meter_denominator, &displaced.meter.denominator);
+            std.mem.swap(@TypeOf(p.meter_points), &p.meter_points, &displaced.meter.points);
+            _ = app.session.engine.send(.{ .set_time_signature = p.beats_per_bar });
+            _ = app.session.engine.send(.{ .set_meter_denominator = p.meter_denominator });
+            _ = app.session.engine.send(.reset_meter_map);
+            for (p.meter_points.items) |point| _ = app.session.engine.send(.{ .set_meter_point = point });
+            app.session.syncLoop();
+            if (app.session.song_mode) app.session.rebuildSongData();
+            return displaced;
+        },
+        .tuning => |t| {
+            const displaced = app.session.project.tuning;
+            app.session.setTuning(t);
+            return .{ .tuning = displaced };
+        },
+        .scale => |scale| {
+            const displaced = app.session.project.scale;
+            app.session.project.scale = scale;
+            return .{ .scale = displaced };
+        },
         .sections => |s| {
             const displaced = dupeSections(app) orelse return null;
             app.session.project.sections.ensureTotalCapacity(app.allocator, s.len) catch {
@@ -724,9 +1225,38 @@ fn applyEntry(app: *App, entry: undo_mod.Entry) ?undo_mod.Entry {
             // regardless of clamps or enum/toggle params (see
             // ParamNudgeState). liveParamValue doubles as the target check:
             // null (track gone, instrument swapped) skips the entry.
-            const displaced = liveParamValue(app, p.track, p.id) orelse return null;
-            _ = app.session.engine.setTrackParam(p.track, p.id, p.value);
-            return .{ .param_nudge = .{ .track = p.track, .id = p.id, .value = displaced } };
+            const displaced = (if (p.sync != null) captureSamplerSync(app, p.track) else captureParam(app, p.track, p.id)) orelse return null;
+            if (p.lfo) |shape| {
+                restoreLfo(app, p.track, p.id - synth_mod.lfo_wave_id_base, shape);
+            } else _ = app.session.engine.setTrackParam(p.track, p.id, p.value);
+            if (p.sync) |sync| {
+                _ = app.session.engine.setTrackParam(p.track, ws.dsp.pad.warp_method_id, sync.warp);
+                _ = app.session.engine.setTrackParam(p.track, ws.dsp.pad.pitch_id, sync.pitch);
+            }
+            if (p.times) |times| {
+                // Restore the duration first, then the times it can constrain.
+                const base = p.id & ~@as(u16, 0x1f);
+                for (undo_mod.ParamNudgeState.time_ids, times) |param, time| {
+                    if (base | param != p.id) _ = app.session.engine.setTrackParam(p.track, base | param, time);
+                }
+            }
+            return .{ .param_nudge = displaced };
+        },
+        .sample_bank => |s| {
+            if (s.track >= app.session.racks.items.len) return null;
+            const sf = switch (app.session.racks.items[s.track].instrument) {
+                .soundfont, .acoustic => |*player| player,
+                else => return null,
+            };
+            return .{ .sample_bank = .{ .track = s.track, .bank = sf.replaceBank(s.bank) } };
+        },
+        .wavetable => |w| {
+            if (w.track >= app.session.racks.items.len) return null;
+            const inst = &app.session.racks.items[w.track].instrument;
+            if (inst.* != .poly_synth) return null;
+            var displaced = w;
+            inst.poly_synth.swapWavetable(w.slot, &displaced.table, &displaced.bundled);
+            return .{ .wavetable = displaced };
         },
         .mod_target => |m| {
             if (m.track >= app.session.racks.items.len) return null;
@@ -779,15 +1309,11 @@ fn applyEntry(app: *App, entry: undo_mod.Entry) ?undo_mod.Entry {
             };
             return .{ .mixer = .{ .target = m.target, .field = m.field, .value = displaced } };
         },
+        .drum_split => |d| return applySplit(app, d),
         .track_insert => |s| {
-            app.session.restoreTrack(s.track, s.name, .{
-                // zig fmt: off
-                .gain_db = s.gain_db, .pan = s.pan, .muted = s.muted,
-                .soloed = s.soloed, .color = s.color, .group = s.group,
-                .sends = s.sends,
-                // zig fmt: on
-            }, s.rack, s.clips) catch return null;
-            app.allocator.free(s.name);
+            var refs = s.refs;
+            insertBackup(app, s, s.track) catch return null;
+            restoreTrackReferences(app, s.track, &refs);
             const remap: undo_mod.TrackRemap = .{ .insert = s.track };
             app.remapTrackFields(remap);
             retargetPending(app, remap);

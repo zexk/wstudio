@@ -210,8 +210,12 @@ pub fn cmdSynthMacro(app: *App, args: []const u8) void {
         return;
     };
     const name = std.mem.trim(u8, trimmed[split..], " ");
-    s.macro_labels[slot - 1].set(name);
-    app.dirty = true;
+    const label = &s.macro_labels[slot - 1];
+    const next = ws.dsp.synth.MacroLabel.init(name);
+    if (!std.mem.eql(u8, label.slice(), next.slice())) {
+        history.push(app, .{ .macro_name = .{ .track = @intCast(app.cursor), .slot = slot - 1, .label = label.* } });
+        label.* = next;
+    }
     if (name.len == 0) {
         app.setStatus("macro {d}: name cleared", .{slot});
     } else {
@@ -479,11 +483,13 @@ pub fn loadWavetableFromPath(app: *App, slot: ws.dsp.PolySynth.OscSlot, path: []
     };
     const data = readFileForLoad(app, "load", path) orelse return;
     defer app.allocator.free(data);
-    s.loadWavetable(slot, data) catch |e| {
+    var table = ws.dsp.wavetable.fromWav(app.allocator, data) catch |e| {
         app.setStatus("load: parse error: {s}", .{@errorName(e)});
         return;
     };
-    app.dirty = true;
+    var bundled: ?ws.dsp.synth.BundledWavetable = null;
+    s.swapWavetable(slot, &table, &bundled);
+    history.push(app, .{ .wavetable = .{ .track = @intCast(app.cursor), .slot = slot, .table = table, .bundled = bundled } });
     app.setStatus("wavetable loaded into osc {s}: {s}", .{ @tagName(slot), std.fs.path.basename(path) });
 }
 
@@ -522,11 +528,12 @@ pub fn loadSoundfontFromPath(app: *App, path: []const u8) void {
     };
     const data = readFileForLoad(app, "load", path) orelse return;
     defer app.allocator.free(data);
-    sf.loadSf2(data) catch |e| {
+    const track = cursorSoundfontTrack(app).?;
+    const old = sf.replaceSf2(data) catch |e| {
         app.setStatus("load: parse error: {s}", .{@errorName(e)});
         return;
     };
-    app.dirty = true;
+    history.push(app, .{ .sample_bank = .{ .track = @intCast(track), .bank = old } });
     if (sf.presetCount() == 0) {
         app.setStatus("soundfont loaded: {s} (no presets found)", .{std.fs.path.basename(path)});
     } else {
@@ -542,23 +549,16 @@ pub fn cmdLibrary(app: *App, args: []const u8) void {
         app.setStatus("library: select an acoustic track first", .{});
         return;
     };
-    const sf = switch (app.session.racks.items[track].instrument) {
-        .acoustic => |*player| player,
-        else => {
-            app.setStatus("library: select an acoustic track first", .{});
-            return;
-        },
-    };
+    if (app.session.racks.items[track].instrument != .acoustic) {
+        app.setStatus("library: select an acoustic track first", .{});
+        return;
+    }
     const name = std.mem.trim(u8, args, " ");
     const id = std.meta.stringToEnum(ws.dsp.builtin_library.Id, name) orelse {
         app.setStatus("usage: library <" ++ ws.dsp.builtin_library.id_names ++ ">", .{});
         return;
     };
-    sf.loadBuiltin(app.io, id) catch |err| {
-        app.setStatus("library: {s}", .{@errorName(err)});
-        return;
-    };
-    app.dirty = true;
+    if (!preset_ed.loadLibrary(app, @intCast(track), id)) return;
     app.setStatus("library loaded: {s}", .{id.label()});
 }
 
@@ -587,11 +587,13 @@ pub fn cmdSfPreset(app: *App, args: []const u8) void {
         app.setStatus("sf-preset: program must be a number", .{});
         return;
     };
-    if (!sf.selectBankProgram(bank, program)) {
+    const index = if (sf.font) |*font| font.findPreset(bank, program) else null;
+    if (index) |i| {
+        preset_ed.selectSoundfontPreset(app, @intCast(cursorSoundfontTrack(app).?), sf, i);
+    } else {
         app.setStatus("sf-preset: no preset at bank {d} program {d}", .{ bank, program });
         return;
     }
-    app.dirty = true;
     app.setStatus("preset: {s} (bank {d} program {d})", .{ sf.presetName(), bank, program });
 }
 
@@ -678,19 +680,26 @@ pub fn cmdLoadSlice(app: *App, args: []const u8) void {
 /// afterward (unlike the session-restore path in persist.zig, which keeps
 /// the saved boundaries - see `Slicer.loadWav`'s own doc comment).
 pub fn loadSliceFromPath(app: *App, path: []const u8) void {
-    const sl = cursorSlicer(app) orelse {
+    const track = cursorSlicerTrack(app) orelse {
         app.setStatus("load: select a slicer track first", .{});
         return;
     };
+    const sl = &app.session.racks.items[track].instrument.slicer;
     const data = readFileForLoad(app, "load", path) orelse return;
     defer app.allocator.free(data);
     const stem = stemOf(path);
+    // A layout snapshot borrows the audio that loadWav is about to free.
+    var backup = history.captureTrackKindSwap(app, track) orelse {
+        app.setStatus("load: out of memory", .{});
+        return;
+    };
     sl.loadWav(data, stem, true) catch |e| {
+        backup.deinit(app.allocator);
         app.setStatus("load: parse error: {s}", .{@errorName(e)});
         return;
     };
+    history.push(app, backup);
     clampSlicerCursor(app, sl);
-    app.dirty = true;
     app.setStatus("clip loaded: {s}  :chop or :slice <n>", .{stem});
 }
 
@@ -863,7 +872,8 @@ pub fn cmdBpmSync(app: *App, args: []const u8) void {
         }
         var warp: ?ws.dsp.pad.WarpMethod = null;
         if (clip_bpm) |b| {
-            history.recordParamSet(app, @intCast(track), ws.dsp.pad.stretch_id);
+            if (history.captureSamplerSync(app, @intCast(track))) |state|
+                history.push(app, .{ .param_nudge = state });
             _ = app.session.engine.send(.{ .set_track_param_abs = .{
                 .track = @intCast(track),
                 .id = ws.dsp.pad.stretch_id,
@@ -871,7 +881,6 @@ pub fn cmdBpmSync(app: *App, args: []const u8) void {
             } });
             // Same material-picks-the-algorithm rule as the slicer arm.
             warp = warpForClip(smp.pad.samples, smp.sample_rate, smp.clip_root);
-            history.recordParamSet(app, @intCast(track), ws.dsp.pad.warp_method_id);
             _ = app.session.engine.send(.{ .set_track_param_abs = .{
                 .track = @intCast(track),
                 .id = ws.dsp.pad.warp_method_id,
@@ -879,7 +888,7 @@ pub fn cmdBpmSync(app: *App, args: []const u8) void {
             } });
         }
         if (tune) |semitones| {
-            history.recordParamSet(app, @intCast(track), ws.dsp.pad.pitch_id);
+            if (clip_bpm == null) history.recordParamSet(app, @intCast(track), ws.dsp.pad.pitch_id);
             _ = app.session.engine.send(.{ .set_track_param_abs = .{
                 .track = @intCast(track),
                 .id = ws.dsp.pad.pitch_id,
@@ -1028,7 +1037,7 @@ pub fn cmdSpread(app: *App, args: []const u8) void {
     }
     if (cursorDrumTrack(app)) |track| {
         const dm = &app.session.racks.items[track].instrument.drum_machine;
-        history.recordDrum(app, track);
+        history.push(app, history.captureDrumSpread(app, track));
         dm.spreadPitch(step);
         app.dirty = true;
         app.setStatus("spread {d:.2} st across the kit", .{step});
@@ -1133,7 +1142,8 @@ fn placeImportedClip(
         @as(f64, @floatFromInt(std.math.maxInt(u32) - start_tick)),
     ))));
 
-    if (app.session.racks.items[track].instrument == .empty) {
+    const promote = app.session.racks.items[track].instrument == .empty;
+    if (promote) {
         var backup = history.captureTrackKindSwap(app, track);
         _ = app.session.changeInstrumentKind(track, .audio) catch |err| {
             if (backup) |*b| b.deinit(app.allocator);
@@ -1148,7 +1158,8 @@ fn placeImportedClip(
         app.setStatus("import-audio: track {d} has no lane", .{track + 1});
         return;
     };
-    history.recordLane(app, @intCast(track));
+    // The instrument swap already owns the original lane.
+    if (!promote) history.recordLane(app, @intCast(track));
     lane.place(app.allocator, ws.Clip.initAudio(start_tick, length_ticks, .{
         .source_id = source_id,
         .source_start_frame = 0,

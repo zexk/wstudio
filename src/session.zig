@@ -349,15 +349,6 @@ pub const Session = struct {
                 rack.label = "acoustic";
             },
         }
-        // A track added after the project's temperament was chosen has to
-        // join it, or it plays the piece in 12-TET against everything else.
-        // Same instrument set `setTuning` covers - see its doc comment.
-        switch (rack.instrument) {
-            .poly_synth => |*s| s.tuning = self.project.tuning,
-            .sampler => |*s| s.tuning = self.project.tuning,
-            .soundfont, .acoustic => |*s| s.tuning = self.project.tuning,
-            else => {},
-        }
         switch (kind) {
             .poly_synth, .sampler, .clap, .vst3, .soundfont, .acoustic => {
                 rack.pattern_player = PatternPlayer.init(rack.instrument.device().?, &self.engine.transport);
@@ -405,6 +396,8 @@ pub const Session = struct {
     /// arrangement. The buffer is regenerated before the per-device flags
     /// flip so the audio thread never sees a flag ahead of valid data.
     fn adoptRack(self: *Session, track_idx: usize, rack: *Rack) void {
+        // A restored rack may have been frozen under another temperament.
+        setRackTuning(rack, self.project.tuning);
         if (self.song_mode) self.rebuildSongData() else self.syncPatternAudio(@intCast(track_idx));
         setRackSongMode(rack, self.song_mode);
         self.syncTrackChain(@intCast(track_idx), rack);
@@ -732,6 +725,8 @@ pub const Session = struct {
             const copied = try dm.pads[pad_idx].?.dupe();
             fresh.deinit();
             fresh.* = copied;
+            // A drum pad ignores temperament, a pitched track follows it.
+            fresh.tuning = self.project.tuning;
             // A standalone sampler has no kit to regenerate this hit from.
             fresh.pad.user_sample = fresh.pad.samples.len != 0;
 
@@ -1162,13 +1157,13 @@ pub const Session = struct {
     /// for this one.
     pub fn setTuning(self: *Session, t: tuning_mod.Tuning) void {
         self.project.tuning = t;
-        for (self.racks.items) |rack| {
-            switch (rack.instrument) {
-                .poly_synth => |*s| s.tuning = t,
-                .sampler => |*s| s.tuning = t,
-                .soundfont, .acoustic => |*s| s.tuning = t,
-                else => {},
-            }
+        for (self.racks.items) |rack| setRackTuning(rack, t);
+    }
+
+    fn setRackTuning(rack: *Rack, t: tuning_mod.Tuning) void {
+        switch (rack.instrument) {
+            inline .poly_synth, .sampler, .soundfont, .acoustic => |*s| s.tuning = t,
+            else => {},
         }
     }
 
@@ -1351,29 +1346,12 @@ pub const Session = struct {
     /// `TrackState.group` values are per-track state the engine shifts in
     /// applyDeleteTrack.
     fn remapTrackReferences(self: *Session, op: TrackRemap) void {
-        const remapFx = struct {
-            fn go(fx: *rack_mod.Fx, op_: TrackRemap) void {
-                for (fx.units.items) |u| switch (u.payload) {
-                    // A group-sourced compressor names a group bank index,
-                    // not a track index - stable across track reordering,
-                    // same reason `TrackState.group` itself never needed
-                    // this remap either. Leave it untouched.
-                    .sidechain => |*c| if (c.sidechain_source) |sc| if (!sc.is_group) {
-                        c.sidechain_source = if (op_.apply(sc.track)) |nt|
-                            .{ .track = nt, .pad = sc.pad, .is_group = false }
-                        else
-                            null;
-                    },
-                    else => {},
-                };
-            }
-        }.go;
         for (self.racks.items, 0..) |rack, i| {
             if (op == .insert and i == op.insert) continue;
-            remapFx(&rack.fx, op);
+            op.applyFx(&rack.fx);
         }
-        for (&self.groups) |*slot| if (slot.*) |*g| remapFx(&g.fx, op);
-        remapFx(&self.master_fx, op);
+        for (&self.groups) |*slot| if (slot.*) |*g| op.applyFx(&g.fx);
+        op.applyFx(&self.master_fx);
 
         for (self.racks.items, 0..) |rack, i| {
             var sc_buf: [rack_mod.Rack.chain_cap]?Compressor.SidechainSource = undefined;
@@ -1526,8 +1504,12 @@ pub const Session = struct {
         self.project.tempo_bpm = bpm;
         self.project.tempo_points.clearRetainingCapacity();
         self.project.tempo_points.appendSliceAssumeCapacity(points);
-        _ = self.engine.send(.{ .reset_tempo_map = bpm });
-        for (points) |point| _ = self.engine.send(.{ .set_tempo_point = point });
+        self.syncTempoMap();
+    }
+
+    pub fn syncTempoMap(self: *Session) void {
+        _ = self.engine.send(.{ .reset_tempo_map = self.project.tempo_bpm });
+        for (self.project.tempo_points.items) |point| _ = self.engine.send(.{ .set_tempo_point = point });
         self.syncLoop();
         if (self.song_mode) self.rebuildSongData();
     }
@@ -1627,7 +1609,7 @@ pub const Session = struct {
         for (self.mix_automation.items) |lane| self.syncMixAutomationLane(lane);
     }
 
-    fn syncMixAutomationLane(self: *Session, lane: automation_mod.MixLane) void {
+    pub fn syncMixAutomationLane(self: *Session, lane: automation_mod.MixLane) void {
         var linear: std.ArrayList(AutomationPoint) = .empty;
         defer linear.deinit(self.allocator);
         linear.ensureTotalCapacity(self.allocator, lane.points.len) catch @panic("out of memory syncing mix automation");

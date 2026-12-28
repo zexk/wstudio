@@ -95,6 +95,9 @@ pub fn apiSetMetronome(self: *App, on: bool) void {
 /// boundary presents them as the 1-based labels shown in the UI.
 pub fn apiSetLoop(self: *App, enabled: bool, start_bar: u32, end_bar: u32) void {
     const p = &self.session.project;
+    if (p.loop_enabled != enabled or p.loop_start_bar != start_bar or p.loop_end_bar != end_bar)
+        history.push(self, history.captureLoop(self));
+    self.arr_loop_start_pending = false;
     p.loop_enabled = enabled;
     p.loop_start_bar = start_bar;
     p.loop_end_bar = end_bar;
@@ -117,6 +120,7 @@ pub fn apiCurrentTrack(self: *App) ?usize {
 /// False when out of the :bpm command's 20-400 range (or not finite).
 pub fn apiSetTempo(self: *App, bpm: f64) bool {
     if (bpm != ws.Project.clampTempo(bpm)) return false;
+    if (self.session.project.tempo_bpm != bpm) history.push(self, history.captureTempo(self));
     self.session.project.tempo_bpm = bpm;
     _ = self.session.engine.send(.{ .set_tempo = bpm });
     // Both audio regions and the A/B loop cache absolute frame bounds.
@@ -189,9 +193,8 @@ pub fn apiSelectTrack(self: *App, idx: usize) void {
 }
 
 pub fn apiRenameTrack(self: *App, idx: usize, name: []const u8) bool {
-    self.session.project.renameTrack(idx, name) catch return false;
-    self.dirty = true;
-    return true;
+    if (idx >= self.session.project.tracks.items.len) return false;
+    return history.rename(self, .{ .track = @intCast(idx) }, name);
 }
 
 /// Null when the track limit is hit. TrackAdd fires after the requested

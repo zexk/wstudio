@@ -19,6 +19,8 @@ const Section = ws.Section;
 /// Overridable per-session via `History.cap` (see `wstudio.o.undo_history_entries`).
 pub const max_entries: usize = 64;
 
+pub const ClipLocation = struct { tick: u32, layer: u8 };
+
 /// The editor link can change before undo. The edit still belongs to the
 /// original clip. Initially its notes match the live pattern. On a swap
 /// we keep the displaced clip separately from the current piano roll.
@@ -26,12 +28,20 @@ pub const MelodicState = struct {
     track: u16,
     length_beats: f64,
     notes: []Note, // owned
-    clip_start_tick: ?u32 = null,
-    clip: ?struct { tick: u32, displaced: ?Clip.Melodic = null } = null,
+    link: ?ClipLocation = null,
+    /// Only an inline :snap-scale changes the key together with the notes.
+    scale: ?struct { value: ?ws.theory.Scale } = null,
+    clip: ?struct { location: ClipLocation, displaced: ?Clip.Melodic = null } = null,
+    /// Starting a new phrase also stamps a clip and can evict neighbours.
+    lane_clips: ?[]Clip = null,
 
     pub fn deinit(self: *MelodicState, allocator: std.mem.Allocator) void {
         allocator.free(self.notes);
         if (self.clip) |clip| if (clip.displaced) |m| allocator.free(m.notes);
+        if (self.lane_clips) |clips| {
+            var lane = LaneState{ .track = self.track, .clips = clips };
+            lane.deinit(allocator);
+        }
     }
 };
 
@@ -51,6 +61,18 @@ pub const MidiImportState = struct {
     }
 };
 
+/// The live grid and an arrangement stamp have separate lifetimes. Opening
+/// another editor can clear the link without changing which stamp was edited.
+pub const StampState = struct {
+    link: ?ClipLocation = null,
+    clip: ?struct { location: ClipLocation, content: Clip.Drum } = null,
+
+    pub fn deinit(self: *StampState, allocator: std.mem.Allocator) void {
+        if (self.clip) |*c| DrumMachine.freeMidi(allocator, &c.content.midi);
+        self.clip = null;
+    }
+};
+
 /// One drum machine's whole pattern bank, active slot read from the live
 /// state. Each captured slot's `midi` is a heap-owned deep copy (see
 /// `history.captureDrum`) - `deinit` frees `variants[0..variant_count]`
@@ -59,6 +81,7 @@ pub const MidiImportState = struct {
 /// Swing is a param, not captured.
 pub const DrumState = struct {
     track: u16,
+    stamp: StampState = .{},
     variants: [DrumMachine.max_variants]DrumMachine.Variant,
     variant_count: u8,
     variant: u8,
@@ -68,6 +91,7 @@ pub const DrumState = struct {
     pad_len: [DrumMachine.max_pads]u16,
 
     pub fn deinit(self: *DrumState, allocator: std.mem.Allocator) void {
+        self.stamp.deinit(allocator);
         for (self.variants[0..self.variant_count]) |*v| DrumMachine.freeMidi(allocator, &v.midi);
     }
 };
@@ -88,6 +112,7 @@ pub const DrumState = struct {
 /// frees `variants[0..variant_count]` for the same reason.
 pub const SlicerState = struct {
     track: u16,
+    stamp: StampState = .{},
     slice_count: u8,
     slices: [Slicer.max_slices]Pad,
     choke_group: ?[Slicer.max_slices]u8 = null,
@@ -99,6 +124,7 @@ pub const SlicerState = struct {
     slice_len: [Slicer.max_slices]u16,
 
     pub fn deinit(self: *SlicerState, allocator: std.mem.Allocator) void {
+        self.stamp.deinit(allocator);
         for (self.variants[0..self.variant_count]) |*v| Slicer.freeMidi(allocator, &v.midi);
     }
 };
@@ -177,6 +203,18 @@ pub const ParamNudgeState = struct {
     track: u16,
     id: u16,
     value: f32,
+    /// Changing a pad's playback duration can shorten its envelope and fades.
+    times: ?[time_ids.len]f32 = null,
+    sync: ?struct { pitch: f32, warp: f32 } = null,
+    lfo: ?ws.dsp.synth.LfoWaveShape = null,
+    pub const time_ids = [_]u16{ 3, 4, 6, 10, 11 };
+};
+
+/// :spread changes pitch and can shorten the same times as a pitch nudge.
+pub const DrumSpreadState = struct {
+    track: u16,
+    pads: [DrumMachine.max_pads]?[ids.len]f32 = @splat(null),
+    pub const ids = [_]u16{ws.dsp.pad.pitch_id} ++ ParamNudgeState.time_ids;
 };
 
 pub const ModTargetState = struct {
@@ -192,20 +230,16 @@ pub const SwingState = struct {
 
 pub const MixerField = enum { gain, pan };
 
+pub const MixerTarget = union(enum) { track: u16, group: u8 };
+
 pub const MixerState = struct {
-    target: union(enum) { track: u16, group: u8 },
+    target: MixerTarget,
     field: MixerField,
     value: f32,
 };
 
-/// A synth/sampler param-nudge batch still open (cursor hasn't moved off
-/// the param yet). `before` is the absolute value captured when the batch
-/// opened.
-pub const PendingParamNudge = struct {
-    track: u16,
-    id: u16,
-    before: f32,
-};
+/// The same snapshot stays pending while nudges coalesce.
+pub const PendingParamNudge = ParamNudgeState;
 
 /// An FX param-nudge batch still open (cursor hasn't moved off this unit's
 /// param row yet). `before` is the chain snapshot captured when the batch
@@ -218,6 +252,23 @@ pub const PendingFxNudge = struct {
 
     pub fn deinit(self: *PendingFxNudge, allocator: std.mem.Allocator) void {
         self.before.deinit(allocator);
+    }
+};
+
+/// References removed from other parts of the project when a track goes.
+pub const TrackReferences = struct {
+    const controller = ws.dsp.controller;
+    sidechains: std.ArrayList(struct { target: FxTarget, unit: u32, pad: ?u8 }) = .empty,
+    targets: std.ArrayList(struct { controller: usize, index: usize, target: controller.Target }) = .empty,
+    bindings: std.ArrayList(struct { index: usize, binding: controller.CcBinding }) = .empty,
+    sends: std.ArrayList(struct { index: usize, lane: ws.dsp.automation.MixLane }) = .empty,
+
+    pub fn deinit(self: *TrackReferences, allocator: std.mem.Allocator) void {
+        self.sidechains.deinit(allocator);
+        self.targets.deinit(allocator);
+        self.bindings.deinit(allocator);
+        for (self.sends.items) |send| allocator.free(send.lane.points);
+        self.sends.deinit(allocator);
     }
 };
 
@@ -242,12 +293,69 @@ pub const TrackFullState = struct {
     rack: *Rack, // owned deep copy
     clips: []Clip, // owned, including each melodic clip's notes
 
+    refs: TrackReferences = .{},
+
     pub fn deinit(self: *TrackFullState, allocator: std.mem.Allocator) void {
+        self.refs.deinit(allocator);
         allocator.free(self.name);
         self.rack.deinit(allocator);
         allocator.destroy(self.rack);
         for (self.clips) |*c| c.deinit(allocator);
         allocator.free(self.clips);
+    }
+};
+
+/// The first sampler represents the original drum track in older history.
+/// Other pads can move independently, even across an unrelated track.
+pub const DrumSplit = struct {
+    original: ?TrackFullState,
+    count: u8,
+    rows: [DrumMachine.max_pads]u16 = undefined,
+
+    pub fn sortedRows(self: *const DrumSplit, buf: *[DrumMachine.max_pads]u16) []u16 {
+        const sorted = buf[0..self.count];
+        @memcpy(sorted, self.rows[0..self.count]);
+        std.mem.sort(u16, sorted, {}, std.sort.asc(u16));
+        return sorted;
+    }
+
+    pub fn collapsed(self: *const DrumSplit, track: u16) ?u16 {
+        var index = track;
+        for (self.rows[1..self.count]) |row| {
+            if (row == track) return null;
+            if (row < track) index -= 1;
+        }
+        return index;
+    }
+
+    fn expanded(self: *const DrumSplit, track: u16) u16 {
+        var index = track;
+        var buf: [DrumMachine.max_pads]u16 = undefined;
+        for (self.sortedRows(&buf)) |row| {
+            if (row != self.rows[0] and row <= index) index += 1;
+        }
+        return index;
+    }
+
+    fn swapRows(self: *DrumSplit, op: TrackRemap) ?TrackRemap {
+        if (self.original) |*s| {
+            const a = self.collapsed(op.swap.a);
+            const b = self.collapsed(op.swap.b);
+            for (self.rows[0..self.count]) |*row| row.* = op.apply(row.*).?;
+            const earlier = TrackRemap{ .swap = .{ .a = a orelse return null, .b = b orelse return null } };
+            s.track = earlier.apply(s.track).?;
+            earlier.applyFx(&s.rack.fx);
+            for (s.refs.sidechains.items) |*ref| {
+                if (ref.target == .track) ref.target.track = earlier.apply(ref.target.track).?;
+            }
+            for (s.refs.targets.items) |*ref| ref.target.track = s.track;
+            for (s.refs.bindings.items) |*ref| ref.binding.target.track = s.track;
+            for (s.refs.sends.items) |*ref| ref.lane.target.send_level.track = s.track;
+            return earlier;
+        }
+        const later = TrackRemap{ .swap = .{ .a = self.expanded(op.swap.a), .b = self.expanded(op.swap.b) } };
+        self.rows[0] = later.apply(self.rows[0]).?;
+        return later;
     }
 };
 
@@ -284,6 +392,7 @@ pub const Entry = union(enum) {
     melodic: MelodicState,
     midi_import: MidiImportState,
     drum: DrumState,
+    drum_spread: DrumSpreadState,
     slicer: SlicerState,
     lane: LaneState,
     lanes: MultiLaneState,
@@ -291,14 +400,35 @@ pub const Entry = union(enum) {
     /// `.lanes` already carries them, but a section edit touches no clip, so
     /// snapshotting every lane to undo one marker would be wasteful.
     sections: []Section,
+    scale: ?ws.theory.Scale,
+    tuning: ws.dsp.tuning.Tuning,
+    loop: struct { enabled: bool, start: u32, end: u32, start_pending: bool },
+    tempo: struct { bpm: f64, points: std.ArrayList(TempoPoint) },
+    meter: struct { numerator: u8, denominator: u8, points: std.ArrayList(ws.time_map.MeterPoint) },
     fx: FxState,
     param_nudge: ParamNudgeState,
+    sample_bank: struct { track: u16, bank: ws.dsp.SoundfontPlayer.Bank },
+    wavetable: struct {
+        track: u16,
+        slot: ws.dsp.PolySynth.OscSlot,
+        table: ws.dsp.wavetable.Wavetable,
+        bundled: ?ws.dsp.synth.BundledWavetable,
+    },
     mod_target: ModTargetState,
     swing: SwingState,
     mixer: MixerState,
+    routing: struct { track: u16, group: ?u8, sends: [ws.max_sends_per_track]?ws.SendSlot },
+    modulation: struct {
+        controllers: @FieldType(ws.Project, "controllers"),
+        bindings: @FieldType(ws.Project, "cc_bindings"),
+    },
+    rename: struct { target: MixerTarget, name: []u8 },
+    clip_name: struct { track: u16, pad: ?u8, name: [Pad.name_len]u8 },
+    macro_name: struct { track: u16, slot: u8, label: ws.dsp.synth.MacroLabel },
     /// A deleted track's full backup; applying re-inserts it (undo of a
     /// delete, or redo of a restore).
     track_insert: TrackFullState,
+    drum_split: DrumSplit,
     /// Just the index of a live track; applying captures it fresh and
     /// deletes it (redo of a delete, or undo of a restore) - lightweight
     /// since `Session.deleteTrack` needs no prior snapshot to run.
@@ -321,11 +451,16 @@ pub const Entry = union(enum) {
                 allocator.free(s);
             },
             .fx => |*f| f.deinit(allocator),
-            .param_nudge => {},
+            .scale, .tuning, .loop, .param_nudge, .drum_spread => {},
+            inline .tempo, .meter => |*map| map.points.deinit(allocator),
+            .sample_bank => |*s| s.bank.deinit(allocator),
+            .wavetable => |*w| ws.dsp.wavetable.deinit(&w.table, allocator),
             .mod_target => {},
             .swing => {},
-            .mixer => {},
+            .mixer, .routing, .modulation, .clip_name, .macro_name => {},
+            .rename => |r| allocator.free(r.name),
             .track_insert => |*t| t.deinit(allocator),
+            .drum_split => |*d| if (d.original) |*s| s.deinit(allocator),
             .track_delete => {},
             .track_kind_swap => |*t| t.deinit(allocator),
         }
@@ -335,16 +470,27 @@ pub const Entry = union(enum) {
         return switch (self.*) {
             .melodic => "pattern",
             .midi_import => "MIDI import",
-            .drum => "drum",
+            .drum, .drum_spread => "drum",
             .slicer => "slicer",
             .lane, .lanes => "clip",
             .sections => "section",
+            .scale => "scale",
+            .tuning => "tuning",
+            .loop => "loop",
+            .tempo => "tempo",
+            .meter => "meter",
             .fx => "fx",
+            .routing => "routing",
+            .modulation => "modulation",
+            .rename, .clip_name, .macro_name => "rename",
             .param_nudge => "param",
+            .sample_bank => "sample bank",
+            .wavetable => "wavetable",
             .mod_target => "mod target",
             .swing => "swing",
             .mixer => "mixer",
             .track_insert, .track_delete => "track",
+            .drum_split => "split drums",
             .track_kind_swap => "instrument",
         };
     }
@@ -409,6 +555,11 @@ pub const History = struct {
             retargetStack(&self.redo_stack, allocator, remap);
     }
 
+    /// Newer redo entries already refer to the split layout.
+    pub fn retargetBeforeSplit(self: *History, allocator: std.mem.Allocator, remap: TrackRemap) void {
+        _ = retargetStack(&self.undo_stack, allocator, remap);
+    }
+
     /// Drop every `.fx` entry targeting group `idx` on both stacks. Unlike
     /// `retarget`, a deleted group is never remapped to a new index - its
     /// slot is reused as-is by the next `addGroup`, so any entry still
@@ -446,20 +597,28 @@ fn dropGroupStack(stack: *std.ArrayListUnmanaged(Entry), allocator: std.mem.Allo
                 f.fx.clearGroupSidechains(idx);
                 break :blk f.target == .group and f.target.group == idx;
             },
-            .track_insert => |*s| blk: {
+            inline .track_insert, .routing, .drum_split => |*state, tag| blk: {
+                const s = if (tag == .drum_split) &(state.original orelse break :blk false) else state;
                 if (s.group == idx) s.group = null;
                 for (&s.sends) |*slot| {
                     const send = slot.* orelse continue;
                     if (send.target == .group and send.target.group == idx) slot.* = null;
                 }
+                if (tag == .routing) break :blk false;
                 s.rack.fx.clearGroupSidechains(idx);
+                var j = s.refs.sidechains.items.len;
+                while (j > 0) {
+                    j -= 1;
+                    const dest = s.refs.sidechains.items[j].target;
+                    if (dest == .group and dest.group == idx) _ = s.refs.sidechains.swapRemove(j);
+                }
                 break :blk false;
             },
             .track_kind_swap => |s| blk: {
                 s.rack.fx.clearGroupSidechains(idx);
                 break :blk false;
             },
-            .mixer => |m| switch (m.target) {
+            inline .mixer, .rename => |m| switch (m.target) {
                 .group => |g| g == idx,
                 else => false,
             },
@@ -474,7 +633,49 @@ fn dropGroupStack(stack: *std.ArrayListUnmanaged(Entry), allocator: std.mem.Allo
     return dropped;
 }
 
+/// Embedded references name tracks as they will be when the snapshot is
+/// applied. Inserts and deletes unwind first, but a J/K swap persists.
+fn swapSavedReferences(entries: []Entry, live: TrackRemap) void {
+    var op = live;
+    var i = entries.len;
+    while (i > 0) {
+        i -= 1;
+        switch (entries[i]) {
+            .modulation => |*m| {
+                for (&m.controllers) |*slot| {
+                    if (slot.*) |*c| c.remapTracks(op, TrackRemap.apply);
+                }
+                for (&m.bindings) |*slot| {
+                    if (slot.*) |*b| b.target.track = op.apply(b.target.track).?;
+                }
+            },
+            .drum_split => |*split| op = split.swapRows(op) orelse return,
+            .fx => |*f| op.applyFx(&f.fx),
+            .track_kind_swap => |s| op.applyFx(&s.rack.fx),
+            .track_insert => |*s| {
+                // Both the backup and older entries include this gap.
+                const insert = TrackRemap{ .insert = s.track };
+                op.swap.a = insert.apply(op.swap.a).?;
+                op.swap.b = insert.apply(op.swap.b).?;
+                op.applyFx(&s.rack.fx);
+                for (s.refs.sidechains.items) |*ref| {
+                    if (ref.target == .track) ref.target.track = op.apply(ref.target.track).?;
+                }
+            },
+            .track_delete => |idx| {
+                // The two tracks are neighbours. Removing either cancels
+                // the swap for older snapshots. A preceding track shifts both.
+                if (idx == live.swap.a or idx == live.swap.b) return;
+                if (idx < live.swap.a) op.swap.a -|= 1;
+                if (idx < live.swap.b) op.swap.b -|= 1;
+            },
+            else => {},
+        }
+    }
+}
+
 fn retargetStack(stack: *std.ArrayListUnmanaged(Entry), allocator: std.mem.Allocator, remap: TrackRemap) usize {
+    if (remap == .swap) swapSavedReferences(stack.items, remap);
     var dropped: usize = 0;
     var i: usize = stack.items.len;
     while (i > 0) {
@@ -484,6 +685,7 @@ fn retargetStack(stack: *std.ArrayListUnmanaged(Entry), allocator: std.mem.Alloc
             // zig fmt: off
             .melodic => |*m| if (remap.apply(m.track)) |nt| { m.track = nt; } else { keep = false; },
             .midi_import => |*m| if (remap.apply(m.melodic.track)) |nt| { m.melodic.track = nt; } else { keep = false; },
+            .drum_spread => |*d| if (remap.apply(d.track)) |nt| { d.track = nt; } else { keep = false; },
             .drum => |*d| if (remap.apply(d.track)) |nt| { d.track = nt; } else { keep = false; },
             .slicer => |*d| if (remap.apply(d.track)) |nt| { d.track = nt; } else { keep = false; },
             .lane => |*l| if (remap.apply(l.track)) |nt| { l.track = nt; } else { keep = false; },
@@ -504,15 +706,16 @@ fn retargetStack(stack: *std.ArrayListUnmanaged(Entry), allocator: std.mem.Alloc
                 ml.lanes.shrinkRetainingCapacity(kept);
                 if (kept == 0) keep = false;
             },
-            .sections => {}, // arrangement-wide, names no track
+            .sections, .scale, .tuning, .loop, .tempo, .meter, .modulation => {},
             .param_nudge => |*p| if (remap.apply(p.track)) |nt| { p.track = nt; } else { keep = false; },
+            inline .sample_bank, .wavetable, .clip_name, .macro_name => |*w| if (remap.apply(w.track)) |nt| { w.track = nt; } else { keep = false; },
             .mod_target => |*m| if (remap.apply(m.track)) |nt| { m.track = nt; } else { keep = false; },
             .swing => |*s| if (remap.apply(s.track)) |nt| { s.track = nt; } else { keep = false; },
-            .mixer => |*m| switch (m.target) {
+            inline .mixer, .rename => |*m| switch (m.target) {
                 .track => |t| if (remap.apply(t)) |nt| { m.target = .{ .track = nt }; } else { keep = false; },
                 .group => {},
             },
-            .track_kind_swap => |*t| if (remap.apply(t.track)) |nt| { t.track = nt; } else { keep = false; },
+            inline .routing, .track_kind_swap => |*t| if (remap.apply(t.track)) |nt| { t.track = nt; } else { keep = false; },
             .fx => |*f| switch (f.target) {
                 .track => |t| if (remap.apply(t)) |nt| { f.target = .{ .track = nt }; } else { keep = false; },
                 else => {},
@@ -521,7 +724,7 @@ fn retargetStack(stack: *std.ArrayListUnmanaged(Entry), allocator: std.mem.Alloc
             // This is a gap at the time of deletion. Newer inserts and
             // deletes unwind first. Shifting the gap loses which side of
             // it an adjacent track used to occupy.
-            .track_insert => {},
+            .track_insert, .drum_split => {},
             // zig fmt: on
         }
         if (!keep) {

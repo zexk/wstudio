@@ -28,7 +28,6 @@ const commands = @import("../commands.zig");
 const path_buf_len = commands.path_buf_len;
 const parseFiniteFloat = commands.parseFiniteFloat;
 const expandHome = commands.expandHome;
-const cmdScale = commands.cmdScale;
 
 const resolveMelodic = cu.resolveMelodic;
 const cursorDrumTrack = cu.cursorDrumTrack;
@@ -540,13 +539,9 @@ pub fn cmdDiscardLengths(app: *App, _: []const u8) void {
 /// to and it says so.
 pub fn cmdSnapScale(app: *App, args: []const u8) void {
     const trimmed = std.mem.trim(u8, args, " ");
-    if (trimmed.len > 0) {
-        cmdScale(app, trimmed);
-        // A bad root/type already reported itself; don't then snap to a
-        // stale scale the user didn't ask for.
-        if (app.session.project.scale == null) return;
-    }
-    const scale = app.session.project.scale orelse {
+    if (std.ascii.eqlIgnoreCase(trimmed, "off")) return app.setScale(null);
+    const previous = app.session.project.scale;
+    const scale = if (trimmed.len > 0) commands.parseScale(app, trimmed) orelse return else previous orelse {
         app.setStatus("snap-scale: no scale set - :scale <root> <type> first", .{});
         return;
     };
@@ -560,8 +555,13 @@ pub fn cmdSnapScale(app: *App, args: []const u8) void {
     const moved = m.pp.remapPitch(.{ .lo_beat = 0.0, .hi_beat = m.pp.length_beats }, &table);
     if (moved == 0) {
         if (entry) |*e| e.deinit(app.allocator);
+        app.setScale(scale);
         app.setStatus("snap-scale: every note is already in {s} {s}", .{ theory.pitchClassName(scale.root), scale.kind.label() });
         return;
+    }
+    if (!std.meta.eql(previous, @as(?theory.Scale, scale))) {
+        if (entry) |*e| e.melodic.scale = .{ .value = previous };
+        app.session.project.scale = scale;
     }
     history.push(app, entry);
     app.setStatus("snapped {d} notes to {s} {s}", .{ moved, theory.pitchClassName(scale.root), scale.kind.label() });

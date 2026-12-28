@@ -365,6 +365,8 @@ test "picker inserts the highlighted instrument and opens its editor" {
     var app = try App.init(std.testing.allocator, std.Io.failing);
     defer app.deinit();
 
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
     app.handleKey(.enter, 0); // open picker on the blank track
     // Audio is row 0, Synth row 1, so Sampler is two moves down.
     app.handleKey(.{ .char = 'j' }, 0);
@@ -373,6 +375,7 @@ test "picker inserts the highlighted instrument and opens its editor" {
     app.handleKey(.enter, 0); // insert
     try std.testing.expectEqual(InstrumentKind.sampler, std.meta.activeTag(app.session.racks.items[0].instrument));
     try std.testing.expectEqual(AppView.sampler_editor, app.view);
+    try expectUndoRedo(&app, before);
 }
 
 test "picker opens drum kits after inserting a drum machine" {
@@ -933,6 +936,23 @@ test "r toggles record-arm on the cursor track in the tracks view" {
     app.handleKey(.{ .char = 'r' }, 0);
     try std.testing.expect(!app.session.isArmed(1));
     try std.testing.expectStringEndsWith(app.status_buf[0..app.status_len], "disarmed");
+}
+
+test "finishRecording uses one undo and redo step for a multitrack pass" {
+    var app = try App.init(std.testing.allocator, std.Io.failing);
+    defer app.deinit();
+    _ = try app.session.addTrack("other");
+    for (0..2) |i| {
+        try app.session.setInstrument(i, .audio);
+        app.recording_active_buf[i] = @intCast(i);
+    }
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
+    app.recording_active_len = 2;
+    try app.recording_accum.appendSlice(app.allocator, &.{ 0.1, 0.2, 0.3 });
+    app.finishRecording();
+    for (0..2) |i| try std.testing.expect(app.session.arrangement.lane(i).?.clipAt(0) != null);
+    try expectUndoRedo(&app, before);
 }
 
 test "finishRecording creates one audio source and region from synthetic capture" {
@@ -1538,6 +1558,22 @@ test ":freeze unloads MIDI devices, persists source state, and :unfreeze restore
         .duration_beat = 1,
         .velocity = 1,
     });
+    // MIDI tracks can also carry imported audio, including alternate takes.
+    const first = try app.session.project.addAudioSource("a", 48000, 1, &.{ 0.25, -0.5 });
+    const second = try app.session.project.addAudioSource("b", 44100, 1, &.{ -0.25, 0.5 });
+    var clip = ws.Clip.initAudio(128, 1, .{ .source_id = first, .source_start_frame = 0, .source_length_frames = 2 });
+    try std.testing.expect(clip.addAudioTake(.{ .source_id = second, .source_start_frame = 0, .source_length_frames = 2, .length_ticks = 1 }));
+    try app.session.arrangement.lane(0).?.place(app.allocator, clip);
+    // The active take is still referenced outside the frozen track.
+    _ = try app.session.addTrack("shared");
+    try app.session.setInstrument(1, .audio);
+    try app.session.arrangement.lane(1).?.place(app.allocator, ws.Clip.initAudio(0, 1, .{
+        .source_id = second,
+        .source_start_frame = 0,
+        .source_length_frames = 2,
+    }));
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
     const retired_before = app.session.retired_racks.items.len;
 
     commands.run(&app, "freeze");
@@ -1568,15 +1604,28 @@ test ":freeze unloads MIDI devices, persists source state, and :unfreeze restore
     var path_buf: [96]u8 = undefined;
     const path = try std.fmt.bufPrint(&path_buf, ".zig-cache/tmp/{s}/frozen.wsj", .{&tmp.sub_path});
     try ws.persist.save(std.testing.allocator, &app.session, threaded.io(), path);
-    var loaded = try ws.persist.load(std.testing.allocator, threaded.io(), path);
-    defer loaded.deinit();
-    try std.testing.expect(loaded.racks.items[0].frozen_state.len > 0);
-    try std.testing.expect(loaded.racks.items[0].rendered_loop);
+    app.requestReload(path);
+    const prepared = app.preparePendingReload() orelse return error.TestUnexpectedResult;
+    backend.stop();
+    app.installPreparedReload(prepared);
+    backend.ctx = app.session.engine;
+    try backend.start(threaded.io());
+    try std.testing.expect(app.session.racks.items[0].frozen_state.len > 0);
+    try std.testing.expect(app.session.racks.items[0].rendered_loop);
 
+    const original_tuning = app.session.project.tuning;
+    const tuning = ws.dsp.tuning.Preset.just_major.tuning(2);
+    app.session.setTuning(tuning);
     commands.run(&app, "unfreeze");
     try std.testing.expect(app.session.racks.items[0].instrument == .poly_synth);
+    try std.testing.expectEqualDeep(tuning, app.session.racks.items[0].instrument.poly_synth.tuning);
+    app.session.setTuning(original_tuning);
     try std.testing.expectEqual(@as(u16, 1), app.session.racks.items[0].pattern_player.?.note_count);
     try std.testing.expectEqual(@as(u8, 64), app.session.racks.items[0].pattern_player.?.notes[0].pitch);
+
+    try std.testing.expect(app.session.project.audioSource(first) != null);
+    try std.testing.expect(app.session.project.audioSource(second) != null);
+    try expectSavedProject(&app, before);
 
     commands.run(&app, "freeze");
     commands.run(&app, "flatten");
@@ -1809,6 +1858,37 @@ test "slicer grid: slice, step toggle, play triggers the right slice" {
     var peak: f32 = 0.0;
     for (block) |v| peak = @max(peak, @abs(v));
     try std.testing.expect(peak > 0.001);
+}
+
+test "spread on drums restores pad pitches and times with one undo and redo" {
+    var app = try drumGridApp();
+    defer app.deinit();
+    const pad = &app.drumMachine().pads[1].?.pad;
+    pad.fade_out_s = ws.dsp.pad.playDurationSeconds(pad, app.session.project.sample_rate);
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
+    commands.run(&app, "spread 3");
+    try std.testing.expectEqual(@as(f32, 3), pad.pitch_semitones);
+    try expectUndoRedo(&app, before);
+}
+
+test "bpm-sync on a sampler restores warp, pitch and stretch with one undo and redo" {
+    var app = try testApp();
+    defer app.deinit();
+    app.cursor = 1;
+    const smp = &app.session.racks.items[1].instrument.sampler;
+    app.session.project.tempo_bpm = 120;
+    app.session.project.scale = .{ .root = 4, .kind = .minor };
+    smp.clip_root = 7;
+    smp.pad.warp_method = .beats;
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
+    commands.run(&app, "bpm-sync 90");
+    processEdits(&app);
+    try std.testing.expectEqual(@as(f32, 0.75), smp.pad.stretch_ratio);
+    try std.testing.expectEqual(@as(f32, -3), smp.pad.pitch_semitones);
+    try std.testing.expectEqual(ws.dsp.pad.WarpMethod.tones, smp.pad.warp_method);
+    try expectParamUndoRedo(&app, before);
 }
 
 test "bpm-sync warps a slicer for tempo and spends its pitch on the project key" {
@@ -2063,6 +2143,133 @@ test "slicer grid: advancing entry, pattern double, and source-order sequence" {
     try std.testing.expect(!app.slicerInst().stepActive(2, 9));
     _ = slicer_ed.handleKey(&app, .{ .char = 'u' });
     try std.testing.expect(app.slicerInst().stepActive(2, 9));
+}
+
+fn expectParamUndoRedo(app: *App, before: []const u8) !void {
+    const edited = try savedProject(app);
+    defer std.testing.allocator.free(edited);
+    try std.testing.expect(!std.mem.eql(u8, before, edited));
+    history.doUndo(app);
+    processEdits(app);
+    try expectSavedProject(app, before);
+    history.doRedo(app);
+    processEdits(app);
+    try expectSavedProject(app, edited);
+}
+
+test "pad duration edits undo and redo the clamped envelopes and fades" {
+    var app = try slicerGridApp();
+    defer app.deinit();
+    try installSlicerTestClip(&app);
+    app.slicerInst().sliceInto(2);
+    app.slicer_cursor[0] = 1;
+    app.drum_track = 2;
+    app.drum_cursor[0] = 1;
+    const smp = &app.session.racks.items[1].instrument.sampler;
+    const samples = try app.allocator.alloc(f32, smp.sample_rate / 10);
+    @memset(samples, 0.1);
+    smp.setSamples(samples, "test");
+    smp.pad.user_sample = true;
+    const dm = &app.session.racks.items[2].instrument.drum_machine;
+    for ([_]*ws.dsp.Pad{ &smp.pad, &dm.pads[1].?.pad, &app.slicerInst().slices[1] }, 0..) |pad, i| {
+        app.sampler_target = switch (i) {
+            0 => .{ .sampler = 1 },
+            1 => .{ .drum = 2 },
+            else => .{ .slice = 0 },
+        };
+        app.sampler_param = switch (i) {
+            0 => 1,
+            1 => ws.dsp.pad.pitch_id,
+            else => ws.dsp.pad.stretch_id,
+        };
+        const time = ws.dsp.pad.playDurationSeconds(pad, app.session.project.sample_rate) * 0.95;
+        pad.attack_s = time;
+        pad.decay_s = time;
+        pad.release_s = time;
+        pad.fade_in_s = time;
+        pad.fade_out_s = time;
+        const before = try savedProject(&app);
+        defer std.testing.allocator.free(before);
+        sampler_ed.adjustParam(&app, if (i == 1) 12 else -10);
+        processEdits(&app);
+        try std.testing.expect(pad.fade_out_s < time);
+        try expectParamUndoRedo(&app, before);
+    }
+}
+
+test "pad duration edits keep releases below a millisecond on undo" {
+    var app = try testApp();
+    defer app.deinit();
+    const smp = &app.session.racks.items[1].instrument.sampler;
+    const samples = try app.allocator.alloc(f32, smp.sample_rate / 2000);
+    @memset(samples, 0.1);
+    smp.setSamples(samples, "short");
+    smp.pad.user_sample = true;
+    // Slowing a tiny sample leaves its short release intact.
+    smp.setParamAbsolute(ws.dsp.pad.pitch_id, -24);
+    try std.testing.expect(smp.pad.release_s < 0.001);
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
+    app.sampler_target = .{ .sampler = 1 };
+    app.sampler_param = 6;
+    sampler_ed.adjustParam(&app, 12);
+    processEdits(&app);
+    try std.testing.expect(smp.pad.release_s >= 0.001);
+    try expectParamUndoRedo(&app, before);
+}
+
+test "LFO wave presets undo and redo a hand-drawn shape" {
+    var app = try synthEditorApp();
+    defer app.deinit();
+    const synth = &app.session.racks.items[0].instrument.poly_synth;
+    for (0..3) |slot| {
+        synth.lfo_custom_count[slot] = 3;
+        synth.lfo_custom[slot][0] = .{ .phase = 0.1, .value = 0.4 };
+        synth.lfo_custom[slot][1] = .{ .phase = 0.87, .value = -0.75, .curve = 0.2 };
+        synth.lfo_custom[slot][2] = .{ .phase = 0.9, .value = 0.5 };
+        app.synth_cursor = ws.dsp.synth.lfo_wave_id_base + @as(u16, @intCast(slot));
+        const before = try savedProject(&app);
+        defer std.testing.allocator.free(before);
+        typeKeys(&app, "l");
+        processEdits(&app);
+        try std.testing.expect(synth.paramValue(app.synth_cursor).? != 0);
+        try expectParamUndoRedo(&app, before);
+    }
+}
+
+fn processEdits(app: *App) void {
+    var block: [64]types.Sample = undefined;
+    app.session.engine.process(&block);
+}
+
+test "slicer grid: undo and redo keep a pending nudge before the following step" {
+    var app = try slicerGridApp();
+    defer app.deinit();
+    try installSlicerTestClip(&app);
+    app.slicerInst().sliceInto(2);
+    const original = try savedProject(&app);
+    defer std.testing.allocator.free(original);
+    _ = slicer_ed.handleKey(&app, .{ .char = 'r' });
+    processEdits(&app);
+    try std.testing.expect(app.slicerInst().slices[0].reverse);
+    const reversed = try savedProject(&app);
+    defer std.testing.allocator.free(reversed);
+    _ = slicer_ed.handleKey(&app, .enter);
+    try std.testing.expect(app.slicerInst().stepActive(0, 0));
+    const stepped = try savedProject(&app);
+    defer std.testing.allocator.free(stepped);
+    history.doUndo(&app);
+    processEdits(&app);
+    try expectSavedProject(&app, reversed);
+    history.doUndo(&app);
+    processEdits(&app);
+    try expectSavedProject(&app, original);
+    history.doRedo(&app);
+    processEdits(&app);
+    try expectSavedProject(&app, reversed);
+    history.doRedo(&app);
+    processEdits(&app);
+    try expectSavedProject(&app, stepped);
 }
 
 test "slicer grid: undo restores steps AND chop layout through one stack" {
@@ -3727,6 +3934,42 @@ test "visual hints name the automation time motions" {
     try std.testing.expectEqual(@as(usize, 0), automation_ed.currentClip(&app).?.automation.gain.len);
 }
 
+test "automation editor: pasting gain onto pan stays in range through undo and redo" {
+    var app = try testApp();
+    defer app.deinit();
+    try app.session.stampClip(0, 0);
+    automation_ed.switchTo(&app, 0, 0);
+    typeKeys(&app, "jjjvy");
+    app.handleKey(.tab, 0);
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
+    typeKeys(&app, "P");
+    try expectReopen(&app);
+    const automation = &automation_ed.currentClip(&app).?.automation;
+    try std.testing.expectEqual(@as(f32, -3), automation.gain[0].value);
+    try std.testing.expectEqual(@as(f32, -1), automation.pan[0].value);
+    try expectUndoRedo(&app, before);
+}
+
+test "automation editor: adding a parameter lane is one undo and redo step" {
+    var app = try testApp();
+    defer app.deinit();
+    const fx = try app.session.racks.items[0].fx.insert(app.allocator, 0, .comp, app.session.project.sample_rate);
+    try app.session.stampClip(0, 0);
+    automation_ed.switchTo(&app, 0, 0);
+    for ([_]bool{ false, true }) |effect| {
+        const before = try savedProject(&app);
+        defer std.testing.allocator.free(before);
+        app.dirty = false;
+        // Refocusing an existing lane must not push an extra edit.
+        for (0..2) |_| {
+            if (effect) automation_ed.addFxParamLane(&app, 0, fx.instance_id, 0) else automation_ed.selectParam(&app, 21);
+        }
+        try std.testing.expect(app.dirty);
+        try expectUndoRedo(&app, before);
+    }
+}
+
 test "automation editor: nudge, `.` repeat, and visual range yank/delete/paste" {
     var app = try testApp();
     defer app.deinit();
@@ -4755,6 +4998,23 @@ test "paste with an empty clipboard is a no-op" {
     try std.testing.expectEqual(@as(u16, 0), app.session.racks.items[0].pattern_player.?.note_count);
 }
 
+test "undo and redo keep melodic loops shorter than a beat" {
+    var app = try pianoRollApp();
+    defer app.deinit();
+    const pp = &app.session.racks.items[0].pattern_player.?;
+    pp.addNote(.{ .pitch = 60, .start_beat = 0, .duration_beat = 0.125 });
+    commands.run(&app, "signature 1/32");
+    commands.run(&app, "fit");
+    try std.testing.expectEqual(0.125, pp.length_beats);
+    history.doUndo(&app);
+    try std.testing.expectEqual(4, pp.length_beats);
+    history.doRedo(&app);
+    try std.testing.expectEqual(0.125, pp.length_beats);
+    app.piano_cursor_pitch = 60;
+    _ = piano_ed.handleKey(&app, .{ .char = ']' });
+    try std.testing.expectEqual(0.125, pp.notes[0].duration_beat);
+}
+
 test "undo/redo round-trips a piano-roll edit" {
     var app = try testApp();
     defer app.deinit();
@@ -4850,6 +5110,39 @@ test "undo restores clips a stamp evicted" {
     try std.testing.expectEqual(@as(usize, 0), lane.clips.items.len);
     app.handleKey(.{ .char = 'U' }, 0);
     try std.testing.expectEqual(@as(usize, 1), lane.clips.items.len);
+}
+
+fn expectReopen(app: *App) !void {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [128]u8 = undefined;
+    const path = try std.fmt.bufPrint(&buf, ".zig-cache/tmp/{s}/state.wsj", .{&tmp.sub_path});
+    const original = try savedProject(app);
+    defer std.testing.allocator.free(original);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "state.wsj", .data = original });
+    var loaded = try ws.persist.load(std.testing.allocator, std.testing.io, path);
+    defer loaded.deinit();
+    try ws.persist.save(std.testing.allocator, &loaded, std.testing.io, path);
+    const resaved = try tmp.dir.readFileAlloc(std.testing.io, "state.wsj", std.testing.allocator, .limited(64 << 20));
+    defer std.testing.allocator.free(resaved);
+    try std.testing.expectEqualSlices(u8, original, resaved);
+}
+
+test "clip-layer resolves overlaps before reopening and supports undo and redo" {
+    var app = try arrangementApp();
+    defer app.deinit();
+    try stampArrangementTestClip(&app);
+    commands.run(&app, "clip-layer 1");
+    app.session.racks.items[0].pattern_player.?.setNotes(&.{}, 4);
+    try app.session.stampClip(0, 0);
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
+    commands.run(&app, "clip-layer 0");
+    try expectReopen(&app);
+    const clips = app.session.arrangement.lane(0).?.clips.items;
+    try std.testing.expectEqual(@as(usize, 1), clips.len);
+    try std.testing.expectEqual(@as(u7, 60), clips[0].content.melodic.notes[0].pitch);
+    try expectUndoRedo(&app, before);
 }
 
 test "clip edits act on the clip the cursor names, not the bottom of a stack" {
@@ -5124,12 +5417,62 @@ test "clip link drops when the clip vanishes; plain open is unlinked" {
     try std.testing.expect(app.piano_clip_link == null);
 }
 
+test "layered links edit and undo the exposed part of a longer clip" {
+    var app = try arrangementApp();
+    defer app.deinit();
+    try stampArrangementTestClip(&app);
+    const lane = app.session.arrangement.lane(0).?;
+    const cell = app.arr_grid.ticks();
+    var upper = try lane.clips.items[0].dupe(app.allocator);
+    upper.layer = 1;
+    upper.length_ticks = cell;
+    upper.content.melodic.notes[0].pitch = 72;
+    try lane.place(app.allocator, upper);
+    app.arr_cursor_bar = 2;
+    typeKeys(&app, "e");
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
+    commands.run(&app, "transpose 1");
+    try std.testing.expectEqual(@as(u7, 61), lane.clips.items[0].content.melodic.notes[0].pitch);
+    try std.testing.expectEqual(@as(u7, 72), lane.clips.items[1].content.melodic.notes[0].pitch);
+    try expectUndoRedo(&app, before);
+
+    automation_ed.switchTo(&app, 0, 2 * cell);
+    const transposed = try savedProject(&app);
+    defer std.testing.allocator.free(transposed);
+    typeKeys(&app, "j");
+    try std.testing.expectEqual(@as(usize, 1), lane.clips.items[0].automation.gain.len);
+    try std.testing.expectEqual(@as(usize, 0), lane.clips.items[1].automation.gain.len);
+    try expectUndoRedo(&app, transposed);
+}
+
+test "layered links write step edits to the stamp opened under the cursor" {
+    var app = try arrangementApp();
+    defer app.deinit();
+    try app.session.stampClip(2, 0);
+    const lane = app.session.arrangement.lane(2).?;
+    var upper = try lane.clips.items[0].dupe(app.allocator);
+    upper.layer = 1;
+    upper.length_ticks = app.arr_grid.ticks();
+    try lane.place(app.allocator, upper);
+    app.cursor = 2;
+    app.arr_cursor_bar = 2;
+    typeKeys(&app, "e");
+    const old = app.drumMachine().stepActive(0, 0);
+    _ = drum_ed.handleKey(&app, .enter);
+    app.tick(0);
+    try std.testing.expectEqual(!old, lane.clips.items[0].content.drum.midi[0][0] != null);
+    try std.testing.expectEqual(old, lane.clips.items[1].content.drum.midi[0][0] != null);
+}
+
 test "arrangement e on an empty bar starts a new linked phrase" {
     var app = try testApp();
     defer app.deinit();
     try stampArrangementTestClip(&app);
     const pp = &app.session.racks.items[0].pattern_player.?;
     const length = pp.length_beats;
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
 
     app.view = .arrangement;
     app.cursor = 0;
@@ -5140,6 +5483,8 @@ test "arrangement e on an empty bar starts a new linked phrase" {
     try std.testing.expectEqual(tick, app.piano_clip_link.?.start_tick);
     try std.testing.expectEqual(@as(u16, 0), pp.note_count);
     try std.testing.expectApproxEqAbs(length, pp.length_beats, 1e-9);
+    try expectUndoRedo(&app, before);
+    try std.testing.expectEqual(tick, app.piano_clip_link.?.start_tick);
 
     app.piano_cursor_pitch = 64;
     app.piano_cursor_step = 0;
@@ -5148,6 +5493,75 @@ test "arrangement e on an empty bar starts a new linked phrase" {
     try std.testing.expectEqual(@as(usize, 1), lane.clipAt(tick).?.content.melodic.notes.len);
     try std.testing.expectEqual(@as(u7, 64), lane.clipAt(tick).?.content.melodic.notes[0].pitch);
     try std.testing.expect(lane.clipAt(0).?.content.melodic.notes[0].pitch != 64);
+}
+
+test "linked step stamp keeps the last edit when exiting before the next tick" {
+    var app = try arrangementApp();
+    defer app.deinit();
+    app.cursor = 2;
+    try app.session.stampClip(2, 0);
+    typeKeys(&app, "e");
+    app.drum_cursor = .{ 0, 0 };
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
+    const active = app.drumMachine().stepActive(0, 0);
+    app.handleKey(.enter, 0);
+    if (app.drum_stamp) app.handleKey(.escape, 0);
+    app.handleKey(.escape, 0);
+    try std.testing.expectEqual(AppView.tracks, app.view);
+    app.tick(0);
+    const stamp = &app.session.arrangement.lane(2).?.clipAt(0).?.content.drum;
+    try std.testing.expectEqual(!active, stamp.midi[0][0] != null);
+    try expectUndoRedo(&app, before);
+}
+
+test "linked step stamp undo and redo survive reopening the live grid" {
+    var app = try slicerGridApp();
+    defer app.deinit();
+    try installSlicerTestClip(&app);
+    app.slicerInst().sliceInto(2);
+    for ([_]u16{ 2, 0 }) |track| {
+        try app.session.stampClip(track, 0);
+        app.view = .arrangement;
+        app.cursor = track;
+        typeKeys(&app, "e");
+        const before = try savedProject(&app);
+        defer std.testing.allocator.free(before);
+        app.handleKey(.enter, 0);
+        app.tick(0);
+        const edited = try savedProject(&app);
+        defer std.testing.allocator.free(edited);
+        try std.testing.expect(!std.mem.eql(u8, before, edited));
+
+        app.openStepEditor(track);
+        try std.testing.expect(app.stamp_link == null);
+        history.doUndo(&app);
+        app.tick(0);
+        try expectSavedProject(&app, before);
+        history.doRedo(&app);
+        app.tick(0);
+        try expectSavedProject(&app, edited);
+    }
+}
+
+test "linked step stamp undo of opening never overwrites the original stamp" {
+    var app = try arrangementApp();
+    defer app.deinit();
+    app.cursor = 2;
+    try app.session.stampClip(2, 0);
+    app.session.racks.items[2].instrument.drum_machine.toggleStep(0, 0);
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
+    typeKeys(&app, "e");
+    app.tick(0);
+    const opened = try savedProject(&app);
+    defer std.testing.allocator.free(opened);
+    history.doUndo(&app);
+    app.tick(0);
+    try expectSavedProject(&app, before);
+    history.doRedo(&app);
+    app.tick(0);
+    try expectSavedProject(&app, opened);
 }
 
 test "arrangement e on a drum stamp edits that stamp only" {
@@ -6703,7 +7117,7 @@ test "track delete remaps a still-open FX nudge batch, including the entry it fl
     defer app.deinit();
 
     // Open an FX param-nudge batch on track 2's chain.
-    _ = try app.session.racks.items[2].fx.insert(
+    const unit = try app.session.racks.items[2].fx.insert(
         // zig fmt: off
         app.session.allocator, 0, .comp, app.session.project.sample_rate,
         // zig fmt: on
@@ -6711,17 +7125,20 @@ test "track delete remaps a still-open FX nudge batch, including the entry it fl
     app.eq_track = 2;
     history.noteFxNudge(&app, .track, 0, 0);
     try std.testing.expect(app.pending_fx_nudge != null);
+    unit.setBypassed(true);
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
 
     // Delete track 0 while the batch is still open (`:track-del` is
     // reachable from inside the FX editor without a flush): the chain
     // shifts to index 1 and the batch must follow - including the target
     // embedded in the snapshot it eventually flushes, not just its own.
     app.doTrackDel(0);
-    history.flushFxNudge(&app);
-    // The delete pushes its own whole-track undo entry first; the flushed
-    // FX entry lands on top of it.
+    // The newer delete must undo first, leaving the nudged chain alone.
+    try std.testing.expect(app.pending_fx_nudge == null);
     try std.testing.expectEqual(@as(usize, 2), app.history.undo_stack.items.len);
-    try std.testing.expectEqual(@as(u16, 1), app.history.undo_stack.items[1].fx.target.track);
+    try std.testing.expectEqual(@as(u16, 1), app.history.undo_stack.items[0].fx.target.track);
+    try expectUndoRedo(&app, before);
 }
 
 test ":track-instrument pushes an undo entry that restores the old instrument and notes" {
@@ -6815,6 +7232,83 @@ test "failed undo of a track instrument change frees the snapshot just once" {
     try std.testing.expect(failing.has_induced_failure);
     try std.testing.expectEqual(1, app.session.racks.items.len);
     try std.testing.expectEqual(0, app.history.redo_stack.items.len);
+}
+
+test "track delete undo and redo restore incoming routes and send automation" {
+    var app = try testApp();
+    defer app.deinit();
+    const session = &app.session;
+    const g = try session.addGroup("Bus");
+    for ([_]*ws.Fx{ &session.racks.items[0].fx, &session.groups[g].?.fx, &session.master_fx }) |fx| {
+        const duck = try fx.insert(app.allocator, 0, .sidechain, session.project.sample_rate);
+        duck.payload.sidechain.sidechain_source = .{ .track = 2, .pad = 3 };
+    }
+    const target = ws.dsp.controller.Target{ .track = 2, .param_id = 7, .center = 1, .lo = 0, .hi = 2 };
+    session.project.controllers[1] = .{};
+    const targets = &session.project.controllers[1].?.targets;
+    targets[0] = target;
+    targets[1] = .{ .track = 1, .param_id = 8, .center = 0, .lo = -1, .hi = 1 };
+    targets[2] = target;
+    targets[2].?.param_id = 5;
+    session.project.cc_bindings[3] = .{ .cc = 74, .target = target };
+    session.setTrackSend(2, 1, .{ .group = g }, -12, true);
+    const send = automation_mod.MixTarget{ .send_level = .{ .track = 2, .slot = 1 } };
+    try session.setMixAutomationPoint(send, .{ .beat = 0, .value = -4, .curve = .ease });
+    try session.setMixAutomationPoint(send, .{ .beat = 2, .value = -8 });
+    try session.setMixAutomationPoint(.master_gain, .{ .beat = 1, .value = -3 });
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
+    app.doTrackDel(2);
+    try std.testing.expect(session.master_fx.units.items[0].payload.sidechain.sidechain_source == null);
+    try std.testing.expect(targets[1] == null);
+    try std.testing.expect(session.project.cc_bindings[3] == null);
+    try std.testing.expectEqual(@as(usize, 1), session.mix_automation.items.len);
+    try expectUndoRedo(&app, before);
+}
+
+test "track move keeps sidechain sources in pending and saved edits" {
+    for (0..3) |case| {
+        var app = try testApp();
+        defer app.deinit();
+        const duck = try app.session.racks.items[0].fx.insert(app.allocator, 0, .sidechain, app.session.project.sample_rate);
+        duck.payload.sidechain.sidechain_source = .{ .track = 2, .pad = 3 };
+        app.cursor = 2;
+        app.doTrackMove(-1);
+        const before = try savedProject(&app);
+        defer std.testing.allocator.free(before);
+        app.doTrackMove(1);
+        app.eq_track = 0;
+        switch (case) {
+            0 => history.recordFx(&app, .track),
+            1 => history.noteFxNudge(&app, .track, 0, 0),
+            else => history.push(&app, history.captureTrackKindSwap(&app, 0)),
+        }
+        duck.setBypassed(true);
+        app.doTrackMove(-1);
+        try expectUndoRedo(&app, before);
+    }
+}
+
+test "track move follows sidechains across a deleted track's gap" {
+    var app = try testApp();
+    defer app.deinit();
+    for ([_]usize{ 1, 2 }) |i| {
+        const duck = try app.session.racks.items[i].fx.insert(app.allocator, 0, .sidechain, app.session.project.sample_rate);
+        duck.payload.sidechain.sidechain_source = .{ .track = @intCast(3 - i) };
+    }
+    app.doTrackDel(1);
+    app.cursor = 1;
+    app.doTrackMove(-1);
+    const deleted = try savedProject(&app);
+    defer std.testing.allocator.free(deleted);
+    history.doUndo(&app);
+    // Old order synth/sampler/drums is now drums/sampler/synth.
+    for (0..2) |i| {
+        const src = app.session.racks.items[i].fx.units.items[0].payload.sidechain.sidechain_source;
+        try std.testing.expectEqual(@as(?u16, @intCast(1 - i)), if (src) |s| s.track else null);
+    }
+    history.doRedo(&app);
+    try expectSavedProject(&app, deleted);
 }
 
 test "track delete undo restores a sidechain keyed by a later drum pad" {
@@ -7513,6 +8007,96 @@ test "tracks visual mode supports counts, endpoints, and anchor swap" {
     try std.testing.expectEqual(@as(usize, 0), app.track_row);
 }
 
+fn splitDrumsApp() !App {
+    var app = try testApp();
+    errdefer app.deinit();
+    app.cursor = 1;
+    try app.session.setInstrument(1, .drum_machine);
+    const dm = &app.session.racks.items[1].instrument.drum_machine;
+    for ([_]u8{ 0, 3, 5 }, 0..) |pad, i| {
+        dm.setPadSamples(pad, try app.allocator.dupe(f32, &.{ 0.25, -0.5, 0.75, -1 }), "hit");
+        dm.pads[pad].?.pad.user_sample = true;
+        dm.toggleStep(pad, @intCast(i * 16));
+    }
+    try app.session.stampClip(1, 0);
+    app.session.assignTrackGroup(1, try app.session.addGroup("bus"));
+    app.session.setTrackSend(1, 0, .master, -3.25, true);
+    app.session.project.cc_bindings[0] = .{ .cc = 74, .target = .{ .track = 1, .param_id = 1, .center = 0.5, .lo = 0, .hi = 1 } };
+    const f = &app.session.racks.items[1].fx;
+    _ = try f.insert(app.allocator, 0, .sidechain, app.session.project.sample_rate);
+    f.units.items[0].payload.sidechain.sidechain_source = .{ .track = 2 };
+    return app;
+}
+
+test "split-drums undo restores the kit and the edits before the split" {
+    var app = try splitDrumsApp();
+    defer app.deinit();
+    const tuning = ws.dsp.tuning.Preset.just_major.tuning(2);
+    app.session.setTuning(tuning);
+    const initial = try savedProject(&app);
+    defer std.testing.allocator.free(initial);
+    commands.run(&app, "rename 3 hats");
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
+    commands.run(&app, "split-drums");
+    try std.testing.expectEqual(@as(usize, 5), app.session.racks.items.len);
+    for (app.session.racks.items[1..4]) |rack| try std.testing.expectEqualDeep(tuning, rack.instrument.sampler.tuning);
+    try expectUndoRedo(&app, before);
+    for (app.session.racks.items[1..4]) |rack| try std.testing.expectEqualDeep(tuning, rack.instrument.sampler.tuning);
+    history.doUndo(&app);
+    history.doUndo(&app);
+    try expectSavedProject(&app, initial);
+    history.doRedo(&app);
+    try expectSavedProject(&app, before);
+}
+
+test "split-drums undo and redo follow sampler tracks moved around a neighbour" {
+    var app = try splitDrumsApp();
+    defer app.deinit();
+    const initial = try savedProject(&app);
+    defer std.testing.allocator.free(initial);
+    commands.run(&app, "split-drums");
+    app.cursor = 3;
+    typeKeys(&app, "J");
+    try std.testing.expect(app.session.racks.items[4].instrument == .sampler);
+    try expectUndoRedo(&app, initial);
+}
+
+test "track routing undo restores groups, send levels and pre-fader mode" {
+    var app = try testApp();
+    defer app.deinit();
+    _ = try app.session.addGroup("bus");
+    for ([_][]const u8{
+        "track-group 2 1",                    "track-group 2 none",
+        "track-send 2 1 master post -12.375", "track-send 2 1 1 pre -0.371",
+        "track-send 2 3 1 post 6",            "track-send 2 1 none",
+    }) |command| {
+        const before = try savedProject(&app);
+        defer std.testing.allocator.free(before);
+        commands.run(&app, command);
+        try expectUndoRedo(&app, before);
+    }
+}
+
+test "track routing undo follows swaps and never restores a deleted bus" {
+    var app = try testApp();
+    defer app.deinit();
+    app.session.assignTrackGroup(1, try app.session.addGroup("old"));
+    app.session.setTrackSend(1, 0, .{ .group = 0 }, -6, true);
+    commands.run(&app, "track-group 2 none");
+    commands.run(&app, "track-send 2 1 master 6");
+    commands.run(&app, "group-del 1");
+    _ = try app.session.addGroup("new");
+    typeKeys(&app, "J");
+    history.doUndo(&app);
+    try std.testing.expect(app.session.project.tracks.items[0].sends[0] == null);
+    history.doUndo(&app);
+    try std.testing.expect(app.session.project.tracks.items[0].group == null);
+    history.doRedo(&app);
+    history.doRedo(&app);
+    try std.testing.expect(app.session.project.tracks.items[0].sends[0].?.target == .master);
+}
+
 test ":group-add/:rename/:group-del/:track-group/:group-fx" {
     var app = try testApp();
     defer app.deinit();
@@ -7729,7 +8313,10 @@ test "tempo and meter point commands update project and transport maps" {
     var app = try testApp();
     defer app.deinit();
     commands.run(&app, "tempo-point 4 60 ramp");
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
     commands.run(&app, "tempo-point 8 120 step");
+    try expectUndoRedo(&app, before);
     commands.run(&app, "meter-point 8 6/8");
     var block: [512]ws.types.Sample = undefined;
     app.session.engine.process(&block);
@@ -7765,6 +8352,75 @@ test ":track-del command deletes a track" {
     typeKeys(&app, ":track-del 1");
     app.handleKey(.enter, 0);
     try std.testing.expectEqual(before - 1, app.session.project.tracks.items.len);
+}
+
+test "synth macro names undo and redo a shorter label and clearing" {
+    var app = try testApp();
+    defer app.deinit();
+    for ([_][]const u8{ "synth-macro 2 brightness", "synth-macro 2 grit", "synth-macro 2" }) |cmd| {
+        const before = try savedProject(&app);
+        defer std.testing.allocator.free(before);
+        commands.run(&app, cmd);
+        try expectUndoRedo(&app, before);
+    }
+}
+
+test "rename undo follows a moved track selected by number" {
+    var app = try testApp();
+    defer app.deinit();
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
+    commands.run(&app, "rename 2 new name");
+    try expectUndoRedo(&app, before);
+    try std.testing.expect(app.apiRenameTrack(1, "long " ** 20));
+    const renamed = try savedProject(&app);
+    defer std.testing.allocator.free(renamed);
+    typeKeys(&app, "J");
+    history.doUndo(&app);
+    try std.testing.expectEqualStrings("new name", app.session.project.tracks.items[0].name);
+    history.doRedo(&app);
+    typeKeys(&app, "K");
+    try expectSavedProject(&app, renamed);
+}
+
+test "rename undo restores a bus name and never renames a reused group slot" {
+    var app = try testApp();
+    defer app.deinit();
+    app.session.assignTrackGroup(1, try app.session.addGroup("bus"));
+    app.tracksRowSync();
+    for (app.trackRows(), 0..) |row, i| if (row == .group) {
+        app.setTrackRow(i);
+        break;
+    };
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
+    commands.run(&app, "rename 1 percussion");
+    try expectUndoRedo(&app, before);
+    commands.run(&app, "group-del 1");
+    _ = try app.session.addGroup("other");
+    history.doUndo(&app);
+    try std.testing.expectEqualStrings("other", app.session.groups[0].?.name);
+}
+
+test "rename undo restores the edited pad, sample and slicer names" {
+    var app = try slicerGridApp();
+    defer app.deinit();
+    for ([_]AppView{ .slicer_grid, .drum_grid, .sampler_editor }) |view| {
+        app.view = view;
+        app.cursor = switch (view) {
+            .drum_grid => 2,
+            .sampler_editor => 1,
+            else => 0,
+        };
+        app.drum_track = 2;
+        app.sampler_target = .{ .sampler = 1 };
+        const before = try savedProject(&app);
+        defer std.testing.allocator.free(before);
+        commands.run(&app, if (view == .drum_grid) "rename 4 open hat" else "rename one shot");
+        app.view = .tracks;
+        app.cursor = 0;
+        try expectUndoRedo(&app, before);
+    }
 }
 
 test ":rename <n> <name> renames a track" {
@@ -7905,6 +8561,34 @@ test "synth envelope modified nudge changes curve, not duration" {
     try std.testing.expectEqual(attack, synth.attack_s);
     try std.testing.expectApproxEqAbs(@as(f32, 0.01), synth.env_curve, 1e-6);
     try std.testing.expectEqual(@as(u16, 16), app.synth_cursor);
+}
+
+test "wt.table undo and redo swap imported audio and bundled waveforms" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try redirectHome(&tmp);
+    var app = try App.init(std.testing.allocator, std.testing.io);
+    defer app.deinit();
+    try app.session.setInstrument(0, .poly_synth);
+    app.view = .synth_editor;
+    app.synth_track = 0;
+    var wav_buf: [96]u8 = undefined;
+    var fw = std.Io.Writer.fixed(&wav_buf);
+    try ws.wav.write(&fw, app.session.project.sample_rate, 1, &.{ 0.25, -0.5, 0.75, -1.0 }, .pcm16);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "wave.wav", .data = fw.buffered() });
+    var path_buf: [128]u8 = undefined;
+    const path = try std.fmt.bufPrint(&path_buf, ".zig-cache/tmp/{s}/wave.wav", .{&tmp.sub_path});
+    for (ws.dsp.PolySynth.wt_table_ids) |id| {
+        app.synth_cursor = id;
+        const before = try savedProject(&app);
+        defer std.testing.allocator.free(before);
+        commands_load.loadWavetableFromPath(&app, ws.dsp.PolySynth.wtTableSlot(id).?, path);
+        try expectUndoRedo(&app, before);
+        const imported = try savedProject(&app);
+        defer std.testing.allocator.free(imported);
+        typeKeys(&app, "l");
+        try expectUndoRedo(&app, imported);
+    }
 }
 
 test "wt.table h/l picks a bundled wavetable, wrapping past both ends" {
@@ -8993,6 +9677,24 @@ test "arrangement V cuts a bar range across every lane and undoes in one step" {
     app.handleKey(.{ .char = 'U' }, 0);
     try std.testing.expect(app.session.arrangement.lane(0).?.clipAt(0) == null);
     try std.testing.expect(app.session.arrangement.lane(1).?.clipAt(0) == null);
+}
+
+test "arrangement visual time edits undo and redo sections on a single track" {
+    for ([_]bool{ false, true }) |insert| {
+        var app = try App.init(std.testing.allocator, std.Io.failing);
+        defer app.deinit();
+        try app.session.setInstrument(0, .poly_synth);
+        try app.session.stampClip(0, 0);
+        try app.session.project.setSection(0, "intro");
+        try app.session.project.setSection(640, "outro");
+        app.view = .arrangement;
+        const before = try savedProject(&app);
+        defer std.testing.allocator.free(before);
+        typeKeys(&app, if (insert) "V3lyP" else "V3lD");
+        const sections = app.session.project.sections.items;
+        try std.testing.expectEqual(@as(u32, if (insert) 768 else 512), sections[sections.len - 1].tick);
+        try expectUndoRedo(&app, before);
+    }
 }
 
 test "arrangement visual time edits remove, insert, and loop selected time" {
@@ -10194,6 +10896,60 @@ test "\".\" is a no-op with nothing to repeat, or after switching to a different
     try std.testing.expectEqual(before, pp.note_count); // no-op, not a stray delete
 }
 
+test "A/B loop undo and redo keep the range, pending brace and transport together" {
+    var app = try arrangementApp();
+    defer app.deinit();
+    app.session.setSongMode(true);
+    for ([_]struct { cursor: u32, keys: []const u8 }{
+        .{ .cursor = 4, .keys = "(" },
+        .{ .cursor = 8, .keys = ")" },
+        .{ .cursor = 8, .keys = "=" },
+        .{ .cursor = 0, .keys = "V3l=" },
+    }) |edit| {
+        app.arr_cursor_bar = edit.cursor;
+        const before = try savedProject(&app);
+        defer std.testing.allocator.free(before);
+        const pending = app.arr_loop_start_pending;
+        typeKeys(&app, edit.keys);
+        const edited = try savedProject(&app);
+        defer std.testing.allocator.free(edited);
+        try std.testing.expect(!std.mem.eql(u8, before, edited));
+        history.doUndo(&app);
+        processEdits(&app);
+        try expectSavedProject(&app, before);
+        try std.testing.expectEqual(pending, app.arr_loop_start_pending);
+        try std.testing.expectEqual(app.session.project.loop_enabled, app.session.engine.transport.loop_enabled);
+        history.doRedo(&app);
+        processEdits(&app);
+        try expectSavedProject(&app, edited);
+        try std.testing.expectEqual(app.session.project.loop_enabled, app.session.engine.transport.loop_enabled);
+    }
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
+    app.apiSetLoop(true, 4, 8);
+    try expectUndoRedo(&app, before);
+}
+
+test "A/B loop survives reopening with the start past the end" {
+    var app = try arrangementApp();
+    defer app.deinit();
+    app.session.setSongMode(true);
+    app.arr_cursor_bar = 4;
+    typeKeys(&app, ")");
+    try std.testing.expect(app.session.project.loop_enabled);
+    app.arr_cursor_bar = 12;
+    typeKeys(&app, "(");
+    try expectReopen(&app);
+    try std.testing.expect(!app.session.project.loop_enabled);
+    try std.testing.expect(app.arr_loop_start_pending);
+    typeKeys(&app, ")");
+    try std.testing.expect(app.session.project.loop_enabled);
+    app.arr_cursor_bar = 0;
+    typeKeys(&app, ")");
+    try expectReopen(&app);
+    try std.testing.expect(!app.session.project.loop_enabled);
+}
+
 test "A/B loop: ( ) b arm the region and the transport wraps inside it" {
     var app = try arrangementApp();
     defer app.deinit();
@@ -10489,8 +11245,11 @@ test "t taps the tempo from the average interval; a long gap restarts it" {
     const after_timeout = tap_ns * 2 + 3 * std.time.ns_per_s;
     app.handleKey(.{ .char = 't' }, after_timeout);
     try std.testing.expectApproxEqAbs(@as(f64, 120.0), app.session.project.tempo_bpm, 0.5);
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
     app.handleKey(.{ .char = 't' }, after_timeout + std.time.ns_per_s);
     try std.testing.expectApproxEqAbs(@as(f64, 60.0), app.session.project.tempo_bpm, 0.5);
+    try expectUndoRedo(&app, before);
 }
 
 test "Tab completes an unambiguous mnemonic command name and adds a trailing space" {
@@ -10833,6 +11592,8 @@ test ":snap-scale pulls off-scale notes onto the nearest tone, and sets the scal
     try std.testing.expectEqual(@as(u7, 61), pp.notes[0].pitch);
 
     // Args set the scale first, exactly as :scale parses them.
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
     commands.run(&app, "snap-scale d minor");
     try std.testing.expectEqual(@as(?u4, 2), if (app.session.project.scale) |s| s.root else null);
     try std.testing.expectEqual(@as(u7, 60), pp.notes[0].pitch); // C# -> C
@@ -10842,8 +11603,48 @@ test ":snap-scale pulls off-scale notes onto the nearest tone, and sets the scal
     // Idempotent, and undoable as one step.
     commands.run(&app, "snap-scale");
     try std.testing.expectEqual(@as(u7, 60), pp.notes[0].pitch);
-    history.doUndo(&app);
-    try std.testing.expectEqual(@as(u7, 61), pp.notes[0].pitch);
+    try expectUndoRedo(&app, before);
+}
+
+test "tuning undo and redo restore every pitched instrument" {
+    var app = try testApp();
+    defer app.deinit();
+    try app.session.setInstrument(2, .soundfont);
+    try app.session.setInstrument(try app.session.addTrack("acoustic"), .acoustic);
+    for ([_][]const u8{ "tuning just_major D", "tuning pythagorean", "tuning equal C" }) |command| {
+        const before = try savedProject(&app);
+        defer std.testing.allocator.free(before);
+        const old = app.session.project.tuning;
+        commands.run(&app, command);
+        try expectReopen(&app);
+        const edited = try savedProject(&app);
+        defer std.testing.allocator.free(edited);
+        const next = app.session.project.tuning;
+        try std.testing.expect(!std.meta.eql(old, next));
+        history.doUndo(&app);
+        try expectSavedProject(&app, before);
+        for (app.session.racks.items) |rack| switch (rack.instrument) {
+            inline .poly_synth, .sampler, .soundfont, .acoustic => |*inst| try std.testing.expectEqualDeep(old, inst.tuning),
+            else => unreachable,
+        };
+        history.doRedo(&app);
+        try expectSavedProject(&app, edited);
+        for (app.session.racks.items) |rack| switch (rack.instrument) {
+            inline .poly_synth, .sampler, .soundfont, .acoustic => |*inst| try std.testing.expectEqualDeep(next, inst.tuning),
+            else => unreachable,
+        };
+    }
+}
+
+test ":snap-scale and :scale undo and redo changes that move no notes" {
+    var app = try pianoRollApp();
+    defer app.deinit();
+    for ([_][]const u8{ "snap-scale d minor", "scale f major", "scale off" }) |line| {
+        const before = try savedProject(&app);
+        defer std.testing.allocator.free(before);
+        commands.run(&app, line);
+        try expectUndoRedo(&app, before);
+    }
 }
 
 test ":scale Tab cycles off, root pitch classes, then scale-type names" {
@@ -11273,6 +12074,41 @@ test ":load with no path browses and targets the selected instrument" {
     app.handleKey(.enter, 0);
     try std.testing.expectEqual(AppView.file_browser, app.view);
     try std.testing.expectEqual(@as(u8, 2), app.browser_purpose.load_pad);
+}
+
+test "slicer load undo and redo swap the sample, slices and pattern" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try redirectHome(&tmp);
+    var app = try App.init(std.testing.allocator, std.testing.io);
+    defer app.deinit();
+    try app.session.setInstrument(0, .slicer);
+    app.view = .slicer_grid;
+    app.slicer_track = 0;
+    try installSlicerTestClip(&app);
+    const sl = app.slicerInst();
+    sl.user_sample = true;
+    sl.rename("original");
+    sl.sliceInto(3);
+    sl.slices[1].pan = -0.375;
+    sl.toggleStep(1, 0);
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
+
+    var wav_buf: [96]u8 = undefined;
+    var fw = std.Io.Writer.fixed(&wav_buf);
+    var path_buf: [128]u8 = undefined;
+    const path = try std.fmt.bufPrint(&path_buf, ".zig-cache/tmp/{s}/new.wav", .{&tmp.sub_path});
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "new.wav", .data = "bad" });
+    commands_load.loadSliceFromPath(&app, path);
+    try std.testing.expectEqual(@as(usize, 0), app.history.undo_stack.items.len);
+    try expectSavedProject(&app, before);
+
+    try ws.wav.write(&fw, app.session.project.sample_rate, 1, &.{ 0.25, -0.5, 0.75, -1.0 }, .pcm16);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "new.wav", .data = fw.buffered() });
+    commands_load.loadSliceFromPath(&app, path);
+    try std.testing.expectEqual(@as(u8, 0), app.slicerInst().slice_count);
+    try expectUndoRedo(&app, before);
 }
 
 test ":load routes synth and slicer editor views to their audio types" {
@@ -13069,6 +13905,90 @@ test "f in the drum grid opens the kit picker and enter regenerates the pads" {
     try std.testing.expect(std.mem.indexOf(u8, status, "analog") != null);
 }
 
+test "SoundFont preset undo covers commands, picker selection and audition" {
+    var app = try testApp();
+    defer app.deinit();
+    try app.session.setInstrument(0, .soundfont);
+    const sf2 = try ws.dsp.soundfont.buildTestSf2Programs(std.testing.allocator, false, app.session.project.sample_rate, &.{ 5, 37 });
+    defer std.testing.allocator.free(sf2);
+    const sf = &app.session.racks.items[0].instrument.soundfont;
+    try sf.loadSf2(sf2);
+    commands.run(&app, "sf-preset 0 99");
+    commands.run(&app, "preset 0 5");
+    try std.testing.expectEqual(@as(usize, 0), app.history.undo_stack.items.len);
+    for (0..3) |edit| {
+        const before = try savedProject(&app);
+        defer std.testing.allocator.free(before);
+        switch (edit) {
+            0 => commands.run(&app, "sf-preset 0 37"),
+            1 => {
+                preset_ed.open(&app, .soundfont, 0);
+                app.preset_picker_cursor = 0;
+                preset_ed.applySelected(&app);
+            },
+            else => {
+                preset_ed.open(&app, .soundfont, 0);
+                app.preset_picker_cursor = 1;
+                preset_ed.auditionSelected(&app);
+                app.handleKey(.escape, 0);
+            },
+        }
+        try std.testing.expectEqual(@as(u16, if (edit == 1) 0 else 1), sf.preset_index);
+        try expectReopen(&app);
+        try expectParamUndoRedo(&app, before);
+    }
+}
+
+test "sample bank undo and redo restore a replaced SoundFont" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try redirectHome(&tmp);
+    var app = try App.init(std.testing.allocator, std.testing.io);
+    defer app.deinit();
+    try app.session.setInstrument(0, .soundfont);
+    const sf2 = try ws.dsp.soundfont.buildTestSf2(std.testing.allocator, false, app.session.project.sample_rate);
+    defer std.testing.allocator.free(sf2);
+    try app.session.racks.items[0].instrument.soundfont.loadSf2(sf2);
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
+    var path_buf: [128]u8 = undefined;
+    const path = try std.fmt.bufPrint(&path_buf, ".zig-cache/tmp/{s}/new.sf2", .{&tmp.sub_path});
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "new.sf2", .data = "bad" });
+    commands_load.loadSoundfontFromPath(&app, path);
+    try std.testing.expectEqual(@as(usize, 0), app.history.undo_stack.items.len);
+    try expectSavedProject(&app, before);
+    const next = try ws.dsp.soundfont.buildTestSf2(std.testing.allocator, true, app.session.project.sample_rate);
+    defer std.testing.allocator.free(next);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "new.sf2", .data = next });
+    commands_load.loadSoundfontFromPath(&app, path);
+    try expectUndoRedo(&app, before);
+}
+
+test "sample bank undo and redo restore acoustic commands and picker choices" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try redirectHome(&tmp);
+    var app = try App.init(std.testing.allocator, std.testing.io);
+    defer app.deinit();
+    try app.session.setInstrument(0, .acoustic);
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
+    commands.run(&app, "library harpsichord");
+    try expectUndoRedo(&app, before);
+    for ([_]ws.dsp.builtin_library.Id{ .recorder, .harpsichord }, 0..) |id, i| {
+        const original = try savedProject(&app);
+        defer std.testing.allocator.free(original);
+        preset_ed.open(&app, .acoustic, 0);
+        app.preset_picker_cursor = @intFromEnum(id);
+        if (i == 0) {
+            preset_ed.auditionSelected(&app);
+            app.handleKey(.escape, 0);
+        } else preset_ed.applySelected(&app);
+        try std.testing.expectEqual(id, app.session.racks.items[0].instrument.acoustic.builtin.?);
+        try expectUndoRedo(&app, original);
+    }
+}
+
 test "f on an acoustic track lists the bundled library" {
     var app = try testApp();
     defer app.deinit();
@@ -14175,6 +15095,63 @@ test "applying a synth preset defers the displaced FX chain's free until the aud
     try std.testing.expectEqual(@as(usize, 0), app.session.retired_fx.items.len);
 }
 
+test "modulation undo restores the controller shape, targets and cleared slots" {
+    var app = try synthEditorApp();
+    defer app.deinit();
+    app.synth_cursor = 21;
+    for ([_][]const u8{
+        "ctrl 2 saw 1.75 0.371 0.05", "ctrl-bind 2",
+        "ctrl 2 sine 0.01 1 1",       "ctrl-clear 2",
+    }) |cmd| {
+        const before = try savedProject(&app);
+        defer std.testing.allocator.free(before);
+        commands.run(&app, cmd);
+        try expectReopen(&app);
+        try expectUndoRedo(&app, before);
+    }
+    const count = app.history.undo_stack.items.len;
+    commands.run(&app, "ctrl-clear 2");
+    try std.testing.expectEqual(count, app.history.undo_stack.items.len);
+}
+
+test "modulation undo restores MIDI CC binding, learn, reassign and clear" {
+    var app = try synthEditorApp();
+    defer app.deinit();
+    app.synth_cursor = 21;
+    for ([_][]const u8{ "cc 74", "cc 7", "cc 74", "cc-clear 7", "cc-learn", "cc-clear" }, 0..) |cmd, i| {
+        if (i == 2) app.synth_cursor = 22;
+        const before = try savedProject(&app);
+        defer std.testing.allocator.free(before);
+        commands.run(&app, cmd);
+        if (std.mem.eql(u8, cmd, "cc-learn")) {
+            try std.testing.expect(app.session.engine.sendMidi(.{ .cc = .{ .track = 0, .cc = 43, .value = 100 } }));
+            processEdits(&app);
+            app.tick(2);
+        }
+        try expectReopen(&app);
+        try expectUndoRedo(&app, before);
+    }
+}
+
+test "modulation undo retargets stored controllers and CCs on track swap" {
+    var app = try synthEditorApp();
+    defer app.deinit();
+    app.synth_cursor = 21;
+    commands.run(&app, "ctrl 1 sine");
+    commands.run(&app, "ctrl-bind 1");
+    commands.run(&app, "cc 74");
+    commands.run(&app, "ctrl-clear 1");
+    commands.run(&app, "cc-clear");
+    app.view = .tracks;
+    typeKeys(&app, "J");
+    history.doUndo(&app);
+    history.doUndo(&app);
+    const p = &app.session.project;
+    try std.testing.expect(p.cc_bindings[0] != null);
+    try std.testing.expectEqual(@as(u16, 1), p.cc_bindings[0].?.target.track);
+    try std.testing.expectEqual(@as(u16, 1), p.controllers[0].?.targets[0].?.track);
+}
+
 test "cc-learn binds the armed param to the next controller message, not an earlier one" {
     var app = try testApp();
     defer app.deinit();
@@ -14404,6 +15381,70 @@ test "every wstudio.api function survives hostile Lua arguments" {
     );
 }
 
+fn savedProject(app: *App) ![]u8 {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [128]u8 = undefined;
+    const path = try std.fmt.bufPrint(&buf, ".zig-cache/tmp/{s}/state.wsj", .{&tmp.sub_path});
+    try ws.persist.save(std.testing.allocator, &app.session, std.testing.io, path);
+    return tmp.dir.readFileAlloc(std.testing.io, "state.wsj", std.testing.allocator, .limited(64 << 20));
+}
+
+fn expectSavedProject(app: *App, expected: []const u8) !void {
+    const actual = try savedProject(app);
+    defer std.testing.allocator.free(actual);
+    try std.testing.expectEqualSlices(u8, expected, actual);
+}
+
+fn expectUndoRedo(app: *App, before: []const u8) !void {
+    const edited = try savedProject(app);
+    defer std.testing.allocator.free(edited);
+    try std.testing.expect(!std.mem.eql(u8, before, edited));
+    history.doUndo(app);
+    try expectSavedProject(app, before);
+    history.doRedo(app);
+    try expectSavedProject(app, edited);
+}
+
+fn expectTransportMap(app: *App) !void {
+    processEdits(app);
+    const project = &app.session.project;
+    const transport = &app.session.engine.transport;
+    try std.testing.expectEqual(project.tempo_bpm, transport.tempo_bpm);
+    try std.testing.expectEqual(project.beats_per_bar, transport.time_signature.beats_per_bar);
+    try std.testing.expectEqual(project.meter_denominator, transport.time_signature.beat_unit);
+    try std.testing.expectEqualDeep(@as([]const ws.time_map.TempoPoint, project.tempo_points.items), transport.tempoPoints());
+    try std.testing.expectEqualDeep(@as([]const ws.time_map.MeterPoint, project.meter_points.items), transport.meterPoints());
+}
+
+test "tempo and meter edits undo and redo the project and transport together" {
+    var app = try testApp();
+    defer app.deinit();
+    for ([_][]const u8{
+        "bpm 138.125",               "signature 7/8",
+        "tempo-point 3.75 180 ramp", "meter-point 4 5/16",
+        "tempo-point 1 77",          "meter-point 1 3/8",
+        "tempo-point 3.75 104",      "meter-point 4 11/16",
+    }) |command| {
+        const before = try savedProject(&app);
+        defer std.testing.allocator.free(before);
+        commands.run(&app, command);
+        try expectTransportMap(&app);
+        const edited = try savedProject(&app);
+        defer std.testing.allocator.free(edited);
+        try std.testing.expect(!std.mem.eql(u8, before, edited));
+        history.doUndo(&app);
+        try expectTransportMap(&app);
+        try expectSavedProject(&app, before);
+        history.doRedo(&app);
+        try expectTransportMap(&app);
+        try expectSavedProject(&app, edited);
+    }
+    const count = app.history.undo_stack.items.len;
+    for ([_][]const u8{ "bpm 0", "signature 0", "tempo-point 3 2", "meter-point 2 3/5" }) |bad| commands.run(&app, bad);
+    try std.testing.expectEqual(count, app.history.undo_stack.items.len);
+}
+
 test "undo restores the project byte for byte" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -14429,25 +15470,26 @@ test "undo restores the project byte for byte" {
         var app = try App.init(std.testing.allocator, std.testing.io);
         defer app.deinit();
 
-        var before_buf: [128]u8 = undefined;
-        var after_buf: [128]u8 = undefined;
-        const before_path = try std.fmt.bufPrint(&before_buf, ".zig-cache/tmp/{s}/before.wsj", .{&tmp.sub_path});
-        const after_path = try std.fmt.bufPrint(&after_buf, ".zig-cache/tmp/{s}/after.wsj", .{&tmp.sub_path});
-
-        try ws.persist.save(std.testing.allocator, &app.session, std.testing.io, before_path);
-        for (case.keys) |k| app.handleKey(.{ .char = k }, 0);
-        app.handleKey(.{ .char = 'u' }, 1);
-        try ws.persist.save(std.testing.allocator, &app.session, std.testing.io, after_path);
-
-        const before = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, before_path, std.testing.allocator, .limited(4 << 20));
+        _ = try app.session.addTrack("other");
+        errdefer std.debug.print("keys {s}\n", .{case.keys});
+        const before = try savedProject(&app);
         defer std.testing.allocator.free(before);
-        const after = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, after_path, std.testing.allocator, .limited(4 << 20));
+        for (case.keys) |k| app.handleKey(.{ .char = k }, 0);
+        const edited = try savedProject(&app);
+        defer std.testing.allocator.free(edited);
+        try std.testing.expect(!std.mem.eql(u8, before, edited));
+        app.handleKey(.{ .char = 'u' }, 1);
+        const after = try savedProject(&app);
         defer std.testing.allocator.free(after);
 
         const restored = std.mem.eql(u8, before, after);
         if (restored != case.restores) {
             std.debug.print("undo of \"{s}\": restored={} expected={}\n", .{ case.keys, restored, case.restores });
             return error.UndoContractChanged;
+        }
+        if (restored) {
+            app.handleKey(.{ .char = 'U' }, 2);
+            try expectSavedProject(&app, edited);
         }
     }
 }
@@ -14494,6 +15536,8 @@ test ":import-audio drops a file on the cursor lane and makes the track an audio
     // the way dropping a sample on FL's playlist creates a clip channel.
     try std.testing.expectEqual(ws.InstrumentKind.empty, std.meta.activeTag(app.session.racks.items[0].instrument));
     var cmd_buf: [128]u8 = undefined;
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
     const cmd = try std.fmt.bufPrint(&cmd_buf, ":import-audio .zig-cache/tmp/{s}/take.wav", .{&tmp.sub_path});
     for (cmd) |c| app.handleKey(.{ .char = c }, 0);
     app.handleKey(.enter, 0);
@@ -14506,6 +15550,7 @@ test ":import-audio drops a file on the cursor lane and makes the track an audio
     const source = app.session.project.audioSource(audio.source_id).?;
     try std.testing.expectEqual(@as(u16, 1), source.channel_count);
     try std.testing.expectEqual(@as(usize, 4), source.samples.len);
+    try expectUndoRedo(&app, before);
     // An audio track is the only kind audio-input recording arms on.
     app.session.toggleArm(0);
     try std.testing.expect(app.session.isAudioArmed(0));
@@ -14775,13 +15820,6 @@ test "every no-arg command that edits the project is undoable" {
     defer tmp.cleanup();
     try redirectHome(&tmp);
 
-    var before_buf: [128]u8 = undefined;
-    var mid_buf: [128]u8 = undefined;
-    var after_buf: [128]u8 = undefined;
-    const before_path = try std.fmt.bufPrint(&before_buf, ".zig-cache/tmp/{s}/b.wsj", .{&tmp.sub_path});
-    const mid_path = try std.fmt.bufPrint(&mid_buf, ".zig-cache/tmp/{s}/m.wsj", .{&tmp.sub_path});
-    const after_path = try std.fmt.bufPrint(&after_buf, ".zig-cache/tmp/{s}/a.wsj", .{&tmp.sub_path});
-
     // Groups are the one structural edit history does not cover: a group is
     // addressed by index from every track assigned to it, so a snapshot would
     // need the same remap-or-drop pass the mix-automation lanes are excluded
@@ -14824,33 +15862,34 @@ test "every no-arg command that edits the project is undoable" {
         pp.addNote(.{ .pitch = 67, .start_beat = 2.0, .duration_beat = 0.5 });
         app.history.clear(app.allocator);
 
-        try ws.persist.save(std.testing.allocator, &app.session, std.testing.io, before_path);
+        errdefer std.debug.print("command {s}\n", .{name});
+        const before = try savedProject(&app);
+        defer std.testing.allocator.free(before);
         app.handleKey(.{ .char = 0x3a }, 0); // command mode
         for (name) |c| app.handleKey(.{ .char = c }, 0);
         app.handleKey(.enter, 0);
-        try ws.persist.save(std.testing.allocator, &app.session, std.testing.io, mid_path);
-        app.handleKey(.{ .char = 'u' }, 1);
-        try ws.persist.save(std.testing.allocator, &app.session, std.testing.io, after_path);
-
-        const before = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, before_path, std.testing.allocator, .limited(4 << 20));
-        defer std.testing.allocator.free(before);
-        const mid = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, mid_path, std.testing.allocator, .limited(4 << 20));
+        const mid = try savedProject(&app);
         defer std.testing.allocator.free(mid);
-        const after = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, after_path, std.testing.allocator, .limited(4 << 20));
+        if (std.mem.eql(u8, before, mid)) continue;
+        app.handleKey(.{ .char = 'u' }, 1);
+        const after = try savedProject(&app);
         defer std.testing.allocator.free(after);
 
-        const changed = !std.mem.eql(u8, before, mid);
         const restored = std.mem.eql(u8, before, after);
         const excluded = for (not_undoable) |x| {
             if (std.mem.eql(u8, x, name)) break true;
         } else false;
-        if (changed and !restored and !excluded) {
+        if (!restored and !excluded) {
             std.debug.print(":{s} changed the project and u did not put it back\n", .{name});
             return error.CommandNotUndoable;
         }
-        if (changed and restored and excluded) {
+        if (restored and excluded) {
             std.debug.print(":{s} is undoable now - take it out of not_undoable\n", .{name});
             return error.ExclusionIsUndoable;
+        }
+        if (restored) {
+            app.handleKey(.{ .char = 'U' }, 2);
+            try expectSavedProject(&app, mid);
         }
     }
 }
