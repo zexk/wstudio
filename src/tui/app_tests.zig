@@ -1063,6 +1063,19 @@ test "command targets MIDI and modulation bind the selected pad and slice" {
     try std.testing.expectEqual(@as(u32, id), ctrl.targets[0].?.param_id);
 }
 
+test "command targets spread undo restores pad pitches" {
+    var app = try drumGridApp();
+    defer app.deinit();
+    const id = ws.dsp.DrumMachine.paramId(1, ws.dsp.pad.pitch_id);
+    app.drumMachine().setParamAbsolute(id, -3);
+    commands.run(&app, "spread 2");
+    try std.testing.expectEqual(@as(f32, 2), app.drumMachine().paramValue(id).?);
+    history.doUndo(&app);
+    try std.testing.expectEqual(@as(f32, -3), app.drumMachine().paramValue(id).?);
+    history.doRedo(&app);
+    try std.testing.expectEqual(@as(f32, 2), app.drumMachine().paramValue(id).?);
+}
+
 test ":export-midi protects project and failed-write destinations" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

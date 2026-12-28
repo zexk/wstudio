@@ -1031,8 +1031,13 @@ pub fn cmdSpread(app: *App, args: []const u8) void {
     }
     if (cursorDrumTrack(app)) |track| {
         const dm = &app.session.racks.items[track].instrument.drum_machine;
-        history.recordDrum(app, track);
+        // A drum pattern snapshot contains MIDI, not the pads' tuning.
+        const backup = history.captureTrackKindSwap(app, track) orelse {
+            app.setStatus("spread: out of memory", .{});
+            return;
+        };
         dm.spreadPitch(step);
+        history.push(app, backup);
         app.dirty = true;
         app.setStatus("spread {d:.2} st across the kit", .{step});
         return;
