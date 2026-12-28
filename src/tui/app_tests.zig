@@ -8078,6 +8078,32 @@ test "track creation redo keeps subsequent edits to the new track" {
     }
 }
 
+test "track move between undo and redo keeps later edits on their own tracks" {
+    var app = try testApp();
+    defer app.deinit();
+    app.doTrackAdd(null);
+    commands.run(&app, "rename verse");
+    commands.run(&app, "rename 3 chorus");
+    for (0..3) |_| history.doUndo(&app);
+    app.cursor = 0;
+    app.doTrackMove(1);
+    for (0..3) |_| history.doRedo(&app);
+    const tracks = app.session.project.tracks.items;
+    try std.testing.expectEqualStrings("verse", tracks[1].name);
+    try std.testing.expectEqualStrings("chorus", tracks[0].name);
+
+    app.doTrackDel(0);
+    commands.run(&app, "rename 2 bridge");
+    history.doUndo(&app);
+    history.doUndo(&app);
+    app.cursor = 1;
+    app.doTrackMove(1);
+    history.doRedo(&app);
+    history.doRedo(&app);
+    try std.testing.expectEqualStrings("bridge", app.session.project.tracks.items[0].name);
+    try std.testing.expectEqualStrings("verse", app.session.project.tracks.items[1].name);
+}
+
 test "track delete undo entries stay correctly ordered across two deletes and two undos" {
     var app = try testApp();
     defer app.deinit();
