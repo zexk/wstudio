@@ -48,6 +48,38 @@ test "long GUI step grids page around cursor" {
     try std.testing.expectEqualDeep(CellRange{ .first = 68, .count = 32 }, visibleCellRange(100, 99, 32));
 }
 
+const HitSpan = struct {
+    left: f32,
+    right: f32,
+
+    fn init(x: f32, width: f32, tick_w: f32, micro: i8) HitSpan {
+        const shift = tick_w * @as(f32, @floatFromInt(micro)) / 100;
+        return .{ .left = x + shift, .right = x + shift + width };
+    }
+
+    fn contains(self: HitSpan, x: f32) bool {
+        return x >= self.left and x < self.right;
+    }
+
+    fn resizeEdge(self: HitSpan, x: f32, grid_right: f32) bool {
+        return self.right <= grid_right and x >= self.right - @min(7, (self.right - self.left) * 0.3);
+    }
+};
+
+test "GUI step grid picks the shifted hit and its visible resize edge" {
+    const late = HitSpan.init(100, 20, 20, 50);
+    try std.testing.expect(!late.contains(105));
+    try std.testing.expect(late.contains(125));
+    try std.testing.expect(!late.contains(130));
+    try std.testing.expect(late.resizeEdge(125, 150));
+    try std.testing.expect(!late.resizeEdge(125, 127));
+    const early = HitSpan.init(100, 40, 20, -50);
+    try std.testing.expect(early.contains(90));
+    try std.testing.expect(!early.contains(132));
+    try std.testing.expect(!early.resizeEdge(120, 150));
+    try std.testing.expect(early.resizeEdge(128, 150));
+}
+
 fn recordEdit(comptime kind: Kind, app: anytype) void {
     if (kind == .drum)
         history.recordDrum(&app.core, app.core.drum_track)
@@ -237,6 +269,12 @@ pub fn draw(
         }
     }
 
+    // Pick the same shifted rectangles we draw. Where two hits overlap the
+    // last one drawn is on top. Never paint a shifted note into the gutter.
+    var hovered_head: ?u16 = null;
+    var hovered_edge = false;
+    const grid_right = origin[0] + canvas_w;
+    draw_list.pushClipRect(.{ .pmin = .{ grid_x, grid_y }, .pmax = .{ grid_right, origin[1] + canvas_h }, .intersect_with_current = true });
     for (row_start..row_end, 0..) |row, display_row| {
         const notes = instrument.midi[row];
         const from = shared_step_grid.covering(notes, first_tick) orelse first_tick;
@@ -245,10 +283,9 @@ pub fn draw(
             if (!instrument.stepActive(@intCast(row), tick)) continue;
             const vel = instrument.stepVel(@intCast(row), tick);
             const velocity = @as(f32, @floatFromInt(vel)) / 127.0;
-            const left = @max(step, first_tick);
-            const end = @min(last_tick, step + notes[step].?.duration_steps);
-            const width = @as(f32, @floatFromInt(end - left)) * tick_w;
-            const x = grid_x + @as(f32, @floatFromInt(left - first_tick)) * tick_w;
+            const width = @as(f32, @floatFromInt(notes[step].?.duration_steps)) * tick_w;
+            const x = grid_x + (@as(f32, @floatFromInt(step)) - @as(f32, @floatFromInt(first_tick))) * tick_w;
+            const hit = HitSpan.init(x, width, tick_w, instrument.stepMicro(@intCast(row), tick));
             const y = grid_y + @as(f32, @floatFromInt(display_row)) * row_h;
             const inset = @min(3, width * 0.15);
             const height = 8 + velocity * (row_h - 13);
@@ -261,16 +298,15 @@ pub fn draw(
                 theme.modulation
             else
                 theme.audio;
-            // A timing shift slides the whole hit within its cell, so the
-            // grid shows the feel rather than just flagging it. Capped at
-            // half a cell either way, matching setStepMicro's own clamp.
-            const micro_px: f32 = tick_w * @as(f32, @floatFromInt(instrument.stepMicro(@intCast(row), tick))) / 100.0;
-            const pmin = [2]f32{ x + inset + micro_px, y + row_h - height - 3 };
-            const pmax = [2]f32{ x + width - inset + micro_px, y + row_h - 3 };
+            const pmin = [2]f32{ hit.left + inset, y + row_h - height - 3 };
+            const pmax = [2]f32{ hit.right - inset, y + row_h - 3 };
             draw_list.addRectFilled(.{ .pmin = pmin, .pmax = pmax, .col = color(.{ hit_color[0], hit_color[1], hit_color[2], 0.62 + velocity * 0.38 }), .rounding = @min(3, width * 0.12) });
             draw_list.addLine(.{ .p1 = .{ pmin[0] + 1, pmin[1] + 1 }, .p2 = .{ pmax[0] - 1, pmin[1] + 1 }, .col = color(.{ theme.fg0[0], theme.fg0[1], theme.fg0[2], 0.38 }), .thickness = 1 });
-            if (width >= 14 and hovered and mouse[0] >= x and mouse[0] < x + width and mouse[1] >= y and mouse[1] < y + row_h) {
-                draw_list.addLine(.{ .p1 = .{ pmax[0] - 2, pmin[1] + 2 }, .p2 = .{ pmax[0] - 2, pmax[1] - 2 }, .col = color(theme.bg0), .thickness = 2 });
+            if (hovered and mouse[0] >= grid_x and hit.contains(mouse[0]) and mouse[1] >= y and mouse[1] < y + row_h) {
+                hovered_head = tick;
+                hovered_edge = hit.resizeEdge(mouse[0], grid_right);
+                if (width >= 14 and hit.right <= grid_right)
+                    draw_list.addLine(.{ .p1 = .{ pmax[0] - 2, pmin[1] + 2 }, .p2 = .{ pmax[0] - 2, pmax[1] - 2 }, .col = color(theme.bg0), .thickness = 2 });
             }
             if (accented and width >= 14) {
                 draw_list.addTriangleFilled(.{
@@ -321,6 +357,8 @@ pub fn draw(
             }
         }
     }
+
+    draw_list.popClipRect();
 
     // Drawn after the hits, not before: a row that loops on its own shorter
     // length keeps its parked steps editable, but they never fire, so the
@@ -382,12 +420,10 @@ pub fn draw(
             draw_list.addRect(.{ .pmin = .{ x + 1, y + 1 }, .pmax = .{ x + cell_w - 1, y + row_h - 1 }, .col = color(theme.fg3), .thickness = 1 });
             const step_t: u16 = @intCast(step * stride);
 
-            const fine_step: u16 = @intCast(@min(
-                storage_step_count - 1,
-                first_tick + @as(usize, @intFromFloat((mouse[0] - grid_x) / (cell_w / @as(f32, @floatFromInt(stride))))),
-            ));
             const lane: u8 = @intCast(row);
-            const head = shared_step_grid.covering(instrument.midi[row], fine_step);
+            const head = hovered_head;
+            const resize = hovered_edge or zgui.isKeyDown(.mod_ctrl);
+            if (head != null and resize) zgui.setMouseCursor(.resize_ew);
             if (style.wheel_delta != 0 and zgui.isKeyDown(.mod_alt) and head != null) {
                 style.wheel_consumed = true;
                 cursor.* = .{ lane, head.? };
@@ -414,9 +450,6 @@ pub fn draw(
                 } else if (zgui.isKeyDown(.mod_shift)) {
                     paint_state.* = true;
                 } else if (head) |h| {
-                    const len = instrument.midi[row][h].?.duration_steps;
-                    const edge = grid_x + @as(f32, @floatFromInt(@as(usize, h) + len - first_tick)) * tick_w;
-                    const resize = zgui.isKeyDown(.mod_ctrl) or mouse[0] >= edge - @min(7, tick_w * @as(f32, @floatFromInt(len)) * 0.3);
                     cursor.* = .{ lane, h };
                     app.core.grid_note_drag = .{ .lane = lane, .start = h, .undo_pending = true, .move_offset = if (resize) null else @as(i32, step_t) - h };
                 } else {
