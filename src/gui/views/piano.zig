@@ -303,6 +303,21 @@ fn drawToolbar(app: anytype) void {
 const ruler_h: f32 = 24;
 const controller_h: f32 = 96;
 
+fn keyLabelLayout(row_h: f32, font_size: f32) struct { size: f32, inset: f32 } {
+    const size = @min(row_h, font_size);
+    return .{ .size = size, .inset = @round((row_h - size) * 0.5) };
+}
+
+test "GUI piano key names stay inside narrow rows and centre in tall ones" {
+    const small = keyLabelLayout(8, 17);
+    try std.testing.expectEqual(8, small.size);
+    try std.testing.expectEqual(0, small.inset);
+    try std.testing.expectEqual(1, keyLabelLayout(18, 17).inset);
+    const large = keyLabelLayout(48, 17);
+    try std.testing.expectEqual(17, large.size);
+    try std.testing.expectEqual(16, large.inset);
+}
+
 fn visiblePitchRows(available_h: f32, row_h: f32, spacing: f32) usize {
     // The spacer between the canvas and controller takes a gap on each side.
     const height = available_h - ruler_h - controller_h - 2 * spacing;
@@ -357,6 +372,8 @@ pub fn draw(app: anytype) void {
     draw_list.addRectFilled(.{ .pmin = origin, .pmax = .{ origin[0] + canvas_w, origin[1] + canvas_h }, .col = color(theme.bg0) });
     draw_list.addRectFilled(.{ .pmin = origin, .pmax = .{ origin[0] + gutter_w, origin[1] + ruler_h }, .col = color(theme.bg2) });
 
+    const key_label = keyLabelLayout(row_h, zgui.getFontSize());
+    zgui.pushFont(null, key_label.size);
     for (0..row_count) |row| {
         const pitch = rowPitch(top_pitch, row) orelse break;
         const y = grid_y + @as(f32, @floatFromInt(row)) * row_h;
@@ -376,8 +393,9 @@ pub fn draw(app: anytype) void {
         var note_buf: [5]u8 = undefined;
         const note_name = ws.midi.noteName(pitch, &note_buf);
         const label_x = grid_x - zgui.calcTextSize(note_name, .{})[0] - 4;
-        draw_list.addText(.{ label_x, y + 1 }, color(if (black) theme.fg0 else theme.bg0), "{s}", .{note_name});
+        draw_list.addText(.{ label_x, y + key_label.inset }, color(if (black) theme.fg0 else theme.bg0), "{s}", .{note_name});
     }
+    zgui.popFont();
 
     const steps_per_beat: usize = app.core.pianoStepsPerBeat();
     // Capped at what a u16 step index holds: every `pointer_step` below is
