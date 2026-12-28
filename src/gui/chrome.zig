@@ -346,23 +346,45 @@ pub fn drawStatus(app: anytype) void {
         if (showcmd.len > 0) {
             x = drawStatusSegment(draw, x, pos[1], size[1], theme.bg3, theme.fg0, showcmd);
         }
+        x += 12;
         const context = statusContext(std.mem.trim(u8, text.left, " "), widgets.hover_status);
-        if (context.len > 0) {
-            const text_size = zgui.calcTextSize(context, .{});
-            draw.addText(.{ x + 12, pos[1] + (size[1] - text_size[1]) / 2 }, color(theme.fg1), "{s}", .{context});
-        }
+        var right = pos[0] + size[0];
+        var buf: [2048]u8 = undefined;
         if (text.right.len > 0) {
             const right_color = if (app.core.view == .arrangement)
                 if (app.core.session.song_mode) theme.audio else theme.rhythm
             else
                 statusModeColor(app.core.modal.mode);
-            const chip_x = drawStatusSegmentRight(draw, pos[0] + size[0], pos[1], size[1], theme.bg2, right_color, text.right);
-            // Every editor names its track in the same place.
+            right = drawStatusSegmentRight(draw, right, pos[1], size[1], theme.bg2, right_color, text.right);
             const subject = statusSubject(&app.core);
-            if (subject.len > 0) _ = drawStatusSegmentRight(draw, chip_x, pos[1], size[1], theme.bg3, theme.fg0, subject);
+            if (subject.len > 0) {
+                const limit = statusSubjectWidth(right - x, textWidth(context));
+                if (limit >= textWidth("…")) {
+                    const fitted = ellipsizeToWidth(subject, limit, &buf, textWidth);
+                    right = drawStatusSegmentRight(draw, right, pos[1], size[1], theme.bg3, theme.fg0, fitted);
+                }
+            } else right -= 12;
+        }
+        if (context.len > 0 and right - x >= textWidth("…")) {
+            const fitted = ellipsizeToWidth(context, right - x, &buf, textWidth);
+            draw.addText(.{ x, pos[1] + (size[1] - zgui.getTextLineHeight()) / 2 }, color(theme.fg1), "{s}", .{fitted});
         }
     }
     zgui.end();
+}
+
+// Let a track name use spare space, reserving up to half for the cursor
+// readout. A short name leaves the rest for longer messages and hints.
+fn statusSubjectWidth(available: f32, context: f32) f32 {
+    const room = @max(0, available - 2 * gui_style.space_md);
+    return room - @min(context, room / 2);
+}
+
+test "GUI status leaves room for both cursor and track after the fixed chips" {
+    const padding = 2 * gui_style.space_md;
+    try std.testing.expectEqual(@as(f32, 500), statusSubjectWidth(600 + padding, 100));
+    try std.testing.expectEqual(@as(f32, 300), statusSubjectWidth(600 + padding, 900));
+    try std.testing.expectEqual(@as(f32, 0), statusSubjectWidth(10, 100));
 }
 
 fn compactStatusContext(text: []const u8) []const u8 {
