@@ -10,6 +10,19 @@ const commands = @import("../../ui/commands.zig");
 
 const theme = &style.palette;
 
+fn overviewHeight(available_h: f32, frame_h: f32, spacing: f32) f32 {
+    // Two frames (title and toolbar), three item gaps, and one spacer on
+    // either side of the overview. The grid needs a full bank of rows.
+    const spare = available_h - step_grid.bank_h - 2 * frame_h - 5 * spacing;
+    return if (spare < 40) 0 else @min(spare, 96);
+}
+
+test "GUI slicer fits the overview above a whole bank of grid rows" {
+    try std.testing.expectEqual(57, overviewHeight(430, 25, 8));
+    try std.testing.expectEqual(96, overviewHeight(530, 25, 8));
+    try std.testing.expectEqual(0, overviewHeight(430, 36, 8));
+}
+
 pub fn draw(app: anytype) void {
     const track = app.core.slicer_track;
     if (track >= app.core.session.racks.items.len) return;
@@ -26,11 +39,10 @@ pub fn draw(app: anytype) void {
         return;
     }
     drawSliceState(app, slicer);
-    // Only the height the grid can spare: one bank of rows comes first.
-    const spare = zgui.getContentRegionAvail()[1] - step_grid.bank_h;
-    if (spare >= 40) {
+    const overview_h = overviewHeight(zgui.getContentRegionAvail()[1], zgui.getFrameHeight(), zgui.getStyle().item_spacing[1]);
+    if (overview_h > 0) {
         zgui.spacing();
-        sampler_view.drawSliceOverview(app, slicer, @min(spare, 96));
+        sampler_view.drawSliceOverview(app, slicer, overview_h);
     }
     zgui.spacing();
     widgets.sectionTitle("SLICE SEQUENCE", theme.focus);
@@ -71,9 +83,9 @@ fn drawEmptyState(app: anytype) void {
 fn drawSliceState(app: anytype, slicer: *const ws.dsp.Slicer) void {
     if (slicer.slice_count == 0) {
         zgui.alignTextToFramePadding();
-        zgui.textDisabled("No slices", .{});
+        zgui.textColored(theme.fg2, "No slices", .{});
         zgui.sameLine(.{ .spacing = 12 });
-        if (zgui.button("8 equal slices", .{})) commands.run(&app.core, "slice 8");
+        if (zgui.button("Make 8 equal slices", .{})) commands.run(&app.core, "slice 8");
         zgui.sameLine(.{ .spacing = 6 });
         if (zgui.button("Detect transients", .{})) commands.run(&app.core, "chop");
         return;
@@ -84,5 +96,5 @@ fn drawSliceState(app: anytype, slicer: *const ws.dsp.Slicer) void {
     zgui.sameLine(.{ .spacing = 18 });
     zgui.text("cut {d:.3}-{d:.3}s   pitch {d:.1} st   stretch {d:.2}x   gain {d:.2}   pan {d:.2}", .{ slice.seconds(slice.start_norm, slicer.sample_rate), slice.seconds(slice.end_norm, slicer.sample_rate), slice.pitch_semitones, slice.stretch_ratio, slice.gain, slice.pan });
     zgui.sameLine(.{ .spacing = 18 });
-    zgui.textColored(if (slice.reverse) theme.fg0 else theme.fg3, "{s}   choke {d}", .{ if (slice.reverse) "REVERSE" else "FORWARD", slicer.choke_group[index] });
+    zgui.textColored(if (slice.reverse) theme.fg0 else theme.fg2, "{s}   choke {d}", .{ if (slice.reverse) "REVERSE" else "FORWARD", slicer.choke_group[index] });
 }

@@ -10,11 +10,41 @@ const widgets = @import("../widgets.zig");
 const scroll = @import("../scroll.zig");
 
 const theme = &style.palette;
+const min_waveform_h: f32 = 120;
 
 /// Which waveform-overlay handle a drag is currently moving - region
 /// start/end trim or a fade-in/out width. Lives on the GUI App so it
 /// survives across frames while the mouse button is held.
 pub const RegionHandle = enum { start, end, fade_in, fade_out };
+
+fn regionHandleAt(mouse: [2]f32, top: f32, height: f32, trim: [2]f32, fades: ?[2]f32) ?RegionHandle {
+    if (mouse[1] < top or mouse[1] >= top + height) return null;
+    // At zero fade the dots sit on the trim lines. Only give the fade
+    // priority near the top dots, leaving the rest of each line for trim.
+    if (fades) |x| {
+        const left = @abs(mouse[0] - x[0]);
+        const right = @abs(mouse[0] - x[1]);
+        if (@abs(mouse[1] - (top + 8)) <= 10 and @min(left, right) <= 8)
+            return if (left <= right) .fade_in else .fade_out;
+    }
+    const left = @abs(mouse[0] - trim[0]);
+    const right = @abs(mouse[0] - trim[1]);
+    if (@min(left, right) > 8) return null;
+    return if (left <= right) .start else .end;
+}
+
+test "GUI sampler picks the exposed halves of the trim and fade handles" {
+    const edges = [2]f32{ 16, 944 };
+    try std.testing.expectEqual(RegionHandle.start, regionHandleAt(.{ 13, 236 }, 125, 120, edges, edges).?);
+    try std.testing.expectEqual(RegionHandle.end, regionHandleAt(.{ 947, 236 }, 125, 120, edges, edges).?);
+    try std.testing.expectEqual(RegionHandle.fade_in, regionHandleAt(.{ 13, 133 }, 125, 120, edges, edges).?);
+    try std.testing.expectEqual(RegionHandle.fade_out, regionHandleAt(.{ 947, 133 }, 125, 120, edges, edges).?);
+    try std.testing.expectEqual(RegionHandle.start, regionHandleAt(.{ 16, 133 }, 125, 120, edges, null).?);
+    try std.testing.expectEqual(RegionHandle.end, regionHandleAt(.{ 22, 185 }, 125, 120, .{ 16, 24 }, edges).?);
+    try std.testing.expectEqual(null, regionHandleAt(.{ 16, 124 }, 125, 120, edges, edges));
+    try std.testing.expectEqual(null, regionHandleAt(.{ 16, 245 }, 125, 120, edges, edges));
+    try std.testing.expectEqual(null, regionHandleAt(.{ 25, 133 }, 125, 120, edges, edges));
+}
 
 /// The waveform pane yields its height to the module panels under it (see
 /// scroll.PaneFit): they size to their own content, and a standalone sampler
@@ -74,6 +104,19 @@ const Target = union(enum) {
 
 /// Each card row's height from the last frame: the tallest card's content.
 var section_row_heights: [sampler_ed.pad_sections.len + 1]f32 = @splat(0);
+
+fn waveformHeight(fitted_h: f32, measured_below: f32, first_row_h: f32) f32 {
+    // Until the first row has a real height, a full-height waveform makes
+    // cursor follow scroll the bank selector out of the window on entry.
+    if (first_row_h == 0 or measured_below < first_row_h) return min_waveform_h;
+    return fitted_h;
+}
+
+test "GUI sampler waits for the card row before growing the waveform" {
+    try std.testing.expectEqual(min_waveform_h, waveformHeight(305, 0, 0));
+    try std.testing.expectEqual(min_waveform_h, waveformHeight(270, 35, 416));
+    try std.testing.expectEqual(210, waveformHeight(210, 424, 416));
+}
 
 fn drawSharedSections(app: anytype, target: Target) void {
     const available = zgui.getContentRegionAvail()[0];
@@ -321,7 +364,7 @@ fn drawTargetBank(app: anytype, track: u16, kind: PadTargetKind, selected: u8) v
     const bank_start: u8 = bank * 8;
     widgets.sectionTitle(if (kind == .drum) "PAD BANK" else "SLICE MAP", if (kind == .drum) theme.rhythm else theme.audio);
     zgui.sameLine(.{ .spacing = style.space_md });
-    zgui.textDisabled("bank {d}/{d}", .{ bank + 1, bank_count });
+    zgui.textColored(theme.fg2, "bank {d}/{d}", .{ bank + 1, bank_count });
     zgui.sameLine(.{ .spacing = 8 });
     zgui.beginDisabled(.{ .disabled = bank == 0 });
     if (widgets.iconButton(icons.prev ++ "##target-bank-prev", "Previous bank")) setTargetIndex(app, kind, selected -| 8);
@@ -354,7 +397,7 @@ fn drawTargetBank(app: anytype, track: u16, kind: PadTargetKind, selected: u8) v
         const accent = if (kind == .drum) theme.rhythm else theme.audio;
         var number_buf: [8]u8 = undefined;
         const lines = [2][]const u8{ std.fmt.bufPrint(&number_buf, "{d:0>2}", .{index + 1}) catch "", if (name.len > 0) name else "--" };
-        if (widgets.choiceButtonLines(id, lines, active, accent, .{ .w = width, .h = 46, .idle_ink = if (exists) theme.fg1 else theme.fg3 })) setTargetIndex(app, kind, index);
+        if (widgets.choiceButtonLines(id, lines, active, accent, .{ .w = width, .h = 46, .idle_ink = if (exists) theme.fg1 else theme.fg2 })) setTargetIndex(app, kind, index);
         zgui.endDisabled();
     }
     drawTargetSummary(app, track, kind, selected);
@@ -368,40 +411,42 @@ fn setTargetIndex(app: anytype, kind: PadTargetKind, index: u8) void {
 }
 
 fn drawTargetSummary(app: anytype, track: u16, kind: PadTargetKind, selected: u8) void {
+    zgui.pushStyleColor4f(.{ .idx = .text, .c = theme.fg2 });
+    defer zgui.popStyleColor(.{});
     switch (kind) {
         .drum => {
             const drum = &app.core.session.racks.items[track].instrument.drum_machine;
             const sampler = if (drum.pads[selected]) |*pad| pad else {
-                zgui.textDisabled("pad {d}  empty  |  :load adds a sample", .{selected + 1});
+                zgui.text("pad {d}  empty  |  :load adds a sample", .{selected + 1});
                 return;
             };
             const seconds = @as(f32, @floatFromInt(sampler.pad.samples.len)) / @as(f32, @floatFromInt(@max(drum.sample_rate, 1)));
-            zgui.textDisabled("{s}  |  {d:.2}s  |  choke ", .{ sampler.clipName(), seconds });
+            zgui.text("{s}  |  {d:.2}s  |  choke ", .{ sampler.clipName(), seconds });
             zgui.sameLine(.{ .spacing = 0 });
             if (drum.choke_group[selected] == 0)
-                zgui.textDisabled("off", .{})
+                zgui.text("off", .{})
             else
-                zgui.textDisabled("group {d}", .{drum.choke_group[selected]});
+                zgui.text("group {d}", .{drum.choke_group[selected]});
             zgui.sameLine(.{ .spacing = 0 });
             if (drum.pad_len[selected] == 0)
-                zgui.textDisabled("  |  loop follows pattern", .{})
+                zgui.text("  |  loop follows pattern", .{})
             else
-                zgui.textDisabled("  |  loop {d}/{d} steps", .{ drum.pad_len[selected], drum.step_count });
+                zgui.text("  |  loop {d}/{d} steps", .{ drum.pad_len[selected], drum.step_count });
         },
         .slice => {
             const slicer = &app.core.session.racks.items[track].instrument.slicer;
             if (selected >= slicer.slice_count) return;
             const slice = slicer.slices[selected];
-            zgui.textDisabled("source {d:.3}-{d:.3}s  |  length {d:.3}s  |  choke ", .{
+            zgui.text("source {d:.3}-{d:.3}s  |  length {d:.3}s  |  choke ", .{
                 slice.seconds(slice.start_norm, slicer.sample_rate),
                 slice.seconds(slice.end_norm, slicer.sample_rate),
                 slice.seconds(slice.end_norm - slice.start_norm, slicer.sample_rate),
             });
             zgui.sameLine(.{ .spacing = 0 });
             if (slicer.choke_group[selected] == 0)
-                zgui.textDisabled("off", .{})
+                zgui.text("off", .{})
             else
-                zgui.textDisabled("group {d}", .{slicer.choke_group[selected]});
+                zgui.text("group {d}", .{slicer.choke_group[selected]});
         },
     }
 }
@@ -548,7 +593,7 @@ fn drawWaveformRegion(app: anytype, target: Target, samples: []const f32) void {
     const end = target.value(1) orelse 1;
 
     const width = zgui.getContentRegionAvail()[0];
-    const height: f32 = pane_fit.height(120);
+    const height = waveformHeight(pane_fit.height(min_waveform_h), pane_fit.below, section_row_heights[0]);
     const origin = zgui.getCursorScreenPos();
     _ = zgui.invisibleButton("##waveform-region", .{ .w = width, .h = height });
     const hovered = zgui.isItemHovered(.{});
@@ -612,31 +657,24 @@ fn drawWaveformRegion(app: anytype, target: Target, samples: []const f32) void {
 
     if (slicer == null and start > 0) draw_list.addRectFilled(.{ .pmin = origin, .pmax = .{ start_x, origin[1] + height }, .col = style.color(.{ theme.bg0[0], theme.bg0[1], theme.bg0[2], 0.6 }) });
     if (slicer == null and played_end < 1) draw_list.addRectFilled(.{ .pmin = .{ played_end_x, origin[1] }, .pmax = .{ origin[0] + width, origin[1] + height }, .col = style.color(.{ theme.bg0[0], theme.bg0[1], theme.bg0[2], 0.6 }) });
-    if (slicer) |sl| drawSliceBoundaries(sl, target.pad.index, draw_list, origin, width, height);
+    if (slicer) |sl| drawSliceBoundaries(sl, target.pad.index, draw_list, origin, width, height, true);
 
     const fade_in_x = origin[0] + (start + fade_in_norm) * width;
     const fade_out_x = origin[0] + (played_end - fade_out_norm) * width;
-    drawFadeLine(draw_list, start_x, fade_in_x, origin[1], mid_y, theme.focus, app.waveform_drag == .fade_in, fade_curve);
-    drawFadeLine(draw_list, played_end_x, fade_out_x, origin[1], mid_y, theme.focus, app.waveform_drag == .fade_out, fade_curve);
+    // At either end the dots straddle the invisible button's edge.
+    const in_margin = (mouse[0] < origin[0] or mouse[0] >= origin[0] + width) and zgui.isWindowHovered(.{});
+    const over = if (hovered or in_margin)
+        regionHandleAt(mouse, origin[1], height, .{ start_x, end_x }, if (sample_rate > 0) .{ fade_in_x, fade_out_x } else null)
+    else
+        null;
+    if (over != null and zgui.isMouseClicked(.left)) app.waveform_drag = over;
+    const hot = app.waveform_drag orelse over;
+    if (hot != null) zgui.setMouseCursor(.resize_ew);
+    drawFadeLine(draw_list, start_x, fade_in_x, origin[1], mid_y, theme.focus, hot == .fade_in, fade_curve);
+    drawFadeLine(draw_list, played_end_x, fade_out_x, origin[1], mid_y, theme.focus, hot == .fade_out, fade_curve);
+    drawRegionHandle(draw_list, start_x, origin[1], height, theme.rhythm, hot == .start);
+    drawRegionHandle(draw_list, end_x, origin[1], height, theme.rhythm, hot == .end);
 
-    drawRegionHandle(draw_list, start_x, origin[1], height, theme.rhythm, app.waveform_drag == .start);
-    drawRegionHandle(draw_list, end_x, origin[1], height, theme.rhythm, app.waveform_drag == .end);
-
-    const fade_y = origin[1] + 8;
-    const near_fade_in = hovered and sample_rate > 0 and @abs(mouse[0] - fade_in_x) <= 8 and @abs(mouse[1] - fade_y) <= 10;
-    const near_fade_out = hovered and sample_rate > 0 and @abs(mouse[0] - fade_out_x) <= 8 and @abs(mouse[1] - fade_y) <= 10;
-    const near_trim = hovered and (@abs(mouse[0] - start_x) <= 8 or @abs(mouse[0] - end_x) <= 8);
-    const near_handle = near_trim or near_fade_in or near_fade_out;
-    if (hovered and zgui.isMouseClicked(.left) and near_handle) {
-        app.waveform_drag = if (near_fade_in and (!near_fade_out or @abs(mouse[0] - fade_in_x) <= @abs(mouse[0] - fade_out_x)))
-            .fade_in
-        else if (near_fade_out)
-            .fade_out
-        else if (@abs(mouse[0] - start_x) <= @abs(mouse[0] - end_x))
-            .start
-        else
-            .end;
-    }
     if (app.waveform_drag) |handle| {
         if (zgui.isMouseDown(.left)) {
             const norm = std.math.clamp((mouse[0] - origin[0]) / width, 0, 1);
@@ -659,12 +697,10 @@ fn drawWaveformRegion(app: anytype, target: Target, samples: []const f32) void {
         } else {
             app.waveform_drag = null;
         }
-    } else if (near_handle) {
-        zgui.setMouseCursor(.resize_ew);
     }
 
     const clip_s = total_f / sr_f;
-    zgui.textDisabled("region {d:.3}-{d:.3}s of {d:.2}s", .{ start * clip_s, end * clip_s, clip_s });
+    zgui.textColored(theme.fg2, "region {d:.3}-{d:.3}s of {d:.2}s", .{ start * clip_s, end * clip_s, clip_s });
     zgui.sameLine(.{});
     widgets.hoverHelp("Drag markers to trim; drag fade dots to shape fades");
 }
@@ -732,6 +768,27 @@ fn sliceColumn(app: anytype, sl: *const ws.dsp.Slicer, norm: f32, band: waveform
     return null;
 }
 
+fn sliceAt(slices: []const ws.dsp.Pad, selected: usize, norm: f32) ?usize {
+    for (1..slices.len + 1) |offset| {
+        const index = (selected + offset) % slices.len;
+        const slice = &slices[index];
+        if (norm >= slice.start_norm and norm < slice.end_norm) return index;
+    }
+    return null;
+}
+
+test "GUI slice overview previews the next overlapping slice and skips gaps" {
+    const slices = [_]ws.dsp.Pad{
+        .{ .samples = &.{}, .start_norm = 0.5, .end_norm = 1 },
+        .{ .samples = &.{}, .start_norm = 0.25, .end_norm = 0.75 },
+    };
+    try std.testing.expectEqual(null, sliceAt(&.{}, 0, 0.5));
+    try std.testing.expectEqual(null, sliceAt(&slices, 0, 0.1));
+    try std.testing.expectEqual(1, sliceAt(&slices, 0, 0.5).?);
+    try std.testing.expectEqual(0, sliceAt(&slices, 1, 0.5).?);
+    try std.testing.expectEqual(0, sliceAt(&slices, 0, 0.75).?);
+}
+
 /// The whole clip with its cuts, for the slicer grid. A click selects the
 /// slice under the mouse; clicking again walks through overlapping ones.
 pub fn drawSliceOverview(app: anytype, sl: *const ws.dsp.Slicer, height: f32) void {
@@ -754,6 +811,21 @@ pub fn drawSliceOverview(app: anytype, sl: *const ws.dsp.Slicer, height: f32) vo
     }
 
     const selected = app.core.slicer_cursor[0];
+    if (zgui.isItemHovered(.{}) or clicked) {
+        const norm = std.math.clamp((zgui.getMousePos()[0] - origin[0]) / width, 0, 1);
+        if (sliceAt(sl.slices[0..sl.slice_count], selected, norm)) |index| {
+            zgui.setMouseCursor(.hand);
+            if (clicked) app.core.slicer_cursor[0] = @intCast(index);
+            if (index != selected) {
+                const slice = &sl.slices[index];
+                draw_list.addRectFilled(.{
+                    .pmin = .{ origin[0] + slice.start_norm * width, origin[1] },
+                    .pmax = .{ origin[0] + slice.end_norm * width, origin[1] + height },
+                    .col = style.color(.{ theme.audio[0], theme.audio[1], theme.audio[2], 0.18 }),
+                });
+            }
+        }
+    }
     if (selected < sl.slice_count) {
         const slice = sl.slices[selected];
         draw_list.addRectFilled(.{
@@ -770,23 +842,14 @@ pub fn drawSliceOverview(app: anytype, sl: *const ws.dsp.Slicer, height: f32) vo
         const column = sliceColumn(app, sl, norm, bands[i]) orelse SliceColumn{ .gain = 1, .color = bandColor(bands[i]) };
         wave.column(origin[0] + norm * width, column_w, @max(1, peak * column.gain * height / 2 * 0.94), column.color);
     }
-    drawSliceBoundaries(sl, selected, draw_list, origin, width, height);
-
-    if (clicked and sl.slice_count > 0) {
-        const norm = std.math.clamp((zgui.getMousePos()[0] - origin[0]) / width, 0, 1);
-        for (1..@as(usize, sl.slice_count) + 1) |offset| {
-            const index = (selected + offset) % sl.slice_count;
-            const slice = sl.slices[index];
-            if (norm < slice.start_norm or norm >= slice.end_norm) continue;
-            app.core.slicer_cursor[0] = @intCast(index);
-            break;
-        }
-    }
+    drawSliceBoundaries(sl, selected, draw_list, origin, width, height, false);
 }
 
-fn drawSliceBoundaries(slicer: *const ws.dsp.Slicer, selected: usize, draw_list: zgui.DrawList, origin: [2]f32, width: f32, height: f32) void {
-    const labels = sliceLabelsFit(width, slicer.slice_count);
-    for (slicer.slices[0..slicer.slice_count], 0..) |slice, index| {
+fn drawSliceBoundaries(slicer: *const ws.dsp.Slicer, selected: usize, draw_list: zgui.DrawList, origin: [2]f32, width: f32, height: f32, editing: bool) void {
+    const slices = slicer.slices[0..slicer.slice_count];
+    // The top edge in the editor also carries the fade handles.
+    const label_y = origin[1] + (if (editing) 8 + plot.handle_r + 4 else @as(f32, 4));
+    for (slices, 0..) |*slice, index| {
         const x = origin[0] + slice.start_norm * width;
         const current = index == selected;
         draw_list.addLine(.{
@@ -795,18 +858,47 @@ fn drawSliceBoundaries(slicer: *const ws.dsp.Slicer, selected: usize, draw_list:
             .col = style.color(if (current) theme.focus else .{ theme.fg2[0], theme.fg2[1], theme.fg2[2], 0.42 }),
             .thickness = if (current) 2 else 1,
         });
-        if (labels) draw_list.addText(.{ x + 4, origin[1] + 4 }, style.color(if (current) theme.focus else theme.fg2), "{d}", .{index + 1});
+        var buf: [3]u8 = undefined;
+        const label = std.fmt.bufPrint(&buf, "{d}", .{index + 1}) catch unreachable;
+        const size = zgui.calcTextSize(label, .{});
+        if (!sliceLabelFits(slices, index, selected, width, size[0])) continue;
+        draw_list.addRectFilled(.{
+            .pmin = .{ x + 2, label_y },
+            .pmax = .{ x + 6 + size[0], label_y + size[1] },
+            .col = style.color(theme.bg0),
+        });
+        draw_list.addText(.{ x + 4, label_y }, style.color(if (current) theme.focus else theme.fg2), "{s}", .{label});
     }
 }
 
-fn sliceLabelsFit(width: f32, count: u8) bool {
-    return count > 0 and width / @as(f32, @floatFromInt(count)) >= 28;
+fn sliceLabelFits(slices: []const ws.dsp.Pad, index: usize, selected: usize, width: f32, label_w: f32) bool {
+    const start = slices[index].start_norm;
+    const needed = @max(28, label_w + 8);
+    if ((slices[index].end_norm - start) * width < needed) return false;
+    // Cuts can overlap or be out of order. Coincident starts share one label,
+    // with the current slice taking priority.
+    for (slices, 0..) |*other, i| {
+        if (i == index) continue;
+        const dx = (other.start_norm - start) * width;
+        if (dx > 0 and dx < needed) return false;
+        if (dx == 0 and (i == selected or (index != selected and i < index))) return false;
+    }
+    return true;
 }
 
-test "slice boundary labels hide before they overlap" {
-    try std.testing.expect(sliceLabelsFit(800, 8));
-    try std.testing.expect(!sliceLabelsFit(800, 32));
-    try std.testing.expect(!sliceLabelsFit(800, 0));
+test "slice boundary labels fit uneven, overlapping and coincident cuts" {
+    const slices = [_]ws.dsp.Pad{
+        .{ .samples = &.{}, .start_norm = 0 },
+        .{ .samples = &.{}, .start_norm = 0.99 },
+        .{ .samples = &.{}, .start_norm = 0.02, .end_norm = 0.06 },
+        .{ .samples = &.{}, .start_norm = 0.02 },
+    };
+    try std.testing.expect(!sliceLabelFits(&slices, 0, 0, 800, 8));
+    try std.testing.expect(!sliceLabelFits(&slices, 1, 0, 800, 16));
+    try std.testing.expect(sliceLabelFits(&slices, 2, 0, 800, 16));
+    try std.testing.expect(!sliceLabelFits(&slices, 2, 0, 800, 28));
+    try std.testing.expect(!sliceLabelFits(&slices, 2, 3, 800, 16));
+    try std.testing.expect(sliceLabelFits(&slices, 3, 3, 800, 16));
 }
 
 fn drawRegionHandle(draw_list: zgui.DrawList, x: f32, top: f32, height: f32, accent: [4]f32, active: bool) void {

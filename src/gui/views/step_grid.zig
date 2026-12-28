@@ -30,11 +30,76 @@ test "step grid gutter mouse bindings select audition and edit rows" {
 const min_row_h: f32 = 32;
 const min_cell_w: f32 = 18;
 const ruler_h: f32 = 27;
-/// Height `draw` needs for one bank of rows, with its snap controls and the
-/// section title above them.
-pub const bank_h: f32 = min_row_h * shared_step_grid.rows_per_bank + ruler_h + 80;
+/// One full bank of rows and its ruler, without the toolbar.
+pub const bank_h: f32 = min_row_h * shared_step_grid.rows_per_bank + ruler_h;
 
 const CellRange = struct { first: usize, count: usize };
+
+fn retrigBand(height: f32, marked: bool) [2]f32 {
+    // Keep ticks below a condition dot or accent, even on quiet hits.
+    const top = if (marked) @min(9, height - 1) else 2;
+    return .{ top, @min(top + 4, height) };
+}
+
+test "GUI step grid separates retrigger ticks from the corner marks" {
+    try std.testing.expectEqual([2]f32{ 2, 6 }, retrigBand(8, false));
+    try std.testing.expectEqual([2]f32{ 7, 8 }, retrigBand(8, true));
+    try std.testing.expectEqual([2]f32{ 9, 13 }, retrigBand(26, true));
+}
+
+fn labelInset(height: f32, text_h: f32) f32 {
+    return @max(0, @round((height - text_h) * 0.5));
+}
+
+test "GUI step grid centres row labels at both bank heights" {
+    try std.testing.expectEqual(5, labelInset(ruler_h, 17));
+    try std.testing.expectEqual(8, labelInset(min_row_h, 17));
+    try std.testing.expectEqual(16, labelInset(49.75, 17));
+    try std.testing.expectEqual(17, labelInset(54, 20));
+}
+
+fn rulerLabelEnd(x: f32, label_w: f32, clear_from: f32, grid_right: f32) ?f32 {
+    const end = x + label_w + 10;
+    return if (x >= clear_from and end <= grid_right) end else null;
+}
+
+test "GUI step grid leaves room for three-digit bars and skips a clipped final label" {
+    const end = rulerLabelEnd(148, 24, 148, 944).?;
+    try std.testing.expectEqual(null, rulerLabelEnd(166, 24, end, 944));
+    try std.testing.expectEqual(218, rulerLabelEnd(184, 24, end, 944).?);
+    try std.testing.expectEqual(null, rulerLabelEnd(926, 24, end, 944));
+    try std.testing.expectEqual(944, rulerLabelEnd(926, 8, end, 944).?);
+}
+
+// Page in whole banks, as in the TUI. A loaded sample with no cuts has
+// no rows yet, so it has no ruler or painting targets either.
+fn visibleRowRange(total: usize, cursor: usize, height: f32) ?CellRange {
+    if (total == 0) return null;
+    const bank_height = min_row_h * shared_step_grid.rows_per_bank;
+    const banks: usize = @intFromFloat(@max(1, @floor((height - ruler_h) / bank_height)));
+    const first = shared_step_grid.bankWindow(cursor, banks);
+    return .{ .first = first, .count = @min(total - first, banks * shared_step_grid.rows_per_bank) };
+}
+
+test "GUI step grid has no bank until the first cut and keeps partial banks visible" {
+    try std.testing.expectEqual(null, visibleRowRange(0, 0, bank_h));
+    try std.testing.expectEqualDeep(CellRange{ .first = 0, .count = 1 }, visibleRowRange(1, 0, bank_h).?);
+    try std.testing.expectEqualDeep(CellRange{ .first = 8, .count = 2 }, visibleRowRange(10, 9, bank_h).?);
+    try std.testing.expectEqualDeep(CellRange{ .first = 0, .count = 10 }, visibleRowRange(10, 9, 2 * bank_h).?);
+}
+
+fn loopBoundary(len: usize, first_tick: usize, last_tick: usize, tick_w: f32) ?f32 {
+    if (len >= last_tick) return null;
+    return @as(f32, @floatFromInt(len -| first_tick)) * tick_w;
+}
+
+test "GUI step grid shades parked ticks without rounding short loops down to the snap" {
+    // Eight ticks per cell at the default grid.
+    try std.testing.expectEqual(10, loopBoundary(5, 0, 128, 2).?);
+    try std.testing.expectEqual(12, loopBoundary(62, 56, 128, 2).?);
+    try std.testing.expectEqual(0, loopBoundary(8, 56, 128, 2).?);
+    try std.testing.expectEqual(null, loopBoundary(128, 56, 128, 2));
+}
 
 fn visibleCellRange(total: usize, cursor: usize, capacity: usize) CellRange {
     const count = @min(total, @max(capacity, 1));
@@ -46,6 +111,38 @@ test "long GUI step grids page around cursor" {
     try std.testing.expectEqualDeep(CellRange{ .first = 0, .count = 16 }, visibleCellRange(16, 15, 32));
     try std.testing.expectEqualDeep(CellRange{ .first = 32, .count = 32 }, visibleCellRange(100, 47, 32));
     try std.testing.expectEqualDeep(CellRange{ .first = 68, .count = 32 }, visibleCellRange(100, 99, 32));
+}
+
+const HitSpan = struct {
+    left: f32,
+    right: f32,
+
+    fn init(x: f32, width: f32, tick_w: f32, micro: i8) HitSpan {
+        const shift = tick_w * @as(f32, @floatFromInt(micro)) / 100;
+        return .{ .left = x + shift, .right = x + shift + width };
+    }
+
+    fn contains(self: HitSpan, x: f32) bool {
+        return x >= self.left and x < self.right;
+    }
+
+    fn resizeEdge(self: HitSpan, x: f32, grid_right: f32) bool {
+        return self.right <= grid_right and x >= self.right - @min(7, (self.right - self.left) * 0.3);
+    }
+};
+
+test "GUI step grid picks the shifted hit and its visible resize edge" {
+    const late = HitSpan.init(100, 20, 20, 50);
+    try std.testing.expect(!late.contains(105));
+    try std.testing.expect(late.contains(125));
+    try std.testing.expect(!late.contains(130));
+    try std.testing.expect(late.resizeEdge(125, 150));
+    try std.testing.expect(!late.resizeEdge(125, 127));
+    const early = HitSpan.init(100, 40, 20, -50);
+    try std.testing.expect(early.contains(90));
+    try std.testing.expect(!early.contains(132));
+    try std.testing.expect(!early.resizeEdge(120, 150));
+    try std.testing.expect(early.resizeEdge(128, 150));
 }
 
 fn recordEdit(comptime kind: Kind, app: anytype) void {
@@ -91,23 +188,21 @@ pub fn draw(
     }
     const snap = if (kind == .drum) app.core.drum_grid else app.core.slicer_grid;
     widgets.noteGridControls(&app.core, snap.label(), false);
-    zgui.sameLine(.{ .spacing = 16 });
-    widgets.hoverHelp("Drag to draw or move, drag an edge to resize, shift-drag to paint, right-click to erase");
+    if (total_rows != 0) {
+        zgui.sameLine(.{ .spacing = 16 });
+        widgets.hoverHelp("Drag to draw or move, drag an edge to resize, shift-drag to paint, right-click to erase");
+    }
     const available = zgui.getContentRegionAvail();
-    // Page in whole banks, like the TUI grids (see editors/step_grid.zig's
-    // `bankWindow`): how many fit is a pixel budget here rather than a row
-    // budget, but the window still starts on a bank boundary so the pads a
-    // page shows line up with the banks the rest of the UI names.
-    const banks_fit: usize = @intFromFloat(@max(1, @floor((available[1] - ruler_h) / min_row_h)) / @as(f32, @floatFromInt(shared_step_grid.rows_per_bank)));
-    const row_start = shared_step_grid.bankWindow(cursor_row, banks_fit);
-    const row_end = @min(total_rows, row_start + @max(1, banks_fit) * shared_step_grid.rows_per_bank);
-    const row_count = row_end - row_start;
-    const row_h: f32 = if (row_count == 0)
-        min_row_h
-    else
-        std.math.clamp((available[1] - ruler_h) / @as(f32, @floatFromInt(row_count)), min_row_h, if (kind == .drum) 54 else 44);
+    const bank = visibleRowRange(total_rows, cursor_row, available[1]) orelse {
+        paint_state.* = null;
+        app.core.grid_note_drag = null;
+        return;
+    };
+    const row_start = bank.first;
+    const row_end = row_start + bank.count;
+    const row_h = std.math.clamp((available[1] - ruler_h) / @as(f32, @floatFromInt(bank.count)), min_row_h, if (kind == .drum) 54 else 44);
     const canvas_w = @max(360, available[0]);
-    const canvas_h = ruler_h + row_h * @as(f32, @floatFromInt(row_count));
+    const canvas_h = ruler_h + row_h * @as(f32, @floatFromInt(bank.count));
     const origin = zgui.getCursorScreenPos();
     const id = if (kind == .drum) "drum-grid-canvas" else "slicer-grid-canvas";
     _ = zgui.invisibleButton(id, .{ .w = canvas_w, .h = canvas_h, .flags = .{ .mouse_button_left = true, .mouse_button_right = true } });
@@ -141,16 +236,22 @@ pub fn draw(
         .pmax = .{ grid_x + @as(f32, @floatFromInt(cursor_step + 1)) * cell_w, grid_y },
         .col = color(.{ accent[0], accent[1], accent[2], 0.18 }),
     });
-    draw_list.addText(.{ origin[0] + 9, origin[1] + 5 }, color(theme.fg3), "{s} {d}-{d}  /  {d}", .{
+    const text_h = zgui.getTextLineHeight();
+    const header_y = origin[1] + labelInset(ruler_h, text_h);
+    const label_inset = labelInset(row_h, text_h);
+    draw_list.addText(.{ origin[0] + 9, header_y }, color(theme.fg2), "{s} {d}-{d}  /  {d}", .{
         if (kind == .drum) "PADS" else "SLICES",
-        if (row_count == 0) 0 else row_start + 1,
+        row_start + 1,
         row_end,
         total_rows,
     });
     for (row_start..row_end, 0..) |row, display_row| {
         const y = grid_y + @as(f32, @floatFromInt(display_row)) * row_h;
         const selected = row == cursor_row;
-        draw_list.addRectFilled(.{ .pmin = .{ origin[0], y }, .pmax = .{ grid_x, y + row_h }, .col = color(if (selected) theme.bg4 else if (row % 2 == 0) theme.bg2 else theme.bg1) });
+        const over = hovered and mouse[0] < grid_x and mouse[1] >= y and mouse[1] < y + row_h;
+        if (over) zgui.setMouseCursor(.hand);
+        const gutter_bg = if (selected) theme.bg4 else if (over) theme.bg3 else if (row % 2 == 0) theme.bg2 else theme.bg1;
+        draw_list.addRectFilled(.{ .pmin = .{ origin[0], y }, .pmax = .{ grid_x, y + row_h }, .col = color(gutter_bg) });
         draw_list.addRectFilled(.{ .pmin = .{ grid_x, y }, .pmax = .{ origin[0] + canvas_w, y + row_h }, .col = color(if (row % 2 == 0) theme.bg1 else theme.bg0) });
         if (selected) draw_list.addRectFilled(.{ .pmin = .{ origin[0], y + 4 }, .pmax = .{ origin[0] + 4, y + row_h - 4 }, .col = color(accent), .rounding = style.item_rounding });
         // A slice that is sounding right now lights its whole row, so the
@@ -163,15 +264,17 @@ pub fn draw(
                 .col = color(.{ theme.danger[0], theme.danger[1], theme.danger[2], 0.16 }),
             });
         }
+        const label_pos = [2]f32{ origin[0] + 9, y + label_inset };
+        const label_color = color(if (selected or over) theme.fg0 else theme.fg1);
         if (kind == .drum) {
             const choke = instrument.choke_group[row];
             if (instrument.pads[row]) |*sample|
-                draw_list.addText(.{ origin[0] + 9, y + 8 }, color(if (selected) theme.fg0 else theme.fg1), "{d:0>2}  {s}  C{d}", .{ row + 1, sample.clipName(), choke })
+                draw_list.addText(label_pos, label_color, "{d:0>2}  {s}  C{d}", .{ row + 1, sample.clipName(), choke })
             else
-                draw_list.addText(.{ origin[0] + 9, y + 8 }, color(if (selected) theme.fg2 else theme.fg3), "{d:0>2}  empty pad", .{row + 1});
+                draw_list.addText(label_pos, color(if (selected or over) theme.fg1 else theme.fg2), "{d:0>2}  empty pad", .{row + 1});
         } else {
             const slice = instrument.slices[row];
-            draw_list.addText(.{ origin[0] + 9, y + 8 }, color(if (selected) theme.fg0 else theme.fg1), "{d:0>2}  {d:.2}s  C{d}", .{ row + 1, slice.seconds(slice.start_norm, instrument.sample_rate), instrument.choke_group[row] });
+            draw_list.addText(label_pos, label_color, "{d:0>2}  {d:.2}s  C{d}", .{ row + 1, slice.seconds(slice.start_norm, instrument.sample_rate), instrument.choke_group[row] });
         }
         draw_list.addLine(.{ .p1 = .{ origin[0], y + row_h }, .p2 = .{ origin[0] + canvas_w, y + row_h }, .col = color(theme.line), .thickness = 1 });
     }
@@ -218,14 +321,26 @@ pub fn draw(
         }
     }
 
+    // On short bars every cell can start a bar. Keep all grid lines but
+    // reserve enough space in the ruler for the widest number on the page.
+    const grid_right = origin[0] + canvas_w;
+    const last_bar = (first_cell + step_count - 1) * meter_denominator / bar_units + 1;
+    var label_buf: [24]u8 = undefined;
+    const label_w = zgui.calcTextSize(std.fmt.bufPrint(&label_buf, "{d}", .{last_bar}) catch unreachable, .{})[0];
+    var clear_from = grid_x;
     for (0..step_count + 1) |step| {
         const x = grid_x + @as(f32, @floatFromInt(step)) * cell_w;
         const absolute_step = first_cell + step;
         const on_beat = absolute_step % steps_per_beat == 0;
         const position_units = absolute_step * meter_denominator;
         const on_bar = position_units % bar_units == 0;
-        draw_list.addLine(.{ .p1 = .{ x, if (on_beat) origin[1] else grid_y }, .p2 = .{ x, origin[1] + canvas_h }, .col = color(if (on_bar) theme.fg3 else if (on_beat) theme.bg5 else theme.line_soft), .thickness = if (on_bar) 2 else if (on_beat) 1.5 else 1 });
-        if (on_bar and step < step_count) draw_list.addText(.{ x + 5, origin[1] + 5 }, color(theme.fg2), "{d}", .{position_units / bar_units + 1});
+        const label_end = if (on_bar and step < step_count) rulerLabelEnd(x, label_w, clear_from, grid_right) else null;
+        const tick = label_end != null or (on_beat and x >= clear_from);
+        draw_list.addLine(.{ .p1 = .{ x, if (tick) origin[1] else grid_y }, .p2 = .{ x, origin[1] + canvas_h }, .col = color(if (on_bar) theme.fg3 else if (on_beat) theme.bg5 else theme.line_soft), .thickness = if (on_bar) 2 else if (on_beat) 1.5 else 1 });
+        if (label_end) |end| {
+            draw_list.addText(.{ x + 5, header_y }, color(theme.fg2), "{d}", .{position_units / bar_units + 1});
+            clear_from = end;
+        }
     }
 
     if (play_step) |step| {
@@ -237,6 +352,15 @@ pub fn draw(
         }
     }
 
+    // Pick the same shifted rectangles we draw. Where two hits overlap the
+    // last one drawn is on top. Never paint a shifted note into the gutter.
+    var hovered_head: ?u16 = null;
+    var hovered_edge = false;
+    const regular_fill = if (kind == .drum) theme.focus else theme.audio;
+    const accent_fill = if (kind == .drum) theme.rhythm else theme.modulation;
+    const regular_ink = style.legibleOn(regular_fill);
+    const accent_ink = style.legibleOn(accent_fill);
+    draw_list.pushClipRect(.{ .pmin = .{ grid_x, grid_y }, .pmax = .{ grid_right, origin[1] + canvas_h }, .intersect_with_current = true });
     for (row_start..row_end, 0..) |row, display_row| {
         const notes = instrument.midi[row];
         const from = shared_step_grid.covering(notes, first_tick) orelse first_tick;
@@ -245,64 +369,59 @@ pub fn draw(
             if (!instrument.stepActive(@intCast(row), tick)) continue;
             const vel = instrument.stepVel(@intCast(row), tick);
             const velocity = @as(f32, @floatFromInt(vel)) / 127.0;
-            const left = @max(step, first_tick);
-            const end = @min(last_tick, step + notes[step].?.duration_steps);
-            const width = @as(f32, @floatFromInt(end - left)) * tick_w;
-            const x = grid_x + @as(f32, @floatFromInt(left - first_tick)) * tick_w;
+            const width = @as(f32, @floatFromInt(notes[step].?.duration_steps)) * tick_w;
+            const x = grid_x + (@as(f32, @floatFromInt(step)) - @as(f32, @floatFromInt(first_tick))) * tick_w;
+            const hit = HitSpan.init(x, width, tick_w, instrument.stepMicro(@intCast(row), tick));
             const y = grid_y + @as(f32, @floatFromInt(display_row)) * row_h;
             const inset = @min(3, width * 0.15);
             const height = 8 + velocity * (row_h - 13);
             // Top of the same five bands the TUI grids print a glyph for,
             // so an "accented" hit means the same velocity in both.
             const accented = shared_step_grid.velocityBand(vel) == .accent;
-            const hit_color = if (kind == .drum)
-                if (accented) theme.rhythm else theme.focus
-            else if (accented)
-                theme.modulation
-            else
-                theme.audio;
-            // A timing shift slides the whole hit within its cell, so the
-            // grid shows the feel rather than just flagging it. Capped at
-            // half a cell either way, matching setStepMicro's own clamp.
-            const micro_px: f32 = tick_w * @as(f32, @floatFromInt(instrument.stepMicro(@intCast(row), tick))) / 100.0;
-            const pmin = [2]f32{ x + inset + micro_px, y + row_h - height - 3 };
-            const pmax = [2]f32{ x + width - inset + micro_px, y + row_h - 3 };
+            const hit_color = if (accented) accent_fill else regular_fill;
+            const ink = if (accented) accent_ink else regular_ink;
+            const pmin = [2]f32{ hit.left + inset, y + row_h - height - 3 };
+            const pmax = [2]f32{ hit.right - inset, y + row_h - 3 };
             draw_list.addRectFilled(.{ .pmin = pmin, .pmax = pmax, .col = color(.{ hit_color[0], hit_color[1], hit_color[2], 0.62 + velocity * 0.38 }), .rounding = @min(3, width * 0.12) });
             draw_list.addLine(.{ .p1 = .{ pmin[0] + 1, pmin[1] + 1 }, .p2 = .{ pmax[0] - 1, pmin[1] + 1 }, .col = color(.{ theme.fg0[0], theme.fg0[1], theme.fg0[2], 0.38 }), .thickness = 1 });
-            if (width >= 14 and hovered and mouse[0] >= x and mouse[0] < x + width and mouse[1] >= y and mouse[1] < y + row_h) {
-                draw_list.addLine(.{ .p1 = .{ pmax[0] - 2, pmin[1] + 2 }, .p2 = .{ pmax[0] - 2, pmax[1] - 2 }, .col = color(theme.bg0), .thickness = 2 });
+            if (hovered and mouse[0] >= grid_x and hit.contains(mouse[0]) and mouse[1] >= y and mouse[1] < y + row_h) {
+                hovered_head = tick;
+                hovered_edge = hit.resizeEdge(mouse[0], grid_right);
+                if (width >= 14 and hit.right <= grid_right)
+                    draw_list.addLine(.{ .p1 = .{ pmax[0] - 2, pmin[1] + 2 }, .p2 = .{ pmax[0] - 2, pmax[1] - 2 }, .col = color(theme.bg0), .thickness = 2 });
             }
-            if (accented and width >= 14) {
+            const triangle = accented and width >= 14;
+            const conditional = width >= 12 and (instrument.stepProb(@intCast(row), tick) != 100 or
+                instrument.stepCond(@intCast(row), tick) != .always);
+            if (triangle) {
+                const left = if (conditional) @max(pmax[0] - 7, pmin[0] + 6) else pmax[0] - 7;
                 draw_list.addTriangleFilled(.{
-                    .p1 = .{ pmax[0] - 7, pmin[1] + 2 },
+                    .p1 = .{ left, pmin[1] + 2 },
                     .p2 = .{ pmax[0] - 2, pmin[1] + 2 },
                     .p3 = .{ pmax[0] - 2, pmin[1] + 7 },
-                    .col = color(theme.fg0),
+                    .col = color(ink),
                 });
             }
             // A conditional step (chance or a trig condition) gets a dot in
             // its top-left, opposite the accent triangle so a step can show
             // both. Which condition is on the status line.
-            if (width >= 12 and (instrument.stepProb(@intCast(row), tick) != 100 or
-                instrument.stepCond(@intCast(row), tick) != .always))
-            {
-                draw_list.addCircleFilled(.{
-                    .p = .{ pmin[0] + 4, pmin[1] + 4 },
-                    .r = 2.5,
-                    .col = color(theme.danger),
-                });
+            if (conditional) {
+                const centre = [2]f32{ pmin[0] + 3.5, pmin[1] + 4 };
+                draw_list.addCircleFilled(.{ .p = centre, .r = 2.5, .col = color(ink) });
+                draw_list.addCircleFilled(.{ .p = centre, .r = 1.5, .col = color(theme.danger) });
             }
             // A roll draws its hits as ticks along the top edge, so the
             // count reads without selecting the step.
             const hits = instrument.stepRetrig(@intCast(row), tick);
             if (hits >= 2 and width >= 8) {
                 const span = pmax[0] - pmin[0];
+                const band = retrigBand(height, triangle or conditional);
                 for (0..@min(hits, 8)) |h| {
                     const tx = pmin[0] + span * (@as(f32, @floatFromInt(h)) + 0.5) / @as(f32, @floatFromInt(@min(hits, 8)));
                     draw_list.addLine(.{
-                        .p1 = .{ tx, pmin[1] + 2 },
-                        .p2 = .{ tx, pmin[1] + 6 },
-                        .col = color(theme.fg0),
+                        .p1 = .{ tx, pmin[1] + band[0] },
+                        .p2 = .{ tx, pmin[1] + band[1] },
+                        .col = color(ink),
                         .thickness = 1,
                     });
                 }
@@ -322,17 +441,18 @@ pub fn draw(
         }
     }
 
+    draw_list.popClipRect();
+
     // Drawn after the hits, not before: a row that loops on its own shorter
     // length keeps its parked steps editable, but they never fire, so the
     // shade has to sit over them (`DrumMachine.pad_len`/`Slicer.slice_len` -
     // each machine names its own accessor for its own row).
     for (row_start..row_end, 0..) |row, display_row| {
         const len = if (kind == .drum)
-            instrument.padSteps(@intCast(row), @intCast(storage_step_count)) / stride
+            instrument.padSteps(@intCast(row), @intCast(storage_step_count))
         else
-            instrument.sliceSteps(@intCast(row), @intCast(storage_step_count)) / stride;
-        if (len >= first_cell + step_count) continue;
-        const x = grid_x + @as(f32, @floatFromInt(len -| first_cell)) * cell_w;
+            instrument.sliceSteps(@intCast(row), @intCast(storage_step_count));
+        const x = grid_x + (loopBoundary(len, first_tick, last_tick, tick_w) orelse continue);
         const y = grid_y + @as(f32, @floatFromInt(display_row)) * row_h;
         draw_list.addRectFilled(.{
             .pmin = .{ x, y },
@@ -347,7 +467,7 @@ pub fn draw(
         });
     }
 
-    if (row_count > 0) {
+    {
         const display_row = cursor_row - row_start;
         const x = grid_x + @as(f32, @floatFromInt(cursor_step)) * cell_w;
         const y = grid_y + @as(f32, @floatFromInt(display_row)) * row_h;
@@ -359,7 +479,7 @@ pub fn draw(
         widgets.focusRect(draw_list, .{ x + 1, y + 1 }, .{ x + cell_w - 1, y + row_h - 1 }, 0, theme.focus);
     }
 
-    if (hovered and mouse[1] >= grid_y and row_count > 0) {
+    if (hovered and mouse[1] >= grid_y) {
         // Clamp to the rows actually on this page - the last page can be
         // partial, and a click below it must not edit an invisible row.
         const display_row = @min(row_end - row_start - 1, @as(usize, @intFromFloat((mouse[1] - grid_y) / row_h)));
@@ -382,12 +502,10 @@ pub fn draw(
             draw_list.addRect(.{ .pmin = .{ x + 1, y + 1 }, .pmax = .{ x + cell_w - 1, y + row_h - 1 }, .col = color(theme.fg3), .thickness = 1 });
             const step_t: u16 = @intCast(step * stride);
 
-            const fine_step: u16 = @intCast(@min(
-                storage_step_count - 1,
-                first_tick + @as(usize, @intFromFloat((mouse[0] - grid_x) / (cell_w / @as(f32, @floatFromInt(stride))))),
-            ));
             const lane: u8 = @intCast(row);
-            const head = shared_step_grid.covering(instrument.midi[row], fine_step);
+            const head = hovered_head;
+            const resize = hovered_edge or zgui.isKeyDown(.mod_ctrl);
+            if (head != null and resize) zgui.setMouseCursor(.resize_ew);
             if (style.wheel_delta != 0 and zgui.isKeyDown(.mod_alt) and head != null) {
                 style.wheel_consumed = true;
                 cursor.* = .{ lane, head.? };
@@ -414,9 +532,6 @@ pub fn draw(
                 } else if (zgui.isKeyDown(.mod_shift)) {
                     paint_state.* = true;
                 } else if (head) |h| {
-                    const len = instrument.midi[row][h].?.duration_steps;
-                    const edge = grid_x + @as(f32, @floatFromInt(@as(usize, h) + len - first_tick)) * tick_w;
-                    const resize = zgui.isKeyDown(.mod_ctrl) or mouse[0] >= edge - @min(7, tick_w * @as(f32, @floatFromInt(len)) * 0.3);
                     cursor.* = .{ lane, h };
                     app.core.grid_note_drag = .{ .lane = lane, .start = h, .undo_pending = true, .move_offset = if (resize) null else @as(i32, step_t) - h };
                 } else {
