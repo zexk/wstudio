@@ -144,6 +144,16 @@ fn sectionColumns(available: f32, gap: f32, min_w: f32, count: usize) usize {
     return @min(count, @as(usize, @intFromFloat(@max(1, @floor((available + gap) / (min_w + gap))))));
 }
 
+test "GUI sampler rate covers the full modulation range" {
+    var pad: ws.dsp.Pad = .{ .samples = &.{} };
+    const target: Target = .{ .pad = .{ .pad = &pad, .track = 0, .kind = .drum, .index = 0, .sample_rate = 48_000 } };
+    const range = paramRange(target, 15);
+    ws.dsp.pad.setParamAbsolute(&pad, 15, 0);
+    try std.testing.expectEqual(pad.mod_rate_hz, range[0]);
+    ws.dsp.pad.setParamAbsolute(&pad, 15, 100);
+    try std.testing.expectEqual(pad.mod_rate_hz, range[1]);
+}
+
 test "sampler sections add columns as space becomes available" {
     try std.testing.expectEqual(@as(usize, 1), sectionColumns(439, 10, 220, 5));
     try std.testing.expectEqual(@as(usize, 2), sectionColumns(660, 10, 220, 5));
@@ -394,11 +404,12 @@ fn drawPadEmptyState(app: anytype, title: []const u8, explanation: []const u8) v
 // Slider bounds come from the dsp-side spec table so they can never drift
 // from what setParamAbsolute actually clamps to. The shared pad ids are the
 // same params the standalone sampler routes to dsp/pad.zig, so one table
-// covers both targets; root note is the only continuous id outside it.
+// covers both targets. Root note and modulation rate are not automatable.
 fn paramRange(target: Target, id: u8) [2]f32 {
     if (id == 3 or id == 4 or id == 6 or id == 10 or id == 11)
         return .{ 0, @max(target.durationSeconds(), 0.001) };
     if (ws.dsp.Sampler.findAutomatableParam(id)) |param| return param.range;
+    if (id == ws.dsp.pad.mod_rate_id) return ws.dsp.pad.mod_rate_range;
     if (id == ws.dsp.Sampler.root_note_id) return .{ 0, 127 };
     return .{ 0, 1 };
 }
