@@ -4034,21 +4034,16 @@ pub const App = struct {
                     self.recording_punch_end_bar = if (self.punch_enabled) self.session.project.loop_end_bar else null;
                     self.recording_loop_start_bar = if (!self.punch_enabled and self.session.project.loop_enabled) self.session.project.loop_start_bar else null;
                     self.recording_loop_end_bar = if (self.recording_loop_start_bar != null) self.session.project.loop_end_bar else null;
-                    if (self.punch_enabled) {
-                        _ = self.session.engine.send(.{ .set_loop = .{
-                            .enabled = false,
-                            .start_frames = self.session.project.frameAtBar(self.session.project.loop_start_bar),
-                            .end_frames = self.session.project.frameAtBar(self.session.project.loop_end_bar),
-                        } });
-                    } else if (self.recording_loop_start_bar) |start_bar| {
+                    if (self.recording_loop_start_bar) |start_bar| {
                         _ = self.session.engine.send(.{ .seek_frames = self.session.project.frameAtBar(start_bar) });
                     }
-                    if (self.recording_pending_len > 0 and self.recording_resample) {
-                        while (self.session.engine.popResample()) |_| {}
-                        _ = self.session.engine.send(.{ .record_resample = .{ .bars = self.count_in_bars, .source = self.resample_source } });
-                    } else {
-                        _ = self.session.engine.send(.{ .record = self.count_in_bars });
-                    }
+                    const resample = self.recording_pending_len > 0 and self.recording_resample;
+                    if (resample) while (self.session.engine.popResample()) |_| {};
+                    _ = self.session.engine.send(.{ .record_pass = .{
+                        .bars = self.count_in_bars,
+                        .source = if (resample) self.resample_source else .off,
+                        .punch = self.punch_enabled,
+                    } });
                     if (self.count_in_bars > 0) self.setStatus("count-in...", .{});
                 } else {
                     if (snap.playing) self.apiStop() else self.apiPlay();

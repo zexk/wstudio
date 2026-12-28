@@ -142,8 +142,8 @@ pub const Command = union(enum) {
     /// playback immediately. See Engine.firePreRoll and
     /// `wstudio.o.count_in_bars`.
     record: u8,
-    /// Arm the tap and start the transport in the same callback.
-    record_resample: struct { bars: u8, source: ResampleSource },
+    /// Apply capture and punch settings at the same time as the count-in.
+    record_pass: struct { bars: u8, source: ResampleSource, punch: bool = false },
     /// Clears the master bus's integrated-LUFS accumulator so a fresh
     /// loudness measurement starts from this point (momentary/short-term
     /// keep reading through it). See `LoudnessMeter.resetIntegrated`.
@@ -489,6 +489,8 @@ pub const Engine = struct {
     transport: Transport,
     commands: Spsc(Command, 256) = .{},
     requested_loop: ?LoopRegion = null,
+    /// Punch playback runs past B. Loop edits still apply on stop.
+    loop_after_punch: ?bool = null,
     /// `Spsc` is single-producer only, but the control/UI thread isn't the
     /// only one calling `send` - a live MIDI input device dispatches from
     /// its own reader thread (see `MidiIn.dispatch`/`sendMidi` below). A
@@ -1674,6 +1676,8 @@ pub const Engine = struct {
             .play => self.transport.play(),
             .stop => {
                 self.transport.stop();
+                if (self.loop_after_punch) |enabled| self.transport.loop_enabled = enabled;
+                self.loop_after_punch = null;
                 self.resample_source = .off;
                 self.pre_roll_frames_remaining = 0; // cancel an in-flight count-in too
             },
@@ -1772,7 +1776,10 @@ pub const Engine = struct {
                 self.groups[c.group].soloed = c.soloed;
             },
             .set_loop => |c| {
-                self.transport.loop_enabled = c.enabled;
+                if (self.loop_after_punch != null)
+                    self.loop_after_punch = c.enabled
+                else
+                    self.transport.loop_enabled = c.enabled;
                 self.transport.loop_start_frames = c.start_frames;
                 self.transport.loop_end_frames = c.end_frames;
             },
@@ -1784,9 +1791,13 @@ pub const Engine = struct {
                 self.limiter.ceiling = v.ceiling;
                 self.limiter.release_ms = v.release_ms;
             },
-            .record, .record_resample => {
-                const bars = if (cmd == .record) cmd.record else cmd.record_resample.bars;
-                self.resample_source = if (cmd == .record) .off else cmd.record_resample.source;
+            .record, .record_pass => {
+                const bars = if (cmd == .record) cmd.record else cmd.record_pass.bars;
+                self.resample_source = if (cmd == .record) .off else cmd.record_pass.source;
+                if (cmd == .record_pass and cmd.record_pass.punch and self.loop_after_punch == null) {
+                    self.loop_after_punch = self.transport.loop_enabled;
+                    self.transport.loop_enabled = false;
+                }
                 if (bars == 0) {
                     self.transport.play();
                 } else {
@@ -4025,7 +4036,7 @@ test "resample follows a track through queued and active graph edits" {
     engine.applyInsertTrack(0, 0, 1, 0, false);
     engine.applyInsertTrack(1, 1, 1, 0, false);
     engine.setTrackChain(0, &.{impulse.device()});
-    try std.testing.expect(engine.send(.{ .record_resample = .{ .source = .{ .track = 0 }, .bars = 0 } }));
+    try std.testing.expect(engine.send(.{ .record_pass = .{ .source = .{ .track = 0 }, .bars = 0 } }));
     try std.testing.expect(engine.send(.{ .set_track_gain = .{ .track = 0, .gain = 0.5 } }));
     var out: [8]Sample = undefined;
     engine.swapTracks(0, 1);
@@ -4046,7 +4057,7 @@ test "resample detaches a deleted group before its slot is reused" {
     const engine = try testEngine();
     defer destroyTestEngine(engine);
     engine.setGroupChainState(0, true, &.{}, &.{});
-    try std.testing.expect(engine.send(.{ .record_resample = .{ .source = .{ .group = 0 }, .bars = 0 } }));
+    try std.testing.expect(engine.send(.{ .record_pass = .{ .source = .{ .group = 0 }, .bars = 0 } }));
     engine.setGroupChainState(0, false, &.{}, &.{});
     engine.setGroupChainState(0, true, &.{}, &.{});
     var out: [8]Sample = undefined;

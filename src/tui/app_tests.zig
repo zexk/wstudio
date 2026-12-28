@@ -1258,6 +1258,9 @@ test "API stop cancels a queued or running count-in and restores the punch loop"
             engine.process(&out);
             try std.testing.expect(engine.uiSnapshot().pre_rolling);
             try std.testing.expect(!engine.transport.loop_enabled);
+            try std.testing.expect(app.apiSetTempo(60));
+            engine.process(&out);
+            try std.testing.expect(!engine.transport.loop_enabled);
         }
         try std.testing.expectEqual(1, app.recording_pending_len);
         app.apiStop();
@@ -1267,6 +1270,7 @@ test "API stop cancels a queued or running count-in and restores the punch loop"
         try std.testing.expect(app.recording_punch_start_bar == null);
         try std.testing.expect(app.recording_punch_end_bar == null);
         try std.testing.expect(engine.transport.loop_enabled);
+        try std.testing.expectEqual(app.session.project.frameAtBar(2), engine.transport.loop_end_frames);
         app.apiPlay();
         engine.process(&out);
         app.tick(1);
