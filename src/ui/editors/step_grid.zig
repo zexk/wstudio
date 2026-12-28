@@ -402,10 +402,9 @@ test "unit resize clamps large count prefixes and floors at one unit" {
 }
 
 /// Copy the drum or slicer grid into the arrangement stamp it was opened on
-/// (see `App.stamp_link`). Runs every `App.tick` rather than after each edit
-/// because grid edits arrive from keys, mouse, commands and undo alike; a
-/// stamp is at most a few thousand steps, so the compare is cheap. Drops the
-/// link once the grid moves to another pattern or the stamp is gone.
+/// (see `App.stamp_link`). Runs after key dispatch and on each tick for
+/// edits from other sources. Drops the link once the grid moves to another
+/// pattern or the stamp is gone.
 pub fn syncLinkedStamp(app: anytype) void {
     const link = app.stamp_link orelse return;
     const track = switch (app.view) {

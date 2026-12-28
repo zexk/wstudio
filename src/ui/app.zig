@@ -2234,6 +2234,8 @@ pub const App = struct {
 
     fn handleKeyBuiltin(self: *App, key_in: modal_mod.Key, now_ns: i96) void {
         self.now_ns = now_ns;
+        // A second key can close the grid or save before the next tick.
+        defer step_grid.syncLinkedStamp(self);
         if (key_in == .ctrl_c) {
             if (self.modal.mode == .command or self.modal.mode == .search) {
                 self.applyAction(self.modal.handle(key_in), now_ns);

@@ -4763,6 +4763,26 @@ test "arrangement e on an empty bar starts a new linked phrase" {
     try std.testing.expect(lane.clipAt(0).?.content.melodic.notes[0].pitch != 64);
 }
 
+test "linked step stamp keeps the last edit when exiting before the next tick" {
+    var app = try arrangementApp();
+    defer app.deinit();
+    app.cursor = 2;
+    try app.session.stampClip(2, 0);
+    typeKeys(&app, "e");
+    app.drum_cursor = .{ 0, 0 };
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
+    const active = app.drumMachine().stepActive(0, 0);
+    app.handleKey(.enter, 0);
+    if (app.drum_stamp) app.handleKey(.escape, 0);
+    app.handleKey(.escape, 0);
+    try std.testing.expectEqual(AppView.tracks, app.view);
+    app.tick(0);
+    const stamp = &app.session.arrangement.lane(2).?.clipAt(0).?.content.drum;
+    try std.testing.expectEqual(!active, stamp.midi[0][0] != null);
+    try expectUndoRedo(&app, before);
+}
+
 test "linked step stamp undo and redo survive reopening the live grid" {
     var app = try slicerGridApp();
     defer app.deinit();
