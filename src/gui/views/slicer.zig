@@ -83,9 +83,9 @@ fn drawEmptyState(app: anytype) void {
 fn drawSliceState(app: anytype, slicer: *const ws.dsp.Slicer) void {
     if (slicer.slice_count == 0) {
         zgui.alignTextToFramePadding();
-        zgui.textDisabled("No slices", .{});
+        zgui.textColored(theme.fg2, "No slices", .{});
         zgui.sameLine(.{ .spacing = 12 });
-        if (zgui.button("8 equal slices", .{})) commands.run(&app.core, "slice 8");
+        if (zgui.button("Make 8 equal slices", .{})) commands.run(&app.core, "slice 8");
         zgui.sameLine(.{ .spacing = 6 });
         if (zgui.button("Detect transients", .{})) commands.run(&app.core, "chop");
         return;

@@ -35,6 +35,23 @@ pub const bank_h: f32 = min_row_h * shared_step_grid.rows_per_bank + ruler_h;
 
 const CellRange = struct { first: usize, count: usize };
 
+// Page in whole banks, as in the TUI. A loaded sample with no cuts has
+// no rows yet, so it has no ruler or painting targets either.
+fn visibleRowRange(total: usize, cursor: usize, height: f32) ?CellRange {
+    if (total == 0) return null;
+    const bank_height = min_row_h * shared_step_grid.rows_per_bank;
+    const banks: usize = @intFromFloat(@max(1, @floor((height - ruler_h) / bank_height)));
+    const first = shared_step_grid.bankWindow(cursor, banks);
+    return .{ .first = first, .count = @min(total - first, banks * shared_step_grid.rows_per_bank) };
+}
+
+test "GUI step grid has no bank until the first cut and keeps partial banks visible" {
+    try std.testing.expectEqual(null, visibleRowRange(0, 0, bank_h));
+    try std.testing.expectEqualDeep(CellRange{ .first = 0, .count = 1 }, visibleRowRange(1, 0, bank_h).?);
+    try std.testing.expectEqualDeep(CellRange{ .first = 8, .count = 2 }, visibleRowRange(10, 9, bank_h).?);
+    try std.testing.expectEqualDeep(CellRange{ .first = 0, .count = 10 }, visibleRowRange(10, 9, 2 * bank_h).?);
+}
+
 fn loopBoundary(len: usize, first_tick: usize, last_tick: usize, tick_w: f32) ?f32 {
     if (len >= last_tick) return null;
     return @as(f32, @floatFromInt(len -| first_tick)) * tick_w;
@@ -135,23 +152,21 @@ pub fn draw(
     }
     const snap = if (kind == .drum) app.core.drum_grid else app.core.slicer_grid;
     widgets.noteGridControls(&app.core, snap.label(), false);
-    zgui.sameLine(.{ .spacing = 16 });
-    widgets.hoverHelp("Drag to draw or move, drag an edge to resize, shift-drag to paint, right-click to erase");
+    if (total_rows != 0) {
+        zgui.sameLine(.{ .spacing = 16 });
+        widgets.hoverHelp("Drag to draw or move, drag an edge to resize, shift-drag to paint, right-click to erase");
+    }
     const available = zgui.getContentRegionAvail();
-    // Page in whole banks, like the TUI grids (see editors/step_grid.zig's
-    // `bankWindow`): how many fit is a pixel budget here rather than a row
-    // budget, but the window still starts on a bank boundary so the pads a
-    // page shows line up with the banks the rest of the UI names.
-    const banks_fit: usize = @intFromFloat(@max(1, @floor((available[1] - ruler_h) / min_row_h)) / @as(f32, @floatFromInt(shared_step_grid.rows_per_bank)));
-    const row_start = shared_step_grid.bankWindow(cursor_row, banks_fit);
-    const row_end = @min(total_rows, row_start + @max(1, banks_fit) * shared_step_grid.rows_per_bank);
-    const row_count = row_end - row_start;
-    const row_h: f32 = if (row_count == 0)
-        min_row_h
-    else
-        std.math.clamp((available[1] - ruler_h) / @as(f32, @floatFromInt(row_count)), min_row_h, if (kind == .drum) 54 else 44);
+    const bank = visibleRowRange(total_rows, cursor_row, available[1]) orelse {
+        paint_state.* = null;
+        app.core.grid_note_drag = null;
+        return;
+    };
+    const row_start = bank.first;
+    const row_end = row_start + bank.count;
+    const row_h = std.math.clamp((available[1] - ruler_h) / @as(f32, @floatFromInt(bank.count)), min_row_h, if (kind == .drum) 54 else 44);
     const canvas_w = @max(360, available[0]);
-    const canvas_h = ruler_h + row_h * @as(f32, @floatFromInt(row_count));
+    const canvas_h = ruler_h + row_h * @as(f32, @floatFromInt(bank.count));
     const origin = zgui.getCursorScreenPos();
     const id = if (kind == .drum) "drum-grid-canvas" else "slicer-grid-canvas";
     _ = zgui.invisibleButton(id, .{ .w = canvas_w, .h = canvas_h, .flags = .{ .mouse_button_left = true, .mouse_button_right = true } });
@@ -187,7 +202,7 @@ pub fn draw(
     });
     draw_list.addText(.{ origin[0] + 9, origin[1] + 5 }, color(theme.fg3), "{s} {d}-{d}  /  {d}", .{
         if (kind == .drum) "PADS" else "SLICES",
-        if (row_count == 0) 0 else row_start + 1,
+        row_start + 1,
         row_end,
         total_rows,
     });
@@ -396,7 +411,7 @@ pub fn draw(
         });
     }
 
-    if (row_count > 0) {
+    {
         const display_row = cursor_row - row_start;
         const x = grid_x + @as(f32, @floatFromInt(cursor_step)) * cell_w;
         const y = grid_y + @as(f32, @floatFromInt(display_row)) * row_h;
@@ -408,7 +423,7 @@ pub fn draw(
         widgets.focusRect(draw_list, .{ x + 1, y + 1 }, .{ x + cell_w - 1, y + row_h - 1 }, 0, theme.focus);
     }
 
-    if (hovered and mouse[1] >= grid_y and row_count > 0) {
+    if (hovered and mouse[1] >= grid_y) {
         // Clamp to the rows actually on this page - the last page can be
         // partial, and a click below it must not edit an invisible row.
         const display_row = @min(row_end - row_start - 1, @as(usize, @intFromFloat((mouse[1] - grid_y) / row_h)));
