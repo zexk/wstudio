@@ -272,6 +272,7 @@ pub fn cmdGroupAdd(app: *App, args: []const u8) void {
         }
         return;
     };
+    app.invalidateTrackRow();
     app.dirty = true;
     app.setStatus("group {d} \"{s}\" created", .{ idx + 1, name });
 }
@@ -357,6 +358,7 @@ pub fn cmdGroupDel(app: *App, args: []const u8) void {
     // silently retarget onto the new group's chain.
     app.prepareGroupDelete(idx);
     app.session.deleteGroup(idx);
+    app.invalidateTrackRow();
     app.dirty = true;
     app.setStatus("group {d} deleted", .{idx + 1});
 }
@@ -390,12 +392,14 @@ pub fn cmdTrackGroup(app: *App, args: []const u8) void {
     const track_idx = track_1 - 1;
     if (std.ascii.eqlIgnoreCase(group_str, "none")) {
         app.session.assignTrackGroup(track_idx, null);
+        app.invalidateTrackRow();
         app.dirty = true;
         app.setStatus("track {d}: ungrouped", .{track_1});
         return;
     }
     const idx = existingGroupArg(app, "track-group", group_str) orelse return;
     app.session.assignTrackGroup(track_idx, idx);
+    app.invalidateTrackRow();
     app.dirty = true;
     app.setStatus("track {d} → group {d}", .{ track_1, idx + 1 });
 }

@@ -1003,6 +1003,22 @@ test "command targets split drums retires the grid and preserves later undo" {
     try std.testing.expectEqual(@as(u16, 0), app.session.racks.items[last].pattern_player.?.note_count);
 }
 
+test "command targets group membership keeps the same selected track" {
+    var app = try testApp();
+    defer app.deinit();
+    app.tracksRowSync();
+    app.setTrackRow(1);
+    for ([_][]const u8{ "group-add", "track-group 1 1", "track-group 1 none", "track-group 1 1", "group-del 1" }) |line| {
+        commands.run(&app, line);
+        app.tracksRowSync();
+        try std.testing.expectEqual(@as(?u16, 1), app.cursorTrack());
+    }
+    app.setTrackRow(app.track_rows_len);
+    commands.run(&app, "group-add");
+    app.tracksRowSync();
+    try std.testing.expectEqual(app.track_rows_len, app.track_row);
+}
+
 test ":export-midi protects project and failed-write destinations" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
