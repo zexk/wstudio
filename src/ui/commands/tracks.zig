@@ -590,51 +590,47 @@ pub fn cmdController(app: *App, args: []const u8) void {
         listControllers(app);
         return;
     }
-    var it = std.mem.splitScalar(u8, trimmed, ' ');
+    var it = std.mem.tokenizeScalar(u8, trimmed, ' ');
     const idx = controllerArg(app, "ctrl", it.next() orelse "") orelse return;
     const slot = &app.session.project.controllers[idx];
     var c: controller_mod.Controller = slot.* orelse .{};
 
     if (it.next()) |shape_str| {
-        if (shape_str.len > 0) {
-            c.shape = std.meta.stringToEnum(lfo_mod.Shape, shape_str) orelse {
-                app.setStatus("ctrl: shape must be one of sine, triangle, saw, square", .{});
-                return;
-            };
-        }
+        c.shape = std.meta.stringToEnum(lfo_mod.Shape, shape_str) orelse {
+            app.setStatus("ctrl: shape must be one of sine, triangle, saw, square", .{});
+            return;
+        };
     }
     if (it.next()) |beats_str| {
-        if (beats_str.len > 0) {
-            const beats = parseFiniteFloat(f32, beats_str) catch {
-                app.setStatus("ctrl: bad cycle length '{s}'", .{beats_str});
-                return;
-            };
-            if (beats < 0.01 or beats > 128.0) {
-                app.setStatus("ctrl: cycle length must be 0.01-128 beats", .{});
-                return;
-            }
-            c.beats = beats;
+        const beats = parseFiniteFloat(f32, beats_str) catch {
+            app.setStatus("ctrl: bad cycle length '{s}'", .{beats_str});
+            return;
+        };
+        if (beats < 0.01 or beats > 128.0) {
+            app.setStatus("ctrl: cycle length must be 0.01-128 beats", .{});
+            return;
         }
+        c.beats = beats;
     }
     if (it.next()) |depth_str| {
-        if (depth_str.len > 0) {
-            const depth = parseFiniteFloat(f32, depth_str) catch {
-                app.setStatus("ctrl: bad depth '{s}'", .{depth_str});
-                return;
-            };
-            c.depth = std.math.clamp(depth, 0.0, 1.0);
-        }
+        const depth = parseFiniteFloat(f32, depth_str) catch {
+            app.setStatus("ctrl: bad depth '{s}'", .{depth_str});
+            return;
+        };
+        c.depth = std.math.clamp(depth, 0.0, 1.0);
     }
     if (it.next()) |phase_str| {
-        if (phase_str.len > 0) {
-            const phase = parseFiniteFloat(f32, phase_str) catch {
-                app.setStatus("ctrl: bad phase '{s}'", .{phase_str});
-                return;
-            };
-            c.phase = std.math.clamp(phase, 0.0, 1.0);
-        }
+        const phase = parseFiniteFloat(f32, phase_str) catch {
+            app.setStatus("ctrl: bad phase '{s}'", .{phase_str});
+            return;
+        };
+        c.phase = std.math.clamp(phase, 0.0, 1.0);
     }
 
+    if (it.next() != null) {
+        app.setStatus("usage: :ctrl <n> [shape] [beats] [depth] [phase]", .{});
+        return;
+    }
     slot.* = c;
     app.session.syncModulation();
     app.dirty = true;

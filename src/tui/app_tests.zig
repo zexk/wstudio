@@ -923,6 +923,19 @@ test "argument audit checks both SoundFont preset spellings" {
     }
 }
 
+test "argument audit controller settings ignore padding and reject extra fields" {
+    var app = try testApp();
+    defer app.deinit();
+    commands.run(&app, "ctrl 1 sine 2 0.8 0.5 extra");
+    try std.testing.expect(app.session.project.controllers[0] == null);
+    commands.run(&app, "ctrl 1   triangle  4 0.75   0.25");
+    const ctrl = app.session.project.controllers[0].?;
+    try std.testing.expectEqual(.triangle, ctrl.shape);
+    try std.testing.expectEqual(@as(f32, 4), ctrl.beats);
+    try std.testing.expectEqual(@as(f32, 0.75), ctrl.depth);
+    try std.testing.expectEqual(@as(f32, 0.25), ctrl.phase);
+}
+
 test ":export-midi protects project and failed-write destinations" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
