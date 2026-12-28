@@ -14,7 +14,10 @@ pub fn rgb(value: u24) [4]f32 {
 }
 
 pub fn color(rgba: [4]f32) u32 {
-    return zgui.colorConvertFloat4ToU32(rgba);
+    // Draw-list primitives bypass ImGui's disabled and group opacity.
+    var tinted = rgba;
+    tinted[3] *= zgui.getStyle().alpha;
+    return zgui.colorConvertFloat4ToU32(tinted);
 }
 
 pub const Palette = struct {
