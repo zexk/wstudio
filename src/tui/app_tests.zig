@@ -7343,7 +7343,10 @@ test "tempo and meter point commands update project and transport maps" {
     var app = try testApp();
     defer app.deinit();
     commands.run(&app, "tempo-point 4 60 ramp");
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
     commands.run(&app, "tempo-point 8 120 step");
+    try expectUndoRedo(&app, before);
     commands.run(&app, "meter-point 8 6/8");
     var block: [512]ws.types.Sample = undefined;
     app.session.engine.process(&block);
@@ -10094,8 +10097,11 @@ test "t taps the tempo from the average interval; a long gap restarts it" {
     const after_timeout = tap_ns * 2 + 3 * std.time.ns_per_s;
     app.handleKey(.{ .char = 't' }, after_timeout);
     try std.testing.expectApproxEqAbs(@as(f64, 120.0), app.session.project.tempo_bpm, 0.5);
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
     app.handleKey(.{ .char = 't' }, after_timeout + std.time.ns_per_s);
     try std.testing.expectApproxEqAbs(@as(f64, 60.0), app.session.project.tempo_bpm, 0.5);
+    try expectUndoRedo(&app, before);
 }
 
 test "Tab completes an unambiguous mnemonic command name and adds a trailing space" {
@@ -14027,6 +14033,45 @@ fn expectUndoRedo(app: *App, before: []const u8) !void {
     try expectSavedProject(app, before);
     history.doRedo(app);
     try expectSavedProject(app, edited);
+}
+
+fn expectTransportMap(app: *App) !void {
+    processEdits(app);
+    const project = &app.session.project;
+    const transport = &app.session.engine.transport;
+    try std.testing.expectEqual(project.tempo_bpm, transport.tempo_bpm);
+    try std.testing.expectEqual(project.beats_per_bar, transport.time_signature.beats_per_bar);
+    try std.testing.expectEqual(project.meter_denominator, transport.time_signature.beat_unit);
+    try std.testing.expectEqualDeep(@as([]const ws.time_map.TempoPoint, project.tempo_points.items), transport.tempoPoints());
+    try std.testing.expectEqualDeep(@as([]const ws.time_map.MeterPoint, project.meter_points.items), transport.meterPoints());
+}
+
+test "tempo and meter edits undo and redo the project and transport together" {
+    var app = try testApp();
+    defer app.deinit();
+    for ([_][]const u8{
+        "bpm 138.125",               "signature 7/8",
+        "tempo-point 3.75 180 ramp", "meter-point 4 5/16",
+        "tempo-point 1 77",          "meter-point 1 3/8",
+        "tempo-point 3.75 104",      "meter-point 4 11/16",
+    }) |command| {
+        const before = try savedProject(&app);
+        defer std.testing.allocator.free(before);
+        commands.run(&app, command);
+        try expectTransportMap(&app);
+        const edited = try savedProject(&app);
+        defer std.testing.allocator.free(edited);
+        try std.testing.expect(!std.mem.eql(u8, before, edited));
+        history.doUndo(&app);
+        try expectTransportMap(&app);
+        try expectSavedProject(&app, before);
+        history.doRedo(&app);
+        try expectTransportMap(&app);
+        try expectSavedProject(&app, edited);
+    }
+    const count = app.history.undo_stack.items.len;
+    for ([_][]const u8{ "bpm 0", "signature 0", "tempo-point 3 2", "meter-point 2 3/5" }) |bad| commands.run(&app, bad);
+    try std.testing.expectEqual(count, app.history.undo_stack.items.len);
 }
 
 test "undo restores the project byte for byte" {

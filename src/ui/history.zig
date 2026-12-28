@@ -380,6 +380,23 @@ fn dupeSections(app: *App) ?[]ws.Section {
     return sections;
 }
 
+pub fn captureTempo(app: *App) ?undo_mod.Entry {
+    const p = &app.session.project;
+    return .{ .tempo = .{
+        .bpm = p.tempo_bpm,
+        .points = p.tempo_points.clone(app.allocator) catch return null,
+    } };
+}
+
+pub fn captureMeter(app: *App) ?undo_mod.Entry {
+    const p = &app.session.project;
+    return .{ .meter = .{
+        .numerator = p.beats_per_bar,
+        .denominator = p.meter_denominator,
+        .points = p.meter_points.clone(app.allocator) catch return null,
+    } };
+}
+
 /// Pre-edit wrapper for `:section` / `:section-del` and their Lua twins.
 pub fn recordSections(app: *App) void {
     push(app, if (dupeSections(app)) |sections| .{ .sections = sections } else null);
@@ -918,6 +935,28 @@ fn applyEntry(app: *App, entry: undo_mod.Entry) ?undo_mod.Entry {
             var owned = ml.lanes;
             owned.deinit(app.allocator);
             restoreSections(app, ml.sections);
+            if (app.session.song_mode) app.session.rebuildSongData();
+            return displaced;
+        },
+        .tempo => {
+            var displaced = entry;
+            const p = &app.session.project;
+            std.mem.swap(f64, &p.tempo_bpm, &displaced.tempo.bpm);
+            std.mem.swap(@TypeOf(p.tempo_points), &p.tempo_points, &displaced.tempo.points);
+            app.session.syncTempoMap();
+            return displaced;
+        },
+        .meter => {
+            var displaced = entry;
+            const p = &app.session.project;
+            std.mem.swap(u8, &p.beats_per_bar, &displaced.meter.numerator);
+            std.mem.swap(u8, &p.meter_denominator, &displaced.meter.denominator);
+            std.mem.swap(@TypeOf(p.meter_points), &p.meter_points, &displaced.meter.points);
+            _ = app.session.engine.send(.{ .set_time_signature = p.beats_per_bar });
+            _ = app.session.engine.send(.{ .set_meter_denominator = p.meter_denominator });
+            _ = app.session.engine.send(.reset_meter_map);
+            for (p.meter_points.items) |point| _ = app.session.engine.send(.{ .set_meter_point = point });
+            app.session.syncLoop();
             if (app.session.song_mode) app.session.rebuildSongData();
             return displaced;
         },

@@ -1542,8 +1542,12 @@ pub const Session = struct {
         self.project.tempo_bpm = bpm;
         self.project.tempo_points.clearRetainingCapacity();
         self.project.tempo_points.appendSliceAssumeCapacity(points);
-        _ = self.engine.send(.{ .reset_tempo_map = bpm });
-        for (points) |point| _ = self.engine.send(.{ .set_tempo_point = point });
+        self.syncTempoMap();
+    }
+
+    pub fn syncTempoMap(self: *Session) void {
+        _ = self.engine.send(.{ .reset_tempo_map = self.project.tempo_bpm });
+        for (self.project.tempo_points.items) |point| _ = self.engine.send(.{ .set_tempo_point = point });
         self.syncLoop();
         if (self.song_mode) self.rebuildSongData();
     }

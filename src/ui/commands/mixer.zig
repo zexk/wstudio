@@ -682,12 +682,7 @@ pub fn cmdBpm(app: *App, args: []const u8) void {
         app.setStatus("bpm: must be between 20 and 400", .{});
         return;
     }
-    app.session.project.tempo_bpm = bpm;
-    _ = app.session.engine.send(.{ .set_tempo = bpm });
-    if (app.session.song_mode) app.session.rebuildSongData();
-    // The loop region is stored in bars; its frame mirror just moved.
-    app.session.syncLoop();
-    app.dirty = true;
+    _ = app.apiSetTempo(bpm);
     app.setStatus("bpm: {d:.1}", .{bpm});
 }
 
@@ -717,6 +712,8 @@ pub fn cmdSig(app: *App, args: []const u8) void {
         app.setStatus("sig: numerator 1-32; denominator 1, 2, 4, 8, 16, or 32", .{});
         return;
     }
+    if (app.session.project.beats_per_bar != n or app.session.project.meter_denominator != denominator)
+        history.push(app, history.captureMeter(app));
     app.session.project.beats_per_bar = n;
     app.session.project.meter_denominator = denominator;
     _ = app.session.engine.send(.{ .set_time_signature = n });
@@ -745,10 +742,13 @@ pub fn cmdTempoPoint(app: *App, args: []const u8) void {
         return;
     }
     const point: ws.time_map.TempoPoint = .{ .beat = beat, .bpm = bpm, .ramp_to_next = std.mem.eql(u8, shape, "ramp") };
+    var before = history.captureTempo(app);
     app.session.project.setTempoPoint(point) catch {
+        if (before) |*entry| entry.deinit(app.allocator);
         app.setStatus("tempo-point: beat >= 0, BPM 20-400, max 64 points", .{});
         return;
     };
+    history.push(app, before);
     _ = app.session.engine.send(.{ .set_tempo_point = point });
     if (app.session.song_mode) app.session.rebuildSongData();
     app.session.syncLoop();
@@ -781,10 +781,13 @@ pub fn cmdMeterPoint(app: *App, args: []const u8) void {
         return;
     }
     const point: ws.time_map.MeterPoint = .{ .beat = beat, .numerator = numerator, .denominator = denominator };
+    var before = history.captureMeter(app);
     app.session.project.setMeterPoint(point) catch {
+        if (before) |*entry| entry.deinit(app.allocator);
         app.setStatus("meter-point: invalid meter or max 64 points", .{});
         return;
     };
+    history.push(app, before);
     _ = app.session.engine.send(.{ .set_meter_point = point });
     app.session.syncLoop();
     app.dirty = true;

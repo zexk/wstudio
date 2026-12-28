@@ -116,8 +116,10 @@ pub fn apiCurrentTrack(self: *App) ?usize {
 /// False when out of the :bpm command's 20-400 range (or not finite).
 pub fn apiSetTempo(self: *App, bpm: f64) bool {
     if (!std.math.isFinite(bpm) or bpm < 20.0 or bpm > 400.0) return false;
+    if (self.session.project.tempo_bpm != bpm) history.push(self, history.captureTempo(self));
     self.session.project.tempo_bpm = bpm;
     _ = self.session.engine.send(.{ .set_tempo = bpm });
+    if (self.session.song_mode) self.session.rebuildSongData();
     // The loop region is stored in bars; its frame mirror just moved.
     self.session.syncLoop();
     self.dirty = true;
