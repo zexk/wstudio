@@ -138,6 +138,14 @@ fn lineRoom() f32 {
     return right - zgui.getItemRectMax()[0];
 }
 
+/// SameLine goes back to the top of the taller title. Carry the preceding
+/// body text's baseline through the search term and match count.
+fn besideText(spacing: f32) void {
+    const y = zgui.getItemRectMin()[1];
+    zgui.sameLine(.{ .spacing = spacing });
+    zgui.setCursorScreenPos(.{ zgui.getCursorScreenPos()[0], y });
+}
+
 fn headerFits(room: f32, gap: f32, text_w: f32, count_w: ?f32) bool {
     const extra = if (count_w) |w| style.space_sm + w else 0;
     return gap + text_w + extra <= room;
@@ -160,11 +168,11 @@ pub fn searchLabel(filter: []const u8, count: ?usize, beside_title: bool) void {
     const count_w = if (count != null) zgui.calcTextSize(matches, .{})[0] else null;
     const text_w = zgui.calcTextSize(prefix, .{})[0] + zgui.calcTextSize(filter, .{})[0];
     if (headerFits(lineRoom(), style.space_md, text_w, count_w)) {
-        if (beside_title) widgets.besideTitle(style.space_md) else zgui.sameLine(.{ .spacing = style.space_md });
+        if (beside_title) widgets.besideTitle(style.space_md) else besideText(style.space_md);
     }
     zgui.textColored(theme.focus, "{s}{s}", .{ prefix, filter });
     if (count_w) |w| {
-        if (headerFits(lineRoom(), style.space_sm, w, null)) zgui.sameLine(.{ .spacing = style.space_sm });
+        if (headerFits(lineRoom(), style.space_sm, w, null)) besideText(style.space_sm);
         zgui.textColored(theme.fg2, "{s}", .{matches});
     }
 }
