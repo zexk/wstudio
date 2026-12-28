@@ -109,8 +109,7 @@ fn recallNext(modal: *modal_mod.ModalInput, history: []const []const u8, pos: *u
 }
 
 /// Tab-completes the command name (before the first space), or - for a
-/// handful of commands whose values come from a small fixed set - the
-/// first argument token after it. Requires the cursor to be at the end
+/// commands with a known set of values - the argument after it. Requires the cursor to be at the end
 /// of the buffer: completing a token with more already typed after it
 /// has no obvious insertion point, so mid-line Tab is a no-op.
 pub fn completeCommand(self: *App, direction: i32) void {
@@ -138,21 +137,22 @@ pub fn completeCommand(self: *App, direction: i32) void {
 
 /// Tab-completes the argument after `buf[0..name_end]` against a small
 /// fixed value set - drum-kit/synth-preset names, and short command
-/// keywords such as metronome on/off or take next/prev. Only fires for the
-/// *first* argument token (a trailing space means a second argument is
-/// being typed, which has no fixed candidate list here); every other
-/// command's arguments (track numbers, dB values, paths, ...) aren't
-/// completable from a fixed list, so this is a no-op for those.
+/// keywords such as metronome on/off or take next/prev. Preset and kit
+/// names can contain spaces.
 pub fn completeArgument(self: *App, buf: []const u8, name_end: usize, direction: i32) void {
     const name = buf[0..name_end];
     const arg = buf[name_end + 1 ..];
-    if (std.mem.indexOfScalar(u8, arg, ' ') != null) return;
-
-    var name_buf: [96][]const u8 = undefined;
+    var name_buf: [cmds_cap][]const u8 = undefined;
     const active = commands_load.activeScope(self);
     if (std.mem.eql(u8, name, "drum-kit") or (std.mem.eql(u8, name, "preset") and active == .drum)) {
         var n: usize = 0;
+        for (self.user_drum_kits.items) |kit| {
+            if (n >= name_buf.len) break;
+            name_buf[n] = kit.name;
+            n += 1;
+        }
         for (ws.dsp.drum_kit.variants) |v| {
+            if (n >= name_buf.len) break;
             name_buf[n] = v.name;
             n += 1;
         }

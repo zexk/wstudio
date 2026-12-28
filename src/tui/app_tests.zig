@@ -1171,6 +1171,29 @@ test "completion audit clips the command description on UTF-8 boundaries" {
     try std.testing.expect(std.unicode.utf8ValidateSlice(w.buffered()));
 }
 
+test "completion audit saved kits and multiword preset names" {
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var app = try appRootedAt(&tmp);
+    defer app.deinit();
+    try app.session.setInstrument(0, .drum_machine);
+    commands.run(&app, "preset-save zed kit");
+    try std.testing.expectEqual(@as(usize, 1), app.user_drum_kits.items.len);
+    typeKeys(&app, ":preset zed");
+    app.handleKey(.tab, 0);
+    try std.testing.expectEqualStrings("preset zed kit ", app.modal.cmd_buf[0..app.modal.cmd_len]);
+    app.handleKey(.escape, 0);
+    try app.session.setInstrument(0, .poly_synth);
+    for ([_][]const u8{ "zed bass", "zed bell" }) |name| {
+        try app.user_synth_presets.append(app.allocator, .{ .name = try app.allocator.dupe(u8, name), .patch = .{} });
+    }
+    typeKeys(&app, ":preset zed b");
+    app.handleKey(.tab, 0);
+    try std.testing.expectEqualStrings("preset zed bass", app.modal.cmd_buf[0..app.modal.cmd_len]);
+    app.handleKey(.tab, 0);
+    try std.testing.expectEqualStrings("preset zed bell", app.modal.cmd_buf[0..app.modal.cmd_len]);
+}
+
 test ":export-midi protects project and failed-write destinations" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
