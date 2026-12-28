@@ -16,6 +16,8 @@ const widgets = @import("widgets.zig");
 const zgui = @import("zgui");
 
 const color = gui_style.color;
+const textWidth = widgets.textWidth;
+const ellipsizeToWidth = widgets.ellipsizeToWidth;
 const theme = &gui_style.palette;
 pub const transport_height: f32 = 76;
 
@@ -240,62 +242,12 @@ fn readoutWidth(label: []const u8, value: []const u8) f32 {
     return @max(label_width, value_width);
 }
 
-/// Trim `text` to what fits in `max_width` pixels, ending in an ellipsis.
-///
-/// `measure` is a seam, not indirection for its own sake: the real one asks
-/// ImGui, which needs a live context, and the test needs to run without one.
-fn ellipsizeToWidth(text: []const u8, max_width: f32, scratch: []u8, measure: *const fn ([]const u8) f32) []const u8 {
-    if (measure(text) <= max_width) return text;
-    const ellipsis = "…";
-    if (scratch.len < ellipsis.len) return "";
-    const room = max_width - measure(ellipsis);
-
-    var it = std.unicode.Utf8Iterator{ .bytes = text, .i = 0 };
-    var len: usize = 0;
-    while (it.nextCodepointSlice()) |codepoint| {
-        if (len + codepoint.len + ellipsis.len > scratch.len) break;
-        @memcpy(scratch[len..][0..codepoint.len], codepoint);
-        if (measure(scratch[0 .. len + codepoint.len]) > room) break;
-        len += codepoint.len;
-    }
-    @memcpy(scratch[len..][0..ellipsis.len], ellipsis);
-    return scratch[0 .. len + ellipsis.len];
-}
-
 /// Width of one line of the readout value font, which is what the project
 /// title is drawn in.
 fn measureValue(text: []const u8) f32 {
     gui_style.pushFont(.heading);
     defer gui_style.popFont();
     return textWidth(text);
-}
-
-fn textWidth(text: []const u8) f32 {
-    return zgui.calcTextSize(text, .{})[0];
-}
-
-test "transport ellipsis fits the width it was given" {
-    const fake = struct {
-        // Every glyph 10 wide except the ellipsis, so the test can tell
-        // "what fits" apart from "how many characters".
-        fn measure(text: []const u8) f32 {
-            var it = std.unicode.Utf8Iterator{ .bytes = text, .i = 0 };
-            var width: f32 = 0;
-            while (it.nextCodepointSlice()) |codepoint| {
-                width += if (std.mem.eql(u8, codepoint, "…")) 5 else 10;
-            }
-            return width;
-        }
-    }.measure;
-    var buf: [32]u8 = undefined;
-    try std.testing.expectEqualStrings("demo.wsj", ellipsizeToWidth("demo.wsj", 80, &buf, fake));
-    try std.testing.expectEqualStrings("demo.wsj", ellipsizeToWidth("demo.wsj", 200, &buf, fake));
-    // 35px holds three 10px glyphs and the 5px ellipsis exactly.
-    try std.testing.expectEqualStrings("dém…", ellipsizeToWidth("démo.wsj", 35, &buf, fake));
-    try std.testing.expectEqualStrings("…", ellipsizeToWidth("demo.wsj", 5, &buf, fake));
-    // Narrower than the ellipsis alone: it is still the honest answer, and
-    // the caller has already reserved the slot.
-    try std.testing.expectEqualStrings("…", ellipsizeToWidth("demo.wsj", 1, &buf, fake));
 }
 
 /// `drawLevelMeters`'s on-screen width: the fixed meter-bar width

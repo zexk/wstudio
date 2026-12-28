@@ -314,6 +314,65 @@ pub fn choiceButton(label: [:0]const u8, active: bool, accent: [4]f32, args: Cho
     return clicked;
 }
 
+/// Keep a complete UTF-8 prefix, allowing room for the ellipsis. Measure
+/// in the caller's font, which may differ from the current body font.
+pub fn ellipsizeToWidth(text: []const u8, max_width: f32, scratch: []u8, measure: *const fn ([]const u8) f32) []const u8 {
+    if (format.completeUtf8Prefix(text).len == text.len and measure(text) <= max_width) return text;
+    const ellipsis = "…";
+    if (scratch.len < ellipsis.len) return "";
+    const room = max_width - measure(ellipsis);
+    var lo: usize = 0;
+    var hi = @min(text.len, scratch.len - ellipsis.len);
+    while (lo < hi) {
+        const mid = lo + (hi - lo + 1) / 2;
+        if (measure(format.completeUtf8Prefix(text[0..mid])) <= room) lo = mid else hi = mid - 1;
+    }
+    const prefix = format.completeUtf8Prefix(text[0..lo]);
+    @memcpy(scratch[0..prefix.len], prefix);
+    @memcpy(scratch[prefix.len..][0..ellipsis.len], ellipsis);
+    return scratch[0 .. prefix.len + ellipsis.len];
+}
+
+pub fn textWidth(text: []const u8) f32 {
+    return zgui.calcTextSize(text, .{})[0];
+}
+
+test "GUI ellipsis respects the glyph width and scratch buffer" {
+    const fake = struct {
+        // Every glyph 10 wide except the ellipsis, so the test can tell
+        // "what fits" apart from "how many characters".
+        fn measure(text: []const u8) f32 {
+            var it = std.unicode.Utf8Iterator{ .bytes = text, .i = 0 };
+            var width: f32 = 0;
+            while (it.nextCodepointSlice()) |codepoint| {
+                width += if (std.mem.eql(u8, codepoint, "…")) 5 else 10;
+            }
+            return width;
+        }
+    }.measure;
+    var buf: [32]u8 = undefined;
+    try std.testing.expectEqualStrings("demo.wsj", ellipsizeToWidth("demo.wsj", 80, &buf, fake));
+    try std.testing.expectEqualStrings("demo.wsj", ellipsizeToWidth("demo.wsj", 200, &buf, fake));
+    // 35px holds three 10px glyphs and the 5px ellipsis exactly.
+    try std.testing.expectEqualStrings("dém…", ellipsizeToWidth("démo.wsj", 35, &buf, fake));
+    try std.testing.expectEqualStrings("…", ellipsizeToWidth("demo.wsj", 5, &buf, fake));
+    try std.testing.expectEqualStrings("d…", ellipsizeToWidth("démo.wsj", 35, buf[0..5], fake));
+    try std.testing.expectEqualStrings("d…", ellipsizeToWidth("dé"[0..2], 35, &buf, fake));
+    try std.testing.expectEqualStrings("…", ellipsizeToWidth("\u{1D11E}"[0..3], 40, &buf, fake));
+    // Narrower than the ellipsis alone: it is still the honest answer, and
+    // the caller has already reserved the slot.
+    try std.testing.expectEqualStrings("…", ellipsizeToWidth("demo.wsj", 1, &buf, fake));
+}
+
+fn fullLabelTooltip(lines: []const []const u8) void {
+    if (!zgui.isItemHovered(.{ .for_tooltip = true })) return;
+    _ = zgui.beginTooltip();
+    zgui.pushTextWrapPos(30 * zgui.getFontSize());
+    for (lines) |line| zgui.textUnformatted(line);
+    zgui.popTextWrapPos();
+    zgui.endTooltip();
+}
+
 /// A `choiceButton` with two centred lines, for banks of pads, slices and
 /// bands: ImGui centres a two-line label as one block and leaves its lines
 /// flush left. `id` is the button's label, so it starts with "##".
@@ -326,12 +385,17 @@ pub fn choiceButtonLines(id: [:0]const u8, lines: [2][]const u8, active: bool, a
     const line_h = zgui.getTextLineHeight();
     var y = @floor((min[1] + max[1]) * 0.5) - line_h;
     draw_list.pushClipRect(.{ .pmin = .{ min[0] + gui_style.space_xs, min[1] }, .pmax = .{ max[0] - gui_style.space_xs, max[1] }, .intersect_with_current = true });
+    var clipped = false;
     for (lines) |text| {
-        const x = @max(min[0] + gui_style.space_xs, (min[0] + max[0] - zgui.calcTextSize(text, .{})[0]) * 0.5);
-        draw_list.addText(.{ x, y }, gui_style.color(ink), "{s}", .{text});
+        var buf: [128]u8 = undefined;
+        const fitted = ellipsizeToWidth(text, max[0] - min[0] - 2 * gui_style.space_xs, &buf, textWidth);
+        clipped = clipped or !std.mem.eql(u8, text, fitted);
+        const x = (min[0] + max[0] - textWidth(fitted)) * 0.5;
+        draw_list.addText(.{ x, y }, gui_style.color(ink), "{s}", .{fitted});
         y += line_h;
     }
     draw_list.popClipRect();
+    if (clipped) fullLabelTooltip(&lines);
     return clicked;
 }
 
