@@ -24,6 +24,7 @@ pub const ClipSelection = struct {
     clip: usize,
     start_tick: u32,
     layer: u8 = 0,
+    hit_tick: ?u32 = null,
     rack: *ws.Rack,
 };
 /// `copy` is decided when the drag starts, not when it ends: holding the
@@ -258,7 +259,7 @@ const Ruler = struct {
 
 pub fn draw(app: anytype) void {
     if (app.arrangement_clip) |selection| {
-        if (!clipSelectionValid(&app.core.session, selection)) app.arrangement_clip = null;
+        if (!inspectorAtCursor(app, selection)) app.arrangement_clip = null;
     }
     const proj = &app.core.session.project;
     // A tempo change often lands on a meter change. Only reserve rows
@@ -703,7 +704,7 @@ fn drawTimeline(app: anytype, ruler_h: f32, tempo_h: f32, map_h: f32) void {
             // clip in list order is the BOTTOM of a stack (see clipIndexAt).
             if (app.core.session.arrangement.lanes.items[ti].clipIndexAt(tick)) |ci| {
                 const clip = app.core.session.arrangement.lanes.items[ti].clips.items[ci];
-                app.arrangement_clip = .{ .track = ti, .clip = ci, .start_tick = clip.start_tick, .layer = clip.layer, .rack = app.core.session.racks.items[ti] };
+                app.arrangement_clip = .{ .track = ti, .clip = ci, .start_tick = clip.start_tick, .layer = clip.layer, .hit_tick = tick, .rack = app.core.session.racks.items[ti] };
                 app.arrangement_drag = .{
                     .selection = app.arrangement_clip.?,
                     .target_tick = clip.start_tick,
@@ -722,7 +723,7 @@ fn drawTimeline(app: anytype, ruler_h: f32, tempo_h: f32, map_h: f32) void {
                 const clip = app.core.session.arrangement.lanes.items[ti].clips.items[ci];
                 app.core.cursor = ti;
                 app.core.arr_cursor_bar = tick / app.core.arr_grid.ticks();
-                app.arrangement_clip = .{ .track = ti, .clip = ci, .start_tick = clip.start_tick, .layer = clip.layer, .rack = app.core.session.racks.items[ti] };
+                app.arrangement_clip = .{ .track = ti, .clip = ci, .start_tick = clip.start_tick, .layer = clip.layer, .hit_tick = tick, .rack = app.core.session.racks.items[ti] };
                 zgui.openPopup("clip-context", .{});
             }
         }
@@ -740,7 +741,7 @@ fn drawTimeline(app: anytype, ruler_h: f32, tempo_h: f32, map_h: f32) void {
         if (zgui.menuItem("Automation", .{ .shortcut = "a" })) action = 'a';
         if (selection) |selected| {
             if (selectedClipIsAudio(app, selected) and zgui.menuItem("Crossfade overlap", .{ .shortcut = ":crossfade" }))
-                commands.run(&app.core, "crossfade");
+                crossfadeSelection(app, selected);
         }
         if (zgui.menuItem("Delete", .{ .shortcut = "x" })) action = 'x';
         zgui.endPopup();
@@ -856,28 +857,37 @@ fn finishClipDrag(app: anytype, drag: ClipDrag) void {
     const from = drag.selection.start_tick / grid;
     const to = drag.target_tick / grid;
     if (from == to) return;
-    moveSelectedClip(app, drag.selection, @as(i64, to) - from);
+    editSelectedClip(app, drag.selection, .move, @as(i64, to) - from);
 }
 
-fn moveSelectedClip(app: anytype, selection: ClipSelection, delta: i64) void {
-    // The grid cell at the start of a drag can belong to a different
-    // clip. Move the slot the mouse grabbed, including its sub-grid offset.
+// A grid cell can start in a different clip, or on another layer. Keep
+// the grid's step size, but apply it to the slot the mouse selected.
+fn editSelectedClip(app: anytype, selection: ClipSelection, edit: enum { move, resize }, delta: i64) void {
     const lane = &app.core.session.arrangement.lanes.items[selection.track];
     const clip = &lane.clips.items[selection.clip];
-    const tick = @as(i64, clip.start_tick) + delta * app.core.arr_grid.ticks();
-    const start: u32 = @intCast(std.math.clamp(tick, 0, std.math.maxInt(u32) - clip.length_ticks));
-    if (start == clip.start_tick) return;
+    const value = if (edit == .move) &clip.start_tick else &clip.length_ticks;
+    const limit = std.math.maxInt(u32) - (if (edit == .move) clip.length_ticks else clip.start_tick);
+    const tick = @as(i64, value.*) + delta * app.core.arr_grid.ticks();
+    const next: u32 = @intCast(std.math.clamp(tick, @intFromBool(edit == .resize), limit));
+    if (next == value.*) return;
     history.recordLane(&app.core, @intCast(selection.track));
-    clip.start_tick = start;
+    value.* = next;
+    const start = clip.start_tick;
     lane.reseat(app.core.allocator, selection.clip) catch {
         app.arrangement_clip = null;
-        app.core.setStatus("move failed (out of memory)", .{});
+        app.core.setStatus("clip edit failed (out of memory)", .{});
         return;
     };
-    app.core.last_edit = .{ .arr_move_clip = .{ .delta = std.math.lossyCast(i32, delta) } };
+    const steps = std.math.lossyCast(i32, delta);
+    if (edit == .move) {
+        app.core.last_edit = .{ .arr_move_clip = .{ .delta = steps } };
+        app.core.setStatus("clip → bar {d}", .{app.core.session.project.barAtTick(start).bar + 1});
+    } else {
+        app.core.last_edit = .{ .arr_resize_clip = .{ .delta = steps } };
+        app.core.setStatus("clip length {d:.2} beats", .{ws.time_grid.tickToBeat(next)});
+    }
     followClip(app, selection, start);
     if (app.core.session.song_mode) app.core.session.rebuildSongData();
-    app.core.setStatus("clip → bar {d}", .{app.core.session.project.barAtTick(start).bar + 1});
 }
 
 test "clip selection rejects a replacement track at the same coordinates" {
@@ -946,7 +956,7 @@ fn drawArrangementInspector(app: anytype, child_h: f32) void {
     widgets.endCard();
     if (action) |key| applyInspectorAction(app, selection, key);
     if (duplicate) duplicateClip(app, selection);
-    if (crossfade) commands.run(&app.core, "crossfade");
+    if (crossfade) crossfadeSelection(app, selection);
 }
 
 fn duplicateClip(app: anytype, selection: ClipSelection) void {
@@ -1057,7 +1067,56 @@ fn drawAudioRegionControls(app: anytype, selection: ClipSelection, length_ticks:
     }
 }
 
+fn inspectorAtCursor(app: anytype, selection: ClipSelection) bool {
+    if (selection.track != app.core.cursor or !clipSelectionValid(&app.core.session, selection)) return false;
+    const clip = &app.core.session.arrangement.lanes.items[selection.track].clips.items[selection.clip];
+    const grid = app.core.arr_grid.ticks();
+    const cursor = app.core.arr_cursor_bar *| grid;
+    return clip.start_tick < cursor +| grid and cursor < clip.endTick();
+}
+
+// An off-grid click can address a different clip than the keyboard
+// cursor. Resolve the actual hit for commands that look up a clip by tick.
+fn selectedTick(app: anytype, selection: ClipSelection) ?u32 {
+    const lane = &app.core.session.arrangement.lanes.items[selection.track];
+    const cursor = app.core.arr_cursor_bar *| app.core.arr_grid.ticks();
+    if (lane.clipIndexAt(cursor) == selection.clip) return cursor;
+    const hit = selection.hit_tick orelse selection.start_tick;
+    if (lane.clipIndexAt(hit) == selection.clip) return hit;
+    return null;
+}
+
+fn crossfadeSelection(app: anytype, selection: ClipSelection) void {
+    if (!inspectorAtCursor(app, selection)) return;
+    const tick = selectedTick(app, selection) orelse return;
+    const grid = app.core.arr_grid;
+    const cursor = app.core.arr_cursor_bar;
+    defer {
+        app.core.arr_grid = grid;
+        app.core.arr_cursor_bar = cursor;
+    }
+    app.core.arr_grid = .one_twenty_eighth;
+    app.core.arr_cursor_bar = tick;
+    commands.run(&app.core, "crossfade");
+}
+
 fn applyInspectorAction(app: anytype, selection: ClipSelection, key: u8) void {
+    if (!inspectorAtCursor(app, selection)) return;
+    const lane = &app.core.session.arrangement.lanes.items[selection.track];
+    const snapped = app.core.arr_cursor_bar *| app.core.arr_grid.ticks();
+    if (lane.clipIndexAt(snapped) != selection.clip) switch (key) {
+        '<', '>', '+', '-' => {
+            const count = app.core.takeCount();
+            const steps = if (key == '<' or key == '-') -count else count;
+            editSelectedClip(app, selection, if (key == '<' or key == '>') .move else .resize, steps);
+            return;
+        },
+        'a' => {
+            automation_ed.switchTo(&app.core, @intCast(selection.track), selectedTick(app, selection) orelse return);
+            return;
+        },
+        else => {},
+    };
     app.core.handleKey(.{ .char = key }, std.Io.Timestamp.now(app.core.io, .awake).nanoseconds);
     if (key == 'x') {
         app.arrangement_clip = null;
@@ -1065,7 +1124,6 @@ fn applyInspectorAction(app: anytype, selection: ClipSelection, key: u8) void {
     }
     if (app.core.view != .arrangement or selection.track >= app.core.session.arrangement.lanes.items.len) return;
     const cursor_tick = app.core.arr_cursor_bar *| app.core.arr_grid.ticks();
-    const lane = &app.core.session.arrangement.lanes.items[selection.track];
     if (lane.clipIndexAt(cursor_tick)) |index| {
         app.arrangement_clip = .{ .track = selection.track, .clip = index, .start_tick = lane.clips.items[index].start_tick, .layer = lane.clips.items[index].layer, .rack = selection.rack };
         return;
@@ -1093,4 +1151,33 @@ test "arrangement drag moves the grabbed layer even when another covers its star
     try std.testing.expect(lane.clipStartingAt(128, 0) != null);
     history.doRedo(&app.core);
     try std.testing.expect(lane.clipStartingAt(192, 0) != null);
+}
+
+test "arrangement inspector edits the short clip clicked inside a grid cell" {
+    const allocator = std.testing.allocator;
+    var app: @import("../app.zig").App = .{ .core = try @import("../../ui/app.zig").App.init(allocator, std.testing.io) };
+    defer app.deinit();
+    app.core.view = .arrangement;
+    const lane = &app.core.session.arrangement.lanes.items[0];
+    try lane.place(allocator, try ws.Clip.initMelodic(allocator, 0, 36, &.{}, 1.0));
+    try lane.place(allocator, try ws.Clip.initMelodic(allocator, 36, 12, &.{}, 1.0));
+    const selection: ClipSelection = .{ .track = 0, .clip = 1, .start_tick = 36, .rack = app.core.session.racks.items[0] };
+    app.arrangement_clip = selection;
+    app.core.arr_cursor_bar = 1;
+    applyInspectorAction(&app, selection, '+');
+    try std.testing.expectEqual(2, lane.clips.items.len);
+    try std.testing.expectEqual(36, lane.clips.items[0].length_ticks);
+    try std.testing.expectEqual(44, lane.clips.items[1].length_ticks);
+    try std.testing.expectEqual(1, app.arrangement_clip.?.clip);
+    history.doUndo(&app.core);
+    try std.testing.expectEqual(12, lane.clips.items[1].length_ticks);
+    app.core.arr_cursor_bar = 2;
+    try std.testing.expect(!inspectorAtCursor(&app, selection));
+    app.core.arr_cursor_bar = 1;
+    app.core.cursor = 1;
+    try std.testing.expect(!inspectorAtCursor(&app, selection));
+    app.core.cursor = 0;
+    applyInspectorAction(&app, selection, 'a');
+    try std.testing.expectEqual(36, app.core.automation_clip.?.start_tick);
+    try std.testing.expectEqual(ws.time_grid.Division.quarter, app.core.arr_grid);
 }
