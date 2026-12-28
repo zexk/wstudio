@@ -750,7 +750,7 @@ fn drawTimeline(app: anytype, ruler_h: f32, tempo_h: f32, map_h: f32) void {
             if (selectedClipIsAudio(app, selected) and zgui.menuItem("Crossfade overlap", .{ .shortcut = ":crossfade" }))
                 crossfadeSelection(app, selected);
         }
-        if (zgui.menuItem("Delete", .{ .shortcut = "x" })) action = 'x';
+        if (zgui.menuItem("Cut grid cell", .{ .shortcut = "x" })) action = 'x';
         zgui.endPopup();
         if (selection) |selected| {
             if (action) |key| applyInspectorAction(app, selected, key);
@@ -1028,8 +1028,8 @@ fn drawArrangementInspector(app: anytype, child_h: f32) void {
             if (widgets.iconButton(icons.phase ++ "##clip-crossfade", "Crossfade overlapping layer  :crossfade")) crossfade = true;
         }
         zgui.sameLine(.{ .spacing = 6 });
-        zgui.pushStyleColor4f(.{ .idx = .button_hovered, .c = theme.danger });
-        if (widgets.iconButton(icons.close ++ "##clip-delete", "Delete clip  x")) action = 'x';
+        zgui.pushStyleColor4f(.{ .idx = .button_hovered, .c = gui_style.mixColor(theme.bg1, theme.danger, 0.22) });
+        if (widgets.iconButton(icons.close ++ "##clip-delete", "Cut grid cell on all layers  x")) action = 'x';
         zgui.popStyleColor(.{});
         if (clip.content == .audio) drawAudioRegionControls(app, selection, clip.length_ticks);
     }
