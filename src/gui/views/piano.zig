@@ -252,6 +252,28 @@ fn drawToolbar(app: anytype) void {
     widgets.noteGridControls(&app.core, app.core.pianoGridLabel(), true);
 }
 
+const ruler_h: f32 = 24;
+const controller_h: f32 = 96;
+
+fn visiblePitchRows(available_h: f32, row_h: f32, spacing: f32) usize {
+    // The spacer between the canvas and controller takes a gap on each side.
+    const height = available_h - ruler_h - controller_h - 2 * spacing;
+    return @intFromFloat(std.math.clamp(@floor(height / row_h), 1, 88));
+}
+
+test "GUI piano reserves the controller lane below whole pitch rows" {
+    for ([_]f32{ 417, 517, 717 }) |available| {
+        for ([_]f32{ 8, 18, 48 }) |row_h| {
+            const rows = visiblePitchRows(available, row_h, 8);
+            const used = @as(f32, @floatFromInt(rows)) * row_h + ruler_h + controller_h + 16;
+            try std.testing.expect(used <= available);
+            try std.testing.expect(used + row_h > available or rows == 88);
+        }
+    }
+    try std.testing.expectEqual(1, visiblePitchRows(0, 48, 8));
+    try std.testing.expectEqual(88, visiblePitchRows(1600, 8, 8));
+}
+
 pub fn draw(app: anytype) void {
     if (app.core.piano_track >= app.core.session.racks.items.len) return;
     const rack = app.core.session.racks.items[app.core.piano_track];
@@ -264,16 +286,9 @@ pub fn draw(app: anytype) void {
     // Wide enough for the velocity lane's header below it, which is the
     // longest thing the gutter has to hold ("VELOCITY", not a key name).
     const gutter_w: f32 = 66;
-    const ruler_h: f32 = 24;
     const row_h: f32 = gui_style.piano_row_height;
-    const controller_h: f32 = 96;
     const available = zgui.getContentRegionAvail();
-    // The ceiling used to be 37, which is what the default 18px row height
-    // fits. Now that `gui_piano_row_height` is a user setting, a small row
-    // height has to be allowed to show more keys - otherwise it just leaves
-    // the bottom of the window empty. 88 is a full piano's worth; the floor
-    // stays 24 so a tall row height still shows a usable span.
-    const row_count: usize = @intFromFloat(std.math.clamp(@floor((available[1] - ruler_h - controller_h - 8) / row_h), 24, 88));
+    const row_count = visiblePitchRows(available[1], row_h, zgui.getStyle().item_spacing[1]);
     piano_ed.followPitch(&app.core, @intCast(row_count));
     const top_pitch: u7 = app.core.piano_scroll_pitch;
     const bottom_pitch: u7 = top_pitch -| @as(u7, @intCast(row_count - 1));
