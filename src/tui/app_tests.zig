@@ -1106,6 +1106,41 @@ fn failTakeHeader(_: ?*anyopaque, _: std.Io.File, _: []const u8, _: []const []co
     return error.NoSpaceLeft;
 }
 
+test "recording keeps every lane unchanged when the last loop pass cannot become a source" {
+    var app = try testApp();
+    defer app.deinit();
+    app.io = std.testing.io;
+    try app.session.setInstrument(1, .audio);
+    const project = &app.session.project;
+    // Leave room for just one more source ID in a two-pass take.
+    try project.addAudioSourceWithId(std.math.maxInt(u32) - 1, "original", 48_000, 1, &.{0.5});
+    const nonce: u64 = @truncate(@as(u96, @bitCast(std.Io.Clock.real.now(app.io).nanoseconds)));
+    const take = try @import("../ui/recording_take.zig").RecordingTake.start(app.io, nonce, 48_000, 2);
+    defer take.discard();
+    app.recording_take = take;
+    const samples = try app.allocator.alloc(f32, 96_001 * 2);
+    defer app.allocator.free(samples);
+    @memset(samples, 0.25);
+    try app.recording_take.?.appendAt(0, samples, 48_000);
+    app.recording_active_buf[0] = 1;
+    app.recording_active_len = 1;
+    app.recording_loop_start_bar = 0;
+    app.recording_loop_end_bar = 1;
+    app.dirty = false;
+    app.finishRecording();
+    const status = app.status_buf[0..app.status_len];
+    try std.testing.expect(std.mem.indexOf(u8, status, take.pathSlice()) != null);
+    try std.testing.expectEqual(0, app.session.arrangement.lane(1).?.clips.items.len);
+    try std.testing.expectEqual(1, project.audio_sources.items.len);
+    try std.testing.expectEqual(0, app.history.undo_stack.items.len);
+    try std.testing.expect(!app.dirty);
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(app.io, take.pathSlice(), app.allocator, .limited(1 << 20));
+    defer app.allocator.free(bytes);
+    const parsed = try ws.wav.parseInterleavedAlloc(app.allocator, bytes);
+    defer app.allocator.free(parsed.samples);
+    try std.testing.expectEqualSlices(f32, samples, parsed.samples);
+}
+
 test "recording keeps a partial recovery WAV and reports late write and sync failures" {
     for ([_]bool{ true, false }) |fail_sync| {
         var app = try testApp();

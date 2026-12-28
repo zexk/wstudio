@@ -3312,7 +3312,10 @@ pub const App = struct {
     }
 
     fn keepFailedTake(self: *App, err: anyerror) void {
-        self.setStatus("record: {s}, recovery take kept at {s}", .{ @errorName(err), self.recording_take.?.pathSlice() });
+        if (self.recording_take) |*take|
+            self.setStatus("record: {s}, recovery take kept at {s}", .{ @errorName(err), take.pathSlice() })
+        else
+            self.setStatus("record: {s}", .{@errorName(err)});
         self.recording_take = null;
         self.cancelActiveRecording();
     }
@@ -3426,8 +3429,14 @@ pub const App = struct {
             @intCast(@min(self.session.project.frameAtBar(self.recording_loop_end_bar.?) -| self.session.project.frameAtBar(self.recording_loop_start_bar.?), std.math.maxInt(usize)))
         else
             captured_frames;
-        const loop_samples = loop_frames * channel_count;
-        const take_count = (captured.len + loop_samples - 1) / loop_samples;
+        // All passes share one clip per target. Reserve every slot before
+        // adding sources or taking an undo snapshot.
+        for (targets) |track_idx| {
+            const lane = self.session.arrangement.lane(track_idx) orelse return self.keepFailedTake(error.MissingTrack);
+            lane.clips.ensureUnusedCapacity(self.allocator, 1) catch |err| return self.keepFailedTake(err);
+        }
+        const takes = self.session.project.addRecording(source_path, channel_count, captured, loop_frames) catch |err| return self.keepFailedTake(err);
+        const take_count = takes.len;
         const start_bar = self.recording_punch_start_bar orelse self.recording_loop_start_bar;
         const start_tick = if (start_bar) |bar| self.session.project.tickAtBar(bar) else self.arr_cursor_bar *| self.arr_grid.ticks();
         const start_frame = self.session.project.framesAtBeat(ws.time_grid.tickToBeat(start_tick));
@@ -3435,19 +3444,16 @@ pub const App = struct {
 
         var clip_count: usize = 0;
         var take_cap_reached = false;
-        for (0..take_count) |take_index| {
-            const lo = take_index * loop_samples;
-            const hi = @min(lo + loop_samples, captured.len);
-            const take_samples = captured[lo..hi];
-            const take_frames = take_samples.len / channel_count;
+        for (takes) |take| {
+            const source_id = take.id;
+            const take_frames = take.samples.len / channel_count;
             const beats = self.session.project.beatAtFrames(start_frame +| take_frames) - self.session.project.beatAtFrames(start_frame);
             const length_ticks: u32 = if (loop_bars > 0 and take_frames == loop_frames)
                 @max(1, self.session.project.tickAtBar(self.recording_loop_end_bar.?) -| start_tick)
             else
                 @max(1, @as(u32, @intFromFloat(@ceil(beats * ws.time_grid.ticks_per_beat - 1e-9))));
-            const source_id = self.session.project.addAudioSource(source_path, self.session.project.sample_rate, channel_count, take_samples) catch continue;
             for (targets) |track_idx| {
-                const lane = self.session.arrangement.lane(track_idx) orelse continue;
+                const lane = self.session.arrangement.lane(track_idx).?;
                 if (lane.clipAt(start_tick)) |clip| {
                     const at_take_cap = switch (clip.content) {
                         .audio => |audio| audio.takeCount() == ws.arrangement.max_audio_takes,
@@ -3461,7 +3467,7 @@ pub const App = struct {
                     })) {
                         // A take longer than the one it joins grows the clip;
                         // reseat so it evicts rather than overlaps.
-                        if (lane.clipIndexAt(start_tick)) |idx| lane.reseat(self.allocator, idx) catch {};
+                        if (lane.clipIndexAt(start_tick)) |idx| lane.reseat(self.allocator, idx) catch |err| return self.keepFailedTake(err);
                         take_cap_reached = take_cap_reached or at_take_cap;
                         clip_count += 1;
                         continue;
@@ -3471,7 +3477,7 @@ pub const App = struct {
                     .source_id = source_id,
                     .source_start_frame = 0,
                     .source_length_frames = take_frames,
-                })) catch continue;
+                })) catch |err| return self.keepFailedTake(err);
                 clip_count += 1;
             }
         }
