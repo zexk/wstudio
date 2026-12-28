@@ -530,13 +530,18 @@ pub const Slicer = struct {
         }
     }
 
+    // Before the first chop, slot zero is the full-sample template.
+    fn editableSliceCount(self: *const Slicer) u8 {
+        return if (self.slice_count == 0 and self.samples.len != 0) 1 else self.slice_count;
+    }
+
     /// Set every live slice's `stretch_ratio` at once - the slices all view
     /// one clip, so fitting that clip to the project tempo is a single
     /// setting, not a per-slice edit. Same clamp as a manual nudge.
     pub fn stretchAll(self: *Slicer, ratio: f32) void {
         while (!self.sample_lock.tryLock()) std.atomic.spinLoopHint();
         defer self.sample_lock.unlock();
-        for (0..self.slice_count) |i| {
+        for (0..self.editableSliceCount()) |i| {
             pad_mod.setParamAbsolute(&self.slices[i], pad_mod.stretch_id, ratio);
         }
     }
@@ -545,7 +550,7 @@ pub const Slicer = struct {
     pub fn pitchAll(self: *Slicer, semitones: f32) void {
         while (!self.sample_lock.tryLock()) std.atomic.spinLoopHint();
         defer self.sample_lock.unlock();
-        for (0..self.slice_count) |i| {
+        for (0..self.editableSliceCount()) |i| {
             pad_mod.setParamAbsolute(&self.slices[i], pad_mod.pitch_id, semitones);
         }
     }
@@ -556,7 +561,7 @@ pub const Slicer = struct {
     pub fn warpAll(self: *Slicer, method: pad_mod.WarpMethod) void {
         while (!self.sample_lock.tryLock()) std.atomic.spinLoopHint();
         defer self.sample_lock.unlock();
-        for (0..self.slice_count) |i| {
+        for (0..self.editableSliceCount()) |i| {
             self.slices[i].warp_method = method;
         }
     }

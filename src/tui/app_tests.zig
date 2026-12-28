@@ -1076,6 +1076,26 @@ test "command targets spread undo restores pad pitches" {
     try std.testing.expectEqual(@as(f32, 2), app.drumMachine().paramValue(id).?);
 }
 
+test "command targets bpm-sync edits the unchopped sample" {
+    var app = try slicerGridApp();
+    defer app.deinit();
+    app.session.project.tempo_bpm = 120;
+    try installSlicerTestClip(&app);
+    const sl = app.slicerInst();
+    try std.testing.expectEqual(@as(u8, 0), sl.slice_count);
+    commands.run(&app, "bpm-sync 90");
+    sl.sliceInto(2);
+    for (sl.slices[0..2]) |pad| try std.testing.expectApproxEqAbs(@as(f32, 0.75), pad.stretch_ratio, 1e-6);
+}
+
+test "command targets bpm-sync needs a loaded slicer sample" {
+    var app = try slicerGridApp();
+    defer app.deinit();
+    commands.run(&app, "bpm-sync 90");
+    try std.testing.expect(!app.dirty);
+    try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], "load") != null);
+}
+
 test ":export-midi protects project and failed-write destinations" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

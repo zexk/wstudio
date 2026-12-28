@@ -829,6 +829,10 @@ pub fn cmdBpmSync(app: *App, args: []const u8) void {
 
     if (cursorSlicerTrack(app)) |track| {
         const sl = &app.session.racks.items[track].instrument.slicer;
+        if (!sl.hasAudio()) {
+            app.setStatus("bpm-sync: load a sample first", .{});
+            return;
+        }
         const clip_bpm = forced orelse clipTempo(sl.clip_bpm, sl.samples, sl.sample_rate);
         const tune = tuneToProjectRoot(app, sl.samples, sl.sample_rate, sl.clip_root);
         if (clip_bpm == null and tune == null) {
