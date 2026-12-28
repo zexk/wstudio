@@ -35,8 +35,7 @@ pub fn draw(app: anytype) void {
 
     drawTargetStrip(app, live_clip);
     zgui.spacing();
-    var title_buf: [160]u8 = undefined;
-    widgets.sectionTitle(curveTitle(&app.core, live_clip, &title_buf), theme.modulation);
+    drawCurveTitle(&app.core, live_clip);
     drawCurve(app, live_clip, @max(0.25, length_beats), value_range, playhead);
     const below_top = zgui.getCursorPosY();
     drawEditor(automation_ed.curvePointsConst(live_clip, app.core.automation_focus));
@@ -45,15 +44,46 @@ pub fn draw(app: anytype) void {
 
 /// "Piston Sub / 61–64 / PAN": which track, bars and parameter a stroke on
 /// the graph is about to change.
-fn curveTitle(core: anytype, clip: *const ws.Clip, buf: []u8) []const u8 {
+fn drawCurveTitle(core: anytype, clip: *const ws.Clip) void {
     const project = &core.session.project;
     const first, const last = automation_ed.clipBars(project, clip);
     const name = if (core.automation_track < project.tracks.items.len) project.tracks.items[core.automation_track].name else "?";
-    var w = std.Io.Writer.fixed(buf);
-    w.print("{s} / {d}", .{ name, first }) catch return "ENVELOPE";
-    if (last != first) w.print("\u{2013}{d}", .{last}) catch return "ENVELOPE";
-    w.print(" / {s}", .{automation_ed.focusLabel(core, core.automation_focus)}) catch return "ENVELOPE";
-    return w.buffered();
+    const target = automation_ed.focusLabel(core, core.automation_focus);
+    var buf: [32]u8 = undefined;
+    const bars = if (last == first)
+        std.fmt.bufPrint(&buf, " / {d} / ", .{first}) catch unreachable
+    else
+        std.fmt.bufPrint(&buf, " / {d}\u{2013}{d} / ", .{ first, last }) catch unreachable;
+    // The title widget has a 64-byte caption buffer. Keep the range and
+    // target independent of how much of a long track name fits.
+    titlePart(name, titleNameWidth(zgui.getContentRegionAvail()[0], zgui.calcTextSize(bars, .{})[0], zgui.calcTextSize(target, .{})[0]));
+    zgui.sameLine(.{ .spacing = 0 });
+    widgets.sectionTitle(bars, theme.modulation);
+    zgui.sameLine(.{ .spacing = 0 });
+    titlePart(target, zgui.getContentRegionAvail()[0]);
+}
+
+fn titleNameWidth(available: f32, bars: f32, target: f32) f32 {
+    const room = @max(0, available - bars);
+    return room - @min(room / 2, target);
+}
+
+test "automation title preserves the span and leaves room for long parameter names" {
+    try std.testing.expectEqual(808, titleNameWidth(928, 80, 40));
+    try std.testing.expectEqual(424, titleNameWidth(928, 80, 900));
+    try std.testing.expectEqual(0, titleNameWidth(50, 80, 40));
+}
+
+fn titlePart(text: []const u8, width: f32) void {
+    var buf: [64]u8 = undefined;
+    const shown = tracks.fitLabel(text, width, &buf);
+    widgets.sectionTitle(shown, theme.modulation);
+    if (shown.ptr != text.ptr and zgui.isItemHovered(.{}) and zgui.beginTooltip()) {
+        zgui.pushTextWrapPos(480);
+        zgui.textUnformatted(text);
+        zgui.popTextWrapPos();
+        zgui.endTooltip();
+    }
 }
 
 fn drawEmptyState() void {
