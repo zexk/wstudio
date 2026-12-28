@@ -304,8 +304,10 @@ pub fn drawFxStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Writer, targ
         try writeViewBadge(right, "FX", app.modal.mode);
         try w.writeAll(dim ++ "  " ++ rst);
         try w.print("{d}/{d} {s}", .{ app.fx_focus + 1, fx.units.items.len, spectrum_ed.unitLabel(k) });
+        if (unit.bypassed) try w.writeAll(dim ++ "  " ++ rst ++ red ++ "BYP" ++ rst);
+        const visible = spectrum_ed.visibleParamCount(app, k, &unit.payload);
+        if (visible == 0) return writeStatus(w, app);
         try w.writeAll(dim ++ "  " ++ rst);
-        if (unit.bypassed) try w.writeAll(red ++ "BYP" ++ rst ++ "  ");
         const bf = spectrum_ed.eqBandField(app.fx_param);
         const eq_band_select = k == .eq and app.eq_band_select;
         switch (k) {
@@ -327,7 +329,6 @@ pub fn drawFxStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Writer, targ
         }
         if (!eq_band_select) {
             try w.writeAll(dim ++ "  [" ++ rst);
-            const visible = spectrum_ed.visibleParamCount(app, k, &unit.payload);
             try w.print("{d}/{d}", .{ spectrum_ed.displayPos(k, visible, app.fx_param) + 1, visible });
             try w.writeAll(dim ++ "]" ++ rst);
         }

@@ -423,6 +423,27 @@ fn tuiStatusText(app: anytype, left_out: []u8, right_out: []u8) StatusText {
     };
 }
 
+test "GUI FX status omits parameter fields for a plug-in with no controls" {
+    var app: @import("app.zig").App = .{ .core = try @import("../ui/app.zig").App.init(std.testing.allocator, std.Io.failing) };
+    defer app.deinit();
+    app.core.view = .master_spectrum;
+    app.core.setStatus("loaded", .{});
+    var plugin: ws.vst3.Vst3Plugin = undefined;
+    plugin.impl = .{ .direct = undefined };
+    plugin.impl.direct.parameter_count = 0;
+    plugin.impl.direct.controller = null;
+    var unit: ws.FxUnit = .{ .payload = .{ .vst3 = &plugin }, .instance_id = 1, .bypassed = true };
+    const units = &app.core.session.master_fx.units;
+    try units.append(std.testing.allocator, &unit);
+    defer _ = units.pop();
+
+    var left: [256]u8 = undefined;
+    var right: [32]u8 = undefined;
+    const text = tuiStatusText(&app, &left, &right);
+    try std.testing.expectEqualStrings("1/1 VST3  BYP  loaded", std.mem.trim(u8, text.left, " "));
+    try std.testing.expectEqualStrings("FX", text.right);
+}
+
 fn statusModeColor(mode: ws.input.Mode) [4]f32 {
     return switch (mode) {
         .normal => theme.audio,
