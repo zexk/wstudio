@@ -362,6 +362,7 @@ pub const Entry = union(enum) {
     mod_target: ModTargetState,
     swing: SwingState,
     mixer: MixerState,
+    routing: struct { track: u16, group: ?u8, sends: [ws.max_sends_per_track]?ws.SendSlot },
     rename: struct { target: MixerTarget, name: []u8 },
     clip_name: struct { track: u16, pad: ?u8, name: [Pad.name_len]u8 },
     macro_name: struct { track: u16, slot: u8, label: ws.dsp.synth.MacroLabel },
@@ -396,7 +397,7 @@ pub const Entry = union(enum) {
             .wavetable => |*w| ws.dsp.wavetable.deinit(&w.table, allocator),
             .mod_target => {},
             .swing => {},
-            .mixer, .clip_name, .macro_name => {},
+            .mixer, .routing, .clip_name, .macro_name => {},
             .rename => |r| allocator.free(r.name),
             .track_insert => |*t| t.deinit(allocator),
             .track_delete => {},
@@ -417,6 +418,7 @@ pub const Entry = union(enum) {
             .tempo => "tempo",
             .meter => "meter",
             .fx => "fx",
+            .routing => "routing",
             .rename, .clip_name, .macro_name => "rename",
             .param_nudge => "param",
             .sample_bank => "sample bank",
@@ -526,12 +528,13 @@ fn dropGroupStack(stack: *std.ArrayListUnmanaged(Entry), allocator: std.mem.Allo
                 f.fx.clearGroupSidechains(idx);
                 break :blk f.target == .group and f.target.group == idx;
             },
-            .track_insert => |*s| blk: {
+            inline .track_insert, .routing => |*s, tag| blk: {
                 if (s.group == idx) s.group = null;
                 for (&s.sends) |*slot| {
                     const send = slot.* orelse continue;
                     if (send.target == .group and send.target.group == idx) slot.* = null;
                 }
+                if (tag == .routing) break :blk false;
                 s.rack.fx.clearGroupSidechains(idx);
                 var j = s.refs.sidechains.items.len;
                 while (j > 0) {
@@ -633,7 +636,7 @@ fn retargetStack(stack: *std.ArrayListUnmanaged(Entry), allocator: std.mem.Alloc
                 .track => |t| if (remap.apply(t)) |nt| { m.target = .{ .track = nt }; } else { keep = false; },
                 .group => {},
             },
-            .track_kind_swap => |*t| if (remap.apply(t.track)) |nt| { t.track = nt; } else { keep = false; },
+            inline .routing, .track_kind_swap => |*t| if (remap.apply(t.track)) |nt| { t.track = nt; } else { keep = false; },
             .fx => |*f| switch (f.target) {
                 .track => |t| if (remap.apply(t)) |nt| { f.target = .{ .track = nt }; } else { keep = false; },
                 else => {},

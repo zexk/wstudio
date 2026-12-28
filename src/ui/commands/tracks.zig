@@ -371,16 +371,17 @@ pub fn cmdTrackGroup(app: *App, args: []const u8) void {
         app.setStatus("track-group: track must be 1–{d}", .{app.session.project.tracks.items.len});
         return;
     }
-    const track_idx = track_1 - 1;
+    const track_idx: u16 = @intCast(track_1 - 1);
+    const before = history.captureRouting(app, track_idx);
     if (std.ascii.eqlIgnoreCase(group_str, "none")) {
         app.session.assignTrackGroup(track_idx, null);
-        app.dirty = true;
+        history.recordRoutingChange(app, before);
         app.setStatus("track {d}: ungrouped", .{track_1});
         return;
     }
     const idx = existingGroupArg(app, "track-group", group_str) orelse return;
     app.session.assignTrackGroup(track_idx, idx);
-    app.dirty = true;
+    history.recordRoutingChange(app, before);
     app.setStatus("track {d} → group {d}", .{ track_1, idx + 1 });
 }
 
@@ -416,10 +417,11 @@ pub fn cmdTrackSend(app: *App, args: []const u8) void {
         return;
     }
     const slot = slot_1 - 1;
+    const before = history.captureRouting(app, track_idx);
 
     if (std.ascii.eqlIgnoreCase(target_str, "none")) {
         app.session.clearTrackSend(track_idx, slot);
-        app.dirty = true;
+        history.recordRoutingChange(app, before);
         app.setStatus("track {d} send {d}: cleared", .{ track_1, slot_1 });
         return;
     }
@@ -440,13 +442,13 @@ pub fn cmdTrackSend(app: *App, args: []const u8) void {
 
     if (std.ascii.eqlIgnoreCase(target_str, "master")) {
         app.session.setTrackSend(track_idx, slot, .master, level_db, pre_fader);
-        app.dirty = true;
+        history.recordRoutingChange(app, before);
         app.setStatus("track {d} send {d} → master @ {d:.1}dB", .{ track_1, slot_1, level_db });
         return;
     }
     const idx = existingGroupArg(app, "track-send", target_str) orelse return;
     app.session.setTrackSend(track_idx, slot, .{ .group = idx }, level_db, pre_fader);
-    app.dirty = true;
+    history.recordRoutingChange(app, before);
     app.setStatus("track {d} send {d} → group {d} @ {d:.1}dB", .{ track_1, slot_1, idx + 1, level_db });
 }
 

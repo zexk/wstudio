@@ -407,6 +407,18 @@ pub fn clipName(track: u16, pad: ?u8, name: []const u8) undo_mod.Entry {
     return .{ .clip_name = .{ .track = track, .pad = pad, .name = ws.dsp.pad.fixedName(ws.dsp.Pad.name_len, name) } };
 }
 
+pub fn captureRouting(app: *App, track: u16) undo_mod.Entry {
+    const t = &app.session.project.tracks.items[track];
+    return .{ .routing = .{ .track = track, .group = t.group, .sends = t.sends } };
+}
+
+pub fn recordRoutingChange(app: *App, before: undo_mod.Entry) void {
+    const t = &app.session.project.tracks.items[before.routing.track];
+    if (t.group == before.routing.group and std.meta.eql(t.sends, before.routing.sends)) return;
+    if (t.group != before.routing.group) app.invalidateTrackRow();
+    push(app, before);
+}
+
 pub fn captureLoop(app: *App) undo_mod.Entry {
     const p = &app.session.project;
     return .{ .loop = .{
@@ -973,6 +985,18 @@ fn applyEntry(app: *App, entry: undo_mod.Entry) ?undo_mod.Entry {
             owned.deinit(app.allocator);
             restoreSections(app, ml.sections);
             if (app.session.song_mode) app.session.rebuildSongData();
+            return displaced;
+        },
+        .routing => |r| {
+            if (r.track >= app.session.project.tracks.items.len) return null;
+            const displaced = captureRouting(app, r.track);
+            if (r.group != displaced.routing.group) {
+                app.session.assignTrackGroup(r.track, r.group);
+                app.invalidateTrackRow();
+            }
+            // Keep the stored linear levels exact and don't write automation on undo.
+            app.session.project.tracks.items[r.track].sends = r.sends;
+            app.session.pushTrackSends(r.track);
             return displaced;
         },
         .rename => |r| {

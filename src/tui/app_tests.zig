@@ -7127,6 +7127,41 @@ test "tracks visual mode supports counts, endpoints, and anchor swap" {
     try std.testing.expectEqual(@as(usize, 0), app.track_row);
 }
 
+test "track routing undo restores groups, send levels and pre-fader mode" {
+    var app = try testApp();
+    defer app.deinit();
+    _ = try app.session.addGroup("bus");
+    for ([_][]const u8{
+        "track-group 2 1",                    "track-group 2 none",
+        "track-send 2 1 master post -12.375", "track-send 2 1 1 pre -0.371",
+        "track-send 2 3 1 post 6",            "track-send 2 1 none",
+    }) |command| {
+        const before = try savedProject(&app);
+        defer std.testing.allocator.free(before);
+        commands.run(&app, command);
+        try expectUndoRedo(&app, before);
+    }
+}
+
+test "track routing undo follows swaps and never restores a deleted bus" {
+    var app = try testApp();
+    defer app.deinit();
+    app.session.assignTrackGroup(1, try app.session.addGroup("old"));
+    app.session.setTrackSend(1, 0, .{ .group = 0 }, -6, true);
+    commands.run(&app, "track-group 2 none");
+    commands.run(&app, "track-send 2 1 master 6");
+    commands.run(&app, "group-del 1");
+    _ = try app.session.addGroup("new");
+    typeKeys(&app, "J");
+    history.doUndo(&app);
+    try std.testing.expect(app.session.project.tracks.items[0].sends[0] == null);
+    history.doUndo(&app);
+    try std.testing.expect(app.session.project.tracks.items[0].group == null);
+    history.doRedo(&app);
+    history.doRedo(&app);
+    try std.testing.expect(app.session.project.tracks.items[0].sends[0].?.target == .master);
+}
+
 test ":group-add/:rename/:group-del/:track-group/:group-fx" {
     var app = try testApp();
     defer app.deinit();
