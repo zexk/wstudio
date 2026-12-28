@@ -465,16 +465,32 @@ test "picker row text keeps file extensions and complete UTF-8 characters inside
     try std.testing.expectEqualStrings("ab…yz", fitRowText("abcdefghijklmnopqrstuvwxyz", 10, buf[0..7], measure));
 }
 
+/// matchPositions also marks a partial prefix. The browser keeps unrelated
+/// files visible, and picker entries can match on metadata alone.
+fn labelHighlights(filter: []const u8, label: []const u8, positions: []bool) bool {
+    if (filter.len == 0 or label.len > positions.len or !fuzzy.matches(filter, label)) return false;
+    fuzzy.matchPositions(filter, label, positions);
+    return true;
+}
+
+test "picker highlights only complete fuzzy matches in a displayed label" {
+    var positions: [32]bool = undefined;
+    try std.testing.expect(!labelHighlights("01", "take 02.wsj", &positions));
+    try std.testing.expect(!labelHighlights("sy", "Sampler", &positions));
+    try std.testing.expect(!labelHighlights("", "Synth", &positions));
+    try std.testing.expect(labelHighlights("t01", "Take 01.wsj", &positions));
+    try std.testing.expect(positions[0] and positions[5] and positions[6] and !positions[1]);
+}
+
 /// Paint `label`, tinting the bytes the `/` filter matched - the GUI's
 /// answer to the TUI's reverse-video match highlight (tui/views/browser.zig),
 /// off the same `ui/fuzzy.zig` positions. Shared with the file browser.
 pub fn drawFuzzyLabel(draw_list: anytype, origin: [2]f32, label: []const u8, filter: []const u8, base: [4]f32) void {
-    if (filter.len == 0 or label.len > 256) {
+    var positions: [256]bool = undefined;
+    if (!labelHighlights(filter, label, &positions)) {
         draw_list.addText(origin, color(base), "{s}", .{label});
         return;
     }
-    var positions: [256]bool = undefined;
-    fuzzy.matchPositions(filter, label, &positions);
     var x = origin[0];
     var start: usize = 0;
     while (start < label.len) {
