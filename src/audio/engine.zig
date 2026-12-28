@@ -500,6 +500,11 @@ pub const Engine = struct {
     transport: Transport,
     commands: Spsc(Command, 256) = .{},
     requested_loop: ?LoopRegion = null,
+    /// Control thread only. Shared editor actions can park the analyzer
+    /// between two draws of the same graphical effect panel.
+    spectrum_request_id: u32 = 0,
+    /// The audio thread acknowledges a selection after resetting the tap.
+    spectrum_applied_id: std.atomic.Value(u32) = .init(0),
     /// `Spsc` is single-producer only, but the control/UI thread isn't the
     /// only one calling `send` - a live MIDI input device dispatches from
     /// its own reader thread (see `MidiIn.dispatch`/`sendMidi` below). A
@@ -1288,9 +1293,14 @@ pub const Engine = struct {
         replaceSidechainSlots(&self.groups[idx].sidechain_sources, sources);
     }
 
+    fn selectsSpectrum(cmd: Command) bool {
+        return cmd == .set_spectrum_active or cmd == .set_spectrum_pre;
+    }
+
     pub fn send(self: *Engine, cmd: Command) bool {
         if (self.commands.push(cmd)) {
             if (cmd == .set_loop) self.requested_loop = cmd.set_loop;
+            if (selectsSpectrum(cmd)) self.spectrum_request_id +%= 1;
             return true;
         }
         _ = self.dropped_commands.fetchAdd(1, .monotonic);
@@ -1614,9 +1624,22 @@ pub const Engine = struct {
         return self.master_spectrum.snapshot();
     }
 
+    /// Control thread. Freeze must wait for the requested tap and its first FFT.
+    pub fn canFreezeSpectrum(self: *const Engine) bool {
+        if (self.spectrum_applied_id.load(.acquire) != self.spectrum_request_id) return false;
+        return switch (self.active_spectrum_source) {
+            .master => self.master_spectrum.has_frame.load(.acquire),
+            .track, .group => self.track_spectrum.has_frame.load(.acquire),
+            .none => false,
+        };
+    }
+
     /// Audio thread, offline owner or graph editor holding the graph gate.
     pub fn drainControls(self: *Engine) void {
-        while (self.commands.pop()) |cmd| self.applyCommand(cmd);
+        while (self.commands.pop()) |cmd| {
+            self.applyCommand(cmd);
+            if (selectsSpectrum(cmd)) _ = self.spectrum_applied_id.fetchAdd(1, .release);
+        }
     }
 
     fn drainCommands(self: *Engine) void {
@@ -1660,6 +1683,14 @@ pub const Engine = struct {
         // Same-pitch voices release in the order they were played.
         std.mem.copyForwards(HeldMidiNote, self.held_midi[index..], self.held_midi[index + 1 .. self.held_midi_count]);
         self.held_midi_count -= 1;
+    }
+
+    fn resetSpectrum(self: *Engine, source: SpectrumSource) void {
+        switch (source) {
+            .track, .group => self.track_spectrum.reset(),
+            .master => self.master_spectrum.reset(),
+            .none => {},
+        }
     }
 
     fn applyCommand(self: *Engine, cmd: Command) void {
@@ -1802,14 +1833,11 @@ pub const Engine = struct {
                 // `.none` transition in between. Compare against the OLD
                 // source before it's overwritten.
                 if (c.source != self.active_spectrum_source or
+                    c.target != self.active_spectrum_target or
                     (c.source == .track and c.track != self.active_spectrum_track) or
                     (c.source == .group and c.group != self.active_spectrum_group))
                 {
-                    switch (c.source) {
-                        .track, .group => self.track_spectrum.reset(),
-                        .master => self.master_spectrum.reset(),
-                        .none => {},
-                    }
+                    self.resetSpectrum(c.source);
                 }
                 self.active_spectrum_source = c.source;
                 self.active_spectrum_track = c.track;
@@ -1818,7 +1846,14 @@ pub const Engine = struct {
                 self.track_spectrum.active.store(c.source == .track or c.source == .group, .release);
                 self.master_spectrum.active.store(c.source == .master, .release);
             },
-            .set_spectrum_pre => |pre| self.spectrum_pre = pre,
+            .set_spectrum_pre => |pre| {
+                // Changing sides of the same unit changes the signal too.
+                // Repeated preference syncs must leave the FFT intact.
+                if (pre != self.spectrum_pre and self.active_spectrum_target != null) {
+                    self.resetSpectrum(self.active_spectrum_source);
+                }
+                self.spectrum_pre = pre;
+            },
             .reset_loudness => self.master_loudness.resetIntegrated(),
         }
     }
@@ -2004,6 +2039,50 @@ pub const Engine = struct {
         }
     }
 
+    /// A controller takes precedence over a lane on the same knob.
+    /// The delay pass targets only devices with variable latency.
+    fn applyControllers(self: *Engine, ti: u16, beat_pos: f64, only: ?dsp.Device) void {
+        for (&self.controllers) |maybe| {
+            const ctrl = maybe orelse continue;
+            const level = ctrl.valueAt(beat_pos);
+            for (ctrl.targets) |maybe_target| {
+                const target = maybe_target orelse continue;
+                if (target.track != ti) continue;
+                const event: dsp.Event = .{ .automation_param = .{
+                    .id = @intCast(target.param_id),
+                    .value = target.valueFor(level),
+                    .instance_id = target.instance_id,
+                } };
+                if (only) |dev| dev.sendEvent(event) else self.sendTrackEvent(ti, event);
+            }
+        }
+    }
+
+    /// The longest route must be known before summing even the first
+    /// track. Sample only the built-ins that opt in, leaving instrument
+    /// and hosted plugin event queues to the normal rendering pass.
+    pub fn prepareLatencyAutomation(self: *Engine, beat_pos: f64) void {
+        const count = self.track_count.load(.acquire);
+        for (self.tracks[0..count], 0..) |*entry, ti| {
+            const track = entry.load(.acquire);
+            if (!track.active) continue;
+            for (track.chain.slice()) |dev| {
+                const target = dev.vtable.latency_target orelse continue;
+                const id = target(dev.ptr) orelse continue;
+                for (&self.automation[ti].synth_slots) |*slot| {
+                    if (!slot.active.load(.acquire) or slot.instance_id.load(.acquire) != id) continue;
+                    const value = slot.curve.valueAt(beat_pos) orelse continue;
+                    dev.sendEvent(.{ .automation_param = .{
+                        .id = slot.param_id.load(.acquire),
+                        .instance_id = id,
+                        .value = value,
+                    } });
+                }
+                self.applyControllers(@intCast(ti), beat_pos, dev);
+            }
+        }
+    }
+
     /// Render one track's instrument+FX chain and, unless muted/soloed-out,
     /// mix it into `out` or its group's accumulator. Extracted from
     /// `renderTracks` so the sidechain pre-pass (below) and the main loop
@@ -2087,25 +2166,7 @@ pub const Engine = struct {
             }
         }
 
-        // Modulation controllers ride the same event path, evaluated after
-        // the curves above so a controller wired to a param that also has an
-        // automation lane visibly does something - a silent no-op because
-        // some clip still holds a stale lane would be the harder behaviour
-        // to explain. Stateless (phase comes from `beat_pos`), so this is a
-        // read of the bank plus one event per bound target.
-        for (&self.controllers) |maybe| {
-            const ctrl = maybe orelse continue;
-            const level = ctrl.valueAt(beat_pos);
-            for (ctrl.targets) |maybe_target| {
-                const target = maybe_target orelse continue;
-                if (target.track != ti) continue;
-                self.sendTrackEvent(ti, .{ .automation_param = .{
-                    .id = @intCast(target.param_id),
-                    .value = target.valueFor(level),
-                    .instance_id = target.instance_id,
-                } });
-            }
-        }
+        self.applyControllers(ti, beat_pos, null);
 
         const scratch = self.scratch[0 .. frames * channels];
         @memset(scratch, 0.0);
@@ -2406,6 +2467,7 @@ pub const Engine = struct {
                 beat.* = cursor.at(@as(f64, @floatFromInt(transport.position_frames +| i)) / rate);
         } else @memset(beats, transport.positionBeats());
         const beat_pos = beats[0];
+        self.prepareLatencyAutomation(beat_pos);
         const max_route_latency = self.maxGraphRouteLatency();
 
         // Zero every active group's submix accumulator before tracks sum
@@ -5174,4 +5236,83 @@ test "a controller overrides only its own FX automation lane" {
     engine.setControllers(@splat(null));
     engine.process(&buf);
     try std.testing.expectEqual(@as(f32, 200), first.payload.filter.cutoff_hz);
+}
+
+test "spectrum discards the previous tap when switching units or pre and post" {
+    const engine = try testEngine();
+    defer destroyTestEngine(engine);
+    var first: u8 = 0;
+    var second: u8 = 0;
+    for ([_]SpectrumSource{ .track, .group, .master }) |source| {
+        engine.applyCommand(.{ .set_spectrum_pre = false });
+        const analyzer = if (source == .master) &engine.master_spectrum else &engine.track_spectrum;
+        const select = Command{ .set_spectrum_active = .{ .source = source, .track = 0, .target = &first } };
+        engine.applyCommand(select);
+        analyzer.push(&.{ 1, 1 });
+        engine.applyCommand(select);
+        try std.testing.expectEqual(@as(usize, 1), analyzer.accumulated);
+        engine.applyCommand(.{ .set_spectrum_active = .{ .source = source, .track = 0, .target = &second } });
+        try std.testing.expectEqual(@as(usize, 0), analyzer.accumulated);
+
+        analyzer.push(&.{ 1, 1 });
+        analyzer.bin_atomics[1].store(@bitCast(@as(f32, -6)), .monotonic);
+        engine.applyCommand(.{ .set_spectrum_pre = false });
+        try std.testing.expectEqual(@as(usize, 1), analyzer.accumulated);
+        engine.applyCommand(.{ .set_spectrum_pre = true });
+        try std.testing.expectEqual(@as(usize, 0), analyzer.accumulated);
+        try std.testing.expectEqual(@as(f32, -120), analyzer.snapshot().?.bins[1]);
+    }
+}
+
+test "FX automation sets delay compensation before the first track renders" {
+    const rack = @import("../rack.zig");
+    const engine = try testEngine();
+    defer destroyTestEngine(engine);
+    var dry = LatentImpulse{ .latency = 0 };
+    var wet = LatentImpulse{ .latency = 0 };
+    var unit = rack.FxUnit{ .instance_id = 7, .payload = try rack.Fx.initPayload(std.testing.allocator, .limiter, 48_000) };
+    defer unit.payload.deinit(std.testing.allocator);
+    engine.trackAt(0).* = .{ .active = true };
+    engine.trackAt(1).* = .{ .active = true };
+    engine.setTrackChain(0, &.{dry.device()});
+    engine.setTrackChain(1, &.{ wet.device(), unit.device() });
+    engine.setTrackSynthParam(1, 0, 7, 2, &.{.{ .beat = 0, .value = 1 }});
+    var out: [128 * channels]Sample = undefined;
+    engine.transport.play();
+    engine.process(&out);
+    try std.testing.expectEqual(@as(u64, 48), engine.mixLatencyFrames());
+    try std.testing.expectEqual(@as(Sample, 0), out[0]);
+    try std.testing.expect(out[48 * channels] > 0.3);
+}
+
+test "FX automation at the same offset moves both crossovers past their old limits" {
+    const rack = @import("../rack.zig");
+    const engine = try testEngine();
+    defer destroyTestEngine(engine);
+    inline for (.{ rack.FxKind.crossover, rack.FxKind.mb_comp }) |kind| {
+        var unit = rack.FxUnit{ .instance_id = 7, .payload = try rack.Fx.initPayload(std.testing.allocator, kind, 48_000) };
+        const effect = &@field(unit.payload, @tagName(kind));
+        engine.trackAt(0).* = .{ .active = true };
+        engine.setTrackChain(0, &.{unit.device()});
+        engine.setTrackSynthParam(0, 0, 7, 0, &.{.{ .beat = 0, .value = 6000 }});
+        engine.setTrackSynthParam(0, 1, 7, 1, &.{.{ .beat = 0, .value = 12000 }});
+        var out: [128 * channels]Sample = undefined;
+        engine.process(&out);
+        try std.testing.expectEqual(@as(f32, 6000), effect.xover_lo_hz);
+        try std.testing.expectEqual(@as(f32, 12000), effect.xover_hi_hz);
+        engine.setTrackSynthParam(0, 0, 7, 1, &.{.{ .beat = 0, .value = 2000 }});
+        engine.setTrackSynthParam(0, 1, 7, 0, &.{.{ .beat = 0, .value = 200 }});
+        engine.process(&out);
+        try std.testing.expectEqual(@as(f32, 200), effect.xover_lo_hz);
+        try std.testing.expectEqual(@as(f32, 2000), effect.xover_hi_hz);
+
+        // Events separated by rendering still behave like single knobs.
+        engine.setTrackSynthParam(0, 0, 7, 0, &.{.{ .beat = 0, .value = 6000 }});
+        engine.setTrackSynthParam(0, 1, 7, 0, &.{});
+        engine.process(&out);
+        try std.testing.expectEqual(@as(f32, 1980), effect.xover_lo_hz);
+        engine.setTrackSynthParam(0, 0, 7, 1, &.{.{ .beat = 0, .value = 12000 }});
+        engine.process(&out);
+        try std.testing.expectEqual(@as(f32, 1980), effect.xover_lo_hz);
+    }
 }

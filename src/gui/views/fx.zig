@@ -291,7 +291,7 @@ fn drawEffectPlot(app: anytype, target: spectrum_ed.EqTarget, draw_list: zgui.Dr
     // reverb's 26-half-cycle tail aliased into an irregular sawtooth and the
     // crusher's 2^(bits-1) staircase collapsed onto the diagonal, so a
     // default 8-bit crush was drawn as a bypass line.
-    var points: [257][2]f32 = undefined;
+    var points: [curve_intervals + 1][2]f32 = undefined;
     for (&points, 0..) |*point, i| {
         const t = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(points.len - 1));
         const y = switch (unit.kind()) {
@@ -323,6 +323,7 @@ fn drawEffectPlot(app: anytype, target: spectrum_ed.EqTarget, draw_list: zgui.Dr
     trace.end();
 }
 
+const curve_intervals = 256;
 const PlotAxes = struct { x_lo: []const u8, x_hi: []const u8 = "", y: []const u8 };
 
 /// What the plot's two axes actually mean. Every curve used to be labelled
@@ -353,14 +354,7 @@ fn showsEffectCurve(kind: ws.FxKind) bool {
 
 fn filterDisplayValue(filter: anytype, t: f32) f32 {
     const freq = 20.0 * std.math.pow(f32, 1000.0, t);
-    const x = freq / std.math.clamp(filter.cutoff_hz, 20, 20_000);
-    const q = std.math.clamp(filter.resonance, 0.1, 1.4);
-    const magnitude = switch (@as(u2, @intFromFloat(@round(std.math.clamp(filter.mode, 0, 2))))) {
-        0 => 1.0 / @sqrt(1.0 + x * x * x * x),
-        1 => x * x / @sqrt(1.0 + x * x * x * x),
-        else => (x / q) / @sqrt((1.0 - x * x) * (1.0 - x * x) + (x / q) * (x / q)),
-    };
-    const db = 20.0 * std.math.log10(@max(magnitude, 1e-6));
+    const db = filter.responseDb(freq);
     return std.math.clamp((db + 48.0) / 54.0, 0, 1);
 }
 
@@ -382,8 +376,8 @@ fn ampDisplayValue(amp: anytype, t: f32) f32 {
 const mod_window_s: f32 = 2.0;
 
 fn modDisplayValue(rate_hz: f32, depth: f32, t: f32) f32 {
-    const cycles = std.math.clamp(rate_hz, 0.05, 20.0) * mod_window_s;
-    const swing = 0.08 + 0.38 * std.math.clamp(depth, 0, 1);
+    const cycles = std.math.clamp(rate_hz, 0.05, 5.0) * mod_window_s;
+    const swing = 0.46 * std.math.clamp(depth, 0, 1);
     return 0.5 + @sin(t * std.math.pi * 2.0 * cycles) * swing;
 }
 
@@ -393,7 +387,7 @@ fn modDisplayValue(rate_hz: f32, depth: f32, t: f32) f32 {
 fn crushDisplayValue(crush: anytype, t: f32) f32 {
     const bits = std.math.clamp(@round(crush.bits), 1, 16);
     const steps = std.math.pow(f32, 2.0, bits - 1.0);
-    return @round(t * steps) / steps;
+    return std.math.lerp(t, @round(t * steps) / steps, std.math.clamp(crush.mix, 0, 1));
 }
 
 /// A reverb tail across the same two-second window the delay draws: silence
@@ -435,7 +429,10 @@ fn crossoverDisplayValue(xover: anytype, t: f32) f32 {
 /// audio path uses. The generic tanh this used to draw looked the same for
 /// all five shapes, so the one param that picks between them was invisible.
 fn satDisplayValue(sat: anytype, t: f32) f32 {
-    return std.math.clamp(0.5 + 0.5 * sat.transfer(t * 2.0 - 1.0), 0, 1);
+    const x = t * 2.0 - 1.0;
+    const wet = sat.transfer(x) * ws.types.dbToGain(std.math.clamp(sat.out_db, -24, 24));
+    const y = std.math.lerp(x, wet, std.math.clamp(sat.mix, 0, 1));
+    return std.math.clamp(0.5 + 0.5 * y, 0, 1);
 }
 
 /// The clipper's real curve: DRIVE into the selected knee against the
@@ -503,7 +500,10 @@ fn compDisplayValue(comp: anytype, t: f32) f32 {
         Comp.upwardBoostDb(over_db, ratio, knee_db)
     else
         Comp.downwardReductionDb(over_db, ratio, knee_db);
-    return dynOutput(in_db, gain_db + std.math.clamp(comp.makeup_db, -24.0, 24.0));
+    // Parallel compression blends amplitudes after wet-path makeup.
+    const wet = ws.types.dbToGain(gain_db + std.math.clamp(comp.makeup_db, -24.0, 24.0));
+    const gain = std.math.lerp(@as(f32, 1), wet, std.math.clamp(comp.mix, 0, 1));
+    return dynOutput(in_db, ws.types.gainToDb(gain));
 }
 
 /// A limiter is its ceiling: everything above it lands on it. ALR moves the
@@ -514,21 +514,19 @@ fn limiterDisplayValue(lim: anytype, t: f32) f32 {
     return dynOutput(in_db, @min(0.0, ceiling_db - in_db));
 }
 
-/// A delay tail as it actually decays: one tap every TIME seconds, each
-/// FEEDBACK of the one before, across the two seconds TIME itself tops out
-/// at. The old sketch ran both knobs backwards - more feedback decayed
-/// faster, and a longer time drew more echoes into the same window.
+/// Nominal echo levels before damping. Each point covers one column of
+/// the two-second window so echoes between sample points stay visible.
 fn delayDisplayValue(delay: anytype, t: f32) f32 {
-    const time_s = std.math.clamp(delay.time_s, 0.01, 2.0);
+    const min_time = 1.0 / @as(f32, @floatFromInt(delay.sample_rate));
+    const time_s = std.math.clamp(delay.time_s, min_time, delay.max_time_s);
+    const mix = std.math.clamp(delay.mix, 0, 1);
+    const dry = if (t == 0) 1 - mix else 0;
+    const half_step = 1.0 / @as(f32, curve_intervals);
+    const first = @max(1, @ceil((t * 2 - half_step) / time_s));
+    if (first * time_s >= t * 2 + half_step) return dry;
+    // The first wet tap has not passed through the feedback path yet.
     const feedback = std.math.clamp(delay.feedback, 0.0, 0.95);
-    const tap = t * 2.0 / time_s;
-    const whole = @floor(tap);
-    // `pow(0, 0)` is 1, which is what a feedback of zero should draw: the
-    // first tap and nothing after it.
-    const level = std.math.pow(f32, feedback, whole);
-    // Each tap is an impulse, not a swell - shape it steeply so the plot
-    // reads as discrete repeats.
-    return std.math.clamp(level * @exp(-(tap - whole) * 10.0), 0, 1);
+    return @max(dry, mix * std.math.pow(f32, feedback, first - 1));
 }
 
 /// A transposition is a straight line through frequency, and its slope is
@@ -584,7 +582,12 @@ fn meterRows(unit: *ws.FxUnit, rows: *[3]MeterRow, text: *[3][20]u8) []const Met
             return rows[0..1];
         },
         .comp, .sidechain => |*comp| {
-            rows[0] = .{ .label = "GAIN RED.", .value = -comp.gain_reduction_db / 24.0, .text = fmtDb(&text[0], comp.gain_reduction_db) };
+            const change = comp.gain_reduction_db;
+            rows[0] = .{
+                .label = if (change > 0) "GAIN UP" else "GAIN RED.",
+                .value = @abs(change) / 24.0,
+                .text = fmtDb(&text[0], change),
+            };
             return rows[0..1];
         },
         .limiter => |*lim| {
@@ -1162,4 +1165,114 @@ test "effect panels wrap into even rows" {
     try std.testing.expectEqual(@as(usize, 2), packGroups(groups, 16, 13).len);
     try std.testing.expectEqual(@as(usize, 2), packGroups(groups, 16, 9).len);
     try std.testing.expectEqual(@as(usize, 9), packGroups(groups, 16, 9).widest());
+}
+
+test "effect plot follows measured small-signal filter response" {
+    const cases = [_]struct { mode: f32, q: f32, mix: f32, drive: f32, hz: u32, cutoff: f32 = 1000 }{
+        .{ .mode = 0, .q = 0.1, .mix = 1, .drive = 0, .hz = 1000 },
+        .{ .mode = 1, .q = 1.4, .mix = 0.5, .drive = 0, .hz = 500 },
+        .{ .mode = 2, .q = 0.7, .mix = 1, .drive = 6, .hz = 2000 },
+        .{ .mode = 0, .q = 0.7, .mix = 0, .drive = 12, .hz = 8000 },
+        .{ .mode = 0, .q = 0.1, .mix = 1, .drive = 0, .hz = 8000, .cutoff = 8000 },
+    };
+    for (cases) |case| {
+        var filter = ws.dsp.Filter.init(48_000);
+        filter.mode = case.mode;
+        filter.resonance = case.q;
+        filter.cutoff_hz = case.cutoff;
+        filter.mix = case.mix;
+        filter.drive_db = case.drive;
+        const period = 48_000 / case.hz;
+        var tone: [96 * 2]ws.types.Sample = undefined;
+        for (0..96) |i| {
+            const x = 1e-4 * @sin(2 * std.math.pi * @as(f32, @floatFromInt(i % period)) / @as(f32, @floatFromInt(period)));
+            tone[2 * i] = x;
+            tone[2 * i + 1] = x;
+        }
+        var wet = tone;
+        for (0..50) |_| {
+            wet = tone;
+            filter.processBlock(&wet);
+        }
+        var power: f32 = 0;
+        for (wet) |s| power += s * s;
+        const measured_db = 10 * @log10(power / (96 * 1e-8));
+        const t = @log10(@as(f32, @floatFromInt(case.hz)) / 20) / 3;
+        const shown_db = filterDisplayValue(&filter, t) * 54 - 48;
+        try std.testing.expectApproxEqAbs(measured_db, shown_db, 0.02);
+    }
+}
+
+test "effect plot shows the compressor mix heard after attack and makeup" {
+    for ([_]f32{ 0, 0.5, 1 }) |mix| {
+        var comp = ws.dsp.Compressor.init(48_000);
+        comp.attack_ms = 0.1;
+        comp.threshold_db = -24;
+        comp.makeup_db = 3;
+        comp.mix = mix;
+        var tone = [_]ws.types.Sample{0.5} ** 1024;
+        comp.processBlock(&tone);
+        const t = dynOutput(ws.types.gainToDb(0.5), 0);
+        const actual = dynInputDb(compDisplayValue(&comp, t));
+        try std.testing.expectApproxEqAbs(ws.types.gainToDb(tone[1023]), actual, 0.01);
+    }
+}
+
+test "effect plot shows the bitcrusher blend at each mix" {
+    for ([_]f32{ 0, 0.5, 1 }) |mix| {
+        var crusher = ws.dsp.Crusher{ .bits = 3, .downsample = 1, .mix = mix };
+        var pair = [_]ws.types.Sample{ 0.3, 0.3 };
+        crusher.processBlock(&pair);
+        try std.testing.expectApproxEqAbs(pair[0], crushDisplayValue(&crusher, 0.3), 1e-6);
+    }
+}
+
+test "effect plot shows saturation at the selected mix and trim" {
+    for ([_]f32{ 0, 0.5, 1 }) |mix| {
+        var sat = ws.dsp.Saturator{ .drive_db = 12, .out_db = -3, .mix = mix };
+        var buf = [_]ws.types.Sample{0.25} ** 512;
+        sat.processBlock(&buf);
+        try std.testing.expectApproxEqAbs(buf[511], 2 * satDisplayValue(&sat, 0.625) - 1, 0.001);
+    }
+}
+
+test "effect plot places the dry hit and first delay echo separately" {
+    var delay = try ws.dsp.StereoDelay.init(std.testing.allocator, 1000, 2);
+    defer delay.deinit(std.testing.allocator);
+    delay.time_s = 0.5;
+    for ([_]f32{ 1, 0.5, 0 }) |mix| {
+        for ([_]f32{ 0, 0.5 }) |feedback| {
+            delay.reset();
+            delay.mix = mix;
+            delay.feedback = feedback;
+            var buf = [_]ws.types.Sample{0} ** 4002;
+            buf[0] = 1;
+            delay.processBlock(&buf);
+            for (0..5) |i| {
+                const t = @as(f32, @floatFromInt(i)) / 4;
+                try std.testing.expectApproxEqAbs(buf[1000 * i], delayDisplayValue(&delay, t), 1e-5);
+            }
+        }
+    }
+}
+
+test "effect plot shows a stationary tap at zero modulation depth" {
+    for ([_]f32{ 0, 0.125, 0.25, 0.375 }) |t| {
+        try std.testing.expectEqual(@as(f32, 0.5), modDisplayValue(1, 0, t));
+    }
+}
+
+test "upward compression shows measured gain boost in the graphical meter" {
+    var unit = ws.FxUnit{ .instance_id = 1, .payload = .{ .comp = ws.dsp.Compressor.init(48_000) } };
+    unit.payload.comp.mode = 1;
+    unit.payload.comp.attack_ms = 0.1;
+    var signal = [_]ws.types.Sample{0.02} ** 1024;
+    unit.payload.comp.processBlock(&signal);
+    const boost = ws.types.gainToDb(signal[1023] / 0.02);
+    try std.testing.expect(boost > 3);
+    var rows: [3]MeterRow = undefined;
+    var text: [3][20]u8 = undefined;
+    const displayed = meterRows(&unit, &rows, &text);
+    try std.testing.expectApproxEqAbs(boost / 24, displayed[0].value, 1e-4);
+    try std.testing.expectEqualStrings("GAIN UP", displayed[0].label);
 }

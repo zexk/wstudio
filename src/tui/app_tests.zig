@@ -14769,3 +14769,118 @@ test "gamepad Linux events release sounding notes on disconnect" {
     try std.testing.expectEqual(0, app.pad_instrument.sounding);
     try std.testing.expectEqual(-1, pad.fd);
 }
+
+test "spectrum freeze captures the EQ reading at the time of the toggle" {
+    var app = try testApp();
+    defer app.deinit();
+    _ = try app.session.racks.items[0].fx.insert(app.session.allocator, 0, .eq, app.session.project.sample_rate);
+    spectrum_ed.switchToTrack(&app, 0);
+    app.session.engine.drainControls();
+    const analyzer = &app.session.engine.track_spectrum;
+    const tone = [_]types.Sample{ 0.5, 0.5, 0, 0, -0.5, -0.5, 0, 0 } ** 512;
+    analyzer.push(&tone);
+    analyzer.analyze();
+    spectrum_ed.toggleSpectrumFreeze(&app, .track);
+    analyzer.reset();
+    const held = app.eq_spectrum_frozen_snap orelse return error.MissingFrozenReading;
+    try std.testing.expectApproxEqAbs(@as(f32, -6.02), std.mem.max(f32, &held.bins), 0.01);
+    try std.testing.expectEqual(held, spectrum_ed.eqSpectrumSnapshot(&app, .track).?);
+    spectrum_ed.toggleSpectrumFreeze(&app, .track);
+    try std.testing.expect(app.eq_spectrum_frozen_snap == null);
+    try std.testing.expectEqual(@as(f32, -120), spectrum_ed.eqSpectrumSnapshot(&app, .track).?.bins[12]);
+}
+
+test "the spectrum scale and highest band survive a narrow terminal" {
+    var app = try testApp();
+    defer app.deinit();
+    _ = try app.session.racks.items[0].fx.insert(app.session.allocator, 0, .eq, app.session.project.sample_rate);
+    spectrum_ed.switchToTrack(&app, 0);
+    app.eq_spectrum_frozen = true;
+    app.eq_spectrum_frozen_snap = .{ .bins = @splat(-120) };
+    app.eq_spectrum_frozen_snap.?.bins[79] = 0;
+    for ([_]u16{ 80, 120 }) |cols| {
+        var buf: [64 * 1024]u8 = undefined;
+        var writer = std.Io.Writer.fixed(&buf);
+        try tui_mod.draw(&app, &writer, .{ .cols = cols, .rows = 48 });
+        const frame = writer.buffered();
+        const hz = std.mem.indexOf(u8, frame, "Hz    20") orelse return error.MissingAxis;
+        const axis = frame[hz + 6 ..];
+        const width: usize = @min(80, cols - 8);
+        try std.testing.expectEqual(width - 1, std.mem.indexOf(u8, axis, "20k") orelse return error.MissingHighTick);
+        try std.testing.expectEqual(ws.dsp.spectrum.frequencyColumn(320, width), std.mem.indexOf(u8, axis, "320") orelse return error.MissingMidTick);
+        try std.testing.expect(std.mem.indexOf(u8, frame[0..hz], "⣿") != null);
+    }
+}
+
+test "upward compression shows measured gain boost in the terminal" {
+    var app = try testApp();
+    defer app.deinit();
+    const unit = try app.session.racks.items[0].fx.insert(app.session.allocator, 0, .comp, app.session.project.sample_rate);
+    spectrum_ed.switchToTrack(&app, 0);
+    unit.payload.comp.mode = 1;
+    unit.payload.comp.attack_ms = 0.1;
+    var signal = [_]types.Sample{0.02} ** 1024;
+    unit.payload.comp.processBlock(&signal);
+    var buf: [64 * 1024]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&buf);
+    try tui_mod.draw(&app, &writer, .{ .cols = 120, .rows = 48 });
+    try std.testing.expect(std.mem.indexOf(u8, writer.buffered(), "gain boost") != null);
+    try std.testing.expect(std.mem.indexOf(u8, writer.buffered(), "12.0dB") != null);
+}
+
+test "spectrum dB range changes the visible noise floor" {
+    var app = try testApp();
+    defer app.deinit();
+    _ = try app.session.racks.items[0].fx.insert(app.session.allocator, 0, .eq, app.session.project.sample_rate);
+    spectrum_ed.switchToTrack(&app, 0);
+    app.eq_spectrum_frozen = true;
+    app.eq_spectrum_frozen_snap = .{ .bins = @splat(-120) };
+    for ([_]f32{ 20, 96 }) |span| {
+        app.tui_spectrum_db_range = span;
+        app.eq_spectrum_frozen_snap.?.bins[40] = if (span == 20) -35 else -70;
+        var buf: [64 * 1024]u8 = undefined;
+        var writer = std.Io.Writer.fixed(&buf);
+        try tui_mod.draw(&app, &writer, .{ .cols = 120, .rows = 48 });
+        const frame = writer.buffered();
+        const hz = std.mem.indexOf(u8, frame, "Hz    20") orelse return error.MissingAxis;
+        try std.testing.expectEqual(span == 96, std.mem.indexOf(u8, frame[0..hz], "⣿") != null);
+        try std.testing.expectEqual(span == 96, std.mem.indexOf(u8, frame[0..hz], "-40dB") != null);
+    }
+}
+
+test "a frozen spectrum waits for the new tap after a focus change" {
+    var app = try testApp();
+    defer app.deinit();
+    const fx = &app.session.racks.items[0].fx;
+    _ = try fx.insert(app.session.allocator, 0, .eq, 48_000);
+    _ = try fx.insert(app.session.allocator, 1, .eq, 48_000);
+    spectrum_ed.switchToTrack(&app, 0);
+    const engine = app.session.engine;
+    engine.drainControls();
+    const analyzer = &engine.track_spectrum;
+    const signal = [_]types.Sample{ 1, 1, 0, 0, -1, -1, 0, 0 } ** 512;
+    analyzer.push(&signal);
+    analyzer.analyze();
+    spectrum_ed.toggleSpectrumFreeze(&app, .track);
+    try std.testing.expect(app.eq_spectrum_frozen_snap != null);
+
+    spectrum_ed.setFocus(&app, .track, 1);
+    // The control thread can draw before the audio callback runs.
+    try std.testing.expect(spectrum_ed.eqSpectrumSnapshot(&app, .track) == null);
+    engine.drainControls();
+    try std.testing.expect(spectrum_ed.eqSpectrumSnapshot(&app, .track) == null);
+    const quiet = [_]types.Sample{0} ** signal.len;
+    analyzer.push(&quiet);
+    analyzer.analyze();
+    const reading = spectrum_ed.eqSpectrumSnapshot(&app, .track) orelse return error.MissingFrozenReading;
+    try std.testing.expect(std.mem.allEqual(f32, &reading.bins, -120));
+
+    spectrum_ed.toggleSpectrumPre(&app, .track);
+    try std.testing.expect(spectrum_ed.eqSpectrumSnapshot(&app, .track) == null);
+    engine.drainControls();
+    try std.testing.expect(spectrum_ed.eqSpectrumSnapshot(&app, .track) == null);
+    analyzer.push(&signal);
+    analyzer.analyze();
+    const pre = spectrum_ed.eqSpectrumSnapshot(&app, .track) orelse return error.MissingFrozenReading;
+    try std.testing.expectApproxEqAbs(@as(f32, 0), std.mem.max(f32, &pre.bins), 0.01);
+}

@@ -8,6 +8,14 @@ pub const default_hop_size = 1024;
 
 const Sample = types.Sample;
 
+/// The EQ, filter and bus views all label 20 Hz and 20 kHz at their
+/// endpoints. Match those coordinates regardless of the project rate.
+pub fn frequencyColumn(hz: f32, columns: usize) usize {
+    if (columns < 2) return 0;
+    const t = @log10(std.math.clamp(hz, 20, 20_000) / 20) / 3;
+    return @intFromFloat(@round(t * @as(f32, @floatFromInt(columns - 1))));
+}
+
 pub const BandRange = struct {
     first_bin: usize,
     last_bin: usize,
@@ -22,7 +30,7 @@ pub const SpectrumAnalyzer = struct {
     hop_size: usize,
     sample_rate: u32,
 
-    buffer: []f32,
+    buffer: [][2]Sample,
     accumulated: usize,
 
     real: []f32,
@@ -30,10 +38,12 @@ pub const SpectrumAnalyzer = struct {
     window: []f32,
     mags: []f32,
 
-    bands: [num_bands]BandRange,
+    bands: [num_bands]?BandRange,
     band_mags: [num_bands]f32,
 
     active: std.atomic.Value(bool),
+    /// Distinguish the reset floor from a complete, silent FFT.
+    has_frame: std.atomic.Value(bool) = .init(false),
     gen: std.atomic.Value(u32),
     bin_atomics: [num_bands]std.atomic.Value(u32),
 
@@ -44,7 +54,7 @@ pub const SpectrumAnalyzer = struct {
     pub fn initConfig(allocator: std.mem.Allocator, sample_rate: u32, fsize: usize, hsize: usize) !SpectrumAnalyzer {
         if (fsize < 2 or !std.math.isPowerOfTwo(fsize) or hsize == 0 or hsize > fsize)
             return error.InvalidConfig;
-        const buffer = try allocator.alloc(f32, fsize);
+        const buffer = try allocator.alloc([2]Sample, fsize);
         errdefer allocator.free(buffer);
         const real = try allocator.alloc(f32, fsize);
         errdefer allocator.free(real);
@@ -74,9 +84,10 @@ pub const SpectrumAnalyzer = struct {
             // silence, or the view paints every band pinned at the 0dB line.
             .bin_atomics = .{std.atomic.Value(u32).init(@bitCast(@as(f32, -120.0)))} ** num_bands,
         };
-        @memset(self.buffer, 0.0);
+        @memset(self.buffer, @splat(0));
         for (self.window, 0..) |*w, i| {
-            w.* = 0.5 * (1.0 - std.math.cos(2.0 * std.math.pi * @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(fsize - 1))));
+            // Periodic Hann gives the same half-scale coherent gain at every FFT size.
+            w.* = 0.5 * (1.0 - std.math.cos(2.0 * std.math.pi * @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(fsize))));
         }
         self.precomputeBands();
         return self;
@@ -91,6 +102,7 @@ pub const SpectrumAnalyzer = struct {
     }
 
     pub fn reset(self: *SpectrumAnalyzer) void {
+        self.has_frame.store(false, .release);
         self.accumulated = 0;
         self.gen.store(self.gen.load(.acquire) +% 1, .release);
         for (&self.bin_atomics) |*bin| bin.store(@bitCast(@as(f32, -120.0)), .monotonic);
@@ -98,22 +110,16 @@ pub const SpectrumAnalyzer = struct {
     }
 
     fn precomputeBands(self: *SpectrumAnalyzer) void {
-        const sr_f: f32 = @floatFromInt(self.sample_rate);
-        const n_f: f32 = @floatFromInt(self.fft_size);
-        const nyquist = sr_f / 2.0;
-        const start_freq: f32 = 20.0;
-        const ratio = std.math.pow(f32, nyquist / start_freq, @as(f32, 1.0) / @as(f32, @floatFromInt(num_bands)));
-
-        for (&self.bands, 0..) |*band, d| {
-            const low_freq = start_freq * std.math.pow(f32, ratio, @as(f32, @floatFromInt(d)));
-            const high_freq = start_freq * std.math.pow(f32, ratio, @as(f32, @floatFromInt(d + 1)));
-            const first_bin_f = low_freq * n_f / sr_f;
-            const last_bin_f = high_freq * n_f / sr_f;
-            const first = @as(usize, @intFromFloat(@ceil(first_bin_f)));
-            var last_excl = @as(usize, @intFromFloat(@ceil(last_bin_f)));
-            if (last_excl > self.fft_size / 2) last_excl = self.fft_size / 2;
-            band.first_bin = @min(first, self.fft_size / 2);
-            band.last_bin = if (last_excl > band.first_bin) last_excl - 1 else band.first_bin;
+        self.bands = @splat(null);
+        const step = @as(f32, @floatFromInt(self.sample_rate)) / @as(f32, @floatFromInt(self.fft_size));
+        for (1..self.mags.len) |k| {
+            const hz = step * @as(f32, @floatFromInt(k));
+            if (hz < 20) continue;
+            if (hz > 20_000) break;
+            const band = &self.bands[frequencyColumn(hz, num_bands)];
+            if (band.*) |*range| {
+                range.last_bin = k;
+            } else band.* = .{ .first_bin = k, .last_bin = k };
         }
     }
 
@@ -123,8 +129,7 @@ pub const SpectrumAnalyzer = struct {
         var src: usize = 0;
         while (src < frames) : (src += 1) {
             if (self.accumulated == self.fft_size) self.analyze();
-            const mono = (samples[src * 2] + samples[src * 2 + 1]) * 0.5;
-            self.buffer[self.accumulated] = mono;
+            self.buffer[self.accumulated] = .{ samples[src * 2], samples[src * 2 + 1] };
             self.accumulated += 1;
         }
     }
@@ -132,41 +137,54 @@ pub const SpectrumAnalyzer = struct {
     pub fn analyze(self: *SpectrumAnalyzer) void {
         if (!self.active.load(.monotonic) or self.accumulated < self.fft_size) return;
 
-        @memcpy(self.real, self.buffer[0..self.fft_size]);
-        @memset(self.imag, 0.0);
-        for (self.real, self.window) |*r, w| r.* *= w;
+        // Pack L and R into one complex transform. A mono downmix would
+        // lose side information before it reached the spectrum.
+        for (self.buffer, self.real, self.imag, self.window) |pair, *r, *im, w| {
+            r.* = pair[0] * w;
+            im.* = pair[1] * w;
+        }
         fft.fft(self.fft_size, self.real, self.imag);
 
-        // Normalise to amplitude: /N for the transform, x2 for the single-sided
-        // spectrum's split across +-f, x2 to undo the Hann window's 0.5 coherent
-        // gain. A full-scale sine then reads ~0dB regardless of fft_size; raw
-        // magnitudes would sit ~54dB hot at N=2048 and pin every display bin.
-        const amp_norm = 4.0 / @as(f32, @floatFromInt(self.fft_size));
+        // |Z[k]|² + |Z[-k]|² = 2 (|L[k]|² + |R[k]|²). Half its square
+        // root is the RMS across channels. Scale by 4/N for the Hann
+        // window and single-sided display (DC and Nyquist occur once).
+        const amp_norm = 2.0 / @as(f32, @floatFromInt(self.fft_size));
         for (self.mags, 0..) |*m, k| {
-            m.* = fft.magnitude(self.real[k], self.imag[k]) * amp_norm;
+            const mirror = if (k == 0) 0 else self.fft_size - k;
+            const power = self.real[k] * self.real[k] + self.imag[k] * self.imag[k] +
+                self.real[mirror] * self.real[mirror] + self.imag[mirror] * self.imag[mirror];
+            m.* = @sqrt(power) * (if (k == mirror) amp_norm * 0.5 else amp_norm);
         }
-        for (&self.band_mags, &self.bands) |*bm, *band| {
-            if (band.last_bin <= band.first_bin) {
-                bm.* = self.mags[band.first_bin];
-            } else {
-                var sum: f32 = 0.0;
-                const count = band.last_bin - band.first_bin + 1;
-                for (self.mags[band.first_bin .. band.last_bin + 1]) |m| sum += m;
-                bm.* = sum / @as(f32, @floatFromInt(count));
-            }
-        }
+        // High bands span many more bins. Averaging a tone with its
+        // silent neighbours makes its displayed peak fall with frequency.
+        for (&self.band_mags, &self.bands) |*bm, maybe|
+            bm.* = if (maybe) |band| std.mem.max(f32, self.mags[band.first_bin .. band.last_bin + 1]) else 0;
 
         fft.toDb(&self.band_mags);
+        // The lowest bands can be narrower than a single FFT bin.
+        // Join measured points, leaving unresolved ends at the floor.
+        var previous: ?usize = null;
+        for (self.bands, 0..) |band, i| {
+            if (band == null) continue;
+            if (previous) |prev| {
+                for (prev + 1..i) |j| {
+                    const t = @as(f32, @floatFromInt(j - prev)) / @as(f32, @floatFromInt(i - prev));
+                    self.band_mags[j] = std.math.lerp(self.band_mags[prev], self.band_mags[i], t);
+                }
+            }
+            previous = i;
+        }
 
         self.gen.store(self.gen.load(.acquire) +% 1, .release);
         for (&self.bin_atomics, &self.band_mags) |*a, m| {
             a.store(@bitCast(m), .monotonic);
         }
         self.gen.store(self.gen.load(.monotonic) +% 1, .release);
+        self.has_frame.store(true, .release);
 
         const hop = self.hop_size;
         if (self.accumulated > hop) {
-            std.mem.copyForwards(f32, self.buffer[0 .. self.accumulated - hop], self.buffer[hop..self.accumulated]);
+            std.mem.copyForwards([2]Sample, self.buffer[0 .. self.accumulated - hop], self.buffer[hop..self.accumulated]);
             self.accumulated -= hop;
         } else {
             self.accumulated = 0;
@@ -214,12 +232,12 @@ test "push preserves samples past an FFT boundary" {
     var sa = try SpectrumAnalyzer.initConfig(std.testing.allocator, 48_000, 4, 2);
     defer sa.deinit(std.testing.allocator);
     sa.active.store(true, .monotonic);
-    const samples = [_]Sample{ 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5 };
+    const samples = [_]Sample{ 0, 0, 1, 1, 2, 2, 3, 3, 4, -4, 5, -5 };
 
     sa.push(&samples);
     sa.analyze();
 
-    try std.testing.expectEqualSlices(f32, &.{ 4, 5 }, sa.buffer[0..2]);
+    try std.testing.expectEqualSlices([2]Sample, &.{ .{ 4, -4 }, .{ 5, -5 } }, sa.buffer[0..2]);
 }
 
 test "reset clears partial input and published bins" {
@@ -268,4 +286,64 @@ test "SpectrumAnalyzer produces non-zero output for sine" {
 
     try std.testing.expect(max_val > -30.0);
     _ = &max_idx;
+}
+
+fn toneSnapshot(sr: u32, bin: usize, right_gain: f32) !SpectrumSnapshot {
+    var sa = try SpectrumAnalyzer.init(std.testing.allocator, sr);
+    defer sa.deinit(std.testing.allocator);
+    sa.active.store(true, .release);
+    var buf: [default_fft_size * 2]Sample = undefined;
+    for (0..default_fft_size) |i| {
+        const angle = 2 * std.math.pi * @as(f64, @floatFromInt(i * bin)) / default_fft_size;
+        const x: Sample = @floatCast(@sin(angle));
+        buf[i * 2] = x;
+        buf[i * 2 + 1] = right_gain * x;
+    }
+    sa.push(&buf);
+    sa.analyze();
+    return sa.snapshot().?;
+}
+
+test "spectrum gives equal peaks to full-scale bass and treble tones" {
+    for ([_]usize{ 8, 512, 64 }) |bin| {
+        const snap = try toneSnapshot(48_000, bin, 1);
+        try std.testing.expectApproxEqAbs(@as(f32, 0), std.mem.max(f32, &snap.bins), 0.01);
+    }
+}
+
+test "spectrum measures both channels even when the mono sum cancels" {
+    const wide = try toneSnapshot(48_000, 64, -1);
+    const left = try toneSnapshot(48_000, 64, 0);
+    try std.testing.expectApproxEqAbs(@as(f32, 0), std.mem.max(f32, &wide.bins), 0.01);
+    try std.testing.expectApproxEqAbs(@as(f32, -3.0103), std.mem.max(f32, &left.bins), 0.01);
+}
+
+test "spectrum peaks use the editor frequency axis at every project rate" {
+    for ([_]u32{ 48_000, 96_000, 192_000, 384_000 }) |sr| {
+        // 12 kHz falls on an FFT bin at every rate in this list.
+        const bin = default_fft_size * 12_000 / sr;
+        const snap = try toneSnapshot(sr, bin, 1);
+        const peak = std.mem.indexOfMax(f32, &snap.bins);
+        const t = @as(f32, @floatFromInt(peak)) / (num_bands - 1);
+        const shown_hz = 20 * std.math.pow(f32, 1000, t);
+        try std.testing.expectApproxEqRel(@as(f32, 12_000), shown_hz, 0.045);
+    }
+    const low_rate = try toneSnapshot(8000, 1000, 1);
+    // Nothing above the 4 kHz Nyquist limit, even with energy near it.
+    for (low_rate.bins[62..]) |db| try std.testing.expectEqual(@as(f32, -120), db);
+}
+
+test "spectrum tone calibration holds for short and long FFT windows" {
+    for ([_]usize{ 64, 256, 2048 }) |size| {
+        var analyzer = try SpectrumAnalyzer.initConfig(std.testing.allocator, 48_000, size, size / 2);
+        defer analyzer.deinit(std.testing.allocator);
+        analyzer.active.store(true, .release);
+        for (0..size) |i| {
+            const x = @sin(std.math.pi / 4.0 * @as(f32, @floatFromInt(i % 8)));
+            analyzer.push(&.{ x, x });
+        }
+        analyzer.analyze();
+        const snap = analyzer.snapshot().?;
+        try std.testing.expectApproxEqAbs(@as(f32, 0), std.mem.max(f32, &snap.bins), 0.001);
+    }
 }

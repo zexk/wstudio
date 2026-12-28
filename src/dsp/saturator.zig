@@ -118,8 +118,7 @@ pub const Saturator = struct {
     };
 
     /// The shaping `processBlock` is about to run, built once per block.
-    /// `post` is the output trim, which `transfer` leaves at unity so the
-    /// plotted curve keeps its shape instead of sliding off the pane.
+    /// `transfer` returns the untrimmed wet curve for the editor to blend.
     fn curveFor(self: *const Saturator, post: f32) Curve {
         const drive_db = dsp.sanitizeParam(self.drive_db, 0.0, 36.0, 12.0);
         const kind: u3 = @intFromFloat(std.math.clamp(@round(dsp.sanitizeParam(self.shape, 0.0, max_shape, 0.0)), 0, max_shape));
@@ -130,9 +129,7 @@ pub const Saturator = struct {
         return .{ .kind = kind, .pre = pre, .norm_pos = norm_pos, .norm_neg = norm_neg, .post = post };
     }
 
-    /// The transfer curve the GUI plots: -1..1 in, -1..1 out, through the
-    /// same shaping the audio path uses. Only the DC blocker (which needs
-    /// per-channel state) and the dry/wet mix are left out.
+    /// Static shape before trim, DC blocking and the dry/wet blend.
     pub fn transfer(self: *const Saturator, x: f32) f32 {
         return self.curveFor(1.0).apply(x);
     }

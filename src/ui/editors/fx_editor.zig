@@ -59,7 +59,7 @@ pub const eqStereoModeLabel = fx_meta.eqStereoModeLabel;
 /// Spectrum-analyzer pane geometry, shared with the TUI render half
 /// (views/spectrum.zig) so the mouse row math here and the draw path agree.
 pub const spectrum_rows: usize = 18;
-pub const spectrum_band_count: usize = 80;
+pub const spectrum_band_count: usize = ws.dsp.spectrum.num_bands;
 
 /// The insertable kinds in picker display order (signal-flow-ish: dynamics,
 /// tone, character, modulation, time).
@@ -1096,13 +1096,27 @@ pub fn toggleSpectrumPre(app: *App, target: EqTarget) void {
     app.setStatus("spectrum: {s}", .{if (app.eq_spectrum_pre) "pre-EQ" else "post-EQ"});
 }
 
-/// Freeze is pure view state - the render side just stops asking the engine
-/// for a fresh snapshot and keeps drawing the last one it got (see
-/// `views/spectrum.zig`), so there's nothing to send the engine here.
+/// Both views hold the same reading. If the analyzer has just switched
+/// sources and has no snapshot yet, retry on the next draw.
+pub fn eqSpectrumSnapshot(app: *App, target: EqTarget) ?ws.dsp.spectrum.SpectrumSnapshot {
+    if (app.eq_spectrum_frozen) {
+        if (app.eq_spectrum_frozen_snap) |held| return held;
+        if (!app.session.engine.canFreezeSpectrum()) return null;
+    }
+    const snapshot = switch (target) {
+        .track => app.session.engine.trackSpectrumSnapshot(app.eq_track),
+        .master => app.session.engine.masterSpectrumSnapshot(),
+        .group => app.session.engine.groupSpectrumSnapshot(app.eq_group),
+    };
+    app.eq_spectrum_frozen_snap = if (app.eq_spectrum_frozen) snapshot else null;
+    return snapshot;
+}
+
 pub fn toggleSpectrumFreeze(app: *App, target: EqTarget) void {
     if (focusedEq(app, target) == null) return;
     app.eq_spectrum_frozen = !app.eq_spectrum_frozen;
     app.eq_spectrum_frozen_snap = null;
+    if (app.eq_spectrum_frozen) _ = eqSpectrumSnapshot(app, target);
     app.setStatus("spectrum: {s}", .{if (app.eq_spectrum_frozen) "frozen" else "live"});
 }
 
