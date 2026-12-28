@@ -63,16 +63,26 @@ pub fn draw(app: anytype) void {
         viewport = help_model.viewport(t.count, last.count, &app.core.help_scroll);
     }
 
-    // The line one past the top is what the reader is actually looking at:
-    // a section jump parks the scroll on the blank spacer above the title.
-    const anchor = @min(viewport.off + 1, t.count - 1);
-    const current_section = t.sectionLineAt(anchor);
-
     if (show_nav) {
-        drawNav(app, &t, current_section, body_h, line_h);
+        drawNav(app, &t, t.sectionLineAt(navAnchor(viewport)), body_h, line_h);
         zgui.sameLine(.{ .spacing = nav_gap });
     }
     drawBody(app, &t, viewport, body_h, line_h);
+}
+
+/// Jumps put the spacer above a title at the top. On the last page the
+/// scroll limit can leave the preceding section there instead.
+fn navAnchor(view: help_model.Viewport) usize {
+    if (view.off > 0 and view.off == view.max_scroll) return view.end - 1;
+    return @min(view.off + 1, view.end - 1);
+}
+
+test "help navigation reaches a short final section when its title cannot scroll to the top" {
+    var offset: usize = 6;
+    try std.testing.expectEqual(7, navAnchor(help_model.viewport(20, 6, &offset)));
+    offset = 17;
+    try std.testing.expectEqual(19, navAnchor(help_model.viewport(20, 6, &offset)));
+    try std.testing.expectEqual(1, navAnchor(help_model.viewport(5, 6, &offset)));
 }
 
 const Page = struct {
