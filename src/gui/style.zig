@@ -247,9 +247,9 @@ pub fn setTheme(border: config_mod.PanelBorder) void {
     style.setColor(.title_bg_collapsed, palette.bg0);
     style.setColor(.menu_bar_bg, palette.bg2);
     style.setColor(.scrollbar_bg, palette.bg0);
-    style.setColor(.scrollbar_grab, palette.bg4);
-    style.setColor(.scrollbar_grab_hovered, palette.bg5);
-    style.setColor(.scrollbar_grab_active, palette.focus_soft);
+    style.setColor(.scrollbar_grab, palette.fg3);
+    style.setColor(.scrollbar_grab_hovered, palette.fg1);
+    style.setColor(.scrollbar_grab_active, palette.focus);
     style.setColor(.check_mark, palette.modulation);
     style.setColor(.slider_grab, palette.focus_soft);
     style.setColor(.slider_grab_active, palette.focus);
