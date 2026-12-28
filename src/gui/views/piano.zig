@@ -341,14 +341,18 @@ pub fn draw(app: anytype) void {
             draw_list.addRect(.{ .pmin = .{ x1 + 1, y1 + 1 }, .pmax = .{ x2 - 1, y2 - 1 }, .col = color(.{ tint[0], tint[1], tint[2], 0.55 }), .thickness = 1 });
         }
     }
-    const step_stride = gridStride(steps, steps_per_beat, grid_w);
-    for (0..steps / step_stride + 1) |line| {
+    const subdivisions = rulerSubdivisions(steps_per_beat, app.core.session.project.meter_denominator);
+    const ruler_spb = steps_per_beat * subdivisions;
+    const step_stride = gridStride(steps * subdivisions, ruler_spb, grid_w);
+    for (0..steps * subdivisions / step_stride + 1) |line| {
         const step = line * step_stride;
-        const x = grid_x + @as(f32, @floatFromInt(step)) * beat_w / @as(f32, @floatFromInt(steps_per_beat));
-        const on_beat = step % steps_per_beat == 0;
-        const on_bar = step % (steps_per_beat * app.core.session.project.beats_per_bar) == 0;
+        const mark = rulerMark(&app.core.session.project, step, ruler_spb);
+        if (!mark.on_beat and step % subdivisions != 0) continue;
+        const x = grid_x + @as(f32, @floatFromInt(step)) * beat_w / @as(f32, @floatFromInt(ruler_spb));
+        const on_beat = mark.on_beat;
+        const on_bar = mark.on_bar;
         draw_list.addLine(.{ .p1 = .{ x, if (on_beat) origin[1] else grid_y }, .p2 = .{ x, origin[1] + canvas_h }, .col = color(if (on_bar) theme.bg5 else if (on_beat) theme.bg4 else theme.line), .thickness = if (on_bar) 2 else 1 });
-        if (on_beat and step < steps) draw_list.addText(.{ x + 5, origin[1] + 4 }, color(theme.fg2), "{d}.{d}", .{ step / (steps_per_beat * app.core.session.project.beats_per_bar) + 1, step / steps_per_beat % app.core.session.project.beats_per_bar + 1 });
+        if (on_beat and step < steps * subdivisions) draw_list.addText(.{ x + 5, origin[1] + 4 }, color(theme.fg2), "{d}.{d}", .{ mark.bar, mark.beat });
     }
 
     if (app.core.piano_ghost) {
@@ -669,6 +673,48 @@ fn drawVelocityLane(app: anytype, pp: *ws.dsp.PatternPlayer, width: f32, gutter_
             });
         }
     }
+}
+
+// Even a coarse editing grid needs a ruler mark halfway through a quarter in 7/8.
+fn rulerSubdivisions(steps_per_beat: usize, denominator: u8) usize {
+    const unit: usize = @max(denominator, 1);
+    return unit / std.math.gcd(unit, steps_per_beat * 4);
+}
+
+fn rulerMark(project: *const ws.Project, step: usize, steps_per_beat: usize) struct { bar: usize, beat: usize, on_beat: bool, on_bar: bool } {
+    // Pattern steps are subdivisions of a quarter, even on a triplet grid.
+    const position = step * @max(project.meter_denominator, 1);
+    const beat_units = steps_per_beat * 4;
+    const bar_units = beat_units * @max(project.beats_per_bar, 1);
+    return .{
+        .bar = position / bar_units + 1,
+        .beat = position % bar_units / beat_units + 1,
+        .on_beat = position % beat_units == 0,
+        .on_bar = position % bar_units == 0,
+    };
+}
+
+test "GUI piano ruler follows the signature on straight and triplet grids" {
+    var project = ws.Project.init(std.testing.allocator);
+    defer project.deinit();
+    project.beats_per_bar = 6;
+    project.meter_denominator = 8;
+    for ([_]usize{ 4, 6 }) |spb| {
+        try std.testing.expectEqual(3, rulerMark(&project, spb, spb).beat);
+        const second = rulerMark(&project, 3 * spb, spb);
+        try std.testing.expect(second.on_bar);
+        try std.testing.expectEqual(2, second.bar);
+        try std.testing.expectEqual(1, second.beat);
+    }
+    project.beats_per_bar = 7;
+    const coarse = rulerSubdivisions(1, project.meter_denominator);
+    try std.testing.expect(rulerMark(&project, 7, coarse).on_bar);
+    try std.testing.expect(rulerMark(&project, 14, 4).on_bar);
+    try std.testing.expect(!rulerMark(&project, 13, 4).on_beat);
+    project.beats_per_bar = 3;
+    project.meter_denominator = 2;
+    try std.testing.expect(!rulerMark(&project, 12, 4).on_bar);
+    try std.testing.expect(rulerMark(&project, 24, 4).on_bar);
 }
 
 fn gridStride(units: usize, units_per_beat: usize, width: f32) usize {
