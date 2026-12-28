@@ -110,6 +110,40 @@ pub fn save(
     io: std.Io,
     path: []const u8,
 ) !void {
+    var output = try std.Io.Dir.cwd().createFileAtomic(io, path, .{ .replace = true });
+    defer output.deinit(io);
+    var buf: [8192]u8 = undefined;
+    var fw = output.file.writer(io, &buf);
+    const offset = try writeBundle(allocator, session, .{ .writer = &fw.interface, .file = &fw });
+    var offset_bytes: [8]u8 = undefined;
+    std.mem.writeInt(u64, &offset_bytes, offset, .little);
+    try output.file.writePositionalAll(io, &offset_bytes, persist_types.bundle_magic.len);
+    // Delayed allocation can report a full disk only at sync time.
+    try output.file.sync(io);
+    try output.replace(io);
+}
+
+/// Freeze retains a .wsj in memory. Write it there directly, using the
+/// same header and cache offsets as an on-disk project.
+pub fn saveBytes(allocator: std.mem.Allocator, session: *Session) ![]u8 {
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    const offset = try writeBundle(allocator, session, .{ .writer = &out.writer });
+    std.mem.writeInt(u64, out.written()[persist_types.bundle_magic.len..][0..8], offset, .little);
+    return out.toOwnedSlice();
+}
+
+const BundleWriter = struct {
+    writer: *std.Io.Writer,
+    file: ?*std.Io.File.Writer = null,
+
+    fn pos(self: BundleWriter) u64 {
+        // An allocating writer retains the entire bundle in its buffer.
+        return if (self.file) |file| file.logicalPos() else self.writer.end;
+    }
+};
+
+fn writeBundle(allocator: std.mem.Allocator, session: *Session, sink: BundleWriter) !u64 {
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const aa = arena.allocator();
@@ -219,62 +253,49 @@ pub fn save(
     const mix_automation = try aa.alloc(MixAutomationSnap, session.mix_automation.items.len);
     for (session.mix_automation.items, mix_automation) |lane, *snap_lane| snap_lane.* = .{ .target = lane.target, .points = try automationToSnap(aa, lane.points) };
 
-    var output = try std.Io.Dir.cwd().createFileAtomic(io, path, .{ .replace = true });
-    defer output.deinit(io);
-    {
-        const file = output.file;
-        var buf: [8192]u8 = undefined;
-        var fw = file.writer(io, &buf);
+    // Header, then the audio cache, then the snapshot. The snapshot
+    // offset isn't known until the blobs are down, so it goes in as
+    // zeroes and gets patched in place once it is.
+    var header: [persist_types.bundle_header_len]u8 = @splat(0);
+    header[0..persist_types.bundle_magic.len].* = persist_types.bundle_magic;
+    try sink.writer.writeAll(&header);
 
-        // Header, then the audio cache, then the snapshot. The snapshot
-        // offset isn't known until the blobs are down, so it goes in as
-        // zeroes and gets patched in place once it is.
-        var header: [persist_types.bundle_header_len]u8 = @splat(0);
-        header[0..persist_types.bundle_magic.len].* = persist_types.bundle_magic;
-        try fw.interface.writeAll(&header);
+    // Fills in every snapshot's cache key as it streams the blobs out.
+    const audio_cache = try exportSamples(aa, session, sink, racks, kept.items, audio_sources);
 
-        // Fills in every snapshot's cache key as it streams the blobs out.
-        const audio_cache = try exportSamples(aa, session, &fw, racks, kept.items, audio_sources);
+    const snap: Snapshot = .{
+        .tempo_bpm = session.project.tempo_bpm,
+        .tempo_points = session.project.tempo_points.items,
+        .scale = session.project.scale,
+        .tuning = session.project.tuning,
+        .beats_per_bar = session.project.beats_per_bar,
+        .meter_denominator = session.project.meter_denominator,
+        .meter_points = session.project.meter_points.items,
+        .loop_enabled = session.project.loop_enabled,
+        .loop_start_bar = session.project.loop_start_bar,
+        .loop_end_bar = session.project.loop_end_bar,
+        .sample_rate = session.project.sample_rate,
+        .tracks = tracks,
+        .racks = racks,
+        .arrangement = lanes,
+        .sections = sections,
+        .audio_sources = audio_sources,
+        .song_mode = session.song_mode,
+        .master_fx_chain = try chainToSnap(aa, &session.master_fx),
+        .groups = groups,
+        .controllers = controller_list.items,
+        .cc_bindings = cc_list.items,
+        .mix_automation = mix_automation,
+        .audio_cache = audio_cache,
+    };
 
-        const snap: Snapshot = .{
-            .tempo_bpm = session.project.tempo_bpm,
-            .tempo_points = session.project.tempo_points.items,
-            .scale = session.project.scale,
-            .tuning = session.project.tuning,
-            .beats_per_bar = session.project.beats_per_bar,
-            .meter_denominator = session.project.meter_denominator,
-            .meter_points = session.project.meter_points.items,
-            .loop_enabled = session.project.loop_enabled,
-            .loop_start_bar = session.project.loop_start_bar,
-            .loop_end_bar = session.project.loop_end_bar,
-            .sample_rate = session.project.sample_rate,
-            .tracks = tracks,
-            .racks = racks,
-            .arrangement = lanes,
-            .sections = sections,
-            .audio_sources = audio_sources,
-            .song_mode = session.song_mode,
-            .master_fx_chain = try chainToSnap(aa, &session.master_fx),
-            .groups = groups,
-            .controllers = controller_list.items,
-            .cc_bindings = cc_list.items,
-            .mix_automation = mix_automation,
-            .audio_cache = audio_cache,
-        };
+    const snap_offset = sink.pos();
+    // Streams straight from the snapshot arena - no second copy of the
+    // whole project buffered up before it hits the file.
+    try persist_bin.encodeCompressed(aa, sink.writer, snap);
+    try sink.writer.flush();
 
-        const snap_offset = fw.logicalPos();
-        // Streams straight from the snapshot arena - no second copy of the
-        // whole project buffered up before it hits the file.
-        try persist_bin.encodeCompressed(aa, &fw.interface, snap);
-        try fw.interface.flush();
-
-        var offset_bytes: [8]u8 = undefined;
-        std.mem.writeInt(u64, &offset_bytes, snap_offset, .little);
-        try file.writePositionalAll(io, &offset_bytes, persist_types.bundle_magic.len);
-    }
-    // Delayed allocation can report a full disk only at sync time.
-    try output.file.sync(io);
-    try output.replace(io);
+    return snap_offset;
 }
 
 /// Build a v23 sparse note-list snapshot from a live/borrowed `midi` array
@@ -622,7 +643,7 @@ pub fn chainToSnap(aa: std.mem.Allocator, fx: *const Fx) ![]FxUnitSnap {
 /// Streams the audio cache section into the open .wsj and records what landed
 /// where, so the snapshot written after it points back into the same file.
 const CacheWriter = struct {
-    fw: *std.Io.File.Writer,
+    sink: BundleWriter,
     entries: std.ArrayListUnmanaged(AudioCacheSnap) = .empty,
 
     /// Append one clip as 16-bit FLAC, or as the 16-bit WAV it used to be if
@@ -686,9 +707,9 @@ const CacheWriter = struct {
         channel_count: u16,
         samples: []const f32,
     ) ![]const u8 {
-        const start = self.fw.logicalPos();
-        try wav.write(&self.fw.interface, sample_rate, channel_count, samples, .pcm16);
-        try self.entries.append(aa, .{ .name = name, .offset = start, .len = self.fw.logicalPos() - start });
+        const start = self.sink.pos();
+        try wav.write(self.sink.writer, sample_rate, channel_count, samples, .pcm16);
+        try self.entries.append(aa, .{ .name = name, .offset = start, .len = self.sink.pos() - start });
         return name;
     }
 
@@ -697,8 +718,8 @@ const CacheWriter = struct {
     /// already-resolved `SoundFont` (see dsp/soundfont.zig's doc comment), so
     /// the original file bytes are what gets persisted, not a re-encoding.
     fn addBytes(self: *CacheWriter, aa: std.mem.Allocator, name: []const u8, bytes: []const u8) ![]const u8 {
-        const start = self.fw.logicalPos();
-        try self.fw.interface.writeAll(bytes);
+        const start = self.sink.pos();
+        try self.sink.writer.writeAll(bytes);
         try self.entries.append(aa, .{ .name = name, .offset = start, .len = bytes.len });
         return name;
     }
@@ -732,12 +753,12 @@ fn audioSourceInUse(session: *const Session, id: u32) bool {
 pub fn exportSamples(
     aa: std.mem.Allocator,
     session: *Session,
-    fw: *std.Io.File.Writer,
+    sink: BundleWriter,
     racks: []RackSnap,
     sources: []const *project_mod.AudioSource,
     audio_sources: []AudioSourceSnap,
 ) ![]const AudioCacheSnap {
-    var cache: CacheWriter = .{ .fw = fw };
+    var cache: CacheWriter = .{ .sink = sink };
     const sr = session.project.sample_rate;
     for (session.racks.items, racks, 0..) |rack, *rs, ti| {
         switch (rack.instrument) {

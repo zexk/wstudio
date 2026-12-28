@@ -1361,8 +1361,17 @@ test ":freeze unloads MIDI devices, persists source state, and :unfreeze restore
     });
     const retired_before = app.session.retired_racks.items.len;
 
+    // A project sharing the old scratch name must survive the freeze.
+    var old_buf: [160]u8 = undefined;
+    const old = try std.fmt.bufPrint(&old_buf, ".zig-cache/freeze-{x}-0.wsj", .{@intFromPtr(&app)});
+    const cwd = std.Io.Dir.cwd();
+    const previous = try cwd.createFile(threaded.io(), old, .{ .exclusive = true });
+    previous.close(threaded.io());
+    defer cwd.deleteFile(threaded.io(), old) catch {};
+
     commands.run(&app, "freeze");
 
+    try cwd.access(threaded.io(), old, .{});
     const frozen = app.session.racks.items[0];
     try std.testing.expect(frozen.instrument == .audio);
     try std.testing.expect(frozen.frozen_state.len > 0);

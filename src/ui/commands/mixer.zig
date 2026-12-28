@@ -410,23 +410,6 @@ fn renderCursorTrack(app: *App, command: []const u8) ?RenderedTrack {
     return .{ .samples = rendered, .range = output_range };
 }
 
-fn captureFreezeState(app: *App, track: usize) ?[]u8 {
-    var path_buf: [160]u8 = undefined;
-    const path = std.fmt.bufPrint(&path_buf, ".zig-cache/freeze-{x}-{d}.wsj", .{ @intFromPtr(app), track }) catch {
-        app.setStatus("freeze: temporary path is too long", .{});
-        return null;
-    };
-    defer std.Io.Dir.cwd().deleteFile(app.io, path) catch {};
-    ws.persist.save(app.allocator, &app.session, app.io, path) catch |err| {
-        app.setStatus("freeze: could not save source state: {s}", .{@errorName(err)});
-        return null;
-    };
-    return std.Io.Dir.cwd().readFileAlloc(app.io, path, app.allocator, .limited(2 * 1024 * 1024 * 1024)) catch |err| {
-        app.setStatus("freeze: could not read source state: {s}", .{@errorName(err)});
-        return null;
-    };
-}
-
 fn freeClips(allocator: std.mem.Allocator, clips: []ws.Clip) void {
     for (clips) |*clip| clip.deinit(allocator);
     allocator.free(clips);
@@ -463,7 +446,10 @@ pub fn cmdFreeze(app: *App, _: []const u8) void {
         },
         else => {},
     }
-    const frozen_state = captureFreezeState(app, track) orelse return;
+    const frozen_state = ws.persist.saveBytes(app.allocator, &app.session) catch |err| {
+        app.setStatus("freeze: could not save source state: {s}", .{@errorName(err)});
+        return;
+    };
     var state_owned = true;
     defer if (state_owned) app.allocator.free(frozen_state);
     const rendered = renderCursorTrack(app, "freeze") orelse return;

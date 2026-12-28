@@ -89,6 +89,7 @@ pub const TrackSnap = persist_types.TrackSnap;
 pub const GroupSnap = persist_types.GroupSnap;
 pub const Snapshot = persist_types.Snapshot;
 pub const save = persist_save.save;
+pub const saveBytes = persist_save.saveBytes;
 pub const chainToSnap = persist_save.chainToSnap;
 pub const clipToSnap = persist_save.clipToSnap;
 pub const synthToSnap = persist_save.synthToSnap;
@@ -2318,6 +2319,31 @@ test "save/load publishes rendered loops in pattern mode" {
     const lane = loaded.engine.trackAt(0).audio_lane orelse return error.MissingRenderedLoop;
     try testing.expect(lane.regions[0].loop);
     try testing.expectEqual(2, lane.regions[0].end_frame);
+}
+
+test "freeze bundles keep the same cached audio offsets as project files" {
+    const testing = std.testing;
+    var session = try Session.initDefault(testing.allocator);
+    defer session.deinit();
+    const id = try session.project.addAudioSource("one", 48_000, 1, &.{ 0.125, -0.25 });
+    try session.arrangement.lane(0).?.place(testing.allocator, ws_arrangement.Clip.initAudio(0, 32, .{
+        .source_id = id,
+        .source_start_frame = 0,
+        .source_length_frames = 2,
+    }));
+    const bytes = try saveBytes(testing.allocator, &session);
+    defer testing.allocator.free(bytes);
+    var restored = try loadBytes(testing.allocator, testing.io, bytes);
+    defer restored.deinit();
+    try testing.expectApproxEqAbs(@as(f32, -0.25), restored.project.audioSource(id).?.samples[1], wav_eps);
+
+    var project_path = TestProjectPath.init();
+    defer project_path.deinit();
+    const path = try project_path.get();
+    try save(testing.allocator, &session, testing.io, path);
+    const disk = try std.Io.Dir.cwd().readFileAlloc(testing.io, path, testing.allocator, .limited(bytes.len + 1));
+    defer testing.allocator.free(disk);
+    try testing.expectEqualSlices(u8, bytes, disk);
 }
 
 test "save/load round-trip persists audio sources and regions" {
