@@ -476,6 +476,34 @@ fn drawParam(app: anytype, target: Target, id: u8, label_text: []const u8, forma
     }
 }
 
+fn stepListParam(app: anytype, id: u8, delta: i8) void {
+    if (delta == 0) return;
+    app.core.sampler_param = id;
+    sampler_ed.adjustParam(&app.core, delta);
+}
+
+test "GUI sampler steppers cycle the same options as keyboard nudges" {
+    var app: @import("../app.zig").App = .{ .core = try @import("../../ui/app.zig").App.init(std.testing.allocator, std.Io.failing) };
+    defer app.deinit();
+    try app.core.session.setInstrument(0, .sampler);
+    app.core.openTrack(0);
+    const sampler = app.core.editingSampler().?;
+    const target: Target = .{ .standalone = .{ .sampler = sampler, .track = 0 } };
+    var block: [64]ws.types.Sample = undefined;
+    app.core.session.engine.process(&block);
+    for ([_]u8{ ws.dsp.pad.gate_id, ws.dsp.pad.loop_id, ws.dsp.pad.mod_shape_id, ws.dsp.pad.mod_dest_id }) |id| {
+        sampler.setParamAbsolute(id, 0);
+        const last: f32 = @floatFromInt(listOptions(id).?.len - 1);
+        stepListParam(&app, id, -1);
+        app.core.session.engine.process(&block);
+        try std.testing.expectEqual(last, target.value(id).?);
+        stepListParam(&app, id, 1);
+        app.core.session.engine.process(&block);
+        try std.testing.expectEqual(0, target.value(id).?);
+        try std.testing.expectEqual(id, app.core.sampler_param);
+    }
+}
+
 /// Two options show both as a switch; longer lists step through a box, the
 /// same split the synth and FX editors make.
 fn drawListParam(app: anytype, target: Target, row: sampler_ed.ParamRow, labels: []const []const u8) void {
@@ -484,13 +512,11 @@ fn drawListParam(app: anytype, target: Target, row: sampler_ed.ParamRow, labels:
     var id_buf: [48]u8 = undefined;
     const id = std.fmt.bufPrintZ(&id_buf, "##sampler-list-{d}", .{row.id}) catch return;
     const focused = app.core.sampler_param == row.id;
-    const next: usize = if (labels.len == 2)
-        widgets.segmentedCell(row.label, id, labels, idx, theme.focus, focused, 0) orelse idx
-    else switch (widgets.stepperCell(row.label, id, labels[idx], theme.focus, focused, 0)) {
-        -1 => idx -| 1,
-        1 => @min(idx + 1, labels.len - 1),
-        else => idx,
-    };
+    if (labels.len != 2) {
+        stepListParam(app, row.id, widgets.stepperCell(row.label, id, labels[idx], theme.focus, focused, 0));
+        return;
+    }
+    const next = widgets.segmentedCell(row.label, id, labels, idx, theme.focus, focused, 0) orelse idx;
     if (next != idx) {
         app.core.sampler_param = row.id;
         setPadParam(app, target, row.id, @floatFromInt(next));
