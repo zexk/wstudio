@@ -17,12 +17,14 @@ const theme = &gui_style.palette;
 
 /// In-flight mouse edit; lives on the GUI App so it survives across frames.
 pub const MouseEdit = struct {
+    const Kind = enum { move, resize, resize_left };
+
     /// `resize` drags the note's right edge (its length), `resize_left` the
     /// left one - the start moves while the end stays put, FL's resize-from-
     /// left. `duration_steps` is the live length under a `resize` drag but
     /// stays at the grabbed length under `resize_left`, where `target_step`
     /// carries the new start instead.
-    kind: enum { move, resize, resize_left },
+    kind: Kind,
     source_pitch: u7,
     source_step: u16,
     source_beat: ?f64 = null,
@@ -41,6 +43,22 @@ pub const MouseEdit = struct {
     /// copy of the note behind at the source.
     clone: bool = false,
 };
+
+fn noteEditKind(mouse_x: f32, start_x: f32, end_x: f32) MouseEdit.Kind {
+    const edge = @min(7, (end_x - start_x) * 0.25);
+    if (mouse_x >= end_x - edge) return .resize;
+    if (mouse_x <= start_x + edge) return .resize_left;
+    return .move;
+}
+
+test "GUI piano hover and click share both resize edges and leave a movable centre" {
+    try std.testing.expectEqual(MouseEdit.Kind.resize_left, noteEditKind(107, 100, 160));
+    try std.testing.expectEqual(MouseEdit.Kind.move, noteEditKind(108, 100, 160));
+    try std.testing.expectEqual(MouseEdit.Kind.resize, noteEditKind(153, 100, 160));
+    try std.testing.expectEqual(MouseEdit.Kind.resize_left, noteEditKind(102, 100, 108));
+    try std.testing.expectEqual(MouseEdit.Kind.move, noteEditKind(104, 100, 108));
+    try std.testing.expectEqual(MouseEdit.Kind.resize, noteEditKind(106, 100, 108));
+}
 
 /// A short viewport can leave a low scroll position. Keep the last row
 /// above or at MIDI 0 so every visible row has a distinct playable pitch.
@@ -379,6 +397,7 @@ pub fn draw(app: anytype) void {
     const natural = if (theme.light) theme.bg1 else theme.fg1;
     const dark = if (theme.light) theme.fg0 else theme.bg0;
     const light = if (theme.light) theme.bg0 else theme.fg0;
+    const over_keys = hovered and mouse[0] < grid_x and mouse[1] >= grid_y;
     zgui.pushFont(null, key_label.size);
     for (0..row_count) |row| {
         const pitch = rowPitch(top_pitch, row) orelse break;
@@ -395,6 +414,10 @@ pub fn draw(app: anytype) void {
         const key_color = if (black) accidental else natural;
         draw_list.addRectFilled(.{ .pmin = .{ origin[0], y }, .pmax = .{ grid_x, y + row_h }, .col = color(key_color) });
         if (black) draw_list.addRectFilled(.{ .pmin = .{ origin[0], y + 1 }, .pmax = .{ origin[0] + 37, y + row_h - 1 }, .col = color(dark) });
+        if (over_keys and mouse[1] >= y and mouse[1] < y + row_h) {
+            zgui.setMouseCursor(.hand);
+            widgets.accentMark(draw_list, .{ origin[0], y + 1 }, .{ origin[0] + 4, y + row_h - 1 }, theme.audio);
+        }
         draw_list.addLine(.{ .p1 = .{ origin[0], y + row_h }, .p2 = .{ origin[0] + canvas_w, y + row_h }, .col = color(theme.line), .thickness = if (@mod(pitch, 12) == 0) 1.5 else 1 });
         var note_buf: [5]u8 = undefined;
         const note_name = ws.midi.noteName(pitch, &note_buf);
@@ -486,6 +509,8 @@ pub fn draw(app: anytype) void {
         }
     }
 
+    // Match noteCovering's first hit during the existing draw pass.
+    var find_hover = hovered and !app.piano_pitch_bend and app.piano_mouse_edit == null and mouse[0] >= grid_x;
     while (!pp.notes_lock.tryLock()) std.atomic.spinLoopHint();
     for (pp.notes[0..pp.note_count]) |source_note| {
         const note = previewNote(source_note, app.piano_mouse_edit, steps_per_beat);
@@ -511,6 +536,17 @@ pub fn draw(app: anytype) void {
         if (selected) {
             widgets.focusRect(draw_list, .{ x, y - 1 }, .{ right + 1, y + row_h - 3 }, 3, theme.focus);
             widgets.accentMark(draw_list, .{ @max(x + 2, right - 5), y + 2 }, .{ right, y + row_h - 6 }, theme.focus);
+        }
+        if (find_hover and mouse[0] >= x and mouse[1] >= y - 2 and mouse[1] < y + row_h - 2) {
+            const end_x = grid_x + @as(f32, @floatCast(note.start_beat + note.duration_beat)) * beat_w;
+            if (mouse[0] >= end_x) continue;
+            find_hover = false;
+            const kind = noteEditKind(mouse[0], x, end_x);
+            zgui.setMouseCursor(if (kind == .move) .resize_all else .resize_ew);
+            if (kind != .move and right - x >= 5) {
+                const edge_x = if (kind == .resize_left) x + 3 else right - 2;
+                draw_list.addLine(.{ .p1 = .{ edge_x, y + 1 }, .p2 = .{ edge_x, y + row_h - 5 }, .col = color(theme.bg0), .thickness = 2 });
+            }
         }
     }
     pp.notes_lock.unlock();
@@ -556,7 +592,7 @@ pub fn draw(app: anytype) void {
     // Key gutter: click (or slide down the keys) to hear the pitch, FL's
     // preview keyboard. Selects the row too, matching the drum/slicer
     // gutter-click convention.
-    if (hovered and mouse[0] < grid_x and mouse[1] >= grid_y and zgui.isMouseDown(.left)) {
+    if (over_keys and zgui.isMouseDown(.left)) {
         if (zgui.isMouseClicked(.left) or pointer_pitch != app.core.piano_cursor_pitch) {
             app.core.piano_cursor_pitch = pointer_pitch;
             app.core.playNote(app.core.piano_track, pointer_pitch, app.core.now_ns);
@@ -596,9 +632,8 @@ pub fn draw(app: anytype) void {
                 const end_x = grid_x + @as(f32, @floatCast(note.start_beat + note.duration_beat)) * beat_w;
                 app.core.piano_cursor_pitch = note.pitch;
                 app.core.piano_cursor_step = source_step;
-                const edge = @min(7, (end_x - start_x) * 0.25);
                 app.piano_mouse_edit = .{
-                    .kind = if (mouse[0] >= end_x - edge) .resize else if (mouse[0] <= start_x + edge) .resize_left else .move,
+                    .kind = noteEditKind(mouse[0], start_x, end_x),
                     .source_pitch = note.pitch,
                     .source_step = source_step,
                     .source_beat = note.start_beat,
@@ -645,6 +680,7 @@ pub fn draw(app: anytype) void {
 
     if (!app.piano_pitch_bend and zgui.isMouseDown(.left)) {
         if (app.piano_mouse_edit) |*edit| {
+            zgui.setMouseCursor(if (edit.kind == .move) .resize_all else .resize_ew);
             const delta = zgui.getMouseDragDelta(.left, .{});
             if (delta[0] != 0 or delta[1] != 0) edit.dragged = true;
             const before = edit.target_pitch;
