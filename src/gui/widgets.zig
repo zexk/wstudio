@@ -157,6 +157,22 @@ pub fn copyContext(text: []const u8) void {
     zgui.endPopup();
 }
 
+fn casedLabel(label: []const u8, buf: []u8, comptime convert: anytype) []const u8 {
+    if (label.len <= buf.len) return convert(buf, label);
+    const ellipsis = "…";
+    if (buf.len < ellipsis.len) return "";
+    const prefix = format.completeUtf8Prefix(label[0 .. buf.len - ellipsis.len]);
+    _ = convert(buf, prefix);
+    @memcpy(buf[prefix.len..][0..ellipsis.len], ellipsis);
+    return buf[0 .. prefix.len + ellipsis.len];
+}
+
+test "GUI caption case keeps long titles and cuts on whole characters" {
+    var buf: [256]u8 = undefined;
+    try std.testing.expectEqualStrings("A" ** 66 ++ "  BARS 3-9", casedLabel("a" ** 66 ++ "  bars 3-9", &buf, std.ascii.upperString));
+    try std.testing.expectEqualStrings("bé…", casedLabel("Béééll", buf[0..7], std.ascii.lowerString));
+}
+
 /// A section header used inside a bordered/tinted card column: the label in
 /// quiet ink, then a separator and a bit of breathing room before the
 /// params. Headers stay uncolored and without icons: an accent bar, glyph
@@ -186,19 +202,23 @@ pub fn sectionTitleGate(label: []const u8, accent: [4]f32, gate: ?SectionGate) b
     const avail = zgui.getContentRegionAvail()[0];
     // Capitals here rather than at every call site: titles come from tables
     // the TUI shares, some written in lowercase.
-    var caps_buf: [64]u8 = undefined;
-    const caps = std.ascii.upperString(caps_buf[0..@min(label.len, caps_buf.len)], label[0..@min(label.len, caps_buf.len)]);
+    var caps_buf: [256]u8 = undefined;
+    const caps = casedLabel(label, &caps_buf, std.ascii.upperString);
+    const text: [:0]const u8 = if (gate != null and gate.?.on) "ON" else "OFF";
+    const pill_w = if (gate != null) textWidth(text) + 2 * zgui.getStyle().frame_padding[0] else 0;
+    const title_w = if (gate != null) avail - pill_w - gui_style.space_sm else avail;
     // On the line a gate pill or a neighbouring card's tabs sit on.
     zgui.alignTextToFramePadding();
     gui_style.pushFont(.caption);
-    zgui.textColored(theme.fg2, "{s}", .{caps});
+    var fitted_buf: [256]u8 = undefined;
+    const fitted = ellipsizeToWidth(caps, title_w, &fitted_buf, textWidth);
+    zgui.textColored(theme.fg2, "{s}", .{fitted});
     gui_style.popFont();
+    if (caps.len != label.len or !std.mem.eql(u8, fitted, caps)) fullLabelTooltip(&.{label});
 
     var clicked = false;
     if (gate) |g| {
         scroll.noteFocusRow(g.focused, pos[1], zgui.getFontSize() + 8);
-        const text: [:0]const u8 = if (g.on) "ON" else "OFF";
-        const pill_w = zgui.calcTextSize(text, .{})[0] + 16;
         zgui.sameLine(.{ .spacing = 0 });
         zgui.setCursorPosX(start_x + @max(0, avail - pill_w));
         var buf: [64]u8 = undefined;
@@ -818,28 +838,25 @@ pub fn knobCellW() f32 {
     return @max(68, zgui.getFontSize() * 5.2);
 }
 
-/// Fits `text` inside `max_w` by dropping trailing characters - cell labels
-/// are already short, this only guards a font big enough to overflow one.
-fn fitText(text: []const u8, max_w: f32) []const u8 {
-    var end = text.len;
-    while (end > 1 and zgui.calcTextSize(text[0..end], .{})[0] > max_w) : (end -= 1) {}
-    return text[0..end];
+pub fn cellText(text: []const u8, col: [4]f32, cell_w: f32) void {
+    drawCellText(text, text, col, cell_w);
 }
 
-pub fn cellText(text: []const u8, col: [4]f32, cell_w: f32) void {
-    const fitted = fitText(text, cell_w);
-    const text_w = zgui.calcTextSize(fitted, .{})[0];
+fn drawCellText(text: []const u8, original: []const u8, col: [4]f32, cell_w: f32) void {
+    var buf: [128]u8 = undefined;
+    const fitted = ellipsizeToWidth(text, cell_w, &buf, textWidth);
+    const text_w = textWidth(fitted);
     const x = zgui.getCursorPos()[0];
     zgui.setCursorPosX(x + @max(0, (cell_w - text_w) * 0.5));
     zgui.textColored(col, "{s}", .{fitted});
+    if (text.len != original.len or !std.mem.eql(u8, fitted, text)) fullLabelTooltip(&.{original});
 }
 
 /// A control's name under its cell, lower-case in every editor: the param
 /// tables shared with the terminal write some names capitalised.
 pub fn cellName(name: []const u8, ink: [4]f32, cell_w: f32) void {
-    var buf: [64]u8 = undefined;
-    const len = @min(name.len, buf.len);
-    cellText(std.ascii.lowerString(buf[0..len], name[0..len]), ink, cell_w);
+    var buf: [128]u8 = undefined;
+    drawCellText(casedLabel(name, &buf, std.ascii.lowerString), name, ink, cell_w);
 }
 
 /// The gap between a cell's dial, value and name: a cell reads as one
@@ -935,8 +952,10 @@ pub fn stepperBox(id: [:0]const u8, display: []const u8, accent: [4]f32, focused
         .rounding = gui_style.item_rounding,
         .thickness = 1.5,
     });
-    const fitted = fitText(display, cell_w - 16);
-    const text_w = zgui.calcTextSize(fitted, .{})[0];
+    var buf: [128]u8 = undefined;
+    const fitted = ellipsizeToWidth(display, cell_w - 16, &buf, textWidth);
+    if (!std.mem.eql(u8, fitted, display)) fullLabelTooltip(&.{display});
+    const text_w = textWidth(fitted);
     draw_list.addText(
         .{ origin[0] + (cell_w - text_w) * 0.5, origin[1] + 4 },
         gui_style.color(if (focused) accent else theme.fg1),
@@ -990,8 +1009,10 @@ pub fn segmentedBox(id: [:0]const u8, names: []const []const u8, chosen: usize, 
             .col = gui_style.color(if (active) gui_style.mixColor(theme.bg3, accent, 0.22) else theme.bg2),
             .rounding = gui_style.item_rounding,
         });
-        const fitted = fitText(name, seg_w - 6);
-        const text_w = zgui.calcTextSize(fitted, .{})[0];
+        var buf: [128]u8 = undefined;
+        const fitted = ellipsizeToWidth(name, seg_w - 6, &buf, textWidth);
+        if (!std.mem.eql(u8, fitted, name)) fullLabelTooltip(&.{name});
+        const text_w = textWidth(fitted);
         draw_list.addText(.{ x + (seg_w - text_w) * 0.5, origin[1] + 4 }, gui_style.color(if (active) accent else theme.fg2), "{s}", .{fitted});
         if (clicked and !active) picked = i;
     }
