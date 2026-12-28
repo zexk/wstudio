@@ -4351,20 +4351,20 @@ pub const App = struct {
     /// (`stem` - the text the user actually typed, *not* whatever
     /// candidate is currently sitting in cmd_buf), where the completed
     /// value starts (`insert_at`), and the exact candidate text last
-    /// written there (`last_written`, always a static string from a
-    /// command/preset/kit table, so storing the slice directly rather than
-    /// copying it is safe across calls). `cycleCompletion` only continues
-    /// the cycle - advancing `index` and reusing `stem` - when cmd_buf
-    /// still holds exactly `last_written`; any other edit (typing more,
-    /// backspacing, moving to a different command) makes the next Tab
-    /// press start fresh instead.
+    /// written there. Both strings belong to the cycle, since a preset
+    /// or user command can be replaced while its name is on screen.
     pub const TabCycle = struct {
         insert_at: usize,
         stem_buf: [modal_mod.ModalInput.max_cmd_len]u8 = undefined,
         stem_len: usize,
         source: Source,
         index: usize,
-        last_written: []const u8,
+        candidate_buf: [modal_mod.ModalInput.max_cmd_len]u8 = undefined,
+        candidate_len: usize,
+
+        pub fn candidate(self: *const TabCycle) []const u8 {
+            return self.candidate_buf[0..self.candidate_len];
+        }
 
         pub const Source = enum { command_name, drum_kit, synth_preset, library, euclid, keyword, take, comp_take, scale, colorscheme };
 

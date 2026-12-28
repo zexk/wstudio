@@ -301,7 +301,7 @@ const Ranker = struct {
 /// whatever `values`-completable text is in cmd_buf right now (may
 /// already be a candidate from a previous cycle step, not necessarily
 /// what the user typed). If it matches an in-progress cycle's
-/// `last_written` exactly, we're continuing that cycle: keep filtering
+/// the last candidate exactly, we're continuing that cycle: keep filtering
 /// on its original `stem` and advance to the next candidate. Otherwise
 /// `current_text` itself is treated as a fresh stem (typing, deleting,
 /// or switching commands all fail that check, so the next Tab starts
@@ -313,7 +313,7 @@ pub fn cycleCompletion(self: *App, insert_at: usize, current_text: []const u8, s
     var prev_index: ?usize = null;
 
     if (self.tab_cycle) |tc| {
-        if (tc.insert_at == insert_at and tc.source == source and std.mem.eql(u8, tc.last_written, current_text)) {
+        if (tc.insert_at == insert_at and tc.source == source and std.mem.eql(u8, tc.candidate(), current_text)) {
             prev_index = tc.index;
             @memcpy(stem_buf[0..tc.stem_len], tc.stem());
             stem = stem_buf[0..tc.stem_len];
@@ -392,7 +392,8 @@ pub fn cycleCompletion(self: *App, insert_at: usize, current_text: []const u8, s
     self.modal.cmd_len = new_end;
     self.modal.cmd_cursor = new_end;
 
-    var tc: TabCycle = .{ .insert_at = insert_at, .stem_len = stem.len, .source = source, .index = index, .last_written = candidate };
+    var tc: TabCycle = .{ .insert_at = insert_at, .stem_len = stem.len, .source = source, .index = index, .candidate_len = candidate.len };
+    @memcpy(tc.candidate_buf[0..candidate.len], candidate);
     @memcpy(tc.stem_buf[0..stem.len], stem);
     self.tab_cycle = tc;
 }
@@ -420,7 +421,7 @@ pub fn completionActive(self: *const App) bool {
     const tc = self.tab_cycle orelse return false;
     return self.modal.cmd_cursor == self.modal.cmd_len and
         tc.insert_at <= self.modal.cmd_len and
-        std.mem.eql(u8, tc.last_written, self.modal.cmd_buf[tc.insert_at..self.modal.cmd_len]);
+        std.mem.eql(u8, tc.candidate(), self.modal.cmd_buf[tc.insert_at..self.modal.cmd_len]);
 }
 
 /// Ctrl-E during completion restores the exact token typed before Tab.
@@ -457,7 +458,7 @@ pub fn suggestionSelected(self: *const App, active: cmd_mod.Scope) usize {
     for (self.allCmds()) |c| {
         if (cmd_mod.hiddenFromCompletion(c) or !cmd_mod.visible(c, active)) continue;
         if (!cmd_mod.suggestionMatch(self.allCmds(), c, tc.stem(), active)) continue;
-        if (std.mem.eql(u8, c.name, tc.last_written)) return idx;
+        if (std.mem.eql(u8, c.name, tc.candidate())) return idx;
         idx += 1;
     }
     // The completed candidate is itself hidden from the popup (an

@@ -1342,6 +1342,18 @@ test "prompt behavior describes visual transpose and both arpeggio orders" {
     }
 }
 
+test "prompt behavior completion keeps a copy of replaceable saved names" {
+    var app = try testApp();
+    defer app.deinit();
+    typeKeys(&app, ":preset z");
+    var name = "zed".*;
+    app.cycleCompletion(7, "z", .synth_preset, &.{ &name, "zen" }, 1);
+    name[0] = 'x';
+    try std.testing.expect(app.completionActive());
+    app.handleKey(.ctrl_e, 0);
+    try std.testing.expectEqualStrings("preset z", app.modal.cmd_buf[0..app.modal.cmd_len]);
+}
+
 test ":export-midi protects project and failed-write destinations" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
