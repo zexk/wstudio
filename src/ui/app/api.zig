@@ -94,6 +94,9 @@ pub fn apiSetMetronome(self: *App, on: bool) void {
 /// boundary presents them as the 1-based labels shown in the UI.
 pub fn apiSetLoop(self: *App, enabled: bool, start_bar: u32, end_bar: u32) void {
     const p = &self.session.project;
+    if (p.loop_enabled != enabled or p.loop_start_bar != start_bar or p.loop_end_bar != end_bar)
+        history.push(self, history.captureLoop(self));
+    self.arr_loop_start_pending = false;
     p.loop_enabled = enabled;
     p.loop_start_bar = start_bar;
     p.loop_end_bar = end_bar;

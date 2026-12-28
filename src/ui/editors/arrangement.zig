@@ -667,11 +667,7 @@ fn loopSelection(app: *App) void {
     const r = selectionRange(app);
     const p = &app.session.project;
     // barAtTick, not a division by one bar length - see Project.barAtTick.
-    p.loop_start_bar = p.barAtTick(r.lo).bar;
-    p.loop_end_bar = barAfter(p, r.hi +| app.arr_grid.ticks());
-    app.session.project.loop_enabled = true;
-    app.dirty = true;
-    app.session.syncLoop();
+    app.apiSetLoop(true, p.barAtTick(r.lo).bar, barAfter(p, r.hi +| app.arr_grid.ticks()));
     app.setStatus("loop set from selection", .{});
     exitVisual(app);
 }
@@ -1116,32 +1112,26 @@ fn newPhrase(app: *App) void {
 /// region arms the loop immediately (b toggles it after).
 fn setLoopStart(app: *App) void {
     const p = &app.session.project;
-    p.loop_start_bar = p.barAtTick(cursorTick(app)).bar;
-    p.loop_enabled = p.loop_end_bar > p.loop_start_bar;
+    const start = p.barAtTick(cursorTick(app)).bar;
+    app.apiSetLoop(p.loop_end_bar > start, start, p.loop_end_bar);
     if (p.loop_enabled) {
-        app.arr_loop_start_pending = false;
         app.setStatus("loop: bars {d}–{d}", .{ p.loop_start_bar + 1, p.loop_end_bar });
     } else {
         app.arr_loop_start_pending = true;
         app.setStatus("loop start: bar {d} - ) sets the end", .{p.loop_start_bar + 1});
     }
-    app.dirty = true;
-    app.session.syncLoop();
 }
 
 /// ) sets the loop end after the cursor bar (the bar is included).
 fn setLoopEnd(app: *App) void {
     const p = &app.session.project;
-    p.loop_end_bar = p.barAtTick(cursorTick(app)).bar + 1;
-    p.loop_enabled = p.loop_end_bar > p.loop_start_bar;
+    const end = p.barAtTick(cursorTick(app)).bar + 1;
+    app.apiSetLoop(end > p.loop_start_bar, p.loop_start_bar, end);
     if (p.loop_enabled) {
-        app.arr_loop_start_pending = false;
         app.setStatus("loop: bars {d}–{d}", .{ p.loop_start_bar + 1, p.loop_end_bar });
     } else {
         app.setStatus("loop end: bar {d} - ( sets the start", .{p.loop_end_bar});
     }
-    app.dirty = true;
-    app.session.syncLoop();
 }
 
 /// b toggles the loop on/off once a region exists.
@@ -1151,13 +1141,11 @@ fn toggleLoop(app: *App) void {
         app.setStatus("no loop region - ( and ) set one", .{});
         return;
     }
-    p.loop_enabled = !p.loop_enabled;
+    app.apiSetLoop(!p.loop_enabled, p.loop_start_bar, p.loop_end_bar);
     if (p.loop_enabled)
         app.setStatus("loop on: bars {d}–{d}", .{ p.loop_start_bar + 1, p.loop_end_bar })
     else
         app.setStatus("loop off", .{});
-    app.dirty = true;
-    app.session.syncLoop();
 }
 // zig fmt: off
 

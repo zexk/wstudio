@@ -9802,6 +9802,40 @@ test "\".\" is a no-op with nothing to repeat, or after switching to a different
     try std.testing.expectEqual(before, pp.note_count); // no-op, not a stray delete
 }
 
+test "A/B loop undo and redo keep the range, pending brace and transport together" {
+    var app = try arrangementApp();
+    defer app.deinit();
+    app.session.setSongMode(true);
+    for ([_]struct { cursor: u32, keys: []const u8 }{
+        .{ .cursor = 4, .keys = "(" },
+        .{ .cursor = 8, .keys = ")" },
+        .{ .cursor = 8, .keys = "=" },
+        .{ .cursor = 0, .keys = "V3l=" },
+    }) |edit| {
+        app.arr_cursor_bar = edit.cursor;
+        const before = try savedProject(&app);
+        defer std.testing.allocator.free(before);
+        const pending = app.arr_loop_start_pending;
+        typeKeys(&app, edit.keys);
+        const edited = try savedProject(&app);
+        defer std.testing.allocator.free(edited);
+        try std.testing.expect(!std.mem.eql(u8, before, edited));
+        history.doUndo(&app);
+        processEdits(&app);
+        try expectSavedProject(&app, before);
+        try std.testing.expectEqual(pending, app.arr_loop_start_pending);
+        try std.testing.expectEqual(app.session.project.loop_enabled, app.session.engine.transport.loop_enabled);
+        history.doRedo(&app);
+        processEdits(&app);
+        try expectSavedProject(&app, edited);
+        try std.testing.expectEqual(app.session.project.loop_enabled, app.session.engine.transport.loop_enabled);
+    }
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
+    app.apiSetLoop(true, 4, 8);
+    try expectUndoRedo(&app, before);
+}
+
 test "A/B loop survives reopening with the start past the end" {
     var app = try arrangementApp();
     defer app.deinit();

@@ -380,6 +380,16 @@ fn dupeSections(app: *App) ?[]ws.Section {
     return sections;
 }
 
+pub fn captureLoop(app: *App) undo_mod.Entry {
+    const p = &app.session.project;
+    return .{ .loop = .{
+        .enabled = p.loop_enabled,
+        .start = p.loop_start_bar,
+        .end = p.loop_end_bar,
+        .start_pending = app.arr_loop_start_pending,
+    } };
+}
+
 pub fn captureTempo(app: *App) ?undo_mod.Entry {
     const p = &app.session.project;
     return .{ .tempo = .{
@@ -936,6 +946,16 @@ fn applyEntry(app: *App, entry: undo_mod.Entry) ?undo_mod.Entry {
             owned.deinit(app.allocator);
             restoreSections(app, ml.sections);
             if (app.session.song_mode) app.session.rebuildSongData();
+            return displaced;
+        },
+        .loop => |loop| {
+            const displaced = captureLoop(app);
+            const p = &app.session.project;
+            p.loop_enabled = loop.enabled;
+            p.loop_start_bar = loop.start;
+            p.loop_end_bar = loop.end;
+            app.arr_loop_start_pending = loop.start_pending;
+            app.session.syncLoop();
             return displaced;
         },
         .tempo => {
