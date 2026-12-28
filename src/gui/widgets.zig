@@ -467,7 +467,7 @@ pub fn emptyState(args: EmptyState) bool {
             zgui.sameLine(.{ .spacing = gui_style.space_sm });
             zgui.alignTextToFramePadding();
         }
-        zgui.textDisabled("{s}", .{args.shortcut});
+        zgui.textColored(gui_style.palette.fg1, "{s}", .{args.shortcut});
     }
     endCard();
     return clicked;
