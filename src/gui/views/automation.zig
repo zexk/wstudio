@@ -293,9 +293,9 @@ test "GUI automation grid accents whole and fractional bars in quarter-note time
     try std.testing.expectEqual(6 * grid.per_quarter, grid.per_bar);
 }
 
-fn beatGridStrides(length_beats: f32, width: f32) [2]u32 {
-    const line_stride = @max(1, @as(u32, @intFromFloat(@ceil(length_beats * 4 / width))));
-    const min_label_stride = @max(1, @as(u32, @intFromFloat(@ceil(length_beats * 58 / width))));
+fn beatGridStrides(units: f32, width: f32) [2]u32 {
+    const line_stride = @max(1, @as(u32, @intFromFloat(@ceil(units * 4 / @max(width, 4)))));
+    const min_label_stride = @max(1, @as(u32, @intFromFloat(@ceil(units * 58 / @max(width, 58)))));
     const label_stride = (std.math.divCeil(u32, min_label_stride, line_stride) catch unreachable) * line_stride;
     return .{ line_stride, label_stride };
 }
@@ -437,6 +437,14 @@ test "curvePoint maps the lane's corners and clamps past them" {
     const past = curvePoint(origin, size, 99, 999, 16, range);
     try testing.expectApproxEqAbs(origin[0] + size[0], past[0], 0.01);
     try testing.expectApproxEqAbs(origin[1], past[1], 0.01);
+}
+
+test "beat grid bounds the longest automation clip in a narrow pane" {
+    // At 1/32 a ruler can have eight units per quarter.
+    const units = @as(f32, @floatCast(ws.time_grid.tickToBeat(std.math.maxInt(u32)))) * 8;
+    const stride = beatGridStrides(units, 1);
+    try std.testing.expectEqual(@as(u32, @intFromFloat(units)), stride[0]);
+    try std.testing.expectEqual(stride[0], stride[1]);
 }
 
 test "beat grid bounds work for long clips" {
