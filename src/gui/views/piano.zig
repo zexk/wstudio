@@ -73,6 +73,21 @@ test "rowPitch stops at the bottom of the keyboard instead of wrapping" {
     try std.testing.expectEqual(@as(?u7, 0), rowPitch(0, 0));
 }
 
+/// A ghost track can be longer than the edited pattern. A rectangle with
+/// its right edge behind its left would draw back into the last column.
+fn noteRight(x: f32, duration_w: f32, grid_right: f32) ?f32 {
+    const right = @min(x + @max(3, duration_w - 2), grid_right - 1);
+    return if (right > x + 1) right else null;
+}
+
+test "GUI piano only draws the part of a note inside the current pattern" {
+    try std.testing.expectEqual(@as(?f32, 118), noteRight(100, 20, 944));
+    try std.testing.expectEqual(@as(?f32, 103), noteRight(100, 0.1, 944));
+    try std.testing.expectEqual(@as(?f32, 943), noteRight(920, 60, 944));
+    try std.testing.expectEqual(@as(?f32, null), noteRight(943, 60, 944));
+    try std.testing.expectEqual(@as(?f32, null), noteRight(1143, 60, 944));
+}
+
 fn previewNote(source: ws.dsp.pattern.Note, edit: ?MouseEdit, steps_per_beat: usize) ws.dsp.pattern.Note {
     const active = edit orelse return source;
     const spb: f64 = @floatFromInt(steps_per_beat);
@@ -374,13 +389,15 @@ pub fn draw(app: anytype) void {
         1,
         @as(f32, std.math.maxInt(u16)),
     ));
+    // The final snap cell can extend past a fractional pattern end.
+    draw_list.pushClipRect(.{ .pmin = .{ grid_x, origin[1] }, .pmax = .{ grid_x + grid_w, origin[1] + canvas_h }, .intersect_with_current = true });
     if (app.core.modal.mode == .visual) {
         const anchor = @min(@as(usize, app.core.piano_visual_anchor orelse app.core.piano_cursor_step), steps - 1);
         const cursor_step = @min(@as(usize, app.core.piano_cursor_step), steps - 1);
         const lo = @min(anchor, cursor_step);
         const hi = @max(anchor, cursor_step);
         const x1 = grid_x + @as(f32, @floatFromInt(lo)) * beat_w / @as(f32, @floatFromInt(steps_per_beat));
-        const x2 = grid_x + @as(f32, @floatFromInt(hi + 1)) * beat_w / @as(f32, @floatFromInt(steps_per_beat));
+        const x2 = @min(grid_x + grid_w, grid_x + @as(f32, @floatFromInt(hi + 1)) * beat_w / @as(f32, @floatFromInt(steps_per_beat)));
         // The pitch axis: `v` (blockwise) bounds it to the anchored band,
         // `V` (linewise) leaves the anchor null and the rectangle spans every
         // row. Rows run high-pitch-first, so the band's high pitch is the top
@@ -436,9 +453,8 @@ pub fn draw(app: anytype) void {
             for (ghost_pp.notes[0..ghost_pp.note_count]) |note| {
                 if (note.pitch < bottom_pitch or note.pitch > top_pitch) continue;
                 const x = grid_x + @as(f32, @floatCast(note.start_beat)) * beat_w;
-                const width = @max(3, @as(f32, @floatCast(note.duration_beat)) * beat_w - 2);
+                const right = noteRight(x, @as(f32, @floatCast(note.duration_beat)) * beat_w, grid_x + grid_w) orelse continue;
                 const y = grid_y + @as(f32, @floatFromInt(top_pitch - note.pitch)) * row_h + 3;
-                const right = @min(x + width, origin[0] + canvas_w - 1);
                 draw_list.addRectFilled(.{ .pmin = .{ x + 1, y }, .pmax = .{ right, y + row_h - 6 }, .col = color(.{ accent[0], accent[1], accent[2], 0.13 }), .rounding = 2 });
                 draw_list.addRect(.{ .pmin = .{ x + 1, y }, .pmax = .{ right, y + row_h - 6 }, .col = color(.{ accent[0], accent[1], accent[2], 0.48 }), .rounding = 2, .thickness = 1 });
             }
@@ -451,9 +467,8 @@ pub fn draw(app: anytype) void {
         const note = previewNote(source_note, app.piano_mouse_edit, steps_per_beat);
         if (note.pitch < bottom_pitch or note.pitch > top_pitch) continue;
         const x = grid_x + @as(f32, @floatCast(note.start_beat)) * beat_w;
-        const width = @max(3, @as(f32, @floatCast(note.duration_beat)) * beat_w - 2);
+        const right = noteRight(x, @as(f32, @floatCast(note.duration_beat)) * beat_w, grid_x + grid_w) orelse continue;
         const y = grid_y + @as(f32, @floatFromInt(top_pitch - note.pitch)) * row_h + 2;
-        const right = @min(x + width, origin[0] + canvas_w - 1);
         const start_step: u16 = ws.dsp.pattern.clampStep(@floor(note.start_beat * @as(f64, @floatFromInt(steps_per_beat))));
         const selected = app.core.piano_cursor_pitch == note.pitch and app.core.piano_cursor_step == start_step;
         const note_alpha = 0.62 + std.math.clamp(note.velocity, 0, 1) * 0.38;
@@ -507,6 +522,7 @@ pub fn draw(app: anytype) void {
     }
 
     if (app.piano_pitch_bend) drawPitchBendOverlay(app, pp, grid_x, grid_y, beat_w, row_h, row_count, top_pitch, bottom_pitch);
+    draw_list.popClipRect();
 
     const cell_w = beat_w / @as(f32, @floatFromInt(steps_per_beat));
     const pointer_step: usize = @intFromFloat(std.math.clamp(@floor((mouse[0] - grid_x) / cell_w), 0, @as(f32, @floatFromInt(steps - 1))));
@@ -707,6 +723,8 @@ fn drawVelocityLane(app: anytype, pp: *ws.dsp.PatternPlayer, width: f32, gutter_
     gui_style.popFont();
     draw_list.popClipRect();
 
+    draw_list.pushClipRect(.{ .pmin = .{ grid_x, origin[1] }, .pmax = .{ grid_x + grid_w, origin[1] + height }, .intersect_with_current = true });
+    defer draw_list.popClipRect();
     const steps_per_beat = app.core.pianoStepsPerBeat();
     const beat_count: usize = @intFromFloat(@ceil(beats));
     const beat_stride = gridStride(beat_count, 1, grid_w);
@@ -719,24 +737,24 @@ fn drawVelocityLane(app: anytype, pp: *ws.dsp.PatternPlayer, width: f32, gutter_
     defer pp.notes_lock.unlock();
     for (pp.notes[0..pp.note_count]) |note| {
         const x = grid_x + @as(f32, @floatCast(note.start_beat)) * beat_w;
-        const bar_width = @max(3, beat_w / @as(f32, @floatFromInt(steps_per_beat)) - 2);
+        const right = noteRight(x, beat_w / @as(f32, @floatFromInt(steps_per_beat)), grid_x + grid_w) orelse continue;
         // Normalised through the field's own range, so a bipolar pan reads
         // as a half-height bar at centre instead of an empty one.
         const bar_height = @max(2.0, field.norm(field.get(note)) * (height - 16));
         const start_step: u16 = ws.dsp.pattern.clampStep(@floor(note.start_beat * @as(f64, @floatFromInt(steps_per_beat))));
         const selected = note.pitch == app.core.piano_cursor_pitch and start_step == app.core.piano_cursor_step;
-        plot.valueBar(draw_list, x + 1, x + bar_width, origin[1] + height - bar_height, origin[1] + height - 2, if (selected) theme.rhythm else theme.audio);
+        plot.valueBar(draw_list, x + 1, right, origin[1] + height - bar_height, origin[1] + height - 2, if (selected) theme.rhythm else theme.audio);
         if (selected) {
             draw_list.addRect(.{
                 .pmin = .{ x, origin[1] + height - bar_height - 1 },
-                .pmax = .{ x + bar_width + 1, origin[1] + height - 1 },
+                .pmax = .{ right + 1, origin[1] + height - 1 },
                 .col = color(theme.fg0),
                 .rounding = 2,
                 .thickness = 2,
             });
             draw_list.addLine(.{
-                .p1 = .{ x + bar_width * 0.5, origin[1] },
-                .p2 = .{ x + bar_width * 0.5, origin[1] + height },
+                .p1 = .{ (x + right) * 0.5, origin[1] },
+                .p2 = .{ (x + right) * 0.5, origin[1] + height },
                 .col = color(.{ theme.rhythm[0], theme.rhythm[1], theme.rhythm[2], 0.42 }),
                 .thickness = 1,
             });
