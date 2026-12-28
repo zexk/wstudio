@@ -42,16 +42,19 @@ pub const MouseEdit = struct {
     clone: bool = false,
 };
 
-/// Pitch drawn on `row` of a roll whose top row is `top_pitch`, or null once
-/// the rows run off the bottom of the keyboard.
-///
-/// The view can be taller than the keyboard is deep below `top_pitch`: the
-/// scroll position is shared with the TUI and `followPitch` only ever clamps
-/// it upward (at 127), so opening a tall GUI window on a roll last scrolled
-/// in a short terminal leaves `piano_scroll_pitch` well under the row count.
-/// Subtracting straight into a u7 there panicked on integer overflow;
-/// views/piano.zig's TUI half has always computed this in a wider type and
-/// skipped the rows that don't exist.
+/// A short viewport can leave a low scroll position. Keep the last row
+/// above or at MIDI 0 so every visible row has a distinct playable pitch.
+fn topPitch(scroll_pitch: u7, row_count: usize) u7 {
+    return @max(scroll_pitch, @as(u7, @intCast(row_count - 1)));
+}
+
+test "GUI piano low notes leave no blank rows that also trigger MIDI zero" {
+    try std.testing.expectEqual(14, topPitch(9, 15));
+    try std.testing.expectEqual(87, topPitch(0, 88));
+    try std.testing.expectEqual(60, topPitch(60, 32));
+    try std.testing.expectEqual(127, topPitch(127, 88));
+}
+
 fn rowPitch(top_pitch: u7, row: usize) ?u7 {
     const pitch: i32 = @as(i32, top_pitch) - @as(i32, @intCast(@min(row, 1024)));
     if (pitch < 0) return null;
@@ -320,7 +323,7 @@ pub fn draw(app: anytype) void {
     const available = zgui.getContentRegionAvail();
     const row_count = visiblePitchRows(available[1], row_h, zgui.getStyle().item_spacing[1]);
     piano_ed.followPitch(&app.core, @intCast(row_count));
-    const top_pitch: u7 = app.core.piano_scroll_pitch;
+    const top_pitch = topPitch(app.core.piano_scroll_pitch, row_count);
     const bottom_pitch: u7 = top_pitch -| @as(u7, @intCast(row_count - 1));
     const canvas_w = @max(320, available[0]);
     const canvas_h = ruler_h + row_h * @as(f32, @floatFromInt(row_count));
@@ -340,9 +343,6 @@ pub fn draw(app: anytype) void {
     draw_list.addRectFilled(.{ .pmin = origin, .pmax = .{ origin[0] + gutter_w, origin[1] + ruler_h }, .col = color(theme.bg2) });
 
     for (0..row_count) |row| {
-        // Rows past the bottom of the keyboard stay as background - see
-        // `rowPitch`, which is where the overflow this used to panic on is
-        // documented.
         const pitch = rowPitch(top_pitch, row) orelse break;
         const y = grid_y + @as(f32, @floatFromInt(row)) * row_h;
         const black = isBlackKey(pitch);
@@ -511,9 +511,6 @@ pub fn draw(app: anytype) void {
     const cell_w = beat_w / @as(f32, @floatFromInt(steps_per_beat));
     const pointer_step: usize = @intFromFloat(std.math.clamp(@floor((mouse[0] - grid_x) / cell_w), 0, @as(f32, @floatFromInt(steps - 1))));
     const pointer_row: usize = @intFromFloat(std.math.clamp(@floor((mouse[1] - grid_y) / row_h), 0, @as(f32, @floatFromInt(row_count - 1))));
-    // Same guard as the row loop: the pointer can sit on a row below MIDI 0
-    // when the roll is scrolled to the bottom of the keyboard. Clamped to 0
-    // rather than skipped, since a hover still has to name some pitch.
     const pointer_pitch: u7 = rowPitch(top_pitch, pointer_row) orelse 0;
 
     // Key gutter: click (or slide down the keys) to hear the pitch, FL's
