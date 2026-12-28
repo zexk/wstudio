@@ -994,6 +994,12 @@ fn panelReadout(buf: []u8, kind: ws.FxKind, index: usize, value: f32) ?[]const u
     return null;
 }
 
+// A 500 ms range can still start at 0.1 ms. The popup must be able to
+// show that lower bound when the user double-clicks the dial.
+fn entryFormat(range: [2]f32) [:0]const u8 {
+    return if (range[1] >= 100 and range[0] == @round(range[0])) "%.0f" else "%.2f";
+}
+
 fn drawParam(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, index: usize, knob_diameter: f32, cell: Stacked) void {
     const disabled = spectrum_ed.paramDisabled(&unit.payload, index);
     zgui.beginDisabled(.{ .disabled = disabled });
@@ -1008,7 +1014,6 @@ fn drawParam(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, index
     }
     var value = spectrum_ed.getParam(&unit.payload, index);
     const range = spectrum_ed.paramRange(&app.core, &unit.payload, index);
-    const format: [:0]const u8 = if (range[1] >= 100) "%.0f" else "%.2f";
     var value_buf: [32]u8 = undefined;
     const display = panelReadout(&value_buf, unit.kind(), index, value) orelse spectrum_ed.formatValue(&app.core, &value_buf, &unit.payload, index);
     var name_buf: [512]u8 = undefined;
@@ -1020,7 +1025,7 @@ fn drawParam(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, index
         .v = &value,
         .min = range[0],
         .max = range[1],
-        .cfmt = format,
+        .cfmt = entryFormat(range),
         .display = display,
         .accent = kindAccent(unit.kind()),
         .focused = focused,
@@ -1304,6 +1309,12 @@ test "effect display uses truthful curve types" {
     // 3-bit crush: 2^2 = 4 steps, so 0.3 lands on 0.25.
     var crush = ws.dsp.Crusher{ .bits = 3 };
     try std.testing.expectApproxEqAbs(@as(f32, 0.25), crushDisplayValue(&crush, 0.3), 1e-6);
+}
+
+test "dial entry can show a fractional minimum even on a wide range" {
+    try std.testing.expectEqualStrings("%.2f", entryFormat(.{ 0.1, 500 }));
+    try std.testing.expectEqualStrings("%.2f", entryFormat(.{ 0, 1 }));
+    try std.testing.expectEqualStrings("%.0f", entryFormat(.{ 20, 20000 }));
 }
 
 test "effect panels use the detector, formant and loudness units and retain fast attacks" {
