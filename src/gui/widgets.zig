@@ -333,21 +333,23 @@ pub const Choice = struct {
     idle_ink: ?[4]f32 = null,
 };
 
+fn choiceUnderline(min: [2]f32, max: [2]f32, accent: [4]f32) void {
+    zgui.getWindowDrawList().addRectFilled(.{ .pmin = .{ min[0], max[1] - 2 }, .pmax = max, .col = gui_style.color(accent) });
+}
+
 /// One option of a choice: a tab, mode, band, pad or on/off switch. The
-/// chosen one sits on the hover surface, inked in `accent` over an accent
+/// chosen one sits on the raised surface, inked in `accent` over an accent
 /// underline. Filling the chosen option solid with its accent made every
 /// editor a row of loud blocks, several per screen.
 pub fn choiceButton(label: [:0]const u8, active: bool, accent: [4]f32, args: Choice) bool {
     const theme = &gui_style.palette;
-    zgui.pushStyleColor4f(.{ .idx = .button, .c = if (active) theme.bg3 else .{ 0, 0, 0, 0 } });
+    zgui.pushStyleColor4f(.{ .idx = .button, .c = if (active) theme.bg2 else .{ 0, 0, 0, 0 } });
+    zgui.pushStyleColor4f(.{ .idx = .button_hovered, .c = theme.bg3 });
+    zgui.pushStyleColor4f(.{ .idx = .button_active, .c = theme.bg1 });
     zgui.pushStyleColor4f(.{ .idx = .text, .c = if (active) accent else args.idle_ink orelse theme.fg2 });
     const clicked = zgui.button(label, .{ .w = args.w, .h = args.h });
-    zgui.popStyleColor(.{ .count = 2 });
-    if (active) {
-        const min = zgui.getItemRectMin();
-        const max = zgui.getItemRectMax();
-        zgui.getWindowDrawList().addRectFilled(.{ .pmin = .{ min[0], max[1] - 2 }, .pmax = max, .col = gui_style.color(accent) });
-    }
+    zgui.popStyleColor(.{ .count = 4 });
+    if (active) choiceUnderline(zgui.getItemRectMin(), zgui.getItemRectMax(), accent);
     return clicked;
 }
 
@@ -990,7 +992,7 @@ pub fn stepperBox(id: [:0]const u8, display: []const u8, accent: [4]f32, focused
 
 /// A param with two to four named options as a joined switch, every option
 /// on show: the groove a stepper box sits in, with the chosen option raised
-/// in an accent tint. Longer lists use `stepperBox`, which shows one entry
+/// and underlined. Longer lists use `stepperBox`, which shows one entry
 /// at a time. Centred vertically in `band` like `stepperBox`, so the two
 /// line up in a row of cells. Returns the option clicked, if it changed.
 pub fn segmentedBox(id: [:0]const u8, names: []const []const u8, chosen: usize, accent: [4]f32, focused: bool, w: f32, band: f32) ?usize {
@@ -1020,12 +1022,17 @@ pub fn segmentedBox(id: [:0]const u8, names: []const []const u8, chosen: usize, 
         const hovered = zgui.isItemHovered(.{});
         if (hovered) zgui.setMouseCursor(.hand);
         const active = i == chosen;
-        if (active or hovered) draw_list.addRectFilled(.{
-            .pmin = .{ x + 2, origin[1] + 2 },
-            .pmax = .{ x + seg_w - 2, origin[1] + box_h - 2 },
-            .col = gui_style.color(if (active) gui_style.mixColor(theme.bg3, accent, 0.22) else theme.bg2),
-            .rounding = gui_style.item_rounding,
-        });
+        if (active or hovered) {
+            const min = [2]f32{ x + 2, origin[1] + 2 };
+            const max = [2]f32{ x + seg_w - 2, origin[1] + box_h - 2 };
+            draw_list.addRectFilled(.{
+                .pmin = min,
+                .pmax = max,
+                .col = gui_style.color(if (hovered) theme.bg3 else theme.bg2),
+                .rounding = gui_style.item_rounding,
+            });
+            if (active) choiceUnderline(min, max, accent);
+        }
         var buf: [128]u8 = undefined;
         const fitted = ellipsizeToWidth(name, seg_w - 6, &buf, textWidth);
         if (!std.mem.eql(u8, fitted, name)) fullLabelTooltip(&.{name});
