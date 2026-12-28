@@ -970,6 +970,30 @@ fn fullLabel(name: []const u8) void {
 /// up.
 const Stacked = struct { w: f32, band: f32 };
 
+// The terminal's compact readouts conflate several units and round a
+// fast attack down to zero. Keep the extra precision local to the dial.
+fn panelReadout(buf: []u8, kind: ws.FxKind, index: usize, value: f32) ?[]const u8 {
+    const attack = switch (kind) {
+        .gate => index == 1,
+        .comp => index == 2,
+        .mb_comp => index == ws.dsp.fx_params.mb_attack,
+        else => false,
+    };
+    if (attack and value != @round(value)) return std.fmt.bufPrint(buf, "{d:.1}ms", .{value}) catch null;
+    switch (kind) {
+        .gate, .expander, .comp => {
+            const lp: usize = if (kind == .comp) 11 else 8;
+            if (index != lp and index != lp - 1) return null;
+            if (value < ws.dsp.detector.min_filter_hz or (index == lp and value >= 20_000)) return "off";
+            return std.fmt.bufPrint(buf, "{d:.0}Hz", .{value}) catch null;
+        },
+        .pitch_shift => if (index == 2) return std.fmt.bufPrint(buf, "{s}{d:.0}st", .{ if (value >= 0) "+" else "", value }) catch null,
+        .utility => if (index == 10) return std.fmt.bufPrint(buf, "{d:.1} LUFS", .{value}) catch null,
+        else => {},
+    }
+    return null;
+}
+
 fn drawParam(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, index: usize, knob_diameter: f32, cell: Stacked) void {
     const disabled = spectrum_ed.paramDisabled(&unit.payload, index);
     zgui.beginDisabled(.{ .disabled = disabled });
@@ -986,7 +1010,7 @@ fn drawParam(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, index
     const range = spectrum_ed.paramRange(&app.core, &unit.payload, index);
     const format: [:0]const u8 = if (range[1] >= 100) "%.0f" else "%.2f";
     var value_buf: [32]u8 = undefined;
-    const display = spectrum_ed.formatValue(&app.core, &value_buf, &unit.payload, index);
+    const display = panelReadout(&value_buf, unit.kind(), index, value) orelse spectrum_ed.formatValue(&app.core, &value_buf, &unit.payload, index);
     var name_buf: [512]u8 = undefined;
     const name = completeUtf8Prefix(spectrum_ed.formatParamName(&name_buf, &unit.payload, index));
     var label_buf: [40]u8 = undefined;
@@ -1280,6 +1304,22 @@ test "effect display uses truthful curve types" {
     // 3-bit crush: 2^2 = 4 steps, so 0.3 lands on 0.25.
     var crush = ws.dsp.Crusher{ .bits = 3 };
     try std.testing.expectApproxEqAbs(@as(f32, 0.25), crushDisplayValue(&crush, 0.3), 1e-6);
+}
+
+test "effect panels use the detector, formant and loudness units and retain fast attacks" {
+    var buf: [32]u8 = undefined;
+    try std.testing.expectEqualStrings("1500Hz", panelReadout(&buf, .gate, 7, 1500).?);
+    try std.testing.expectEqualStrings("18000Hz", panelReadout(&buf, .gate, 8, 18000).?);
+    try std.testing.expectEqualStrings("off", panelReadout(&buf, .gate, 7, 19).?);
+    try std.testing.expectEqualStrings("20Hz", panelReadout(&buf, .comp, 10, 20).?);
+    try std.testing.expectEqualStrings("off", panelReadout(&buf, .expander, 8, 20_000).?);
+    try std.testing.expectEqualStrings("+12st", panelReadout(&buf, .pitch_shift, 2, 12).?);
+    try std.testing.expectEqualStrings("-12st", panelReadout(&buf, .pitch_shift, 2, -12).?);
+    try std.testing.expectEqualStrings("-22.0 LUFS", panelReadout(&buf, .utility, 10, -22).?);
+    try std.testing.expectEqualStrings("0.1ms", panelReadout(&buf, .gate, 1, 0.1).?);
+    try std.testing.expectEqualStrings("0.1ms", panelReadout(&buf, .comp, 2, 0.1).?);
+    try std.testing.expectEqualStrings("0.1ms", panelReadout(&buf, .mb_comp, ws.dsp.fx_params.mb_attack, 0.1).?);
+    try std.testing.expect(panelReadout(&buf, .gate, 2, 100) == null);
 }
 
 test "sidechain labels show the route and keep whole characters" {
