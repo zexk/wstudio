@@ -44,37 +44,44 @@ pub fn accentMark(draw_list: zgui.DrawList, pmin: [2]f32, pmax: [2]f32, accent: 
 /// two fonts with unrelated metrics - the merged Nerd Font icons (see
 /// `ui/icons.zig`) and the text face's arrows/math symbols - so left to itself the
 /// transport row rendered as four buttons of four different widths, and no
-/// two toolbars anywhere lined up. Pinning the width to one em box and
-/// centring the glyph in it (`button_text_align`, which ImGui otherwise
-/// leaves left-aligned) makes any mix of the two fonts read as one strip of
-/// controls. The box is a full frame tall with `space_sm` either side of the
-/// glyph; at one em with no vertical padding the icon touched the edges.
+/// two toolbars anywhere lined up. The box is a full frame tall with
+/// `space_sm` either side of the glyph.
 pub fn iconButton(label: [:0]const u8, tooltip: []const u8) bool {
-    return iconButtonFilled(label, tooltip, .{ 0, 0, 0, 0 }, gui_style.palette.fg2);
+    return iconButtonFilled(label, tooltip, .{ 0, 0, 0, 0 });
 }
 
 /// At rest an icon button is only its glyph; the fill shows on hover, or
 /// always when `activeIconButton` marks it live.
-fn iconButtonFilled(label: [:0]const u8, tooltip: []const u8, fill: [4]f32, ink: [4]f32) bool {
+fn iconButtonFilled(label: [:0]const u8, tooltip: []const u8, fill: [4]f32) bool {
     const h = zgui.getFrameHeight();
+    const w = h + 2 * gui_style.space_sm;
+    // Keep ImGui's button and ID. Its actual fill (including a destructive
+    // action's hover override) is known only after it has handled input.
     zgui.pushStyleColor4f(.{ .idx = .button, .c = fill });
-    zgui.pushStyleColor4f(.{ .idx = .text, .c = ink });
-    zgui.pushStyleVar2f(.{ .idx = .button_text_align, .v = .{ 0.5, 0.5 } });
-    const clicked = zgui.button(label, .{ .w = h + 2 * gui_style.space_sm, .h = h });
-    zgui.popStyleVar(.{ .count = 1 });
+    zgui.pushStyleColor4f(.{ .idx = .text, .c = .{ 0, 0, 0, 0 } });
+    const clicked = zgui.button(label, .{ .w = w, .h = h });
     zgui.popStyleColor(.{ .count = 2 });
-    if (zgui.isItemHovered(.{})) zgui.setMouseCursor(.hand);
+    const hovered = zgui.isItemHovered(.{});
+    if (hovered) zgui.setMouseCursor(.hand);
+    if (zgui.isItemVisible()) {
+        const bg = if (hovered) zgui.getStyle().getColor(if (zgui.isItemActive()) .button_active else .button_hovered) else fill;
+        const ink = if (bg[3] == 0) gui_style.palette.fg2 else gui_style.legibleOn(bg);
+        const glyph = label[0 .. std.mem.indexOf(u8, label, "##") orelse label.len];
+        const min = zgui.getItemRectMin();
+        const pos = [2]f32{ min[0] + @floor((w - textWidth(glyph)) * 0.5), min[1] + zgui.getStyle().frame_padding[1] };
+        zgui.getWindowDrawList().addTextUnformatted(pos, gui_style.color(ink), glyph);
+    }
     // A self-evident glyph (play, bypass, close) passes no tooltip: naming
     // it again on hover is noise.
     if (tooltip.len > 0) {
-        if (zgui.isItemHovered(.{})) hover_status = tooltip;
+        if (hovered) hover_status = tooltip;
         itemTooltip(tooltip);
     }
     return clicked;
 }
 
 pub fn activeIconButton(label: [:0]const u8, tooltip: []const u8, active: bool, accent: [4]f32) bool {
-    if (active) return iconButtonFilled(label, tooltip, accent, gui_style.palette.bg0);
+    if (active) return iconButtonFilled(label, tooltip, accent);
     return iconButton(label, tooltip);
 }
 
