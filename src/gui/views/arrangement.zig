@@ -18,7 +18,14 @@ const commands = @import("../../ui/commands.zig");
 const color = gui_style.color;
 const theme = &gui_style.palette;
 
-pub const ClipSelection = struct { track: usize, clip: usize, start_tick: u32, rack: *ws.Rack };
+pub const ClipSelection = struct {
+    track: usize,
+    clip: usize,
+    start_tick: u32,
+    rack: *ws.Rack,
+    /// A mouse pick can land between grid lines, past the snapped cursor.
+    picked_cell_tick: ?u32 = null,
+};
 /// `copy` is decided when the drag starts, not when it ends: holding the
 /// modifier is what turns a move into a duplicate, and releasing it midway
 /// through a drag should not silently change what the gesture does.
@@ -38,6 +45,32 @@ fn clipSelectionValid(session: *const ws.Session, selection: ClipSelection) bool
     if (selection.track >= arrangement.lanes.items.len) return false;
     const clips = arrangement.lanes.items[selection.track].clips.items;
     return selection.clip < clips.len and clips[selection.clip].start_tick == selection.start_tick;
+}
+
+fn inspectorSelectionValid(session: *const ws.Session, selection: *ClipSelection, track: usize, tick: u32) bool {
+    if (selection.track != track or !clipSelectionValid(session, selection.*)) return false;
+    if (selection.picked_cell_tick == tick) return true;
+    // Once the cursor moves, inspector shortcuts address the top clip there.
+    selection.picked_cell_tick = null;
+    return session.arrangement.lanes.items[track].clipIndexAt(tick) == selection.clip;
+}
+
+test "arrangement inspector clears a mouse pick on leaving its clip or lane" {
+    const allocator = std.testing.allocator;
+    var session = try ws.Session.initDefault(allocator);
+    defer session.deinit();
+    const lane = &session.arrangement.lanes.items[0];
+    try lane.place(allocator, try ws.Clip.initMelodic(allocator, 16, 96, &.{}, 1.0));
+    var selection: ClipSelection = .{ .track = 0, .clip = 0, .start_tick = 16, .rack = session.racks.items[0], .picked_cell_tick = 0 };
+    try std.testing.expect(inspectorSelectionValid(&session, &selection, 0, 0));
+    try std.testing.expect(inspectorSelectionValid(&session, &selection, 0, 32));
+    try std.testing.expect(!inspectorSelectionValid(&session, &selection, 0, 0));
+    try std.testing.expect(!inspectorSelectionValid(&session, &selection, 1, 32));
+    try std.testing.expect(!inspectorSelectionValid(&session, &selection, 0, 112));
+    var upper = try ws.Clip.initMelodic(allocator, 64, 32, &.{}, 1.0);
+    upper.layer = 1;
+    try lane.place(allocator, upper);
+    try std.testing.expect(!inspectorSelectionValid(&session, &selection, 0, 64));
 }
 
 /// Width of a fade ramp on a clip `clip_w` pixels wide. Fades are counted in
@@ -96,8 +129,9 @@ fn drawClipWaveform(
 }
 
 pub fn draw(app: anytype) void {
-    if (app.arrangement_clip) |selection| {
-        if (!clipSelectionValid(&app.core.session, selection)) app.arrangement_clip = null;
+    const cursor_tick = app.core.arr_cursor_bar *| app.core.arr_grid.ticks();
+    if (app.arrangement_clip) |*selection| {
+        if (!inspectorSelectionValid(&app.core.session, selection, app.core.cursor, cursor_tick)) app.arrangement_clip = null;
     }
     const track_count = app.core.session.project.tracks.items.len;
     const ticks_per_beat = ws.time_grid.ticks_per_beat;
@@ -105,7 +139,6 @@ pub fn draw(app: anytype) void {
     // a map to show - an empty band above every arrangement buys nothing.
     const proj = &app.core.session.project;
     const content_ticks = app.core.session.arrangement.lengthTicks();
-    const cursor_tick = app.core.arr_cursor_bar *| app.core.arr_grid.ticks();
     // Bar extent (and the width one bar gets) comes from the meter map, so an
     // odd-meter stretch draws its own bar length instead of the default one.
     const bar_count: u32 = @max(8, proj.barAtTick(@max(content_ticks, cursor_tick)).bar +| 2);
@@ -554,7 +587,13 @@ pub fn draw(app: anytype) void {
             // clip in list order is the BOTTOM of a stack (see clipIndexAt).
             if (app.core.session.arrangement.lanes.items[ti].clipIndexAt(tick)) |ci| {
                 const clip = app.core.session.arrangement.lanes.items[ti].clips.items[ci];
-                app.arrangement_clip = .{ .track = ti, .clip = ci, .start_tick = clip.start_tick, .rack = app.core.session.racks.items[ti] };
+                app.arrangement_clip = .{
+                    .track = ti,
+                    .clip = ci,
+                    .start_tick = clip.start_tick,
+                    .rack = app.core.session.racks.items[ti],
+                    .picked_cell_tick = app.core.arr_cursor_bar * app.core.arr_grid.ticks(),
+                };
                 app.arrangement_drag = .{
                     .selection = app.arrangement_clip.?,
                     .target_tick = clip.start_tick,
@@ -573,7 +612,13 @@ pub fn draw(app: anytype) void {
                 const clip = app.core.session.arrangement.lanes.items[ti].clips.items[ci];
                 app.core.cursor = ti;
                 app.core.arr_cursor_bar = tick / app.core.arr_grid.ticks();
-                app.arrangement_clip = .{ .track = ti, .clip = ci, .start_tick = clip.start_tick, .rack = app.core.session.racks.items[ti] };
+                app.arrangement_clip = .{
+                    .track = ti,
+                    .clip = ci,
+                    .start_tick = clip.start_tick,
+                    .rack = app.core.session.racks.items[ti],
+                    .picked_cell_tick = app.core.arr_cursor_bar * app.core.arr_grid.ticks(),
+                };
                 zgui.openPopup("clip-context", .{});
             }
         }
