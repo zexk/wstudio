@@ -1014,21 +1014,67 @@ fn drawParam(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, index
     applyParamResult(app, target, unit, index, value, result);
 }
 
+// The shared status string only has space for nine bytes of the name.
+// In the panel use the whole source cell, keeping the route number first.
+const Source = struct {
+    name: []const u8,
+    slot: usize,
+    bus: bool = false,
+
+    fn label(self: Source, buf: []u8) []const u8 {
+        const prefix = std.fmt.bufPrint(buf, "{s}{d}:", .{ if (self.bus) "bus " else "", self.slot + 1 }) catch return "";
+        const name = completeUtf8Prefix(self.name[0..@min(self.name.len, buf.len - prefix.len)]);
+        @memcpy(buf[prefix.len..][0..name.len], name);
+        return buf[0 .. prefix.len + name.len];
+    }
+};
+
+fn sidechainSource(session: anytype, unit: *const ws.FxUnit, index: usize) ?Source {
+    if (unit.kind() != .sidechain) return null;
+    const source = unit.payload.sidechain.sidechain_source orelse return null;
+    const slot = source.track;
+    if (index == ws.dsp.fx_params.sidechain_pad_idx) {
+        const pad = source.pad orelse return null;
+        if (source.is_group or slot >= session.racks.items.len) return null;
+        return switch (session.racks.items[slot].instrument) {
+            .drum_machine => |*dm| .{ .name = dm.padName(pad), .slot = pad },
+            else => null,
+        };
+    }
+    if (index != ws.dsp.fx_params.sidechain_idx) return null;
+    if (source.is_group) {
+        if (slot >= session.groups.len) return null;
+        const group = session.groups[slot] orelse return null;
+        return .{ .name = group.name, .slot = slot, .bus = true };
+    }
+    const tracks = session.project.tracks.items;
+    if (slot >= tracks.len) return null;
+    return .{ .name = tracks[slot].name, .slot = slot };
+}
+
 fn drawStackedList(app: anytype, target: spectrum_ed.EqTarget, unit: *ws.FxUnit, index: usize, cell: Stacked) void {
     var name_buf: [64]u8 = undefined;
     const name = spectrum_ed.formatParamName(&name_buf, &unit.payload, index);
     var id_buf: [40]u8 = undefined;
     const id = std.fmt.bufPrintZ(&id_buf, "##gui-fx-list-{d}", .{index}) catch return;
-    var value_buf: [32]u8 = undefined;
-    const display = spectrum_ed.formatValue(&app.core, &value_buf, &unit.payload, index);
+    const source = sidechainSource(&app.core.session, unit, index);
+    var value_buf: [512]u8 = undefined;
+    const value_text = if (source) |s| s.label(&value_buf) else spectrum_ed.formatValue(&app.core, &value_buf, &unit.payload, index);
     const focused = app.core.fx_param == index;
     const accent = kindAccent(unit.kind());
-    // As wide as a two-way switch, so list boxes and switches read alike.
-    const box_w = @min(cell.w - 8, 112);
+    // Keep both arrows in place while stepping through names of different
+    // lengths. Source and pad get the whole cell, shorter lists match a switch.
+    const arrow_space = 2 * style.space_md;
+    const box_w = if (unit.kind() == .sidechain) cell.w - style.space_sm else @min(cell.w - style.space_sm, 112);
+    var short_buf: [512]u8 = undefined;
+    const display = if (source != null) fitLabel(value_text, box_w - arrow_space, &short_buf, &textWidth) else value_text;
     zgui.setCursorPosX(zgui.getCursorPosX() + (cell.w - box_w) * 0.5);
     zgui.beginGroup();
     const delta = widgets.stepperBox(id, display, accent, focused, box_w, cell.band);
     zgui.endGroup();
+    if (source) |s| {
+        if (display.ptr != value_text.ptr) fullLabel(s.name);
+    }
     widgets.cellName(name, nameInk(app, unit, index, focused, accent), cell.w);
     if (delta != 0) {
         const range = spectrum_ed.paramRange(&app.core, &unit.payload, index);
@@ -1234,6 +1280,17 @@ test "effect display uses truthful curve types" {
     // 3-bit crush: 2^2 = 4 steps, so 0.3 lands on 0.25.
     var crush = ws.dsp.Crusher{ .bits = 3 };
     try std.testing.expectApproxEqAbs(@as(f32, 0.25), crushDisplayValue(&crush, 0.3), 1e-6);
+}
+
+test "sidechain labels show the route and keep whole characters" {
+    var buf: [64]u8 = undefined;
+    const track = Source{ .name = "Música e percussioni", .slot = 124 };
+    try std.testing.expectEqualStrings("125:Música e percussioni", track.label(&buf));
+    try std.testing.expectEqualStrings("125:M", track.label(buf[0..6]));
+    const group = Source{ .name = "Drums", .slot = 2, .bus = true };
+    try std.testing.expectEqualStrings("bus 3:Drums", group.label(&buf));
+    const pad = Source{ .name = "kick", .slot = 0 };
+    try std.testing.expectEqualStrings("1:kick", pad.label(&buf));
 }
 
 test "plugin grid keeps sixteen controls in two rows and balances partial rows" {
