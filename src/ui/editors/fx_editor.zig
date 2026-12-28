@@ -1593,6 +1593,16 @@ fn formatRangePercent(buf: []u8, p: *const ws.FxPayload, idx: usize, v: f32) []c
     return std.fmt.bufPrint(buf, "{d:.0}%", .{pct}) catch "?";
 }
 
+fn formatAttack(buf: []u8, ms: f32) []const u8 {
+    if (ms == @round(ms)) return std.fmt.bufPrint(buf, "{d:.0}ms", .{ms}) catch "?";
+    return std.fmt.bufPrint(buf, "{d:.1}ms", .{ms}) catch "?";
+}
+
+fn formatDetectorFilter(buf: []u8, hz: f32, low_pass: bool) []const u8 {
+    if (hz < ws.dsp.detector.min_filter_hz or (low_pass and hz >= 20_000)) return "off";
+    return std.fmt.bufPrint(buf, "{d:.0}Hz", .{hz}) catch "?";
+}
+
 pub fn formatValue(app: anytype, buf: []u8, p: *const ws.FxPayload, idx: usize) []const u8 {
     const v = getParam(p, idx);
     return switch (p.*) {
@@ -1620,12 +1630,12 @@ pub fn formatValue(app: anytype, buf: []u8, p: *const ws.FxPayload, idx: usize) 
         .comp => switch (idx) {
             0, 4, 5 => std.fmt.bufPrint(buf, "{d:.1}dB", .{v}) catch "?",
             1 => std.fmt.bufPrint(buf, "{d:.1}:1", .{v}) catch "?",
-            2, 3, 6 => std.fmt.bufPrint(buf, "{d:.0}ms", .{v}) catch "?",
+            2 => formatAttack(buf, v),
+            3, 6 => std.fmt.bufPrint(buf, "{d:.0}ms", .{v}) catch "?",
             7 => if (v >= 0.5) "up" else "down",
             8 => std.fmt.bufPrint(buf, "{d:.0}%", .{v * 100.0}) catch "?",
             9 => if (v >= 0.5) "RMS" else "peak",
-            // 0 is off for both detector filters, which reads better than 0Hz.
-            10, 11 => if (v < 20.0) "off" else std.fmt.bufPrint(buf, "{d:.0}Hz", .{v}) catch "?",
+            10, 11 => formatDetectorFilter(buf, v, idx == 11),
             else => "?",
         },
         .sidechain => switch (idx) {
@@ -1672,7 +1682,8 @@ pub fn formatValue(app: anytype, buf: []u8, p: *const ws.FxPayload, idx: usize) 
         },
         .mb_comp => switch (idx) {
             mb_xover_lo, mb_xover_hi => std.fmt.bufPrint(buf, "{d:.0}Hz", .{v}) catch "?",
-            mb_attack, mb_release => std.fmt.bufPrint(buf, "{d:.0}ms", .{v}) catch "?",
+            mb_attack => formatAttack(buf, v),
+            mb_release => std.fmt.bufPrint(buf, "{d:.0}ms", .{v}) catch "?",
             mb_knee => std.fmt.bufPrint(buf, "{d:.1}dB", .{v}) catch "?",
             mb_style => if (v < 0.5) "classic" else "OTT",
             mb_mix => std.fmt.bufPrint(buf, "{d:.0}%", .{v * 100.0}) catch "?",
@@ -1708,7 +1719,9 @@ pub fn formatValue(app: anytype, buf: []u8, p: *const ws.FxPayload, idx: usize) 
         },
         .gate => switch (idx) {
             0, 4 => std.fmt.bufPrint(buf, "{d:.1}dB", .{v}) catch "?",
+            1 => formatAttack(buf, v),
             6 => if (v < 0.5) "peak" else "RMS",
+            7, 8 => formatDetectorFilter(buf, v, idx == 8),
             // Range bottoms out at full mute rather than reading -80dB.
             5 => if (v <= gate_mod.mute_range_db) "mute" else std.fmt.bufPrint(buf, "{d:.1}dB", .{v}) catch "?",
             else => std.fmt.bufPrint(buf, "{d:.0}ms", .{v}) catch "?",
@@ -1743,7 +1756,8 @@ pub fn formatValue(app: anytype, buf: []u8, p: *const ws.FxPayload, idx: usize) 
                 4 => "violet",
                 else => "white",
             },
-            8, 10 => std.fmt.bufPrint(buf, "{d:.1}dB", .{v}) catch "?",
+            8 => std.fmt.bufPrint(buf, "{d:.1}dB", .{v}) catch "?",
+            10 => std.fmt.bufPrint(buf, "{d:.1} LUFS", .{v}) catch "?",
             // Bass mono-ing is off at 0 rather than "mono below 0 Hz".
             11 => if (v < 20.0) "off" else std.fmt.bufPrint(buf, "{d:.0}Hz", .{v}) catch "?",
             else => "?",
@@ -1772,7 +1786,7 @@ pub fn formatValue(app: anytype, buf: []u8, p: *const ws.FxPayload, idx: usize) 
             1 => std.fmt.bufPrint(buf, "{d:.1}:1", .{v}) catch "?",
             2, 3 => std.fmt.bufPrint(buf, "{d:.1}ms", .{v}) catch "?",
             6 => if (v < 0.5) "peak" else "RMS",
-            7, 8 => if (v < 20.0) "off" else std.fmt.bufPrint(buf, "{d:.0}Hz", .{v}) catch "?",
+            7, 8 => formatDetectorFilter(buf, v, idx == 8),
             else => std.fmt.bufPrint(buf, "{d:.1}dB", .{v}) catch "?",
         },
         .clipper => switch (idx) {
@@ -1822,9 +1836,8 @@ pub fn formatValue(app: anytype, buf: []u8, p: *const ws.FxPayload, idx: usize) 
             else => std.fmt.bufPrint(buf, "{d:.0}%", .{v * 100.0}) catch "?",
         },
         .pitch_shift => switch (idx) {
-            0 => std.fmt.bufPrint(buf, "{s}{d:.0}st", .{ if (v >= 0.0) "+" else "", v }) catch "?",
+            0, 2 => std.fmt.bufPrint(buf, "{s}{d:.0}st", .{ if (v >= 0.0) "+" else "", v }) catch "?",
             1 => std.fmt.bufPrint(buf, "{s}{d:.0}c", .{ if (v >= 0.0) "+" else "", v }) catch "?",
-            2 => std.fmt.bufPrint(buf, "{d:.0}ms", .{v}) catch "?",
             else => std.fmt.bufPrint(buf, "{d:.0}%", .{v * 100.0}) catch "?",
         },
         .clap => |plugin| blk: {
@@ -1841,6 +1854,31 @@ pub fn formatValue(app: anytype, buf: []u8, p: *const ws.FxPayload, idx: usize) 
                 std.fmt.bufPrint(buf, "{d:.3}", .{value}) catch "?";
         },
     };
+}
+
+test "FX status and parameter values use the units and limits of the effect" {
+    const allocator = std.testing.allocator;
+    var app = try App.init(allocator, std.Io.failing);
+    defer app.deinit();
+    const cases = [_]struct { FxKind, usize, f32, []const u8 }{
+        .{ .gate, 1, 0.1, "0.1ms" },
+        .{ .gate, 7, 40, "40Hz" },
+        .{ .gate, 8, 0, "off" },
+        .{ .expander, 8, 20_000, "off" },
+        .{ .comp, 10, 20, "20Hz" },
+        .{ .comp, 2, 5, "5ms" },
+        .{ .mb_comp, mb_attack, 0.1, "0.1ms" },
+        .{ .pitch_shift, 2, 6, "+6st" },
+        .{ .utility, 10, -18, "-18.0 LUFS" },
+    };
+    for (cases) |case| {
+        const kind, const index, const value, const expected = case;
+        var payload = try Fx.initPayload(allocator, kind, 48_000);
+        defer payload.deinit(allocator);
+        fx_p.setParamAbsolute(&payload, index, value);
+        var buf: [16]u8 = undefined;
+        try std.testing.expectEqualStrings(expected, formatValue(&app, &buf, &payload, index));
+    }
 }
 
 test "a param is disabled exactly when the stage that reads it is off" {
