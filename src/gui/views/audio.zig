@@ -37,6 +37,22 @@ test "GUI audio distinguishes a silent region from one with no source frames" {
     try std.testing.expectEqual(null, regionSamples(region, &samples, 1));
 }
 
+// Region keys stop at either end. Take keys cycle through the alternates.
+fn regionArrows(index: usize, count: usize) struct { previous: bool, next: bool } {
+    return .{ .previous = index > 0, .next = index < count -| 1 };
+}
+
+test "GUI audio only enables region arrows with a neighbour" {
+    const only = regionArrows(0, 1);
+    try std.testing.expect(!only.previous and !only.next);
+    const first = regionArrows(0, 3);
+    try std.testing.expect(!first.previous and first.next);
+    const middle = regionArrows(1, 3);
+    try std.testing.expect(middle.previous and middle.next);
+    const last = regionArrows(2, 3);
+    try std.testing.expect(last.previous and !last.next);
+}
+
 pub fn draw(app: anytype) void {
     const core = &app.core;
     if (core.audio_track >= core.session.project.tracks.items.len or core.audio_track >= core.session.arrangement.lanes.items.len) return;
@@ -57,15 +73,18 @@ pub fn draw(app: anytype) void {
     const region = clip.content.audio;
     widgets.sectionTitle("region", theme.audio);
     zgui.sameLine(.{ .spacing = gui_style.space_md });
-    zgui.textDisabled("{d}/{d}", .{ core.audio_clip + 1, clips.len });
+    zgui.textColored(theme.fg2, "{d}/{d}", .{ core.audio_clip + 1, clips.len });
     zgui.sameLine(.{ .spacing = gui_style.space_sm });
-    zgui.beginDisabled(.{ .disabled = clips.len < 2 });
+    const arrows = regionArrows(core.audio_clip, clips.len);
+    zgui.beginDisabled(.{ .disabled = !arrows.previous });
     if (widgets.iconButton(icons.left ++ "##audio-prev", "Previous region  k")) core.handleKey(.{ .char = 'k' }, core.now_ns);
+    zgui.endDisabled();
     zgui.sameLine(.{ .spacing = gui_style.space_xs });
+    zgui.beginDisabled(.{ .disabled = !arrows.next });
     if (widgets.iconButton(icons.right ++ "##audio-next", "Next region  j")) core.handleKey(.{ .char = 'j' }, core.now_ns);
     zgui.endDisabled();
     zgui.sameLine(.{ .spacing = gui_style.space_md });
-    zgui.textDisabled("take {d}/{d}", .{ region.takeNumber(), region.takeCount() });
+    zgui.textColored(theme.fg2, "take {d}/{d}", .{ region.takeNumber(), region.takeCount() });
     zgui.sameLine(.{ .spacing = gui_style.space_sm });
     zgui.beginDisabled(.{ .disabled = region.takeCount() < 2 });
     if (widgets.iconButton(icons.left ++ "##audio-take-prev", "Previous take  [")) core.handleKey(.{ .char = '[' }, core.now_ns);
