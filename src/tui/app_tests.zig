@@ -1206,6 +1206,36 @@ test "completion audit acoustic bank names under library and preset" {
     }
 }
 
+test "completion audit filters melodic transforms out of the slicer grid" {
+    var app = try slicerGridApp();
+    defer app.deinit();
+    for ([_][]const u8{ "transpose", "flam", "legato", "strum", "limit", "snap-scale" }) |name| {
+        // A hidden name can still fuzzy-match an unrelated command.
+        for (app.allCmds()) |def| {
+            if (!std.mem.eql(u8, def.name, name)) continue;
+            try std.testing.expect(!cmd_mod.visible(def, .slicer));
+            try std.testing.expect(cmd_mod.visible(def, .synth));
+            break;
+        } else return error.MissingCommand;
+    }
+    try std.testing.expectEqual(@as(usize, 1), cmd_mod.suggestionCount(app.allCmds(), "euclid", .slicer));
+}
+
+test "completion audit offers piano commands on hosted instruments" {
+    var app = try testApp();
+    defer app.deinit();
+    const rack = app.session.racks.items[0];
+    const original = rack.instrument;
+    defer rack.instrument = original;
+    inline for (.{ "clap", "vst3" }) |kind| {
+        var instance: std.meta.Child(@FieldType(ws.Instrument, kind)) = undefined;
+        rack.instrument = @unionInit(ws.Instrument, kind, &instance);
+        const scope = commands_load.activeScope(&app);
+        try std.testing.expectEqual(@as(usize, 1), cmd_mod.suggestionCount(app.allCmds(), "transpose", scope));
+        try std.testing.expectEqual(@as(usize, 0), cmd_mod.suggestionCount(app.allCmds(), "euclid", scope));
+    }
+}
+
 test ":export-midi protects project and failed-write destinations" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

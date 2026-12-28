@@ -99,6 +99,11 @@ pub fn activeScope(app: *App) cmd_mod.Scope {
     if (cursorSoundfontTrack(app)) |t| {
         return if (app.session.racks.items[t].instrument == .acoustic) .acoustic else .soundfont;
     }
+    const track = app.currentTrack();
+    if (track < app.session.racks.items.len) switch (app.session.racks.items[track].instrument) {
+        .clap, .vst3 => return .plugin,
+        else => {},
+    };
     return .any;
 }
 
@@ -339,7 +344,7 @@ pub fn cmdLoad(app: *App, args: []const u8) void {
         // Acoustic tracks play bundled banks only - there's no file to load,
         // so point at the two ways to pick one instead.
         .acoustic => app.setStatus("load: acoustic tracks pick a bundled bank - f: browse, or :library <name>", .{}),
-        .any => app.setStatus("load: select an instrument track first", .{}),
+        .any, .plugin => app.setStatus("load: select an instrument track first", .{}),
     }
 }
 
