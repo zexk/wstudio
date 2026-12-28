@@ -3440,7 +3440,7 @@ pub const App = struct {
         const start_bar = self.recording_punch_start_bar orelse self.recording_loop_start_bar;
         const start_tick = if (start_bar) |bar| self.session.project.tickAtBar(bar) else self.arr_cursor_bar *| self.arr_grid.ticks();
         const start_frame = self.session.project.framesAtBeat(ws.time_grid.tickToBeat(start_tick));
-        for (targets) |track_idx| history.recordLane(self, track_idx);
+        history.push(self, if (targets.len == 1) history.captureLane(self, targets[0]) else history.captureLanesOf(self, targets));
 
         var clip_count: usize = 0;
         var take_cap_reached = false;

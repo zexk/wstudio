@@ -1291,6 +1291,10 @@ test "recording places the same take on every armed audio track beyond 32" {
         try std.testing.expectEqual(1, clips.len);
         try std.testing.expectEqual(app.session.project.audio_sources.items[0].id, clips[0].content.audio.source_id);
     }
+    history.doUndo(&app);
+    for (3..36) |ti| try std.testing.expectEqual(0, app.session.arrangement.lane(ti).?.clips.items.len);
+    history.doRedo(&app);
+    for (3..36) |ti| try std.testing.expectEqual(1, app.session.arrangement.lane(ti).?.clips.items.len);
 }
 
 test "master automation marks a recorded pass dirty while the manual fader stays temporary" {
