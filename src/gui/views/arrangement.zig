@@ -477,7 +477,10 @@ fn drawTimeline(app: anytype, ruler_h: f32, tempo_h: f32, map_h: f32) void {
     for (app.core.session.arrangement.lanes.items, 0..) |lane, ti| {
         if (ti >= track_count) break;
         const lane_y = origin[1] + ruler_h + @as(f32, @floatFromInt(ti)) * lane_h;
-        for (lane.clips.items, 0..) |clip, ci| {
+        var order = PaintOrder.init(lane.clips.items);
+        while (order.next()) |item| {
+            const ci = item.index;
+            const clip = lane.clips.items[ci];
             const x = timeline_x + @as(f32, @floatFromInt(clip.start_tick)) / @as(f32, @floatFromInt(ticks_per_beat)) * beat_w;
             const bounds = clipBounds(x, @as(f32, @floatFromInt(clip.length_ticks)) * px_per_tick);
             // Stacked layers overlap in time by design (`place` only evicts an
@@ -525,7 +528,8 @@ fn drawTimeline(app: anytype, ruler_h: f32, tempo_h: f32, map_h: f32) void {
             }
             // A label drops its detail before its name, and stops at the
             // clip's edge or the automation mark.
-            const label_right = if (automationPreviewTarget(app, &clip) != null) pmax[0] - 18 else pmax[0] - 4;
+            const label_end = @min(pmax[0], ruler.xAt(item.label_end));
+            const label_right = label_end - @as(f32, if (automationPreviewTarget(app, &clip) != null) 18 else 4);
             draw_list.pushClipRect(.{ .pmin = pmin, .pmax = pmax, .intersect_with_current = true });
             switch (clip.content) {
                 .melodic => |melodic| {
@@ -763,6 +767,65 @@ test "arrangement ruler mouse position maps to project ticks" {
     try std.testing.expectEqual(ws.time_grid.ticks_per_beat * 2, mouseTickAt(180, 100, 40));
     // A drag can go past the last tick of a fully zoomed-out timeline.
     try std.testing.expectEqual(std.math.maxInt(u32), mouseTickAt(1000, 100, 0.000001));
+}
+
+/// Lanes are sorted by start time. Paint lower layers first so the last
+/// one drawn is the one clipIndexAt selects. Within a layer the clips
+/// never overlap, so the search for the next cover only moves forward.
+const PaintOrder = struct {
+    clips: []const ws.Clip,
+    layers: std.StaticBitSet(256) = .empty,
+    index: usize = 0,
+    cover: usize = 0,
+
+    fn init(clips: []const ws.Clip) PaintOrder {
+        var order = PaintOrder{ .clips = clips };
+        for (clips) |clip| order.layers.set(clip.layer);
+        return order;
+    }
+
+    fn next(self: *PaintOrder) ?struct { index: usize, label_end: u32 } {
+        while (self.layers.findFirstSet()) |layer| {
+            while (self.index < self.clips.len) {
+                const index = self.index;
+                self.index += 1;
+                const clip = &self.clips[index];
+                if (clip.layer != layer) continue;
+                var label_end = clip.endTick();
+                while (self.cover < self.clips.len) : (self.cover += 1) {
+                    const other = &self.clips[self.cover];
+                    if (other.start_tick >= label_end) break;
+                    if (other.layer <= layer or other.endTick() <= clip.start_tick) continue;
+                    label_end = @max(clip.start_tick, other.start_tick);
+                    break;
+                }
+                return .{ .index = index, .label_end = label_end };
+            }
+            self.layers.unset(layer);
+            self.index = 0;
+            self.cover = 0;
+        }
+        return null;
+    }
+};
+
+test "arrangement paints by layer and stops labels before a higher clip" {
+    const allocator = std.testing.allocator;
+    var clips = [_]ws.Clip{
+        try ws.Clip.initMelodic(allocator, 0, 128, &.{}, 1.0),
+        try ws.Clip.initMelodic(allocator, 64, 144, &.{}, 1.0),
+        try ws.Clip.initMelodic(allocator, 128, 48, &.{}, 1.0),
+        try ws.Clip.initMelodic(allocator, 224, 32, &.{}, 1.0),
+    };
+    defer for (&clips) |*clip| clip.deinit(allocator);
+    clips[1].layer = 2;
+    var order = PaintOrder.init(&clips);
+    for ([_]usize{ 0, 2, 3, 1 }, [_]u32{ 64, 128, 256, 208 }) |index, end| {
+        const item = order.next().?;
+        try std.testing.expectEqual(index, item.index);
+        try std.testing.expectEqual(end, item.label_end);
+    }
+    try std.testing.expect(order.next() == null);
 }
 
 // Keep a narrow clip within its time span. A fixed minimum width paints
