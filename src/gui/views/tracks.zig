@@ -510,13 +510,13 @@ fn drawMixerRow(app: anytype, track_index: u16, display_row: usize, height: f32,
     // stays in step with `:track-set`/wstudio.api.track_set and undoes the
     // same way a keyboard toggle does.
     var badge_id_buf: [40]u8 = undefined;
-    if (drawTrackBadgeToggle(draw_list, std.fmt.bufPrintZ(&badge_id_buf, "solo-{d}", .{track_index}) catch "solo", badgeX(block_x0, 0), badge_y, "S", track.soloed, theme.rhythm)) {
+    if (drawTrackBadgeToggle(draw_list, std.fmt.bufPrintZ(&badge_id_buf, "solo-{d}", .{track_index}) catch "solo", badgeX(block_x0, 0), badge_y, .solo, track.soloed)) {
         app.core.apiSetTrackSoloed(track_index, !track.soloed);
     }
-    if (drawTrackBadgeToggle(draw_list, std.fmt.bufPrintZ(&badge_id_buf, "mute-{d}", .{track_index}) catch "mute", badgeX(block_x0, 1), badge_y, icons.mute, track.muted, theme.danger)) {
+    if (drawTrackBadgeToggle(draw_list, std.fmt.bufPrintZ(&badge_id_buf, "mute-{d}", .{track_index}) catch "mute", badgeX(block_x0, 1), badge_y, .mute, track.muted)) {
         app.core.apiSetTrackMuted(track_index, !track.muted);
     }
-    if (drawTrackBadgeToggle(draw_list, std.fmt.bufPrintZ(&badge_id_buf, "arm-{d}", .{track_index}) catch "arm", badgeX(block_x0, 2), badge_y, "", app.core.session.isArmed(track_index), theme.danger)) {
+    if (drawTrackBadgeToggle(draw_list, std.fmt.bufPrintZ(&badge_id_buf, "arm-{d}", .{track_index}) catch "arm", badgeX(block_x0, 2), badge_y, .arm, app.core.session.isArmed(track_index))) {
         app.core.apiSetTrackArmed(track_index, !app.core.session.isArmed(track_index));
     }
     drawTrackRowCursorOutline(chrome, height);
@@ -594,10 +594,10 @@ fn drawGroupRow(app: anytype, group_index: u8, display_row: usize, height: f32, 
     // slot stays empty rather than shifting these two left out of line with
     // the track rows above.
     var badge_id_buf: [40]u8 = undefined;
-    if (drawTrackBadgeToggle(draw_list, std.fmt.bufPrintZ(&badge_id_buf, "group-solo-{d}", .{group_index}) catch "gsolo", badgeX(block_x0, 0), badge_y, "S", group.soloed, theme.rhythm)) {
+    if (drawTrackBadgeToggle(draw_list, std.fmt.bufPrintZ(&badge_id_buf, "group-solo-{d}", .{group_index}) catch "gsolo", badgeX(block_x0, 0), badge_y, .solo, group.soloed)) {
         app.core.doGroupSolo(group_index);
     }
-    if (drawTrackBadgeToggle(draw_list, std.fmt.bufPrintZ(&badge_id_buf, "group-mute-{d}", .{group_index}) catch "gmute", badgeX(block_x0, 1), badge_y, icons.mute, group.muted, theme.danger)) {
+    if (drawTrackBadgeToggle(draw_list, std.fmt.bufPrintZ(&badge_id_buf, "group-mute-{d}", .{group_index}) catch "gmute", badgeX(block_x0, 1), badge_y, .mute, group.muted)) {
         app.core.doGroupMute(group_index);
     }
     drawTrackRowCursorOutline(chrome, height);
@@ -693,22 +693,32 @@ fn drawTrackRowCursorOutline(chrome: RowChrome, height: f32) void {
 }
 
 /// A fixed-position `badge_w` x `badge_h` badge that's always present (unlike the old
-/// state-gated one), dim when off and lit with `active_bg` when on -
+/// state-gated one), dim when off and lit with its accent when on -
 /// clicking it toggles, returning whether this frame's click did.
-fn drawTrackBadgeToggle(draw_list: zgui.DrawList, id: [:0]const u8, x: f32, y: f32, label: []const u8, active: bool, active_bg: [4]f32) bool {
+fn drawTrackBadgeToggle(draw_list: zgui.DrawList, id: [:0]const u8, x: f32, y: f32, badge: enum { solo, mute, arm }, active: bool) bool {
     zgui.setCursorScreenPos(.{ x, y });
     _ = zgui.invisibleButton(id, .{ .w = badge_w, .h = badge_h });
     const activated = zgui.isItemActivated();
     const hovered = zgui.isItemHovered(.{});
     if (hovered) zgui.setMouseCursor(.hand);
+    if (zgui.isItemHovered(.{ .for_tooltip = true }) and zgui.beginTooltip()) {
+        zgui.textUnformatted(switch (badge) {
+            .solo => if (active) "Clear solo" else "Solo",
+            .mute => if (active) "Unmute" else "Mute",
+            .arm => if (active) "Disarm track" else "Arm track for recording",
+        });
+        zgui.endTooltip();
+    }
+    const active_bg = if (badge == .solo) theme.rhythm else theme.danger;
     const bg = if (active) active_bg else if (hovered) theme.bg4 else theme.bg2;
     const fg = if (active) legibleOn(active_bg) else if (hovered) theme.fg1 else theme.fg3;
     draw_list.addRectFilled(.{ .pmin = .{ x, y }, .pmax = .{ x + badge_w, y + badge_h }, .col = color(bg), .rounding = gui_style.item_rounding });
-    if (label.len == 0) {
+    if (badge == .arm) {
         // Record arm uses a drawn dot so its weight matches neighboring
         // mute and solo glyphs instead of filling the whole em box.
         draw_list.addCircleFilled(.{ .p = .{ x + badge_w / 2, y + badge_h / 2 }, .r = 4, .col = color(fg) });
     } else {
+        const label: []const u8 = if (badge == .mute) icons.mute else "S";
         const label_size = zgui.calcTextSize(label, .{});
         draw_list.addText(.{
             x + (badge_w - label_size[0]) / 2,
