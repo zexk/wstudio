@@ -143,7 +143,7 @@ pub const Command = union(enum) {
     /// `wstudio.o.count_in_bars`.
     record: u8,
     /// Apply capture and punch settings at the same time as the count-in.
-    record_pass: struct { bars: u8, source: ResampleSource, punch: bool = false },
+    record_pass: struct { bars: u8, source: ResampleSource, punch: bool = false, start_frame: ?u64 = null },
     /// Clears the master bus's integrated-LUFS accumulator so a fresh
     /// loudness measurement starts from this point (momentary/short-term
     /// keep reading through it). See `LoudnessMeter.resetIntegrated`.
@@ -1671,6 +1671,11 @@ pub const Engine = struct {
         self.held_midi_count -= 1;
     }
 
+    fn seekFrames(self: *Engine, frame: u64) void {
+        if (frame != self.transport.position_frames) self.clearDelays();
+        self.transport.seekFrames(frame);
+    }
+
     fn applyCommand(self: *Engine, cmd: Command) void {
         switch (cmd) {
             .play => self.transport.play(),
@@ -1681,10 +1686,7 @@ pub const Engine = struct {
                 self.resample_source = .off;
                 self.pre_roll_frames_remaining = 0; // cancel an in-flight count-in too
             },
-            .seek_frames => |f| {
-                if (f != self.transport.position_frames) self.clearDelays();
-                self.transport.seekFrames(f);
-            },
+            .seek_frames => |f| self.seekFrames(f),
             .set_tempo => |bpm| self.transport.tempo_bpm = bpm,
             .set_time_signature => |bpb| self.transport.time_signature.beats_per_bar = bpb,
             .set_meter_denominator => |denominator| self.transport.time_signature.beat_unit = denominator,
@@ -1794,9 +1796,12 @@ pub const Engine = struct {
             .record, .record_pass => {
                 const bars = if (cmd == .record) cmd.record else cmd.record_pass.bars;
                 self.resample_source = if (cmd == .record) .off else cmd.record_pass.source;
-                if (cmd == .record_pass and cmd.record_pass.punch and self.loop_after_punch == null) {
-                    self.loop_after_punch = self.transport.loop_enabled;
-                    self.transport.loop_enabled = false;
+                if (cmd == .record_pass) {
+                    if (cmd.record_pass.start_frame) |frame| self.seekFrames(frame);
+                    if (cmd.record_pass.punch and self.loop_after_punch == null) {
+                        self.loop_after_punch = self.transport.loop_enabled;
+                        self.transport.loop_enabled = false;
+                    }
                 }
                 if (bars == 0) {
                     self.transport.play();

@@ -4034,16 +4034,18 @@ pub const App = struct {
                     self.recording_punch_end_bar = if (self.punch_enabled) self.session.project.loop_end_bar else null;
                     self.recording_loop_start_bar = if (!self.punch_enabled and self.session.project.loop_enabled) self.session.project.loop_start_bar else null;
                     self.recording_loop_end_bar = if (self.recording_loop_start_bar != null) self.session.project.loop_end_bar else null;
-                    if (self.recording_loop_start_bar) |start_bar| {
-                        _ = self.session.engine.send(.{ .seek_frames = self.session.project.frameAtBar(start_bar) });
-                    }
                     const resample = self.recording_pending_len > 0 and self.recording_resample;
                     if (resample) while (self.session.engine.popResample()) |_| {};
-                    _ = self.session.engine.send(.{ .record_pass = .{
+                    if (!self.session.engine.send(.{ .record_pass = .{
                         .bars = self.count_in_bars,
                         .source = if (resample) self.resample_source else .off,
                         .punch = self.punch_enabled,
-                    } });
+                        .start_frame = if (self.recording_loop_start_bar) |bar| self.session.project.frameAtBar(bar) else null,
+                    } })) {
+                        self.stopPendingRecording();
+                        self.setStatus("record: audio command queue full", .{});
+                        return;
+                    }
                     if (self.count_in_bars > 0) self.setStatus("count-in...", .{});
                 } else {
                     if (snap.playing) self.apiStop() else self.apiPlay();

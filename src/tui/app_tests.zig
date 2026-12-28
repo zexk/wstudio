@@ -1381,6 +1381,34 @@ test "master automation marks a recorded pass dirty while the manual fader stays
     try std.testing.expect(app.dirty);
 }
 
+test "loop recording queues the seek and count-in together or leaves nothing armed" {
+    for ([_]bool{ false, true }) |one_slot| {
+        var app = try testApp();
+        defer app.deinit();
+        try app.session.setInstrument(1, .audio);
+        app.session.toggleArm(1);
+        app.session.setSongMode(true);
+        app.apiSetLoop(true, 1, 2);
+        app.resample_source = .master;
+        const engine = app.session.engine;
+        var out: [8]f32 = undefined;
+        engine.process(&out);
+        while (engine.send(.{ .set_master_gain = 1 })) {}
+        if (one_slot) _ = engine.commands.pop();
+        app.applyAction(.toggle_play, 0);
+        engine.process(&out);
+        try std.testing.expectEqual(one_slot, engine.uiSnapshot().pre_rolling);
+        if (one_slot) {
+            try std.testing.expectEqual(1, app.recording_pending_len);
+            try std.testing.expectEqual(app.session.project.frameAtBar(1), engine.transport.position_frames);
+        } else {
+            try std.testing.expectEqual(0, app.recording_pending_len);
+            try std.testing.expect(app.recording_loop_start_bar == null);
+            try std.testing.expectEqual(0, engine.transport.position_frames);
+        }
+    }
+}
+
 test "resample records the first playing block and excludes stopped callbacks" {
     var app = try testApp();
     defer app.deinit();
