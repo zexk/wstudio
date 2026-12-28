@@ -105,6 +105,38 @@ history lives in [FORMAT.md](FORMAT.md).
   project, and copying after a switch to a shorter grid no longer crash.
 - Panels fit short terminals, clicks reach the control under the pointer, and
   wide characters no longer shift columns.
+- Notes, drum and slicer hits, arps, synced LFOs and song audio follow tempo
+  changes and ramps to the frame. Very short loops play their first hit on
+  every pass.
+- Exports stay aligned while the mix, pitch or lookahead of an effect is
+  automated. `:bounce-stems` keeps other soloed groups out of a stem.
+- Recordings land on the bar where they started, report dropped audio and keep
+  its place as silence. One undo removes a take from every track it reached.
+- A controller bound to a parameter takes over from the clip's automation of
+  that parameter. Mixer automation saved in a pattern project plays on load.
+- SFZ banks play in stereo. They used to be folded to mono, so songs on the
+  bundled banks sound wider. SoundFont samples at mixed rates stay in tune.
+- Audio at a different sample rate keeps its short transients and its last
+  moments, and no longer adds false high tones.
+- Synth glides move smoothly, sharp filter sweeps stay stable, and held notes
+  follow changes to the sustain level.
+- Arp hold, note order and mode changes no longer leave notes stuck.
+- Stretch and ping-pong work on short slices and across loop turns.
+- Delay time, predelay and tape depth changes blend instead of clicking. Pitch
+  Shift no longer drops samples during a slide.
+- Loudness, spectrum, compression and EQ displays show the right levels. EQ
+  freeze holds the reading in the GUI as well.
+- Splitting a drum kit, tempo and meter changes, routing, imports, tuning,
+  scale snaps and waveform choices can be undone. Undoing a track deletion
+  brings back its sidechains, sends and controller links.
+- Reloading keeps short releases, row loops, pitch bends, send levels and
+  slicer names. Unfreezing a reopened track restores its audio.
+- Counted pastes and `.` repeat correctly on the piano, drum, slicer,
+  automation and arrangement grids, and edits stay on the selected clip layer.
+- Commands with extra or malformed arguments show their usage and change
+  nothing. Tab completes more names and options.
+- Piano and automation rulers follow 6/8, 7/8 and other meters.
+- Save As, MIDI export and freeze leave neighbouring files alone.
 
 ## v1.0.0-beta.11
 
