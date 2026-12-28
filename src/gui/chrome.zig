@@ -474,56 +474,83 @@ pub fn drawCommandPrompt(app: anytype) void {
 
     if (mode != .command or !app.core.suggest_popup_open) return;
     const filter = app.core.suggestionFilterText();
-    if (filter.len == 0) return;
+    if (filter.len == 0 or std.mem.indexOfScalar(u8, filter, ' ') != null) return;
     const active = commands_load.activeScope(&app.core);
-    const count = tui_cmd.suggestionCount(app.core.allCmds(), filter, active);
+    const commands = app.core.allCmds();
+    var matches: [@TypeOf(app.core).cmds_cap]*const tui_cmd.Def = undefined;
+    var count: usize = 0;
+    var widest: f32 = 0;
+    for (commands) |*command| {
+        if (!tui_cmd.suggestionMatch(commands, command.*, filter, active)) continue;
+        matches[count] = command;
+        count += 1;
+        widest = @max(widest, textWidth(command.name));
+    }
     if (count < 2) return;
-    const rows = @min(count, @as(usize, app.core.completion_popup_rows));
-    const row_h: f32 = 39;
-    // Full window width, not a 620px card: the description column is the
-    // whole point of the popup, and a DAW's command descriptions are long
-    // enough that capping the panel truncated them on a window with room
-    // to spare.
+    // Measure the whole list so cycling past a wrapped entry doesn't
+    // resize the popup or change the page under the cursor.
     const popup_w = display[0] - 24;
-    const popup_h = 31 + row_h * @as(f32, @floatFromInt(rows));
+    const desc_x = @min(popup_w / 2, @max(185, 20 + textWidth(":") + widest + gui_style.space_md));
+    const desc_w = popup_w - desc_x - 20;
+    const header_h = zgui.getTextLineHeight() + 14;
+    var row_h: f32 = 39;
+    for (matches[0..count]) |command| {
+        const height = zgui.calcTextSize(command.desc, .{ .wrap_width = desc_w })[1];
+        row_h = @max(row_h, height + gui_style.space_sm);
+    }
+    const rows = suggestionRows(@min(count, app.core.completion_popup_rows), prompt_y - 6 - header_h, row_h);
+    if (rows == 0) return;
+    const popup_h = header_h + row_h * @as(f32, @floatFromInt(rows));
     zgui.setNextWindowPos(.{ .x = 12, .y = prompt_y - popup_h - 6, .cond = .always });
     zgui.setNextWindowSize(.{ .w = popup_w, .h = popup_h, .cond = .always });
     if (zgui.begin("Command Suggestions", .{ .flags = .{ .no_title_bar = true, .no_resize = true, .no_move = true, .no_docking = true, .no_saved_settings = true, .no_mouse_inputs = true, .no_nav_inputs = true, .no_nav_focus = true, .no_scrollbar = true } })) {
-        drawCommandSuggestions(app, active, filter, rows);
+        const selected = app.core.suggestionSelected(active);
+        const first = tui_cmd.suggestionStart(selected, rows);
+        drawCommandSuggestions(matches[first..][0..rows], selected - first, header_h, row_h, desc_x);
     }
     zgui.end();
 }
 
-fn drawCommandSuggestions(app: anytype, active: tui_cmd.Scope, filter: []const u8, max_rows: usize) void {
+fn suggestionRows(requested: usize, available: f32, row_h: f32) usize {
+    return @min(requested, @as(usize, @intFromFloat(@max(0, available) / row_h)));
+}
+
+test "GUI command suggestions fit whole rows above the prompt" {
+    try std.testing.expectEqual(@as(usize, 11), suggestionRows(20, 491, 42));
+    try std.testing.expectEqual(@as(usize, 4), suggestionRows(4, 491, 42));
+    try std.testing.expectEqual(@as(usize, 2), suggestionRows(5, 84, 42));
+    try std.testing.expectEqual(@as(usize, 0), suggestionRows(5, -1, 42));
+}
+
+fn drawCommandSuggestions(matches: []const *const tui_cmd.Def, selected: usize, header_h: f32, row_h: f32, desc_x: f32) void {
     const draw = zgui.getWindowDrawList();
     const origin = zgui.getWindowPos();
     const size = zgui.getWindowSize();
     draw.addRectFilled(.{ .pmin = origin, .pmax = .{ origin[0] + size[0], origin[1] + size[1] }, .col = color(theme.bg1), .rounding = gui_style.panel_rounding });
     draw.addRectFilled(.{ .pmin = origin, .pmax = .{ origin[0] + 4, origin[1] + size[1] }, .col = color(theme.focus), .rounding = gui_style.item_rounding });
     draw.addText(.{ origin[0] + 14, origin[1] + 8 }, color(theme.fg3), "COMMANDS", .{});
-    draw.addText(.{ origin[0] + size[0] - 96, origin[1] + 8 }, color(theme.fg3), "TAB TO CYCLE", .{});
+    const hint = "TAB TO CYCLE";
+    draw.addText(.{ origin[0] + size[0] - 14 - textWidth(hint), origin[1] + 8 }, color(theme.fg3), hint, .{});
 
-    const selected = app.core.suggestionSelected(active);
-    const first = tui_cmd.suggestionStart(selected, max_rows);
-    var match_index: usize = 0;
-    var drawn: usize = 0;
-    for (app.core.allCmds()) |command| {
-        if (!tui_cmd.suggestionMatch(app.core.allCmds(), command, filter, active)) continue;
-        if (match_index < first) {
-            match_index += 1;
-            continue;
-        }
-        if (drawn >= max_rows) break;
-        const y = origin[1] + 30 + @as(f32, @floatFromInt(drawn)) * 39;
-        const is_selected = match_index == selected;
+    const desc_w = size[0] - desc_x - 20;
+    const height = row_h - gui_style.space_xs;
+    for (matches, 0..) |command, i| {
+        const y = origin[1] + header_h + @as(f32, @floatFromInt(i)) * row_h;
+        const is_selected = i == selected;
         if (is_selected) {
-            draw.addRectFilled(.{ .pmin = .{ origin[0] + 7, y }, .pmax = .{ origin[0] + size[0] - 7, y + 35 }, .col = color(theme.bg4), .rounding = gui_style.item_rounding });
-            draw.addRectFilled(.{ .pmin = .{ origin[0] + 7, y }, .pmax = .{ origin[0] + 10, y + 35 }, .col = color(theme.focus), .rounding = gui_style.item_rounding });
+            draw.addRectFilled(.{ .pmin = .{ origin[0] + 7, y }, .pmax = .{ origin[0] + size[0] - 7, y + height }, .col = color(theme.bg4), .rounding = gui_style.item_rounding });
+            draw.addRectFilled(.{ .pmin = .{ origin[0] + 7, y }, .pmax = .{ origin[0] + 10, y + height }, .col = color(theme.focus), .rounding = gui_style.item_rounding });
         }
-        draw.addText(.{ origin[0] + 20, y + 4 }, color(if (is_selected) theme.fg0 else theme.fg1), ":{s}", .{command.name});
-        draw.addText(.{ origin[0] + 185, y + 4 }, color(if (is_selected) theme.fg2 else theme.fg3), "{s}", .{command.desc});
-        match_index += 1;
-        drawn += 1;
+        const desc_h = zgui.calcTextSize(command.desc, .{ .wrap_width = desc_w })[1];
+        const text_y = y + @floor((height - @max(desc_h, zgui.getTextLineHeight())) / 2);
+        var buf: [64]u8 = undefined;
+        const name = ellipsizeToWidth(command.name, desc_x - 20 - textWidth(":") - gui_style.space_md, &buf, textWidth);
+        draw.addText(.{ origin[0] + 20, text_y }, color(if (is_selected) theme.fg0 else theme.fg1), ":{s}", .{name});
+        draw.addTextExtendedUnformatted(.{ origin[0] + desc_x, text_y }, color(if (is_selected) theme.fg1 else theme.fg2), command.desc, .{
+            .font = null,
+            .font_size = 0,
+            .wrap_width = desc_w,
+        });
     }
 }
 
