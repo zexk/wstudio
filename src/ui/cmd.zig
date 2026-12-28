@@ -132,7 +132,9 @@ pub fn writePrompt(w: *std.Io.Writer, cmds: []const Def, buf: []const u8, cursor
     for (cmds) |c| {
         if (!std.mem.eql(u8, c.name, name)) continue;
         try w.writeAll(style.dim ++ "  ");
-        try w.writeAll(c.desc[0..@min(c.desc.len, max_chars)]);
+        var end = @min(c.desc.len, max_chars);
+        while (end > 0 and end < c.desc.len and c.desc[end] & 0xc0 == 0x80) end -= 1;
+        try w.writeAll(c.desc[0..end]);
         try w.writeAll(style.rst);
         return;
     }

@@ -1163,6 +1163,14 @@ test "completion audit scrolls a short suggestion box to the selected command" {
     try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "one") == null);
 }
 
+test "completion audit clips the command description on UTF-8 boundaries" {
+    const defs = [_]cmd_mod.Def{.{ .name = "rate", .desc = "a → b", .run = undefined }};
+    var buf: [256]u8 = undefined;
+    var w = std.Io.Writer.fixed(&buf);
+    try cmd_mod.writePrompt(&w, &defs, "rate ", 5, 3);
+    try std.testing.expect(std.unicode.utf8ValidateSlice(w.buffered()));
+}
+
 test ":export-midi protects project and failed-write destinations" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
