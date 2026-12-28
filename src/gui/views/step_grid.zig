@@ -36,6 +36,19 @@ pub const bank_h: f32 = min_row_h * shared_step_grid.rows_per_bank + ruler_h + 8
 
 const CellRange = struct { first: usize, count: usize };
 
+fn loopBoundary(len: usize, first_tick: usize, last_tick: usize, tick_w: f32) ?f32 {
+    if (len >= last_tick) return null;
+    return @as(f32, @floatFromInt(len -| first_tick)) * tick_w;
+}
+
+test "GUI step grid shades parked ticks without rounding short loops down to the snap" {
+    // Eight ticks per cell at the default grid.
+    try std.testing.expectEqual(10, loopBoundary(5, 0, 128, 2).?);
+    try std.testing.expectEqual(12, loopBoundary(62, 56, 128, 2).?);
+    try std.testing.expectEqual(0, loopBoundary(8, 56, 128, 2).?);
+    try std.testing.expectEqual(null, loopBoundary(128, 56, 128, 2));
+}
+
 fn visibleCellRange(total: usize, cursor: usize, capacity: usize) CellRange {
     const count = @min(total, @max(capacity, 1));
     const first = @min(cursor / count * count, total - count);
@@ -366,11 +379,10 @@ pub fn draw(
     // each machine names its own accessor for its own row).
     for (row_start..row_end, 0..) |row, display_row| {
         const len = if (kind == .drum)
-            instrument.padSteps(@intCast(row), @intCast(storage_step_count)) / stride
+            instrument.padSteps(@intCast(row), @intCast(storage_step_count))
         else
-            instrument.sliceSteps(@intCast(row), @intCast(storage_step_count)) / stride;
-        if (len >= first_cell + step_count) continue;
-        const x = grid_x + @as(f32, @floatFromInt(len -| first_cell)) * cell_w;
+            instrument.sliceSteps(@intCast(row), @intCast(storage_step_count));
+        const x = grid_x + (loopBoundary(len, first_tick, last_tick, tick_w) orelse continue);
         const y = grid_y + @as(f32, @floatFromInt(display_row)) * row_h;
         draw_list.addRectFilled(.{
             .pmin = .{ x, y },
