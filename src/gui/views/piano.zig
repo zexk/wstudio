@@ -180,6 +180,17 @@ test "a pen keeps its stamp length until the pointer leaves its cell" {
     try std.testing.expectEqual(@as(u16, 1), pen.duration_steps);
 }
 
+fn penStride(cell_w: f32, ruler_stride: usize, subdivisions: usize) usize {
+    return if (cell_w < 1) @max(1, ruler_stride / subdivisions) else 1;
+}
+
+test "GUI piano pen counts visible cells in editing steps under a fractional meter" {
+    const subdivisions = rulerSubdivisions(1, 8);
+    const stride = gridStride(2000 * subdivisions, subdivisions, 1000);
+    try std.testing.expectEqual(8, penStride(0.5, stride, subdivisions));
+    try std.testing.expectEqual(1, penStride(2, 4, subdivisions));
+}
+
 test "a pen stamps and resizes by the visible grid stride" {
     var pen: MouseEdit = .{
         .kind = .resize,
@@ -343,9 +354,9 @@ pub fn draw(app: anytype) void {
     }
     const subdivisions = rulerSubdivisions(steps_per_beat, app.core.session.project.meter_denominator);
     const ruler_spb = steps_per_beat * subdivisions;
-    const step_stride = gridStride(steps * subdivisions, ruler_spb, grid_w);
-    for (0..steps * subdivisions / step_stride + 1) |line| {
-        const step = line * step_stride;
+    const ruler_stride = gridStride(steps * subdivisions, ruler_spb, grid_w);
+    for (0..steps * subdivisions / ruler_stride + 1) |line| {
+        const step = line * ruler_stride;
         const mark = rulerMark(&app.core.session.project, step, ruler_spb);
         if (!mark.on_beat and step % subdivisions != 0) continue;
         const x = grid_x + @as(f32, @floatFromInt(step)) * beat_w / @as(f32, @floatFromInt(ruler_spb));
@@ -501,7 +512,7 @@ pub fn draw(app: anytype) void {
             } else {
                 // Thinning ruler lines must not silently change the snap.
                 // Fall back to visible cells only for subpixel divisions.
-                const draw_stride = if (cell_w < 1) step_stride else 1;
+                const draw_stride = penStride(cell_w, ruler_stride, subdivisions);
                 const draw_step = pointer_step / draw_stride * draw_stride;
                 if (piano_ed.insertNoteAt(&app.core, pointer_pitch, @intCast(draw_step), @intCast(draw_stride))) {
                     // FL's draw gesture: the note is placed on press and the
