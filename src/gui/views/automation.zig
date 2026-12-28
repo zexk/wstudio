@@ -484,6 +484,34 @@ pub fn recordAutomationGesture(app: anytype) void {
     app.automation_edit_active = true;
 }
 
+fn pickerNameRoom(width: f32, heading: f32, suffix: f32) f32 {
+    // Leave the heading, quoted track name and filter count on one line.
+    const gap = if (suffix > 0) style.space_md + style.space_sm else 0;
+    return @max(0, width - heading - style.space_sm - suffix - gap);
+}
+
+test "automation picker reserves the filter and match count before fitting the track" {
+    try std.testing.expectEqual(636, pickerNameRoom(844, 200, 0));
+    try std.testing.expectEqual(469, pickerNameRoom(844, 200, 143));
+    try std.testing.expectEqual(0, pickerNameRoom(300, 200, 143));
+}
+
+fn paramHeader(width: f32, name: []const u8, matches: usize, filter: []const u8) void {
+    const title = icons.param ++ "  AUTOMATE PARAM";
+    style.pushFont(.display);
+    const title_w = zgui.calcTextSize(title, .{})[0];
+    style.popFont();
+    var match_buf: [40]u8 = undefined;
+    const count = std.fmt.bufPrint(&match_buf, "/{d} match{s}", .{ matches, if (matches == 1) "" else "es" }) catch unreachable;
+    const suffix = if (filter.len == 0) 0 else zgui.calcTextSize(count, .{})[0];
+    const room = pickerNameRoom(width, title_w, suffix) - zgui.calcTextSize("\"\"", .{})[0];
+    var query_buf: [256]u8 = undefined;
+    var name_buf: [256]u8 = undefined;
+    const query = tracks.fitLabel(filter, room - style.space_md, &query_buf);
+    const target = tracks.fitLabel(name, room - zgui.calcTextSize(query, .{})[0], &name_buf);
+    picker.header(theme.focus, title, target, "", matches, query);
+}
+
 pub fn drawParamPicker(app: anytype) void {
     const params = automation_ed.instrumentAutomatableParams(&app.core);
     var buf: [automation_ed.max_param_display_rows]automation_ed.ParamDisplayRow = undefined;
@@ -495,7 +523,7 @@ pub fn drawParamPicker(app: anytype) void {
     for (rows) |row| {
         if (row == .param) match_count += 1;
     }
-    picker.header(theme.focus, icons.param ++ "  AUTOMATE PARAM", app.core.pickerTargetName(), "", match_count, filter);
+    paramHeader(width, app.core.pickerTargetName(), match_count, filter);
     zgui.spacing();
     if (match_count == 0) {
         picker.emptyRow(filter.len > 0, filter, "No parameters");
@@ -522,12 +550,26 @@ pub fn drawParamPicker(app: anytype) void {
             // without it there's no telling which rows would add a lane and
             // which would only jump to one.
             const has_lane = if (clip) |c| c.automation.findSynthParam(0, p.id) != null else false;
-            if (has_lane) draw_list.addText(.{ origin[0] + 12, origin[1] + 8 }, color(theme.modulation), "\u{2022}", .{});
-            picker.drawFuzzyLabel(draw_list, .{ origin[0] + 26, origin[1] + 8 }, p.label, filter, if (selected) theme.fg0 else theme.fg1);
+            const y = origin[1] + (36 - zgui.getTextLineHeight()) / 2;
+            if (has_lane) draw_list.addText(.{ origin[0] + 12, y }, color(theme.modulation), "\u{2022}", .{});
             var range_buf: [48]u8 = undefined;
             const range = compactParamRange(&range_buf, p.label, p.range);
             const range_width = zgui.calcTextSize(range, .{})[0];
-            draw_list.addText(.{ origin[0] + width - range_width - 12, origin[1] + 8 }, color(theme.fg2), "{s}", .{range});
+            const range_x = origin[0] + width - range_width - 12;
+            const name_x = origin[0] + 26;
+            var name_buf: [256]u8 = undefined;
+            const name = tracks.fitLabel(p.label, range_x - name_x - style.space_md, &name_buf);
+            picker.drawFuzzyLabel(draw_list, .{ name_x, y }, name, filter, if (selected) theme.fg0 else theme.fg1);
+            draw_list.addText(.{ range_x, y }, color(theme.fg2), "{s}", .{range});
+            if (hovered) {
+                zgui.setMouseCursor(.hand);
+                if (name.ptr != p.label.ptr and zgui.beginTooltip()) {
+                    zgui.pushTextWrapPos(480);
+                    zgui.textUnformatted(p.label);
+                    zgui.popTextWrapPos();
+                    zgui.endTooltip();
+                }
+            }
             if (clicked) {
                 app.core.clickAutomationParamPickerItem(i, std.Io.Timestamp.now(app.core.io, .awake).nanoseconds);
             }
