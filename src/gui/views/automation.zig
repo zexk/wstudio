@@ -9,6 +9,7 @@ const widgets = @import("../widgets.zig");
 const plot = @import("../plot.zig");
 const scroll = @import("../scroll.zig");
 const picker = @import("picker.zig");
+const tracks = @import("tracks.zig");
 
 const color = style.color;
 const trackColor = style.trackColor;
@@ -65,39 +66,100 @@ fn drawEmptyState() void {
     });
 }
 
-fn drawTargetStrip(app: anytype, clip: *ws.Clip) void {
-    widgets.sectionTitle("CURVE", theme.focus);
-    if (zgui.beginChild("automation-targets", .{ .w = 0, .h = 52, .window_flags = .{ .no_scrollbar = true } })) {
-        drawTargetButton(app, "GAIN", .gain, 0);
-        zgui.sameLine(.{ .spacing = 6 });
-        drawTargetButton(app, "PAN", .pan, 1);
-        for (clip.automation.synth_params.items, 0..) |lane, i| {
-            zgui.sameLine(.{ .spacing = 6 });
-            const target: automation_ed.SynthParamTarget = .{ .instance_id = lane.instance_id, .param_id = lane.param_id };
-            const label = automation_ed.targetLabel(&app.core, target);
-            drawTargetButton(app, label, .{ .synth_param = target }, i + 2);
-        }
-        switch (app.core.automation_focus) {
-            // Focused from the last clip, with no points here yet.
-            .synth_param => |t| if (clip.automation.findSynthParam(t.instance_id, t.param_id) == null) {
-                zgui.sameLine(.{ .spacing = 6 });
-                drawTargetButton(app, automation_ed.targetLabel(&app.core, t), app.core.automation_focus, clip.automation.synth_params.items.len + 2);
-            },
-            .gain, .pan => {},
-        }
-        zgui.sameLine(.{ .spacing = 8 });
-        if (widgets.iconButton(icons.plus ++ "##automation-param", "Add automation parameter  p")) {
-            app.core.handleKey(.{ .char = 'p' }, std.Io.Timestamp.now(app.core.io, .awake).nanoseconds);
-        }
-    }
-    zgui.endChild();
+/// Follow Tab and picker selection, leaving a manually scrolled strip alone
+/// until the target or the available width changes.
+var previous_target: ?automation_ed.AutomationFocus = null;
+var previous_width: f32 = 0;
+
+fn targetScroll(current: f32, width: f32, left: f32, right: f32) f32 {
+    if (left < 0) return @max(0, current + left);
+    if (right > width) return current + right - width;
+    return current;
 }
 
-fn drawTargetButton(app: anytype, text: []const u8, target: automation_ed.AutomationFocus, index: usize) void {
-    var buf: [80]u8 = undefined;
-    const label = std.fmt.bufPrintZ(&buf, "{s}##automation-target-{d}", .{ text, index }) catch return;
-    const active = std.meta.eql(app.core.automation_focus, target);
-    if (widgets.choiceButton(label, active, theme.focus, .{ .h = 32 })) app.core.automation_focus = target;
+test "automation target scrolling reveals the whole active tab and holds visible tabs still" {
+    try std.testing.expectEqual(80, targetScroll(0, 680, 658, 760));
+    try std.testing.expectEqual(50, targetScroll(80, 680, -30, 50));
+    try std.testing.expectEqual(50, targetScroll(50, 680, 0, 680));
+    try std.testing.expectEqual(0, targetScroll(50, 680, -51, 30));
+}
+
+fn drawTargetStrip(app: anytype, clip: *ws.Clip) void {
+    const open = widgets.beginCard("automation-targets", 0, 0);
+    defer widgets.endCard();
+    if (!open) return;
+    widgets.sectionTitle("CURVE", theme.modulation);
+
+    const focus = app.core.automation_focus;
+    const pair_w = zgui.calcTextSize("GAIN", .{})[0] + zgui.calcTextSize("PAN", .{})[0] + 4 * style.space_sm;
+    const chosen: usize = switch (focus) {
+        .gain => 0,
+        .pan => 1,
+        .synth_param => 2,
+    };
+    if (widgets.segmentedBox("##mix-target", &.{ "GAIN", "PAN" }, chosen, theme.modulation, false, pair_w, 0)) |index|
+        app.core.automation_focus = if (index == 0) .gain else .pan;
+
+    // Keep the add action reachable even with dozens of instrument or FX
+    // lanes. Only the named tabs between the fixed controls need to scroll.
+    const lanes = clip.automation.synth_params.items;
+    const extra = focus == .synth_param and clip.automation.findSynthParam(focus.synth_param.instance_id, focus.synth_param.param_id) == null;
+    if (lanes.len > 0 or extra) {
+        zgui.sameLine(.{ .spacing = style.space_sm });
+        const frame = zgui.getFrameHeight();
+        const add_w = frame + 2 * style.space_sm;
+        const width = @max(1, zgui.getContentRegionAvail()[0] - add_w - style.space_sm);
+        const height = frame + zgui.getStyle().scrollbar_size;
+        if (zgui.beginChild("automation-params", .{ .w = width, .h = height, .window_flags = .{ .horizontal_scrollbar = true } })) {
+            const reveal = zgui.isWindowAppearing() or previous_width != width or previous_target == null or !std.meta.eql(previous_target.?, focus);
+            previous_target = focus;
+            previous_width = width;
+            for (lanes, 0..) |lane, i| {
+                const target: automation_ed.SynthParamTarget = .{ .instance_id = lane.instance_id, .param_id = lane.param_id };
+                drawTargetButton(app, target, i, reveal);
+            }
+            // Focused from the last clip, with no points here yet.
+            if (extra) drawTargetButton(app, focus.synth_param, lanes.len, reveal);
+        }
+        zgui.endChild();
+    }
+    zgui.sameLine(.{ .spacing = style.space_sm });
+    const disabled = automation_ed.instrumentAutomatableParams(&app.core).len == 0;
+    zgui.beginDisabled(.{ .disabled = disabled });
+    if (widgets.iconButton(icons.plus ++ "##automation-param", "Add automation parameter  p"))
+        app.core.handleKey(.{ .char = 'p' }, std.Io.Timestamp.now(app.core.io, .awake).nanoseconds);
+    zgui.endDisabled();
+    if (disabled and zgui.isItemHovered(.{ .allow_when_disabled = true, .for_tooltip = true }) and zgui.beginTooltip()) {
+        zgui.textUnformatted("No automatable instrument parameters on this track");
+        zgui.endTooltip();
+    }
+}
+
+fn drawTargetButton(app: anytype, target: automation_ed.SynthParamTarget, index: usize, reveal: bool) void {
+    if (index > 0) zgui.sameLine(.{ .spacing = style.space_xs });
+    zgui.pushIntId(@intCast(index));
+    defer zgui.popId();
+    const text = automation_ed.targetLabel(&app.core, target);
+    const width = zgui.getWindowWidth();
+    var fitted: [256]u8 = undefined;
+    const name = tracks.fitLabel(text, width - 2 * zgui.getStyle().frame_padding[0], &fitted);
+    var buf: [288]u8 = undefined;
+    const label = std.fmt.bufPrintZ(&buf, "{s}##automation-target", .{name}) catch unreachable;
+    const active = app.core.automation_focus == .synth_param and std.meta.eql(app.core.automation_focus.synth_param, target);
+    if (widgets.choiceButton(label, active, theme.modulation, .{})) app.core.automation_focus = .{ .synth_param = target };
+    if (active and reveal) {
+        const x = zgui.getWindowPos()[0];
+        const scroll_x = zgui.getScrollX();
+        const next = targetScroll(scroll_x, width, zgui.getItemRectMin()[0] - x, zgui.getItemRectMax()[0] - x);
+        if (next != scroll_x) zgui.setScrollX(next);
+    }
+    if (zgui.isItemHovered(.{})) {
+        zgui.setMouseCursor(.hand);
+        if (name.ptr != text.ptr and zgui.beginTooltip()) {
+            zgui.textUnformatted(text);
+            zgui.endTooltip();
+        }
+    }
 }
 
 /// Point in `points` (if any) sitting within a half-step of the cursor
