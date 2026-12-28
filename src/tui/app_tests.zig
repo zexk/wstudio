@@ -936,6 +936,15 @@ test "argument audit controller settings ignore padding and reject extra fields"
     try std.testing.expectEqual(@as(f32, 0.25), ctrl.phase);
 }
 
+test "argument audit cc-clear accepts only MIDI numbers" {
+    var app = try testApp();
+    defer app.deinit();
+    commands.run(&app, "cc-clear 128");
+    try std.testing.expect(std.mem.endsWith(u8, app.status_buf[0..app.status_len], "0-127"));
+    commands.run(&app, "cc-clear 127");
+    try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], "CC127") != null);
+}
+
 test ":export-midi protects project and failed-write destinations" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

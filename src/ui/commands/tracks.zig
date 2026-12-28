@@ -833,6 +833,10 @@ pub fn cmdCcClear(app: *App, args: []const u8) void {
         app.setStatus("cc-clear: bad controller number '{s}'", .{trimmed});
         return;
     };
+    if (cc > 127) {
+        app.setStatus("cc-clear: controller number must be 0-127", .{});
+        return;
+    }
     for (&app.session.project.cc_bindings) |*slot| {
         const b = slot.* orelse continue;
         if (b.cc != cc) continue;
