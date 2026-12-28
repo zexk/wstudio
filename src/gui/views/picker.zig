@@ -367,9 +367,69 @@ fn drawCard(id: [:0]const u8, label: []const u8, desc: ?[]const u8, accent: [4]f
     const draw_list = zgui.getWindowDrawList();
     rowSurface(draw_list, origin, .{ width, height }, selected, hovered, accent);
     const text_y = if (desc == null) (height - zgui.getTextLineHeight()) * 0.5 else style.space_sm;
-    drawFuzzyLabel(draw_list, .{ origin[0] + style.space_md, origin[1] + text_y }, label, filter, if (selected) theme.fg0 else theme.fg1);
-    if (desc) |text| draw_list.addText(.{ origin[0] + style.space_md, origin[1] + 29 }, color(theme.fg3), "{s}", .{text});
+    const text_w = width - 2 * style.space_md;
+    drawRowText(draw_list, .{ origin[0] + style.space_md, origin[1] + text_y }, text_w, label, filter, if (selected) theme.fg0 else theme.fg1);
+    if (desc) |text| drawRowText(draw_list, .{ origin[0] + style.space_md, origin[1] + 29 }, text_w, text, "", theme.fg3);
     return clicked;
+}
+
+/// Clipped lists require a fixed row height. Keep both ends of a long name
+/// (particularly take numbers and file extensions) and show it all on hover.
+pub fn drawRowText(draw_list: zgui.DrawList, origin: [2]f32, width: f32, text: []const u8, filter: []const u8, ink: [4]f32) void {
+    var buf: [512]u8 = undefined;
+    const shown = fitRowText(text, width, &buf, textWidth);
+    drawFuzzyLabel(draw_list, origin, shown, filter, ink);
+    if (shown.ptr != text.ptr and zgui.isItemHovered(.{ .for_tooltip = true }) and zgui.beginTooltip()) {
+        zgui.pushTextWrapPos(32 * zgui.getFontSize());
+        zgui.textUnformatted(text);
+        zgui.popTextWrapPos();
+        zgui.endTooltip();
+    }
+}
+
+fn textWidth(text: []const u8) f32 {
+    return zgui.calcTextSize(text, .{})[0];
+}
+
+const ellipsis = "…";
+
+fn fitRowText(text: []const u8, width: f32, buf: []u8, comptime measure: fn ([]const u8) f32) []const u8 {
+    if (measure(text) <= width) return text;
+    if (buf.len < ellipsis.len or measure(ellipsis) > width) return "";
+    var lo: usize = 0;
+    var hi: usize = @min(text.len -| 1, buf.len - ellipsis.len);
+    while (lo < hi) {
+        const keep = lo + (hi - lo + 1) / 2;
+        if (measure(rowEnds(text, keep, buf)) <= width) lo = keep else hi = keep - 1;
+    }
+    return rowEnds(text, lo, buf);
+}
+
+fn rowEnds(text: []const u8, keep: usize, buf: []u8) []const u8 {
+    var left = keep / 2;
+    var right = text.len - (keep - left);
+    // Move either cut off a UTF-8 continuation byte, towards the kept end.
+    while (left > 0 and text[left] & 0xc0 == 0x80) left -= 1;
+    while (right < text.len and text[right] & 0xc0 == 0x80) right += 1;
+    @memcpy(buf[0..left], text[0..left]);
+    @memcpy(buf[left..][0..ellipsis.len], ellipsis);
+    @memcpy(buf[left + ellipsis.len ..][0 .. text.len - right], text[right..]);
+    return buf[0 .. left + ellipsis.len + (text.len - right)];
+}
+
+test "picker row text keeps file extensions and complete UTF-8 characters inside the row" {
+    const measure = struct {
+        fn width(text: []const u8) f32 {
+            return @floatFromInt(std.unicode.utf8CountCodepoints(text) catch unreachable);
+        }
+    }.width;
+    var buf: [32]u8 = undefined;
+    try std.testing.expectEqualStrings("demo.wsj", fitRowText("demo.wsj", 8, &buf, measure));
+    try std.testing.expectEqualStrings("take…3.wsj", fitRowText("take-number-03.wsj", 10, &buf, measure));
+    try std.testing.expectEqualStrings("pré….sf2", fitRowText("préfixe-très-long.sf2", 8, &buf, measure));
+    try std.testing.expectEqualStrings("…", fitRowText("name", 1, &buf, measure));
+    try std.testing.expectEqualStrings("", fitRowText("name", 0, &buf, measure));
+    try std.testing.expectEqualStrings("ab…yz", fitRowText("abcdefghijklmnopqrstuvwxyz", 10, buf[0..7], measure));
 }
 
 /// Paint `label`, tinting the bytes the `/` filter matched - the GUI's

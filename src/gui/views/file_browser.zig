@@ -173,6 +173,6 @@ fn drawEntry(name: []const u8, is_dir: bool, selected: bool, in_visual: bool, in
     // Same match highlight the TUI browser paints in reverse video: the `/`
     // search only moves the cursor, so without it there's nothing showing
     // *why* a row matched.
-    picker.drawFuzzyLabel(draw_list, .{ origin[0] + 34, origin[1] + 4 }, name, filter, if (selected) theme.fg0 else theme.fg1);
+    picker.drawRowText(draw_list, .{ origin[0] + 34, origin[1] + 4 }, width - 34 - 12, name, filter, if (selected) theme.fg0 else theme.fg1);
     return clicked;
 }
