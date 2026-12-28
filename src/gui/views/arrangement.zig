@@ -113,14 +113,62 @@ test "arrangement lane names yield only to the badges in use" {
     try std.testing.expectEqual(full.name_end, both.solo + 7);
 }
 
+fn inspectorHeight(audio: bool, frame: f32, line: f32, padding: f32, gap: f32) f32 {
+    const header_actions = 2 * padding + 2 * frame + gap;
+    const knobs = widgets.knob_diameter + 2 * line + 3 * widgets.cell_line_gap;
+    return header_actions + if (audio) gap + knobs else 0;
+}
+
+fn laneViewport(available: f32, inspector: f32, gap: f32, ruler: f32, count: usize) f32 {
+    const room = if (inspector > 0) available - inspector - gap else available;
+    return @max(1, @min(room, ruler + 180 * @as(f32, @floatFromInt(count))));
+}
+
+test "arrangement inspector leaves room for scrolling lanes in a short workspace" {
+    const available = 458;
+    const midi = inspectorHeight(false, 25, 17, 17, 8);
+    const audio = inspectorHeight(true, 25, 17, 17, 8);
+    try std.testing.expectEqual(92, midi);
+    try std.testing.expectEqual(182, audio);
+    for ([_]f32{ midi, audio }) |inspector| {
+        const height = laneViewport(available, inspector, 8, 64, 104);
+        try std.testing.expectEqual(available, height + 8 + inspector);
+        try std.testing.expect(height >= 64 + 3 * 58);
+    }
+    try std.testing.expectEqual(210, laneViewport(available, 0, 8, 30, 1));
+    try std.testing.expectEqual(available, laneViewport(available, 0, 8, 30, 10));
+}
+
 pub fn draw(app: anytype) void {
     if (app.arrangement_clip) |selection| {
         if (!clipSelectionValid(&app.core.session, selection)) app.arrangement_clip = null;
     }
+    const proj = &app.core.session.project;
+    const map_strip: f32 = if (proj.tempo_points.items.len > 0 or proj.meter_points.items.len > 0) 16 else 0;
+    // Section captions get their own line above the bar numbers; sharing
+    // one, a zoomed-out song drew every caption over the numbers it covers.
+    const section_strip: f32 = if (proj.sections.items.len > 0) 18 else 0;
+    const ruler_h: f32 = 30 + map_strip + section_strip;
+    const style = zgui.getStyle();
+    const gap = style.item_spacing[1];
+    const inspector_h = if (app.arrangement_clip) |selection|
+        inspectorHeight(selectedClipIsAudio(app, selection), zgui.getFrameHeight(), zgui.getTextLineHeight(), style.window_padding[1] + style.child_border_size, gap)
+    else
+        0;
+    // The inspector must stay reachable even when the selected lane is
+    // hundreds of rows away from the end of the song.
+    const viewport = laneViewport(zgui.getContentRegionAvail()[1], inspector_h, gap, ruler_h, proj.tracks.items.len);
+    if (zgui.beginChild("arrangement-lanes", .{ .w = 0, .h = viewport })) {
+        drawTimeline(app, ruler_h, map_strip, section_strip);
+        scroll.scrollFocusIntoView();
+    }
+    zgui.endChild();
+    if (inspector_h > 0) drawArrangementInspector(app, inspector_h);
+}
+
+fn drawTimeline(app: anytype, ruler_h: f32, map_strip: f32, section_strip: f32) void {
     const track_count = app.core.session.project.tracks.items.len;
     const ticks_per_beat = ws.time_grid.ticks_per_beat;
-    // The ruler grows a strip for tempo/meter flags only when the project has
-    // a map to show - an empty band above every arrangement buys nothing.
     const proj = &app.core.session.project;
     const content_ticks = app.core.session.arrangement.lengthTicks();
     const cursor_tick = app.core.arr_cursor_bar *| app.core.arr_grid.ticks();
@@ -128,19 +176,8 @@ pub fn draw(app: anytype) void {
     // odd-meter stretch draws its own bar length instead of the default one.
     const bar_count: u32 = @max(8, proj.barAtTick(@max(content_ticks, cursor_tick)).bar +| 2);
     const gutter_w: f32 = 132;
-    const map_strip: f32 = if (proj.tempo_points.items.len > 0 or proj.meter_points.items.len > 0) 16 else 0;
-    // Section captions get their own line above the bar numbers; sharing
-    // one, a zoomed-out song drew every caption over the numbers it covers.
-    const section_strip: f32 = if (proj.sections.items.len > 0) 18 else 0;
-    const ruler_h: f32 = 30 + map_strip + section_strip;
     const available = zgui.getContentRegionAvail();
-    // An audio clip's inspector carries a row of dials the other kinds have
-    // nothing to put in, so it reserves the extra height only when selected.
-    const inspector_h: f32 = if (app.arrangement_clip) |sel| (if (selectedClipIsAudio(app, sel)) 190 else 116) else 0;
-    const lane_h: f32 = if (track_count == 0)
-        58
-    else
-        std.math.clamp((available[1] - inspector_h - ruler_h - 12) / @as(f32, @floatFromInt(track_count)), 58, 180);
+    const lane_h = std.math.clamp((available[1] - ruler_h) / @as(f32, @floatFromInt(@max(1, track_count))), 58, 180);
     const canvas_w = @max(420, available[0]);
     const canvas_h = ruler_h + lane_h * @as(f32, @floatFromInt(track_count));
     const origin = zgui.getCursorScreenPos();
@@ -628,8 +665,6 @@ pub fn draw(app: anytype) void {
             if (duplicate) duplicateClip(app, selected);
         }
     }
-    zgui.spacing();
-    drawArrangementInspector(app);
 }
 
 fn mouseTickAt(mouse_x: f32, timeline_x: f32, beat_w: f32) u32 {
@@ -760,28 +795,26 @@ test "clip selection rejects a replacement track at the same coordinates" {
     try std.testing.expect(!clipSelectionValid(&session, selection));
 }
 
-fn drawArrangementInspector(app: anytype) void {
+fn drawArrangementInspector(app: anytype, child_h: f32) void {
     const selection = app.arrangement_clip orelse return;
     var action: ?u8 = null;
     var crossfade = false;
     var duplicate = false;
-    const child_h: f32 = if (selectedClipIsAudio(app, selection)) 182 else 108;
-    if (zgui.beginChild("arrangement-inspector", .{ .w = 0, .h = child_h, .child_flags = .{ .border = true }, .window_flags = .{ .no_scrollbar = true } })) {
+    if (widgets.beginCard("arrangement-inspector", 0, child_h)) {
         const clip = app.core.session.arrangement.lanes.items[selection.track].clips.items[selection.clip];
-        widgets.coloredTitle(theme.focus, icons.arrangement ++ "  CLIP", .{});
-        widgets.rule();
-        widgets.valueText("Track {d:0>2}", .{selection.track + 1});
-        zgui.sameLine(.{ .spacing = 24 });
-        zgui.textDisabled("start  {d:.2} beats", .{@as(f32, @floatFromInt(clip.start_tick)) / ws.time_grid.ticks_per_beat});
-        zgui.sameLine(.{ .spacing = 24 });
-        zgui.textDisabled("length  {d:.2} beats", .{@as(f32, @floatFromInt(clip.length_ticks)) / ws.time_grid.ticks_per_beat});
-        zgui.sameLine(.{ .spacing = 24 });
-        zgui.textDisabled("{s}", .{switch (clip.content) {
+        widgets.sectionTitle("CLIP", theme.focus);
+        zgui.sameLine(.{ .spacing = gui_style.space_md });
+        zgui.text("Track {d:0>2}", .{selection.track + 1});
+        zgui.sameLine(.{ .spacing = gui_style.space_md });
+        zgui.textColored(theme.fg2, "start  {d:.2} beats", .{ws.time_grid.tickToBeat(clip.start_tick)});
+        zgui.sameLine(.{ .spacing = gui_style.space_md });
+        zgui.textColored(theme.fg2, "length  {d:.2} beats", .{ws.time_grid.tickToBeat(clip.length_ticks)});
+        zgui.sameLine(.{ .spacing = gui_style.space_md });
+        zgui.textColored(theme.fg2, "{s}", .{switch (clip.content) {
             .melodic => "MIDI",
             .drum => "DRUM PATTERN",
             .audio => "AUDIO REGION",
         }});
-        zgui.spacing();
         if (widgets.iconButton(icons.left ++ "##clip-move-left", "Move left  <")) action = '<';
         zgui.sameLine(.{ .spacing = 6 });
         if (widgets.iconButton(icons.right ++ "##clip-move-right", "Move right  >")) action = '>';
@@ -805,7 +838,7 @@ fn drawArrangementInspector(app: anytype) void {
         zgui.popStyleColor(.{});
         if (clip.content == .audio) drawAudioRegionControls(app, selection, clip.length_ticks);
     }
-    zgui.endChild();
+    widgets.endCard();
     if (action) |key| applyInspectorAction(app, selection, key);
     if (duplicate) duplicateClip(app, selection);
     if (crossfade) commands.run(&app.core, "crossfade");
@@ -841,7 +874,6 @@ fn drawAudioRegionControls(app: anytype, selection: ClipSelection, length_ticks:
         ws.time_grid.tickToBeat(length_ticks),
     ))));
 
-    zgui.spacing();
     var fade_in = @as(f32, @floatFromInt(region.fade_in_frames)) / sr;
     var fade_out = @as(f32, @floatFromInt(region.fade_out_frames)) / sr;
     var buf: [32]u8 = undefined;
