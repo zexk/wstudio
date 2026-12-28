@@ -25,6 +25,7 @@ pub const ClipSelection = struct {
     start_tick: u32,
     layer: u8 = 0,
     hit_tick: ?u32 = null,
+    knob_drag: bool = false,
     rack: *ws.Rack,
 };
 /// `copy` is decided when the drag starts, not when it ends: holding the
@@ -1053,12 +1054,10 @@ fn duplicateClip(app: anytype, selection: ClipSelection) void {
 /// same values `:clip-gain`, `:clip-fade`, `:clip-stretch` and
 /// `:clip-reverse` set, on the dials that make them findable without
 /// knowing the command exists.
-///
-/// Undo is opened once per drag (on the dial's `activated`, not on every
-/// changed frame), so a sweep across a knob collapses into a single lane
-/// snapshot the way the mixer's faders already do.
 fn drawAudioRegionControls(app: anytype, selection: ClipSelection, length_ticks: u32) void {
-    const region = &app.core.session.arrangement.lanes.items[selection.track].clips.items[selection.clip].content.audio;
+    // Knobs write their value before returning. Keep the live lane intact
+    // until we know whether the gesture needs an undo snapshot.
+    var region = app.core.session.arrangement.lanes.items[selection.track].clips.items[selection.clip].content.audio;
     const proj = &app.core.session.project;
     const sr: f32 = @floatFromInt(@max(proj.sample_rate, 1));
     // A fade cannot outrun the clip it shapes; the engine clamps it to the
@@ -1078,8 +1077,7 @@ fn drawAudioRegionControls(app: anytype, selection: ClipSelection, length_ticks:
         .max = 24,
         .accent = theme.audio,
     });
-    if (gain.activated) history.recordLane(&app.core, @intCast(selection.track));
-    var touched = gain.changed;
+    if (gain.reset) region.gain_db = 0;
 
     zgui.sameLine(.{ .spacing = 6 });
     var in_buf: [32]u8 = undefined;
@@ -1090,11 +1088,8 @@ fn drawAudioRegionControls(app: anytype, selection: ClipSelection, length_ticks:
         .accent = theme.audio,
         .skew = 2,
     });
-    if (fin.activated) history.recordLane(&app.core, @intCast(selection.track));
-    if (fin.changed) {
-        region.fade_in_frames = @intFromFloat(@max(0, fade_in) * sr);
-        touched = true;
-    }
+    if (fin.changed) region.fade_in_frames = @intFromFloat(@max(0, fade_in) * sr);
+    if (fin.reset) region.fade_in_frames = 0;
 
     zgui.sameLine(.{ .spacing = 6 });
     var out_buf: [32]u8 = undefined;
@@ -1105,11 +1100,8 @@ fn drawAudioRegionControls(app: anytype, selection: ClipSelection, length_ticks:
         .accent = theme.audio,
         .skew = 2,
     });
-    if (fout.activated) history.recordLane(&app.core, @intCast(selection.track));
-    if (fout.changed) {
-        region.fade_out_frames = @intFromFloat(@max(0, fade_out) * sr);
-        touched = true;
-    }
+    if (fout.changed) region.fade_out_frames = @intFromFloat(@max(0, fade_out) * sr);
+    if (fout.reset) region.fade_out_frames = 0;
 
     zgui.sameLine(.{ .spacing = 6 });
     var stretch_buf: [32]u8 = undefined;
@@ -1120,30 +1112,68 @@ fn drawAudioRegionControls(app: anytype, selection: ClipSelection, length_ticks:
         .accent = theme.audio,
         .logarithmic = true,
     });
-    if (stretch.activated) history.recordLane(&app.core, @intCast(selection.track));
-    if (stretch.changed) touched = true;
+    if (stretch.reset) region.stretch_ratio = 1;
 
     // Reverse and the fade curve are switches, not quantities, so neither
     // gets a dial (see the knob/list-param split the synth panels follow).
     zgui.sameLine(.{ .spacing = 10 });
     zgui.beginGroup();
     if (widgets.activeIconButton(icons.loop ++ "##clip-reverse", "Reverse playback  :clip-reverse", region.reverse, theme.audio)) {
-        history.recordLane(&app.core, @intCast(selection.track));
         region.reverse = !region.reverse;
-        touched = true;
     }
     const equal_power = region.fade_curve == .equal_power;
     if (widgets.activeIconButton(icons.phase ++ "##clip-fade-curve", "Equal-power fades  :clip-fade", equal_power, theme.audio)) {
-        history.recordLane(&app.core, @intCast(selection.track));
         region.fade_curve = if (equal_power) .linear else .equal_power;
-        touched = true;
     }
     zgui.endGroup();
 
-    if (touched) {
-        if (app.core.session.song_mode) app.core.session.rebuildSongData();
-        app.core.dirty = true;
-    }
+    applyAudioEdit(app, region, zgui.isMouseDown(.left) and !zgui.isMouseClicked(.left));
+}
+
+fn applyAudioEdit(app: anytype, next: ws.Clip.AudioRegion, dragging: bool) void {
+    const selection = &app.arrangement_clip.?;
+    const region = &app.core.session.arrangement.lanes.items[selection.track].clips.items[selection.clip].content.audio;
+    if (!dragging) selection.knob_drag = false;
+    if (std.meta.eql(region.*, next)) return;
+    // A drag is a single edit. Wheel and reset gestures don't activate
+    // the dial, so record them on the first actual change too.
+    if (!selection.knob_drag) history.recordLane(&app.core, @intCast(selection.track));
+    selection.knob_drag = dragging;
+    region.* = next;
+    if (app.core.session.song_mode) app.core.session.rebuildSongData();
+    app.core.dirty = true;
+}
+
+test "audio inspector wheel and reset undo separately and a knob drag undoes once" {
+    const allocator = std.testing.allocator;
+    var app: @import("../app.zig").App = .{ .core = try @import("../../ui/app.zig").App.init(allocator, std.testing.io) };
+    defer app.deinit();
+    app.core.view = .arrangement;
+    const lane = &app.core.session.arrangement.lanes.items[0];
+    var audio: ws.Clip.AudioRegion = .{ .source_id = 1, .source_start_frame = 0, .source_length_frames = 48000, .gain_db = -60 };
+    try lane.place(allocator, ws.Clip.initAudio(0, 256, audio));
+    app.arrangement_clip = .{ .track = 0, .clip = 0, .start_tick = 0, .rack = app.core.session.racks.items[0] };
+    applyAudioEdit(&app, audio, true);
+    try std.testing.expectEqual(0, app.core.history.undo_stack.items.len);
+    audio.gain_db = 0;
+    applyAudioEdit(&app, audio, false);
+    audio.gain_db = 0.42;
+    applyAudioEdit(&app, audio, false);
+    audio.fade_in_frames = 20;
+    applyAudioEdit(&app, audio, true);
+    audio.fade_in_frames = 80;
+    applyAudioEdit(&app, audio, true);
+    applyAudioEdit(&app, audio, false);
+    try std.testing.expectEqual(3, app.core.history.undo_stack.items.len);
+    history.doUndo(&app.core);
+    try std.testing.expectEqual(0, lane.clips.items[0].content.audio.fade_in_frames);
+    try std.testing.expectEqual(@as(f32, 0.42), lane.clips.items[0].content.audio.gain_db);
+    history.doUndo(&app.core);
+    try std.testing.expectEqual(0, lane.clips.items[0].content.audio.gain_db);
+    history.doUndo(&app.core);
+    try std.testing.expectEqual(-60, lane.clips.items[0].content.audio.gain_db);
+    history.doRedo(&app.core);
+    try std.testing.expectEqual(0, lane.clips.items[0].content.audio.gain_db);
 }
 
 fn inspectorAtCursor(app: anytype, selection: ClipSelection) bool {
