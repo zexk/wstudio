@@ -10,6 +10,7 @@ const widgets = @import("../widgets.zig");
 const scroll = @import("../scroll.zig");
 
 const theme = &style.palette;
+const min_waveform_h: f32 = 120;
 
 /// Which waveform-overlay handle a drag is currently moving - region
 /// start/end trim or a fade-in/out width. Lives on the GUI App so it
@@ -74,6 +75,19 @@ const Target = union(enum) {
 
 /// Each card row's height from the last frame: the tallest card's content.
 var section_row_heights: [sampler_ed.pad_sections.len + 1]f32 = @splat(0);
+
+fn waveformHeight(fitted_h: f32, measured_below: f32, first_row_h: f32) f32 {
+    // Until the first row has a real height, a full-height waveform makes
+    // cursor follow scroll the bank selector out of the window on entry.
+    if (first_row_h == 0 or measured_below < first_row_h) return min_waveform_h;
+    return fitted_h;
+}
+
+test "GUI sampler waits for the card row before growing the waveform" {
+    try std.testing.expectEqual(min_waveform_h, waveformHeight(305, 0, 0));
+    try std.testing.expectEqual(min_waveform_h, waveformHeight(270, 35, 416));
+    try std.testing.expectEqual(210, waveformHeight(210, 424, 416));
+}
 
 fn drawSharedSections(app: anytype, target: Target) void {
     const available = zgui.getContentRegionAvail()[0];
@@ -548,7 +562,7 @@ fn drawWaveformRegion(app: anytype, target: Target, samples: []const f32) void {
     const end = target.value(1) orelse 1;
 
     const width = zgui.getContentRegionAvail()[0];
-    const height: f32 = pane_fit.height(120);
+    const height = waveformHeight(pane_fit.height(min_waveform_h), pane_fit.below, section_row_heights[0]);
     const origin = zgui.getCursorScreenPos();
     _ = zgui.invisibleButton("##waveform-region", .{ .w = width, .h = height });
     const hovered = zgui.isItemHovered(.{});
