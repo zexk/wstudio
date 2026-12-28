@@ -26,6 +26,11 @@ const FocusRow = struct { top: f32, height: f32 };
 var focus_row: ?FocusRow = null;
 var manual_scroll = false;
 
+fn resetFocus() void {
+    clearFocusRow();
+    followFocus();
+}
+
 pub fn followFocus() void {
     manual_scroll = false;
 }
@@ -43,7 +48,13 @@ pub fn clearFocusRow() void {
 /// Bring the focused param recorded this frame on screen. Call once per
 /// frame from the scrolling window, after the view has finished drawing.
 pub fn scrollFocusIntoView() void {
-    if (zgui.isWindowAppearing()) followFocus();
+    // Every picker reuses the same child. Drop its old offset before
+    // following the new selection, or the first row hides the heading.
+    if (zgui.isWindowAppearing()) {
+        resetFocus();
+        zgui.setScrollY(0);
+        return;
+    }
     const wheeling = style.wheel_delta != 0 and !style.wheel_consumed and zgui.getScrollMaxY() > 0 and
         zgui.isWindowHovered(.{ .child_windows = true });
     const row = takeFocusRow(wheeling) orelse return;
@@ -59,8 +70,7 @@ fn takeFocusRow(wheeling: bool) ?FocusRow {
 }
 
 test "GUI wheel scroll persists until keyboard focus resumes" {
-    defer followFocus();
-    defer clearFocusRow();
+    defer resetFocus();
     noteFocusRow(true, 20, 32);
     try std.testing.expect(takeFocusRow(true) == null);
     noteFocusRow(true, -140, 32);
@@ -69,6 +79,16 @@ test "GUI wheel scroll persists until keyboard focus resumes" {
     try std.testing.expect(takeFocusRow(false) == null);
     noteFocusRow(true, -108, 32);
     try std.testing.expectEqual(@as(f32, -108), takeFocusRow(false).?.top);
+}
+
+test "GUI reopening a picker discards stale row coordinates before following" {
+    defer resetFocus();
+    _ = takeFocusRow(true);
+    noteFocusRow(true, -200, 52);
+    resetFocus();
+    try std.testing.expect(takeFocusRow(false) == null);
+    noteFocusRow(true, 211, 52);
+    try std.testing.expectEqual(@as(f32, 211), takeFocusRow(false).?.top);
 }
 
 pub fn keepRowVisible(top_y: f32, height: f32) void {
