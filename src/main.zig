@@ -389,10 +389,7 @@ fn renderProjectStems(allocator: std.mem.Allocator, io: std.Io, project_path: []
     var rendered: usize = 0;
     for (0..session.project.tracks.items.len) |i| {
         if (std.meta.activeTag(session.racks.items[i].instrument) == .empty) continue;
-        for (session.project.tracks.items, 0..) |*candidate, j| {
-            candidate.soloed = j == i;
-            _ = session.engine.send(.{ .set_track_solo = .{ .track = @intCast(j), .soloed = candidate.soloed } });
-        }
+        ws.bounce.selectStem(&session, i);
 
         const name = ws.bounce.stemName(&name_buffer, session.project.tracks.items[i].name, i);
         const path = try std.fmt.bufPrint(&path_buffer, "{s}/{s}.wav", .{ output_dir, name });

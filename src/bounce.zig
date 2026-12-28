@@ -27,6 +27,20 @@ pub const Range = struct {
     content_frames: u64,
 };
 
+/// The offline owner can change engine state directly. Drain live controls
+/// first, then isolate one track even when its neighbours belong to soloed
+/// groups. Passing null restores the project switches without altering them.
+pub fn selectStem(session: *Session, track: ?usize) void {
+    const engine = session.engine;
+    engine.drainControls();
+    for (session.project.tracks.items, 0..) |t, i| {
+        engine.trackAt(@intCast(i)).soloed = if (track) |index| index == i else t.soloed;
+    }
+    for (session.groups, 0..) |group, i| {
+        if (group) |g| engine.groups[i].soloed = track == null and g.soloed;
+    }
+}
+
 /// Prefix one-based track index, then reduce name to filesystem-safe chars.
 /// Index keeps cloned or identically named tracks from overwriting each other.
 pub fn stemName(buf: []u8, name: []const u8, index: usize) []const u8 {

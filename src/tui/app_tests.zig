@@ -2171,6 +2171,15 @@ test ":bounce-stems renders across ticks, blocks edits and cancels cleanly" {
     _ = try app.session.addTrack("two");
     try app.session.setInstrument(1, .poly_synth);
     app.session.project.tracks.items[1].soloed = true;
+    const group = try app.session.addGroup("solo");
+    app.session.assignTrackGroup(0, group);
+    app.session.setGroupSoloed(group, true);
+    app.session.racks.items[0].pattern_player.?.addNote(.{
+        .pitch = 60,
+        .start_beat = 0,
+        .duration_beat = 1,
+        .velocity = 1,
+    });
 
     var cmd_buf: [256]u8 = undefined;
     const cmd = try std.fmt.bufPrint(&cmd_buf, "bounce-stems .zig-cache/tmp/{s}/stems", .{tmp.sub_path});
@@ -2189,7 +2198,16 @@ test ":bounce-stems renders across ticks, blocks edits and cancels cleanly" {
     var stem_buf: [64]u8 = undefined;
     const name = try std.fmt.bufPrint(&first, "stems/{s}.wav", .{ws.bounce.stemName(&stem_buf, app.session.project.tracks.items[0].name, 0)});
     try tmp.dir.access(threaded.io(), name, .{});
-    try tmp.dir.access(threaded.io(), "stems/2-two.wav", .{});
+    try std.testing.expect(app.session.groups[group].?.soloed);
+    try std.testing.expect(app.session.engine.groups[group].soloed);
+    // A group solo must not mix track 1 into the silent second stem.
+    for ([_][]const u8{ name, "stems/2-two.wav" }, 0..) |file, i| {
+        const bytes = try tmp.dir.readFileAlloc(threaded.io(), file, app.allocator, .limited(8 * 1024 * 1024));
+        defer app.allocator.free(bytes);
+        const wav = try ws.wav.parseInterleavedAlloc(app.allocator, bytes);
+        defer app.allocator.free(wav.samples);
+        try std.testing.expectEqual(i == 0, std.mem.indexOfNone(f32, wav.samples, &.{0}) != null);
+    }
 
     // Long enough that one tick can't finish it; esc drops the partial file.
     app.bounce_tail_seconds = 60 * 60;
@@ -2200,6 +2218,8 @@ test ":bounce-stems renders across ticks, blocks edits and cancels cleanly" {
     app.handleKey(.escape, 0);
     try std.testing.expect(app.stem_job == null);
     try std.testing.expect(!app.session.engine.bounce_active.load(.acquire));
+    try std.testing.expect(app.session.groups[group].?.soloed);
+    try std.testing.expect(app.session.engine.groups[group].soloed);
     try std.testing.expectError(error.FileNotFound, tmp.dir.access(threaded.io(), name, .{}));
     var tmp_name: [104]u8 = undefined;
     try std.testing.expectError(error.FileNotFound, tmp.dir.access(threaded.io(), try std.fmt.bufPrint(&tmp_name, "{s}.tmp", .{name}), .{}));
