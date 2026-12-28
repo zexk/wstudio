@@ -1356,7 +1356,9 @@ pub fn detectOnsets(samples: []const f32, sample_rate: u32, sensitivity: u8, min
 
     const hop = onset.hopFor(sample_rate);
     const frames = onset.frameCount(samples.len, sample_rate);
-    if (frames < 4) return count;
+    // A gap longer than the clip cannot admit another onset. Avoid
+    // converting a user-supplied duration larger than usize to frames.
+    if (frames < 4 or min_gap_s * onset.fps >= @as(f32, @floatFromInt(frames))) return count;
 
     var fallback = std.heap.stackFallback(4096 * @sizeOf(f32), std.heap.page_allocator);
     const alloc = fallback.get();

@@ -884,6 +884,19 @@ test "command validation only accepts an optional ms suffix on a chop gap" {
     try std.testing.expect(app.dirty);
 }
 
+test "chop ignores gaps longer than the clip even at extreme magnitudes" {
+    var app = try slicerGridApp();
+    defer app.deinit();
+    const sl = app.slicerInst();
+    std.testing.allocator.free(sl.samples);
+    sl.samples = try std.testing.allocator.alloc(f32, 8192);
+    @memset(sl.samples, 0);
+    sl.samples[3200] = 1;
+    for (&sl.slices) |*pad| pad.samples = sl.samples;
+    commands.run(&app, "chop 5 1e30");
+    try std.testing.expectEqual(@as(u8, 1), sl.slice_count);
+}
+
 test ":export-midi protects project and failed-write destinations" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
