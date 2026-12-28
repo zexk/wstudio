@@ -35,6 +35,17 @@ pub const bank_h: f32 = min_row_h * shared_step_grid.rows_per_bank + ruler_h;
 
 const CellRange = struct { first: usize, count: usize };
 
+fn labelInset(height: f32, text_h: f32) f32 {
+    return @max(0, @round((height - text_h) * 0.5));
+}
+
+test "GUI step grid centres row labels at both bank heights" {
+    try std.testing.expectEqual(5, labelInset(ruler_h, 17));
+    try std.testing.expectEqual(8, labelInset(min_row_h, 17));
+    try std.testing.expectEqual(16, labelInset(49.75, 17));
+    try std.testing.expectEqual(17, labelInset(54, 20));
+}
+
 fn rulerLabelEnd(x: f32, label_w: f32, clear_from: f32, grid_right: f32) ?f32 {
     const end = x + label_w + 10;
     return if (x >= clear_from and end <= grid_right) end else null;
@@ -213,7 +224,10 @@ pub fn draw(
         .pmax = .{ grid_x + @as(f32, @floatFromInt(cursor_step + 1)) * cell_w, grid_y },
         .col = color(.{ accent[0], accent[1], accent[2], 0.18 }),
     });
-    draw_list.addText(.{ origin[0] + 9, origin[1] + 5 }, color(theme.fg3), "{s} {d}-{d}  /  {d}", .{
+    const text_h = zgui.getTextLineHeight();
+    const header_y = origin[1] + labelInset(ruler_h, text_h);
+    const label_inset = labelInset(row_h, text_h);
+    draw_list.addText(.{ origin[0] + 9, header_y }, color(theme.fg2), "{s} {d}-{d}  /  {d}", .{
         if (kind == .drum) "PADS" else "SLICES",
         row_start + 1,
         row_end,
@@ -222,7 +236,10 @@ pub fn draw(
     for (row_start..row_end, 0..) |row, display_row| {
         const y = grid_y + @as(f32, @floatFromInt(display_row)) * row_h;
         const selected = row == cursor_row;
-        draw_list.addRectFilled(.{ .pmin = .{ origin[0], y }, .pmax = .{ grid_x, y + row_h }, .col = color(if (selected) theme.bg4 else if (row % 2 == 0) theme.bg2 else theme.bg1) });
+        const over = hovered and mouse[0] < grid_x and mouse[1] >= y and mouse[1] < y + row_h;
+        if (over) zgui.setMouseCursor(.hand);
+        const gutter_bg = if (selected) theme.bg4 else if (over) theme.bg3 else if (row % 2 == 0) theme.bg2 else theme.bg1;
+        draw_list.addRectFilled(.{ .pmin = .{ origin[0], y }, .pmax = .{ grid_x, y + row_h }, .col = color(gutter_bg) });
         draw_list.addRectFilled(.{ .pmin = .{ grid_x, y }, .pmax = .{ origin[0] + canvas_w, y + row_h }, .col = color(if (row % 2 == 0) theme.bg1 else theme.bg0) });
         if (selected) draw_list.addRectFilled(.{ .pmin = .{ origin[0], y + 4 }, .pmax = .{ origin[0] + 4, y + row_h - 4 }, .col = color(accent), .rounding = style.item_rounding });
         // A slice that is sounding right now lights its whole row, so the
@@ -235,15 +252,17 @@ pub fn draw(
                 .col = color(.{ theme.danger[0], theme.danger[1], theme.danger[2], 0.16 }),
             });
         }
+        const label_pos = [2]f32{ origin[0] + 9, y + label_inset };
+        const label_color = color(if (selected or over) theme.fg0 else theme.fg1);
         if (kind == .drum) {
             const choke = instrument.choke_group[row];
             if (instrument.pads[row]) |*sample|
-                draw_list.addText(.{ origin[0] + 9, y + 8 }, color(if (selected) theme.fg0 else theme.fg1), "{d:0>2}  {s}  C{d}", .{ row + 1, sample.clipName(), choke })
+                draw_list.addText(label_pos, label_color, "{d:0>2}  {s}  C{d}", .{ row + 1, sample.clipName(), choke })
             else
-                draw_list.addText(.{ origin[0] + 9, y + 8 }, color(if (selected) theme.fg2 else theme.fg3), "{d:0>2}  empty pad", .{row + 1});
+                draw_list.addText(label_pos, color(if (selected or over) theme.fg1 else theme.fg2), "{d:0>2}  empty pad", .{row + 1});
         } else {
             const slice = instrument.slices[row];
-            draw_list.addText(.{ origin[0] + 9, y + 8 }, color(if (selected) theme.fg0 else theme.fg1), "{d:0>2}  {d:.2}s  C{d}", .{ row + 1, slice.seconds(slice.start_norm, instrument.sample_rate), instrument.choke_group[row] });
+            draw_list.addText(label_pos, label_color, "{d:0>2}  {d:.2}s  C{d}", .{ row + 1, slice.seconds(slice.start_norm, instrument.sample_rate), instrument.choke_group[row] });
         }
         draw_list.addLine(.{ .p1 = .{ origin[0], y + row_h }, .p2 = .{ origin[0] + canvas_w, y + row_h }, .col = color(theme.line), .thickness = 1 });
     }
@@ -307,7 +326,7 @@ pub fn draw(
         const tick = label_end != null or (on_beat and x >= clear_from);
         draw_list.addLine(.{ .p1 = .{ x, if (tick) origin[1] else grid_y }, .p2 = .{ x, origin[1] + canvas_h }, .col = color(if (on_bar) theme.fg3 else if (on_beat) theme.bg5 else theme.line_soft), .thickness = if (on_bar) 2 else if (on_beat) 1.5 else 1 });
         if (label_end) |end| {
-            draw_list.addText(.{ x + 5, origin[1] + 5 }, color(theme.fg2), "{d}", .{position_units / bar_units + 1});
+            draw_list.addText(.{ x + 5, header_y }, color(theme.fg2), "{d}", .{position_units / bar_units + 1});
             clear_from = end;
         }
     }
