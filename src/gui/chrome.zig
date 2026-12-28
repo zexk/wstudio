@@ -468,7 +468,7 @@ pub fn drawCommandPrompt(app: anytype) void {
     }
     zgui.end();
 
-    if (mode != .command) return;
+    if (mode != .command or !app.core.suggest_popup_open) return;
     const filter = app.core.suggestionFilterText();
     if (filter.len == 0) return;
     const active = commands_load.activeScope(&app.core);

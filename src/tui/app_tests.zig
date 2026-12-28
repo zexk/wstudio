@@ -1117,6 +1117,31 @@ test "command targets oscillator warp controls and wavetables stay on their tab"
     try std.testing.expectEqual(@as(u16, 43), app.synth_cursor);
 }
 
+test "completion audit closes a cycle on editing, recall and prompt reentry" {
+    var app = try testApp();
+    defer app.deinit();
+    typeKeys(&app, ":q");
+    app.handleKey(.tab, 0);
+    app.handleKey(.escape, 0);
+    typeKeys(&app, ":quit");
+    try std.testing.expect(!app.completionActive());
+    app.handleKey(.ctrl_n, 0);
+    try std.testing.expectEqualStrings("quit", app.modal.cmd_buf[0..app.modal.cmd_len]);
+    app.handleKey(.escape, 0);
+    typeKeys(&app, ":q");
+    app.handleKey(.tab, 0);
+    app.handleKey(.arrow_left, 0);
+    app.handleKey(.arrow_right, 0);
+    try std.testing.expect(!app.completionActive());
+    app.handleKey(.tab, 0);
+    app.handleKey(.backspace, 0);
+    typeKeys(&app, "t");
+    try std.testing.expect(!app.completionActive());
+    app.handleKey(.tab, 0);
+    app.handleKey(.arrow_up, 0);
+    try std.testing.expect(!app.completionActive());
+}
+
 test ":export-midi protects project and failed-write destinations" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

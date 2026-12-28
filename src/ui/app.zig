@@ -2256,6 +2256,15 @@ pub const App = struct {
         defer if (browser_search and self.view == .file_browser and self.modal.mode == .normal and self.browser_visual_anchor != null) {
             self.modal.mode = .visual;
         };
+        // Once the prompt changes, retyping an earlier candidate must
+        // not resume its cycle or keep a reference to a saved preset.
+        if (self.modal.mode == .command) switch (key_in) {
+            .tab, .backtab, .ctrl_p, .ctrl_n, .ctrl_e, .ctrl_y => {},
+            else => {
+                self.tab_cycle = null;
+                self.suggest_popup_open = false;
+            },
+        };
         if (key_in == .ctrl_c) {
             if (self.modal.mode == .command or self.modal.mode == .search) {
                 self.applyAction(self.modal.handle(key_in), now_ns);
@@ -3937,6 +3946,7 @@ pub const App = struct {
                 // Fresh entry into the prompt starts recall from the newest.
                 if (m == .command) {
                     self.cmd_history_pos = self.cmd_history.items.len;
+                    self.tab_cycle = null;
                     self.suggest_popup_open = false;
                 }
                 if (m == .search) self.search_history_pos = self.search_history.items.len;
