@@ -1,5 +1,6 @@
 const std = @import("std");
 const zgui = @import("zgui");
+const style = @import("style.zig");
 
 /// Keep the row at `top_y` (screen space, `getCursorScreenPos()[1]` read
 /// just before the row is submitted) inside the window or child being drawn,
@@ -21,7 +22,13 @@ const zgui = @import("zgui");
 /// inside a non-scrolling card child, while the window that actually
 /// scrolls is the workspace one outside it - `setScrollY` from inside the
 /// child would move a scrollbar that doesn't exist.
-var focus_row: ?struct { top: f32, height: f32 } = null;
+const FocusRow = struct { top: f32, height: f32 };
+var focus_row: ?FocusRow = null;
+var manual_scroll = false;
+
+pub fn followFocus() void {
+    manual_scroll = false;
+}
 
 pub fn noteFocusRow(focused: bool, top: f32, height: f32) void {
     if (focused) focus_row = .{ .top = top, .height = height };
@@ -36,9 +43,32 @@ pub fn clearFocusRow() void {
 /// Bring the focused param recorded this frame on screen. Call once per
 /// frame from the scrolling window, after the view has finished drawing.
 pub fn scrollFocusIntoView() void {
-    const row = focus_row orelse return;
-    focus_row = null;
+    if (zgui.isWindowAppearing()) followFocus();
+    const wheeling = style.wheel_delta != 0 and !style.wheel_consumed and zgui.getScrollMaxY() > 0 and
+        zgui.isWindowHovered(.{ .child_windows = true });
+    const row = takeFocusRow(wheeling) orelse return;
     keepRowVisible(row.top, row.height);
+}
+
+// ImGui applies the unclaimed wheel on the next frame. Leave the viewport
+// alone until keyboard input or a view change asks to follow focus again.
+fn takeFocusRow(wheeling: bool) ?FocusRow {
+    defer clearFocusRow();
+    if (wheeling) manual_scroll = true;
+    return if (manual_scroll) null else focus_row;
+}
+
+test "GUI wheel scroll persists until keyboard focus resumes" {
+    defer followFocus();
+    defer clearFocusRow();
+    noteFocusRow(true, 20, 32);
+    try std.testing.expect(takeFocusRow(true) == null);
+    noteFocusRow(true, -140, 32);
+    try std.testing.expect(takeFocusRow(false) == null);
+    followFocus();
+    try std.testing.expect(takeFocusRow(false) == null);
+    noteFocusRow(true, -108, 32);
+    try std.testing.expectEqual(@as(f32, -108), takeFocusRow(false).?.top);
 }
 
 pub fn keepRowVisible(top_y: f32, height: f32) void {
