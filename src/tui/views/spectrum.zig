@@ -251,21 +251,7 @@ pub fn drawFxView(
         // (editors/fx_editor.zig parks it on focus change).
         // Freeze holds whatever snapshot was current the moment it turned
         // on, redrawing that instead of pulling a fresh one each frame.
-        const spectrum_snap = if (app.eq_spectrum_frozen) blk: {
-            if (app.eq_spectrum_frozen_snap == null) app.eq_spectrum_frozen_snap = switch (target) {
-                .track => app.session.engine.trackSpectrumSnapshot(app.eq_track),
-                .master => app.session.engine.masterSpectrumSnapshot(),
-                .group => app.session.engine.groupSpectrumSnapshot(app.eq_group),
-            };
-            break :blk app.eq_spectrum_frozen_snap;
-        } else blk: {
-            app.eq_spectrum_frozen_snap = null;
-            break :blk switch (target) {
-                .track => app.session.engine.trackSpectrumSnapshot(app.eq_track),
-                .master => app.session.engine.masterSpectrumSnapshot(),
-                .group => app.session.engine.groupSpectrumSnapshot(app.eq_group),
-            };
-        };
+        const spectrum_snap = spectrum_ed.spectrumSnapshot(app, target);
 
         const bands = spectrum_ed.eq_band_rows;
         // Shared with `handleMouse`'s click-side copy - see

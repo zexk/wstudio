@@ -1111,6 +1111,19 @@ pub fn toggleSpectrumPre(app: *App, target: EqTarget) void {
     app.setStatus("spectrum: {s}", .{if (app.eq_spectrum_pre) "pre-EQ" else "post-EQ"});
 }
 
+pub fn spectrumSnapshot(app: *App, target: EqTarget) ?ws.dsp.spectrum.SpectrumSnapshot {
+    if (app.eq_spectrum_frozen) {
+        if (app.eq_spectrum_frozen_snap) |held| return held;
+    }
+    const live = switch (target) {
+        .track => app.session.engine.trackSpectrumSnapshot(app.eq_track),
+        .master => app.session.engine.masterSpectrumSnapshot(),
+        .group => app.session.engine.groupSpectrumSnapshot(app.eq_group),
+    };
+    app.eq_spectrum_frozen_snap = if (app.eq_spectrum_frozen) live else null;
+    return live;
+}
+
 /// Freeze is pure view state - the render side just stops asking the engine
 /// for a fresh snapshot and keeps drawing the last one it got (see
 /// `views/spectrum.zig`), so there's nothing to send the engine here.
