@@ -17,10 +17,10 @@ pub const max_load_source_bytes = 256 * 1024 * 1024;
 
 /// The track a pattern-transform command (`:clear`, `:humanize`, `:reverse`,
 /// `:vel-ramp`, `:quantize`, `:legato`, `:transpose`, `:strum`,
-/// `:import-midi`, `:export-midi`) should act on: the piano roll's pattern
-/// while it's open, otherwise the cursor track.
+/// `:import-midi`, `:export-midi`) should act on. An open editor owns the
+/// target even when the Tracks cursor still points at another instrument.
 pub fn resolveTrack(app: *App) usize {
-    return if (app.view == .piano_roll) app.piano_track else app.cursor;
+    return app.currentTrack();
 }
 
 /// The melodic pattern at `resolveTrack`, or null if that track isn't one -
@@ -38,20 +38,9 @@ pub fn resolveMelodic(app: *App) ?struct { track: usize, pp: *pattern_mod.Patter
 /// machine. The index (not just the `*DrumMachine`) is what undo snapshots
 /// need, hence the split from `cursorDrumMachine`.
 pub fn cursorDrumTrack(app: *App) ?u16 {
-    if (app.cursor < app.session.racks.items.len) {
-        switch (app.session.racks.items[app.cursor].instrument) {
-            .drum_machine => return @intCast(app.cursor),
-            else => {},
-        }
-    }
-    const from_grid = app.view == .drum_grid or (app.view == .file_browser and app.prev_view == .drum_grid);
-    if (from_grid and app.drum_track < app.session.racks.items.len) {
-        switch (app.session.racks.items[app.drum_track].instrument) {
-            .drum_machine => return @intCast(app.drum_track),
-            else => {},
-        }
-    }
-    return null;
+    const track = resolveTrack(app);
+    if (track >= app.session.racks.items.len or app.session.racks.items[track].instrument != .drum_machine) return null;
+    return @intCast(track);
 }
 
 /// The drum machine on the cursor's track, or - if the drum grid is open -
@@ -82,13 +71,7 @@ pub fn cursorStepGrid(app: *App) ?struct { track: u16, lane: u8, inst: StepInstr
     if (cursorDrumTrack(app)) |track| {
         return .{ .track = track, .lane = @intCast(app.drum_cursor[0]), .inst = .{ .drum = cursorDrumMachine(app).? } };
     }
-    const track: u16 = blk: {
-        if (app.cursor < app.session.racks.items.len and
-            app.session.racks.items[app.cursor].instrument == .slicer) break :blk @intCast(app.cursor);
-        if (app.view == .slicer_grid and app.slicer_track < app.session.racks.items.len and
-            app.session.racks.items[app.slicer_track].instrument == .slicer) break :blk app.slicer_track;
-        return null;
-    };
+    const track = cursorSlicerTrack(app) orelse return null;
     return .{
         .track = track,
         .lane = @intCast(app.slicer_cursor[0]),
@@ -223,24 +206,11 @@ pub fn loadPadsFromEntries(app: *App, entries: []const app_mod.BrowserEntry) voi
 
 /// The track index of the slicer the command should act on: the cursor's
 /// track, or - if the slicer grid (or one of its slices' params) is open -
-/// the one being edited. Null when neither is a slicer. Mirrors
-/// `cursorDrumMachine`'s two-fallback shape.
+/// the one being edited. Null on a different instrument.
 pub fn cursorSlicerTrack(app: *App) ?u16 {
-    if (app.cursor < app.session.racks.items.len and
-        app.session.racks.items[app.cursor].instrument == .slicer)
-        return @intCast(app.cursor);
-    if (app.view == .slicer_grid and app.slicer_track < app.session.racks.items.len and
-        app.session.racks.items[app.slicer_track].instrument == .slicer)
-        return app.slicer_track;
-    // The slice editor is a slicer view too - it just reaches the machine
-    // through its own target rather than `slicer_track`.
-    if (app.view == .sampler_editor) {
-        if (app.sampler_target == .slice) {
-            const t = app.sampler_target.slice;
-            if (t < app.session.racks.items.len and app.session.racks.items[t].instrument == .slicer) return t;
-        }
-    }
-    return null;
+    const track = resolveTrack(app);
+    if (track >= app.session.racks.items.len or app.session.racks.items[track].instrument != .slicer) return null;
+    return @intCast(track);
 }
 
 pub fn cursorSlicer(app: *App) ?*Slicer {

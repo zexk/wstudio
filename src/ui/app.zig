@@ -3917,7 +3917,9 @@ pub const App = struct {
     /// missing a view here means mute/solo/preview silently hit the wrong
     /// track whenever that view's own track diverges from `self.cursor`.
     pub fn currentTrack(self: *App) u16 {
-        return switch (self.view) {
+        // A browser action still belongs to the editor that opened it.
+        const view = if (self.view == .file_browser) self.prev_view else self.view;
+        return switch (view) {
             .synth_editor   => self.synth_track,
             .piano_roll     => self.piano_track,
             .drum_grid      => self.drum_track,

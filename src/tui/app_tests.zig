@@ -1248,6 +1248,40 @@ test "completion audit offers scale types after a root" {
     try std.testing.expectEqualStrings("snap-scale   F#  dorian ", app.modal.cmd_buf[0..app.modal.cmd_len]);
 }
 
+test "prompt behavior transform and preset target the active editor" {
+    var app = try testApp();
+    defer app.deinit();
+    const melody = &app.session.racks.items[0].pattern_player.?;
+    melody.addNote(.{ .pitch = 60, .start_beat = 1, .duration_beat = 0.25 });
+    try app.session.setInstrument(1, .slicer);
+    app.view = .slicer_grid;
+    app.slicer_track = 1;
+    try installSlicerTestClip(&app);
+    app.slicerInst().sliceInto(2);
+    typeKeys(&app, "n");
+    commands.run(&app, "clear");
+    try std.testing.expectEqual(@as(u16, 1), melody.note_count);
+    try std.testing.expect(app.slicerInst().midi[0][0] == null);
+    try std.testing.expectEqual(cmd_mod.Scope.slicer, commands_load.activeScope(&app));
+    app.cursor = 2;
+    app.view = .synth_editor;
+    app.synth_track = 0;
+    commands.run(&app, "preset acid-bass");
+    try std.testing.expectEqual(cmd_mod.Scope.synth, commands_load.activeScope(&app));
+    try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], "acid-bass") != null);
+}
+
+test "prompt behavior slicer commands prefer the open grid over another slicer" {
+    var app = try slicerGridApp();
+    defer app.deinit();
+    try app.session.setInstrument(1, .slicer);
+    app.slicer_track = 1;
+    try installSlicerTestClip(&app);
+    commands.run(&app, "slice 3");
+    try std.testing.expectEqual(@as(u8, 3), app.slicerInst().slice_count);
+    try std.testing.expectEqual(@as(u8, 0), app.session.racks.items[0].instrument.slicer.slice_count);
+}
+
 test ":export-midi protects project and failed-write destinations" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

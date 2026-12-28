@@ -41,17 +41,19 @@ const cursorSlicer = cu.cursorSlicer;
 
 /// The standalone Sampler on the cursor's track, or null.
 pub fn cursorSampler(app: *App) ?*Sampler {
-    if (app.cursor >= app.session.racks.items.len) return null;
+    const track = resolveTrack(app);
+    if (track >= app.session.racks.items.len) return null;
     // zig fmt: off
-    return switch (app.session.racks.items[app.cursor].instrument) {
+    return switch (app.session.racks.items[track].instrument) {
         .sampler => |*s| s, else => null,
     };
 }
 
 /// The PolySynth on the cursor's track, or null.
 pub fn cursorSynth(app: *App) ?*ws.dsp.PolySynth {
-    if (app.cursor >= app.session.racks.items.len) return null;
-    return switch (app.session.racks.items[app.cursor].instrument) {
+    const track = resolveTrack(app);
+    if (track >= app.session.racks.items.len) return null;
+    return switch (app.session.racks.items[track].instrument) {
         .poly_synth => |*s| s, else => null,
         // zig fmt: on
     };
@@ -59,7 +61,6 @@ pub fn cursorSynth(app: *App) ?*ws.dsp.PolySynth {
 
 /// The SoundfontPlayer on the cursor's track, or - if the soundfont editor
 /// is open - the one being edited. Null when neither is a soundfont track.
-/// Mirrors `cursorDrumMachine`'s two-fallback shape.
 pub fn cursorSoundfont(app: *App) ?*ws.dsp.SoundfontPlayer {
     const t = cursorSoundfontTrack(app) orelse return null;
     return switch (app.session.racks.items[t].instrument) {
@@ -72,39 +73,28 @@ pub fn cursorSoundfont(app: *App) ?*ws.dsp.SoundfontPlayer {
 /// player and one editor, so the lookup is shared too; only `activeScope`
 /// below cares which of the two it landed on.
 pub fn cursorSoundfontTrack(app: *App) ?usize {
-    if (app.cursor < app.session.racks.items.len) {
-        switch (app.session.racks.items[app.cursor].instrument) {
-            .soundfont, .acoustic => return app.cursor,
-            else => {},
-        }
-    }
-    if (app.view == .soundfont_editor and app.soundfont_track < app.session.racks.items.len) {
-        switch (app.session.racks.items[app.soundfont_track].instrument) {
-            .soundfont, .acoustic => return app.soundfont_track,
-            else => {},
-        }
-    }
-    return null;
+    const track = resolveTrack(app);
+    if (track >= app.session.racks.items.len) return null;
+    return switch (app.session.racks.items[track].instrument) {
+        .soundfont, .acoustic => track,
+        else => null,
+    };
 }
 
-/// The command-line Tab-completion gate (see cmd.Scope): reuses the exact
-/// same track lookups the scoped commands themselves check at run time
-/// (cursorDrumMachine/cursorSampler/cursorSynth), so what gets offered in
-/// the popup always matches what would actually work if typed in full.
+/// Offer commands for the same instrument the handlers will edit.
 pub fn activeScope(app: *App) cmd_mod.Scope {
-    if (cursorDrumMachine(app) != null) return .drum;
-    if (cursorSampler(app) != null) return .sampler;
-    if (cursorSynth(app) != null) return .synth;
-    if (cursorSlicer(app) != null) return .slicer;
-    if (cursorSoundfontTrack(app)) |t| {
-        return if (app.session.racks.items[t].instrument == .acoustic) .acoustic else .soundfont;
-    }
-    const track = app.currentTrack();
-    if (track < app.session.racks.items.len) switch (app.session.racks.items[track].instrument) {
-        .clap, .vst3 => return .plugin,
-        else => {},
+    const track = resolveTrack(app);
+    if (track >= app.session.racks.items.len) return .any;
+    return switch (app.session.racks.items[track].instrument) {
+        .drum_machine => .drum,
+        .sampler => .sampler,
+        .poly_synth => .synth,
+        .slicer => .slicer,
+        .soundfont => .soundfont,
+        .acoustic => .acoustic,
+        .clap, .vst3 => .plugin,
+        .empty, .audio => .any,
     };
-    return .any;
 }
 
 /// Appends " (genre1/genre2)" for the genre tags in `tags` (everything past
@@ -151,10 +141,11 @@ pub fn cmdSynthPreset(app: *App, args: []const u8) void {
         app.setStatus("synth-preset: select a synth track first", .{});
         return;
     };
-    const rack = app.session.racks.items[app.cursor];
+    const track = resolveTrack(app);
+    const rack = app.session.racks.items[track];
     // Replaces the patch and the whole FX chain - same full-rack backup the
     // sample load below takes, so an audition can be undone.
-    var backup = history.captureTrackKindSwap(app, app.cursor) orelse {
+    var backup = history.captureTrackKindSwap(app, track) orelse {
         app.setStatus("synth-preset: out of memory", .{});
         return;
     };
@@ -171,7 +162,7 @@ pub fn cmdSynthPreset(app: *App, args: []const u8) void {
             return;
         };
     history.push(app, backup);
-    app.session.syncTrackChain(@intCast(app.cursor), rack);
+    app.session.syncTrackChain(@intCast(track), rack);
     app.session.retireFxChain(displaced);
     app.dirty = true;
     app.setStatus("synth preset: {s}", .{trimmed});
@@ -190,7 +181,8 @@ pub fn cmdSynthPresetSave(app: *App, args: []const u8) void {
         app.setStatus("synth-preset-save: select a synth track first", .{});
         return;
     };
-    const rack = app.session.racks.items[app.cursor];
+    const track = resolveTrack(app);
+    const rack = app.session.racks.items[track];
     user_presets.upsert(app.allocator, app.io, &app.user_synth_presets, name, s.toPatch(), &rack.fx, app.session.project.sample_rate) catch |e| {
         app.setStatus("synth-preset-save: failed to save ({s})", .{@errorName(e)});
         return;
@@ -415,7 +407,7 @@ pub fn auditionPath(app: *App, path: []const u8) void {
 /// purpose (the browser hands over an already-resolved path - no `~` to
 /// expand).
 pub fn loadSampleFromPath(app: *App, path: []const u8) void {
-    const track = app.cursor;
+    const track = resolveTrack(app);
     const s = cursorSampler(app) orelse {
         app.setStatus("load: select a sampler track first", .{});
         return;
@@ -627,7 +619,7 @@ pub fn cmdLoadClip(app: *App, args: []const u8) void {
 /// "drop this audio on the timeline" instead of hand-placing a note and
 /// stamping separately.
 pub fn loadClipFromPath(app: *App, path: []const u8) void {
-    const track = app.cursor;
+    const track = resolveTrack(app);
     const s = cursorSampler(app) orelse {
         app.setStatus("load: select a sampler track first", .{});
         return;
