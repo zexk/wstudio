@@ -41,17 +41,25 @@ fn wrap(comptime f: fn (*App, []const u8) void) *const fn (*anyopaque, []const u
     }.call;
 }
 
-fn noArgs(comptime name: []const u8, comptime f: fn (*App, []const u8) void) *const fn (*anyopaque, []const u8) void {
+fn atMost(comptime count: usize, comptime usage: []const u8, comptime f: fn (*App, []const u8) void) *const fn (*anyopaque, []const u8) void {
     return struct {
         fn call(ctx: *anyopaque, args: []const u8) void {
             const app: *App = @ptrCast(@alignCast(ctx));
-            if (std.mem.trim(u8, args, " \t").len != 0) {
-                app.setStatus("usage: :" ++ name, .{});
+            var words = std.mem.tokenizeAny(u8, args, " \t");
+            for (0..count) |_| {
+                _ = words.next() orelse break;
+            }
+            if (words.next() != null) {
+                app.setStatus("usage: :" ++ usage, .{});
                 return;
             }
-            f(app, "");
+            f(app, args);
         }
     }.call;
+}
+
+fn noArgs(comptime name: []const u8, comptime f: fn (*App, []const u8) void) *const fn (*anyopaque, []const u8) void {
+    return atMost(0, name, f);
 }
 
 /// Big enough for any real filesystem path; see `expandHome`.
@@ -120,7 +128,7 @@ pub const cmds: []const cmd_mod.Def = &.{
     .{ .name = "load",        .desc = "[file]  load the WAV/SF2 type for the current view and selected instrument; omit the file to browse", .run = wrap(commands_load.cmdLoad) },
     .{ .name = "clap-instrument", .desc = "<plugin-id> <path>  load a CLAP instrument on the cursor track", .run = wrap(cmdClapInstrument) },
     .{ .name = "clap-fx",     .desc = "<plugin-id> <path>  append a CLAP effect to the cursor track", .run = wrap(cmdClapFx) },
-    .{ .name = "clap-param",  .desc = "<1-based-index> [value]  inspect or set a CLAP instrument parameter", .run = wrap(cmdClapParam) },
+    .{ .name = "clap-param",  .desc = "<1-based-index> [value]  inspect or set a CLAP instrument parameter", .run = atMost(2, "clap-param [<1-based-index> [value]]", cmdClapParam) },
     .{ .name = "clap-gui",    .desc = "toggle the current CLAP instrument or focused effect's native GUI", .run = noArgs("clap-gui", cmdClapGui) },
     .{ .name = "vst3-gui",    .desc = "toggle the current VST3 instrument or focused effect's native GUI", .run = noArgs("vst3-gui", cmdVst3Gui) },
     .{ .name = "sf-preset",   .desc = "<bank> <program>  jump to a SoundFont preset (alias for :preset)", .run = wrap(commands_load.cmdSfPreset), .scope = .{ .soundfont = true } },
@@ -154,7 +162,7 @@ pub const cmds: []const cmd_mod.Def = &.{
     .{ .name = "ctrl-bind",   .desc = "<n>  wire controller n to the param under the open editor's cursor", .run = wrap(commands_tracks.cmdControllerBind) },
     .{ .name = "ctrl-clear",  .desc = "<n>  free controller n and every knob it drives", .run = wrap(commands_tracks.cmdControllerClear) },
     .{ .name = "cc",          .desc = "[<number>]  list learned MIDI bindings, or bind one to the param under the cursor", .run = wrap(commands_tracks.cmdCc) },
-    .{ .name = "cc-learn",    .desc = "arm MIDI learn on the param under the cursor - the next knob you move binds to it", .run = wrap(commands_tracks.cmdCcLearn) },
+    .{ .name = "cc-learn",    .desc = "arm MIDI learn on the param under the cursor - the next knob you move binds to it", .run = noArgs("cc-learn", commands_tracks.cmdCcLearn) },
     .{ .name = "cc-clear",    .desc = "[<number>]  drop one MIDI binding, or all of them", .run = wrap(commands_tracks.cmdCcClear) },
     .{ .name = "write",       .desc = "[file]  save project (default: project.wsj)", .run = wrap(commands_mixer.cmdSave) },
     .{ .name = "w",           .desc = "[file]  save project (alias for :write)",     .run = wrap(commands_mixer.cmdSave) },
@@ -179,15 +187,15 @@ pub const cmds: []const cmd_mod.Def = &.{
     .{ .name = "fit",         .desc = "shrink or grow the loop to the bar the last note ends in", .run = noArgs("fit", commands_pattern.cmdFit), .scope = .{ .sampler = true, .synth = true, .slicer = true, .soundfont = true, .acoustic = true } },
     .{ .name = "dedupe",      .desc = "drop notes stacked on an identical pitch and start, keeping the longest of each pile", .run = noArgs("dedupe", commands_pattern.cmdDedupe), .scope = .{ .sampler = true, .synth = true, .slicer = true, .soundfont = true, .acoustic = true } },
     .{ .name = "normalize",   .desc = "lift every velocity until the loudest note peaks, keeping the dynamics between them (step grid: every lane)", .run = noArgs("normalize", commands_pattern.cmdNormalize), .scope = .{ .drum = true, .sampler = true, .synth = true, .slicer = true, .soundfont = true, .acoustic = true } },
-    .{ .name = "vel-ramp",    .desc = "<from> <to>  velocity ramp 0-100% across the pattern's notes (step grid: the cursor lane's hits)", .run = wrap(commands_pattern.cmdVelRamp), .scope = .{ .drum = true, .sampler = true, .synth = true, .slicer = true, .soundfont = true, .acoustic = true } },
+    .{ .name = "vel-ramp",    .desc = "<from> <to>  velocity ramp 0-100% across the pattern's notes (step grid: the cursor lane's hits)", .run = atMost(2, "vel-ramp <from> <to>", commands_pattern.cmdVelRamp), .scope = .{ .drum = true, .sampler = true, .synth = true, .slicer = true, .soundfont = true, .acoustic = true } },
     .{ .name = "legato",      .desc = "extend every note to the next onset - gapless phrasing, no more staccato gaps", .run = noArgs("legato", commands_pattern.cmdLegato), .scope = .{ .sampler = true, .synth = true, .slicer = true, .soundfont = true, .acoustic = true } },
     .{ .name = "glue",        .desc = "weld touching or overlapping same-pitch notes into one long note", .run = noArgs("glue", commands_pattern.cmdGlue), .scope = .{ .sampler = true, .synth = true, .slicer = true, .soundfont = true, .acoustic = true } },
     .{ .name = "chop-notes",  .desc = "split every note into pieces one grid step long (the inverse of :glue)", .run = noArgs("chop-notes", commands_pattern.cmdChopNotes), .scope = .{ .sampler = true, .synth = true, .slicer = true, .soundfont = true, .acoustic = true } },
     .{ .name = "transpose",   .desc = "<semitones>  shift every note in the pattern (visual-mode j/k/J/K transposes just the selection)", .run = wrap(commands_pattern.cmdTranspose), .scope = .{ .sampler = true, .synth = true, .slicer = true, .soundfont = true, .acoustic = true } },
     .{ .name = "strum",       .desc = "<ms>  stagger each chord's notes by ms per rank - positive low-to-high, negative high-to-low", .run = wrap(commands_pattern.cmdStrum), .scope = .{ .sampler = true, .synth = true, .slicer = true, .soundfont = true, .acoustic = true } },
-    .{ .name = "flam",        .desc = "<ms> [repeats]  echo every note ms apart at fading velocity (negative ms = grace notes before)", .run = wrap(commands_pattern.cmdFlam), .scope = .{ .sampler = true, .synth = true, .slicer = true, .soundfont = true, .acoustic = true } },
+    .{ .name = "flam",        .desc = "<ms> [repeats]  echo every note ms apart at fading velocity (negative ms = grace notes before)", .run = atMost(2, "flam <ms> [repeats]", commands_pattern.cmdFlam), .scope = .{ .sampler = true, .synth = true, .slicer = true, .soundfont = true, .acoustic = true } },
     .{ .name = "arpeggiate",  .desc = "[down]  spread every chord into an arpeggio, one grid step per note", .run = wrap(commands_pattern.cmdArpeggiate), .scope = .{ .sampler = true, .synth = true, .slicer = true, .soundfont = true, .acoustic = true } },
-    .{ .name = "limit",       .desc = "<lo> <hi>  fold every note into a MIDI pitch range by octaves (e.g. :limit 48 72)", .run = wrap(commands_pattern.cmdLimit), .scope = .{ .sampler = true, .synth = true, .slicer = true, .soundfont = true, .acoustic = true } },
+    .{ .name = "limit",       .desc = "<lo> <hi>  fold every note into a MIDI pitch range by octaves (e.g. :limit 48 72)", .run = atMost(2, "limit <lo> <hi>", commands_pattern.cmdLimit), .scope = .{ .sampler = true, .synth = true, .slicer = true, .soundfont = true, .acoustic = true } },
     .{ .name = "discard-lengths", .desc = "reset every note to the roll's default length - throw away hand-drawn lengths", .run = noArgs("discard-lengths", commands_pattern.cmdDiscardLengths), .scope = .{ .sampler = true, .synth = true, .slicer = true, .soundfont = true, .acoustic = true } },
     .{ .name = "import-midi", .desc = "<file>  replace the pattern with a Standard MIDI File's notes",     .run = wrap(commands_pattern.cmdImportMidi), .scope = .{ .sampler = true, .synth = true, .slicer = true, .soundfont = true, .acoustic = true } },
     .{ .name = "capture-midi", .desc = "recover MIDI notes played during the last 30 seconds",              .run = wrap(commands_pattern.cmdCaptureMidi), .scope = .{ .sampler = true, .synth = true, .soundfont = true, .acoustic = true } },
@@ -208,7 +216,7 @@ pub const cmds: []const cmd_mod.Def = &.{
     .{ .name = "drum-kit",    .desc = "[name]  apply a drum kit (alias for :preset)", .run = wrap(commands_load.cmdDrumKit), .scope = .{ .drum = true } },
     .{ .name = "drum-kit-save", .desc = "<name>  save a drum kit (alias for :preset-save)", .run = wrap(commands_load.cmdDrumKitSave), .scope = .{ .drum = true } },
     .{ .name = "split-drums", .desc = "replace the drum machine with one sampler + MIDI track per loaded pad", .run = wrap(commands_tracks.cmdSplitDrums), .scope = .{ .drum = true } },
-    .{ .name = "euclid",      .desc = "<pulses|preset> [rotation]  Euclidean rhythm across the cursor lane (:euclid tresillo)", .run = wrap(cmdEuclid), .scope = .{ .drum = true, .slicer = true } },
+    .{ .name = "euclid",      .desc = "<pulses|preset> [rotation]  Euclidean rhythm across the cursor lane (:euclid tresillo)", .run = atMost(2, "euclid <pulses|preset> [rotation]", cmdEuclid), .scope = .{ .drum = true, .slicer = true } },
     .{ .name = "rotate",      .desc = "<steps>  rotate the cursor lane in time, wrapping (negative = earlier)", .run = wrap(cmdRotate), .scope = .{ .drum = true, .slicer = true } },
     .{ .name = "undo",         .desc = "undo the last edit (alias for the u key)",   .run = noArgs("undo", cmdUndo) },
     .{ .name = "redo",         .desc = "redo the last undone edit (alias for the U key)", .run = noArgs("redo", cmdRedo) },

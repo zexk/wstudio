@@ -897,6 +897,22 @@ test "chop ignores gaps longer than the clip even at extreme magnitudes" {
     try std.testing.expectEqual(@as(u8, 1), sl.slice_count);
 }
 
+test "argument audit rejects surplus pattern arguments" {
+    var app = try pianoRollApp();
+    defer app.deinit();
+    const pp = &app.session.racks.items[0].pattern_player.?;
+    pp.addNote(.{ .pitch = 42, .start_beat = 1, .duration_beat = 0.25 });
+    for ([_][]const u8{ "flam 15 2 extra", "vel-ramp 20 80 junk", "limit 48 72 junk", "cc-learn 4", "clap-param 1 1 junk" }) |line| {
+        commands.run(&app, line);
+        try std.testing.expect(std.mem.startsWith(u8, app.status_buf[0..app.status_len], "usage:"));
+        try std.testing.expect(!app.dirty);
+    }
+    app.cursor = 2;
+    commands.run(&app, "euclid 3 0 extra");
+    try std.testing.expect(std.mem.startsWith(u8, app.status_buf[0..app.status_len], "usage:"));
+    try std.testing.expect(!app.dirty);
+}
+
 test ":export-midi protects project and failed-write destinations" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
