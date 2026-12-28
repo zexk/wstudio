@@ -434,6 +434,7 @@ const knob_angle_min: f32 = std.math.pi * 0.75;
 const knob_angle_max: f32 = std.math.pi * 2.25;
 
 fn knobValueToT(min: f32, max: f32, value: f32, logarithmic: bool, skew: f32) f32 {
+    if (max <= min) return 0;
     if (logarithmic and min > 0 and max > 0) {
         return std.math.clamp(@log(value / min) / @log(max / min), 0, 1);
     }
@@ -1504,6 +1505,10 @@ test "a bipolar knob lights from zero" {
     try testing.expectEqual(@as(f32, 0), knobRestT(0, 1, false, 1));
     try testing.expectEqual(@as(f32, 0), knobRestT(-60, 0, false, 1));
     try testing.expectEqual(@as(f32, 0), knobRestT(20, 20_000, true, 1));
+}
+
+test "GUI sampler time ranges rest at the minimum for a fixed release" {
+    try std.testing.expectEqual(0, knobValueToT(0.0005, 0.0005, 0.0005, true, 1));
 }
 
 test "knob mappings preserve values while expanding useful low ranges" {

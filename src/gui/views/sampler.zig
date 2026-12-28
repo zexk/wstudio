@@ -154,6 +154,24 @@ test "GUI sampler rate covers the full modulation range" {
     try std.testing.expectEqual(pad.mod_rate_hz, range[1]);
 }
 
+test "GUI sampler time ranges respect the pad and playback bounds" {
+    var samples: [6000]f32 = @splat(0);
+    var pad: ws.dsp.Pad = .{ .samples = &samples };
+    const target: Target = .{ .pad = .{ .pad = &pad, .track = 0, .kind = .slice, .index = 0, .sample_rate = 1000 } };
+    for ([_]u8{ 3, 4, 6, 10, 11 }) |id| {
+        pad.samples = &samples;
+        const spec = ws.dsp.Sampler.findAutomatableParam(id).?;
+        try std.testing.expectEqual(spec.range, paramRange(target, id));
+        pad.samples = samples[0..125];
+        try std.testing.expectEqual([2]f32{ spec.range[0], 0.125 }, paramRange(target, id));
+        pad.samples = &.{};
+        try std.testing.expectEqual(spec.range, paramRange(target, id));
+    }
+    pad.samples = samples[0..1];
+    pad.pitch_semitones = 12;
+    try std.testing.expectEqual([2]f32{ 0.0005, 0.0005 }, paramRange(target, 6));
+}
+
 test "sampler sections add columns as space becomes available" {
     try std.testing.expectEqual(@as(usize, 1), sectionColumns(439, 10, 220, 5));
     try std.testing.expectEqual(@as(usize, 2), sectionColumns(660, 10, 220, 5));
@@ -401,14 +419,22 @@ fn drawPadEmptyState(app: anytype, title: []const u8, explanation: []const u8) v
     })) widgets.openLoadCommand(app);
 }
 
+fn isTimeParam(id: u8) bool {
+    return id == 3 or id == 4 or id == 6 or id == 10 or id == 11;
+}
+
 // Slider bounds come from the dsp-side spec table so they can never drift
 // from what setParamAbsolute actually clamps to. The shared pad ids are the
 // same params the standalone sampler routes to dsp/pad.zig, so one table
 // covers both targets. Root note and modulation rate are not automatable.
 fn paramRange(target: Target, id: u8) [2]f32 {
-    if (id == 3 or id == 4 or id == 6 or id == 10 or id == 11)
-        return .{ 0, @max(target.durationSeconds(), 0.001) };
-    if (ws.dsp.Sampler.findAutomatableParam(id)) |param| return param.range;
+    if (ws.dsp.Sampler.findAutomatableParam(id)) |param| {
+        if (isTimeParam(id) and target.padPtr().samples.len != 0 and target.sampleRate() != 0) {
+            const upper = @min(param.range[1], target.durationSeconds());
+            return .{ @min(param.range[0], upper), upper };
+        }
+        return param.range;
+    }
     if (id == ws.dsp.pad.mod_rate_id) return ws.dsp.pad.mod_rate_range;
     if (id == ws.dsp.Sampler.root_note_id) return .{ 0, 127 };
     return .{ 0, 1 };
@@ -422,7 +448,7 @@ fn drawParam(app: anytype, target: Target, id: u8, label_text: []const u8, forma
     var label_buf: [64]u8 = undefined;
     const label = std.fmt.bufPrintZ(&label_buf, "{s}##sampler-target-{d}", .{ label_text, id }) catch return;
     const focused = app.core.sampler_param == id;
-    const is_time = id == 3 or id == 4 or id == 6 or id == 10 or id == 11;
+    const is_time = isTimeParam(id);
     // Region edges are stored as fractions of the clip but nudged in time.
     var seconds_buf: [24]u8 = undefined;
     const seconds: ?[]const u8 = if (id <= 1)
