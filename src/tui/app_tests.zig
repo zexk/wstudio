@@ -1034,6 +1034,35 @@ test "command targets CLAP ignores the previous Tracks row" {
     try std.testing.expectEqualStrings("cursor track is not a CLAP instrument", app.status_buf[0..app.status_len]);
 }
 
+test "command targets MIDI and modulation bind the selected pad and slice" {
+    var app = try drumGridApp();
+    defer app.deinit();
+    app.view = .sampler_editor;
+    app.sampler_target = .{ .drum = 2 };
+    app.drum_cursor[0] = 1;
+    app.sampler_param = ws.dsp.pad.pitch_id;
+    commands.run(&app, "cc 74");
+    try std.testing.expect(app.session.project.cc_bindings[0] != null);
+    const target = app.session.project.cc_bindings[0].?.target;
+    try std.testing.expectEqual(@as(u16, 2), target.track);
+    try std.testing.expectEqual(@as(u32, ws.dsp.DrumMachine.paramId(1, ws.dsp.pad.pitch_id)), target.param_id);
+
+    try app.session.setInstrument(0, .slicer);
+    app.slicer_track = 0;
+    try installSlicerTestClip(&app);
+    app.slicerInst().sliceInto(2);
+    app.sampler_target = .{ .slice = 0 };
+    app.slicer_cursor[0] = 1;
+    commands.run(&app, "cc-learn");
+    try std.testing.expect(app.cc_learn != null);
+    const id = ws.dsp.Slicer.paramId(1, ws.dsp.pad.pitch_id);
+    try std.testing.expectEqual(@as(u32, id), app.cc_learn.?.param_id);
+    commands.run(&app, "ctrl 1");
+    commands.run(&app, "ctrl-bind 1");
+    const ctrl = app.session.project.controllers[0].?;
+    try std.testing.expectEqual(@as(u32, id), ctrl.targets[0].?.param_id);
+}
+
 test ":export-midi protects project and failed-write destinations" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

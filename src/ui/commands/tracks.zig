@@ -17,6 +17,7 @@ const App = app_mod.App;
 const history = @import("../history.zig");
 const piano_ed = @import("../editors/piano.zig");
 const preset_ed = @import("../editors/preset_picker.zig");
+const sampler_ed = @import("../editors/sampler.zig");
 const spectrum_ed = @import("../editors/fx_editor.zig");
 const theory = ws.theory;
 const pattern_mod = ws.dsp.pattern;
@@ -555,15 +556,25 @@ fn focusedControllerTarget(app: *App, cmd: []const u8) ?controller_mod.Target {
         },
         .synth_editor, .sampler_editor => {
             const track = if (app.view == .synth_editor) app.synth_track else app.sampler_target.track();
-            const id: u16 = if (app.view == .synth_editor)
-                @intCast(app.synth_cursor)
-            else
-                @intCast(app.sampler_param);
             if (track >= app.session.racks.items.len) {
                 app.setStatus("{s}: no track for this editor", .{cmd});
                 return null;
             }
-            const params = app.session.racks.items[track].instrument.automatableParams();
+            const index: u8 = if (app.view == .synth_editor) 0 else switch (app.sampler_target) {
+                .drum => @intCast(app.drum_cursor[0]),
+                .slice => @intCast(app.slicer_cursor[0]),
+                .sampler => 0,
+            };
+            const id = if (app.view == .synth_editor)
+                app.synth_cursor
+            else
+                sampler_ed.engineParamId(app.sampler_target, index, app.sampler_param);
+            const inst = &app.session.racks.items[track].instrument;
+            const params = switch (inst.*) {
+                .drum_machine => DrumMachine.automatableParams(index),
+                .slicer => Slicer.automatableParams(index),
+                else => inst.automatableParams(),
+            };
             for (params) |p| {
                 if (p.id != id) continue;
                 if (!(p.range[1] > p.range[0])) {
@@ -573,7 +584,10 @@ fn focusedControllerTarget(app: *App, cmd: []const u8) ?controller_mod.Target {
                 return .{
                     .track = track,
                     .param_id = id,
-                    .center = history.liveParamValue(app, track, id) orelse p.range[0],
+                    .center = history.liveParamValue(app, track, id) orelse {
+                        app.setStatus("{s}: no parameter at this slot", .{cmd});
+                        return null;
+                    },
                     .lo = p.range[0],
                     .hi = p.range[1],
                 };
