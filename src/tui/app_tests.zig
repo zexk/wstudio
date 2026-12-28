@@ -1194,6 +1194,18 @@ test "completion audit saved kits and multiword preset names" {
     try std.testing.expectEqualStrings("preset zed bell", app.modal.cmd_buf[0..app.modal.cmd_len]);
 }
 
+test "completion audit acoustic bank names under library and preset" {
+    var app = try testApp();
+    defer app.deinit();
+    try app.session.setInstrument(0, .acoustic);
+    for ([_][]const u8{ ":library harpsi", ":preset harpsi" }) |line| {
+        typeKeys(&app, line);
+        app.handleKey(.tab, 0);
+        try std.testing.expect(std.mem.endsWith(u8, app.modal.cmd_buf[0..app.modal.cmd_len], "harpsichord "));
+        app.handleKey(.escape, 0);
+    }
+}
+
 test ":export-midi protects project and failed-write destinations" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

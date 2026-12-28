@@ -170,6 +170,10 @@ pub fn completeArgument(self: *App, buf: []const u8, name_end: usize, direction:
             n += 1;
         }
         self.cycleCompletion(name_end + 1, arg, .synth_preset, name_buf[0..n], direction);
+    } else if (std.mem.eql(u8, name, "library") or (std.mem.eql(u8, name, "preset") and active == .acoustic)) {
+        const ids = std.meta.tags(ws.dsp.builtin_library.Id);
+        for (ids, 0..) |id, i| name_buf[i] = @tagName(id);
+        self.cycleCompletion(name_end + 1, arg, .library, name_buf[0..ids.len], direction);
     } else if (std.mem.eql(u8, name, "euclid")) {
         var n: usize = 0;
         for (commands.euclid_presets) |preset| {
