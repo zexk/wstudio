@@ -165,24 +165,51 @@ fn drawTargetStrip(app: anytype, clip: *ws.Clip) void {
     }
 }
 
+fn visibleTab(x: f32, w: f32, viewport: f32) [2]f32 {
+    const left = @max(0, x);
+    return .{ left, @max(0, @min(x + w, viewport) - left) };
+}
+
+test "partly scrolled automation tabs fit their captions inside either edge" {
+    try std.testing.expectEqual([2]f32{ 0, 5 }, visibleTab(-75, 80, 680));
+    try std.testing.expectEqual([2]f32{ 640, 40 }, visibleTab(640, 80, 680));
+    try std.testing.expectEqual([2]f32{ 140, 80 }, visibleTab(140, 80, 680));
+    try std.testing.expectEqual(0, visibleTab(-80, 80, 680)[1]);
+    try std.testing.expectEqual(0, visibleTab(681, 80, 680)[1]);
+}
+
 fn drawTargetButton(app: anytype, target: automation_ed.SynthParamTarget, index: usize, reveal: bool) void {
     if (index > 0) zgui.sameLine(.{ .spacing = style.space_xs });
     zgui.pushIntId(@intCast(index));
     defer zgui.popId();
     const text = automation_ed.targetLabel(&app.core, target);
-    const width = zgui.getWindowWidth();
-    var fitted: [256]u8 = undefined;
-    const name = tracks.fitLabel(text, width - 2 * zgui.getStyle().frame_padding[0], &fitted);
-    var buf: [288]u8 = undefined;
-    const label = std.fmt.bufPrintZ(&buf, "{s}##automation-target", .{name}) catch unreachable;
+    const viewport = zgui.getWindowWidth();
+    const padding = 2 * zgui.getStyle().frame_padding[0];
+    const width = @min(viewport, zgui.calcTextSize(text, .{})[0] + padding);
+    const pos = zgui.getCursorScreenPos();
+    const origin = zgui.getWindowPos()[0];
+    const x = pos[0] - origin;
     const active = app.core.automation_focus == .synth_param and std.meta.eql(app.core.automation_focus.synth_param, target);
-    if (widgets.choiceButton(label, active, theme.modulation, .{})) app.core.automation_focus = .{ .synth_param = target };
     if (active and reveal) {
-        const x = zgui.getWindowPos()[0];
         const scroll_x = zgui.getScrollX();
-        const next = targetScroll(scroll_x, width, zgui.getItemRectMin()[0] - x, zgui.getItemRectMax()[0] - x);
+        const next = targetScroll(scroll_x, viewport, x, x + width);
         if (next != scroll_x) zgui.setScrollX(next);
     }
+    // Fit only the visible slice, but keep the full width in the scroll
+    // layout so an ellipsis never moves the next tab or the scrollbar.
+    const left, const visible = visibleTab(x, width, viewport);
+    defer if (visible < width) {
+        zgui.setCursorScreenPos(pos);
+        zgui.dummy(.{ .w = width, .h = zgui.getFrameHeight() });
+    };
+    if (visible <= padding) return;
+    var fitted: [256]u8 = undefined;
+    const name = tracks.fitLabel(text, visible - padding, &fitted);
+    if (name.len == 0) return;
+    var buf: [288]u8 = undefined;
+    const label = std.fmt.bufPrintZ(&buf, "{s}##automation-target", .{name}) catch unreachable;
+    if (left != x) zgui.setCursorScreenPos(.{ origin + left, pos[1] });
+    if (widgets.choiceButton(label, active, theme.modulation, .{ .w = visible })) app.core.automation_focus = .{ .synth_param = target };
     if (zgui.isItemHovered(.{})) {
         zgui.setMouseCursor(.hand);
         if (name.ptr != text.ptr and zgui.beginTooltip()) {
