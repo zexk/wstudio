@@ -139,16 +139,128 @@ test "arrangement inspector leaves room for scrolling lanes in a short workspace
     try std.testing.expectEqual(available, laneViewport(available, 0, 8, 30, 10));
 }
 
+/// A power-of-two step keeps regular bar accents even when zoomed far out.
+/// Use u64 here and in the iteration so the final increment cannot wrap.
+fn barStride(count: u32, width: f32, min_w: f32) u64 {
+    var stride: u64 = 1;
+    const capacity: u64 = @max(1, @as(u64, @intFromFloat(width / min_w)));
+    while (capacity * stride < count) stride *= 2;
+    return stride;
+}
+
+fn labelFits(left: f32, width: f32, previous_end: f32, right: f32) bool {
+    return left >= previous_end + gui_style.space_xs and left + width + gui_style.space_xs <= right;
+}
+
+test "arrangement ruler leaves space between changing meters and bounds long songs" {
+    try std.testing.expectEqual(1, barStride(23, 796, 24));
+    try std.testing.expectEqual(4, barStride(80, 796, 24));
+    const max = std.math.maxInt(u32);
+    try std.testing.expect(max / barStride(max, 796, 3) <= 266);
+    try std.testing.expectEqual(@as(u64, 1) << 32, barStride(max, 1, 24));
+    try std.testing.expect(!labelFits(256, 16, 255, 944));
+    try std.testing.expect(labelFits(259, 16, 255, 944));
+    try std.testing.expect(!labelFits(930, 16, 255, 944));
+}
+
+const Ruler = struct {
+    draw_list: zgui.DrawList,
+    left: f32,
+    right: f32,
+    bottom: f32,
+    scale: f32,
+    hovered: bool,
+
+    fn xAt(self: Ruler, tick: u32) f32 {
+        return self.left + @as(f32, @floatFromInt(tick)) * self.scale;
+    }
+
+    fn caption(self: Ruler, x: f32, y: f32, text: []const u8, ink: [4]f32) void {
+        const size = zgui.calcTextSize(text, .{});
+        // Leave the grid visible between labels, never through their glyphs.
+        self.draw_list.addRectFilled(.{ .pmin = .{ x - 1, y }, .pmax = .{ x + size[0] + 1, y + size[1] }, .col = color(theme.bg2) });
+        self.draw_list.addText(.{ x, y }, color(ink), "{s}", .{text});
+    }
+
+    fn tooltip(self: Ruler, left: f32, right: f32, y: f32, text: []const u8) void {
+        const mouse = zgui.getMousePos();
+        if (!self.hovered or mouse[0] < left or mouse[0] >= right or mouse[1] < y or mouse[1] >= y + zgui.getTextLineHeight()) return;
+        if (!zgui.beginTooltip()) return;
+        defer zgui.endTooltip();
+        zgui.pushTextWrapPos(480);
+        defer zgui.popTextWrapPos();
+        zgui.textUnformatted(text);
+    }
+
+    fn changes(self: Ruler, proj: *const ws.Project, comptime kind: enum { tempo, meter }, y: f32) void {
+        const points = if (kind == .tempo) proj.tempo_points.items else proj.meter_points.items;
+        const ink = if (kind == .tempo) theme.modulation else theme.rhythm;
+        var last = self.left;
+        for (points, 0..) |point, i| {
+            const x = self.xAt(ws.Project.tickAtBeat(point.beat));
+            if (x > self.right) break;
+            const top = if (x <= last + 1) y + zgui.getTextLineHeight() else y;
+            self.draw_list.addLine(.{ .p1 = .{ x, top }, .p2 = .{ x, self.bottom }, .col = color(.{ ink[0], ink[1], ink[2], 0.35 }), .thickness = 1 });
+            var buf: [32]u8 = undefined;
+            const label = if (kind == .tempo)
+                std.fmt.bufPrint(&buf, "{d:.0}{s}", .{ point.bpm, if (point.ramp_to_next) " ramp" else "" }) catch unreachable
+            else
+                std.fmt.bufPrint(&buf, "{d}/{d}", .{ point.numerator, point.denominator }) catch unreachable;
+            const w = zgui.calcTextSize(label, .{})[0];
+            const left = @min(x + gui_style.space_xs, self.right - gui_style.space_xs - w);
+            if (labelFits(left, w, last, self.right)) {
+                self.caption(left, y, label, ink);
+                last = left + w;
+            } else {
+                const end = if (i + 1 < points.len) self.xAt(ws.Project.tickAtBeat(points[i + 1].beat)) else self.right;
+                self.tooltip(x, @min(x + w + gui_style.space_xs, end), y, label);
+            }
+        }
+    }
+
+    fn sections(self: Ruler, proj: *const ws.Project, y: f32) void {
+        const markers = proj.sections.items;
+        for (markers, 0..) |section, i| {
+            const x = self.xAt(section.tick);
+            if (x >= self.right) break;
+            self.draw_list.addLine(.{ .p1 = .{ x, y }, .p2 = .{ x, self.bottom }, .col = color(theme.focus), .thickness = 2 });
+            const end = if (i + 1 < markers.len) @min(self.right, self.xAt(markers[i + 1].tick)) else self.right;
+            var buf: [256]u8 = undefined;
+            const name = tracks.fitLabel(section.name, end - x - 9, &buf);
+            if (name.len > 0) self.caption(x + 5, y, name, theme.focus);
+            if (name.ptr != section.name.ptr) self.tooltip(x, end, y, section.name);
+        }
+    }
+
+    fn numbers(self: Ruler, proj: *const ws.Project, count: u32, y: f32) void {
+        var buf: [12]u8 = undefined;
+        const widest = zgui.calcTextSize(std.fmt.bufPrint(&buf, "{d}", .{count}) catch unreachable, .{})[0];
+        const step = barStride(count, self.right - self.left, widest + gui_style.space_sm);
+        var last = self.left;
+        var bar: u64 = 0;
+        while (bar < count) : (bar += step) {
+            const left = self.xAt(proj.tickAtBar(@intCast(bar))) + 7;
+            const label = std.fmt.bufPrint(&buf, "{d}", .{bar + 1}) catch unreachable;
+            const w = zgui.calcTextSize(label, .{})[0];
+            // A short bar at a meter change can be narrower than the mean.
+            if (!labelFits(left, w, last, self.right)) continue;
+            self.caption(left, y, label, theme.fg2);
+            last = left + w;
+        }
+    }
+};
+
 pub fn draw(app: anytype) void {
     if (app.arrangement_clip) |selection| {
         if (!clipSelectionValid(&app.core.session, selection)) app.arrangement_clip = null;
     }
     const proj = &app.core.session.project;
-    const map_strip: f32 = if (proj.tempo_points.items.len > 0 or proj.meter_points.items.len > 0) 16 else 0;
-    // Section captions get their own line above the bar numbers; sharing
-    // one, a zoomed-out song drew every caption over the numbers it covers.
-    const section_strip: f32 = if (proj.sections.items.len > 0) 18 else 0;
-    const ruler_h: f32 = 30 + map_strip + section_strip;
+    // A tempo change often lands on a meter change. Only reserve rows
+    // for the maps in use, each with a full line for its own captions.
+    const line_h = zgui.getTextLineHeight() + 2;
+    const tempo_h = if (proj.tempo_points.items.len > 0) line_h else 0;
+    const map_h = tempo_h + if (proj.meter_points.items.len > 0) line_h else 0;
+    const ruler_h = 30 + map_h + if (proj.sections.items.len > 0) line_h else 0;
     const style = zgui.getStyle();
     const gap = style.item_spacing[1];
     const inspector_h = if (app.arrangement_clip) |selection|
@@ -159,14 +271,14 @@ pub fn draw(app: anytype) void {
     // hundreds of rows away from the end of the song.
     const viewport = laneViewport(zgui.getContentRegionAvail()[1], inspector_h, gap, ruler_h, proj.tracks.items.len);
     if (zgui.beginChild("arrangement-lanes", .{ .w = 0, .h = viewport })) {
-        drawTimeline(app, ruler_h, map_strip, section_strip);
+        drawTimeline(app, ruler_h, tempo_h, map_h);
         scroll.scrollFocusIntoView();
     }
     zgui.endChild();
     if (inspector_h > 0) drawArrangementInspector(app, inspector_h);
 }
 
-fn drawTimeline(app: anytype, ruler_h: f32, map_strip: f32, section_strip: f32) void {
+fn drawTimeline(app: anytype, ruler_h: f32, tempo_h: f32, map_h: f32) void {
     const track_count = app.core.session.project.tracks.items.len;
     const ticks_per_beat = ws.time_grid.ticks_per_beat;
     const proj = &app.core.session.project;
@@ -253,11 +365,9 @@ fn drawTimeline(app: anytype, ruler_h: f32, map_strip: f32, section_strip: f32) 
         draw_list.addLine(.{ .p1 = .{ origin[0], y + lane_h }, .p2 = .{ origin[0] + canvas_w, y + lane_h }, .col = color(theme.line), .thickness = 1 });
     }
 
-    const max_grid_lines = 4096;
+    const max_grid_lines: u64 = @max(1, @as(u64, @intFromFloat(timeline_w / 4)));
     const grid_ticks: u64 = app.core.arr_grid.ticks();
     const tick_stride: u64 = @max(grid_ticks, grid_ticks * ((total_ticks_u64 / grid_ticks + max_grid_lines - 1) / max_grid_lines));
-    // Ruler text sits just under the tempo/meter strip, wherever that leaves it.
-    const label_y = origin[1] + ruler_h - 23;
     var tick_index: u64 = 0;
     while (tick_index <= total_ticks_u64) : (tick_index += tick_stride) {
         const x = timeline_x + @as(f32, @floatFromInt(tick_index)) / @as(f32, @floatFromInt(ticks_per_beat)) * beat_w;
@@ -274,18 +384,13 @@ fn drawTimeline(app: anytype, ruler_h: f32, map_strip: f32, section_strip: f32) 
     // above: under an odd meter a bar can start between two grid steps (7/8
     // bars are 3.5 quarter notes), and every such bar went unlined and
     // unnumbered while the ruler filtered by tick.
-    // A long song on a narrow window has no room for every number.
-    var number_buf: [12]u8 = undefined;
-    const widest_number = zgui.calcTextSize(std.fmt.bufPrint(&number_buf, "{d}", .{bar_count}) catch "", .{})[0] + 8;
-    const mean_bar_w = timeline_w / @as(f32, @floatFromInt(bar_count));
-    var number_stride: u32 = 1;
-    while (number_stride < 64 and mean_bar_w * @as(f32, @floatFromInt(number_stride)) < widest_number) number_stride *= 2;
-    var bar: u32 = 0;
-    while (bar <= bar_count) : (bar += 1) {
-        const x = timeline_x + @as(f32, @floatFromInt(proj.tickAtBar(bar))) * px_per_tick;
-        if (x > origin[0] + canvas_w) break;
-        draw_list.addLine(.{ .p1 = .{ x, origin[1] }, .p2 = .{ x, origin[1] + canvas_h }, .col = color(theme.bg5), .thickness = 1.5 });
-        if (bar < bar_count and bar % number_stride == 0) draw_list.addText(.{ x + 7, label_y }, color(theme.fg2), "{d}", .{bar + 1});
+    const ruler = Ruler{ .draw_list = draw_list, .left = timeline_x, .right = origin[0] + canvas_w, .bottom = origin[1] + canvas_h, .scale = px_per_tick, .hovered = hovered };
+    const bar_step = barStride(bar_count, timeline_w, 3);
+    var bar: u64 = 0;
+    while (bar <= bar_count) : (bar += bar_step) {
+        const x = ruler.xAt(proj.tickAtBar(@intCast(bar)));
+        if (x > ruler.right) break;
+        draw_list.addLine(.{ .p1 = .{ x, origin[1] + ruler_h - 30 }, .p2 = .{ x, ruler.bottom }, .col = color(theme.bg5), .thickness = 1.5 });
     }
 
     // Loop region: a solid band across the top of the ruler, a wash over the
@@ -328,37 +433,10 @@ fn drawTimeline(app: anytype, ruler_h: f32, map_strip: f32, section_strip: f32) 
         });
     }
 
-    const sections = proj.sections.items;
-    for (sections, 0..) |section, i| {
-        const x = timeline_x + @as(f32, @floatFromInt(section.tick)) * px_per_tick;
-        if (x < timeline_x or x > origin[0] + canvas_w) continue;
-        draw_list.addLine(.{ .p1 = .{ x, origin[1] }, .p2 = .{ x, origin[1] + canvas_h }, .col = color(theme.focus), .thickness = 2 });
-        // Sections are kept in tick order, so the next one bounds this caption.
-        const next_x = if (i + 1 < sections.len) timeline_x + @as(f32, @floatFromInt(sections[i + 1].tick)) * px_per_tick else origin[0] + canvas_w;
-        const caption_y = origin[1] + map_strip + 1;
-        draw_list.pushClipRect(.{ .pmin = .{ x, caption_y }, .pmax = .{ next_x - 4, caption_y + section_strip }, .intersect_with_current = true });
-        draw_list.addText(.{ x + 5, caption_y }, color(theme.focus), "{s}", .{section.name});
-        draw_list.popClipRect();
-    }
-
-    // Tempo and meter changes, in the strip the ruler grew for them. Both maps
-    // are keyed by quarter-note beat, so they share the tick math; the meter
-    // label sits left of its line and the tempo right, since a change of both
-    // on one beat is the common case.
-    if (map_strip > 0) {
-        for (proj.tempo_points.items) |point| {
-            const x = timeline_x + @as(f32, @floatFromInt(ws.Project.tickAtBeat(point.beat))) * px_per_tick;
-            if (x > origin[0] + canvas_w) continue;
-            draw_list.addLine(.{ .p1 = .{ x, origin[1] }, .p2 = .{ x, origin[1] + canvas_h }, .col = color(.{ theme.modulation[0], theme.modulation[1], theme.modulation[2], 0.35 }), .thickness = 1 });
-            draw_list.addText(.{ x + 4, origin[1] + 2 }, color(theme.modulation), "{d:.0}{s}", .{ point.bpm, if (point.ramp_to_next) " ramp" else "" });
-        }
-        for (proj.meter_points.items) |point| {
-            const x = timeline_x + @as(f32, @floatFromInt(ws.Project.tickAtBeat(point.beat))) * px_per_tick;
-            if (x > origin[0] + canvas_w) continue;
-            draw_list.addLine(.{ .p1 = .{ x, origin[1] }, .p2 = .{ x, origin[1] + canvas_h }, .col = color(.{ theme.rhythm[0], theme.rhythm[1], theme.rhythm[2], 0.35 }), .thickness = 1 });
-            draw_list.addText(.{ @max(timeline_x, x - 32), origin[1] + 2 }, color(theme.rhythm), "{d}/{d}", .{ point.numerator, point.denominator });
-        }
-    }
+    ruler.changes(proj, .tempo, origin[1] + 1);
+    ruler.changes(proj, .meter, origin[1] + tempo_h + 1);
+    ruler.sections(proj, origin[1] + map_h + 1);
+    ruler.numbers(proj, bar_count, origin[1] + ruler_h - 23);
 
     if (stamp_hint_y) |y| {
         // Over the grid, on its own patch of lane, or the lines strike it out.
@@ -668,12 +746,14 @@ fn drawTimeline(app: anytype, ruler_h: f32, map_strip: f32, section_strip: f32) 
 }
 
 fn mouseTickAt(mouse_x: f32, timeline_x: f32, beat_w: f32) u32 {
-    return @intFromFloat(@max(0, (mouse_x - timeline_x) / beat_w * @as(f32, @floatFromInt(ws.time_grid.ticks_per_beat))));
+    return ws.Project.tickAtBeat((mouse_x - timeline_x) / beat_w);
 }
 
 test "arrangement ruler mouse position maps to project ticks" {
     try std.testing.expectEqual(@as(u32, 0), mouseTickAt(80, 100, 40));
     try std.testing.expectEqual(ws.time_grid.ticks_per_beat * 2, mouseTickAt(180, 100, 40));
+    // A drag can go past the last tick of a fully zoomed-out timeline.
+    try std.testing.expectEqual(std.math.maxInt(u32), mouseTickAt(1000, 100, 0.000001));
 }
 
 fn drawClipLabel(draw_list: anytype, pmin: [2]f32, right: f32, ink: [4]f32, full: []const u8, short: []const u8) void {
