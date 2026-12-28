@@ -661,6 +661,7 @@ test {
     _ = @import("scroll.zig");
     _ = @import("meters.zig");
     _ = @import("views/arrangement.zig");
+    _ = @import("views/audio.zig");
     _ = @import("views/automation.zig");
     _ = @import("views/drum.zig");
     _ = @import("views/file_browser.zig");
