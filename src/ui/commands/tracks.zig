@@ -42,16 +42,29 @@ pub fn cmdSplitDrums(app: *App, args: []const u8) void {
         app.setStatus("split-drums: takes no arguments", .{});
         return;
     }
-    if (app.cursor >= app.session.racks.items.len) {
+    const track = app.currentTrack();
+    if (track >= app.session.racks.items.len) {
         app.setStatus("split-drums: select a drum track", .{});
         return;
     }
-    const count = app.session.splitDrumTrack(app.cursor) catch |err| {
+    const count = app.session.splitDrumTrack(track) catch |err| {
         app.setStatus("split-drums: {s}", .{@errorName(err)});
         return;
     };
+    // Mirror Session.splitDrumTrack only after the whole split succeeds.
+    for (0..count) |i| remapSplit(app, .{ .insert = @intCast(track + 1 + i) });
+    remapSplit(app, .{ .delete = track });
+    app.cursor = track;
+    app.invalidateTrackRow();
+    app.exitStaleEditors();
     app.dirty = true;
     app.setStatus("split into {d} sampler tracks", .{count});
+}
+
+fn remapSplit(app: *App, op: ws.Session.TrackRemap) void {
+    app.remapTrackFields(op);
+    history.retargetPending(app, op);
+    _ = app.history.retarget(app.allocator, op);
 }
 
 pub fn cmdTrackDel(app: *App, args: []const u8) void {

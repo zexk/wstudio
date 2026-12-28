@@ -985,6 +985,24 @@ test "argument audit reports extra fields on tempo points and fades" {
     try std.testing.expect(!app.dirty);
 }
 
+test "command targets split drums retires the grid and preserves later undo" {
+    var app = try drumGridApp();
+    defer app.deinit();
+    const later = try app.session.addTrack("after");
+    try app.session.setInstrument(later, .poly_synth);
+    history.recordMelodic(&app, @intCast(later));
+    app.session.racks.items[later].pattern_player.?.addNote(.{ .pitch = 60, .start_beat = 1, .duration_beat = 0.25 });
+    app.cursor = 2;
+    commands.run(&app, "split-drums");
+    try std.testing.expectEqual(.tracks, app.view);
+    try std.testing.expectEqual(@as(usize, 2), app.cursor);
+    try std.testing.expect(app.session.racks.items[2].instrument == .sampler);
+    const last = app.session.racks.items.len - 1;
+    try std.testing.expect(last > later);
+    history.doUndo(&app);
+    try std.testing.expectEqual(@as(u16, 0), app.session.racks.items[last].pattern_player.?.note_count);
+}
+
 test ":export-midi protects project and failed-write destinations" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
