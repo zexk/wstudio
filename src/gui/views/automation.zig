@@ -109,6 +109,36 @@ fn focusedPointIndex(app: anytype, points: []const ws.dsp.automation.AutomationP
     return null;
 }
 
+fn axisInset(widest: f32) f32 {
+    // Leave room for the hit circle at beat zero as well as the label.
+    return @max(58, style.space_sm + widest + style.space_md);
+}
+
+fn readoutPosition(cursor: [2]f32, size: [2]f32, start: [2]f32, end: [2]f32) [2]f32 {
+    const gap = style.space_sm + 2;
+    const right = cursor[0] + gap;
+    const above = cursor[1] - size[1] - gap;
+    const x = if (right + size[0] <= end[0]) right else cursor[0] - gap - size[0];
+    const y = if (above >= start[1]) above else cursor[1] + gap;
+    return .{ @max(start[0], x), @min(end[1] - size[1], y) };
+}
+
+test "automation labels clear the first node and wide readouts stay inside both ends" {
+    try std.testing.expectEqual(58, axisInset(22));
+    try std.testing.expectEqual(84, axisInset(60));
+    const start = [2]f32{ 100, 200 };
+    const end = [2]f32{ 920, 480 };
+    const size = [2]f32{ 184, 22 };
+    for ([_]f32{ start[0], end[0], end[0] - size[0] }) |x| {
+        for ([_]f32{ start[1], end[1] }) |y| {
+            const pos = readoutPosition(.{ x, y }, size, start, end);
+            try std.testing.expect(pos[0] >= start[0] and pos[0] + size[0] <= end[0]);
+            try std.testing.expect(pos[1] >= start[1] and pos[1] + size[1] <= end[1]);
+            try std.testing.expect(pos[0] > x or pos[0] + size[0] < x);
+        }
+    }
+}
+
 fn drawCurve(app: anytype, clip: *ws.Clip, length_beats: f32, value_range: [2]f32, playhead: ?f64) void {
     const width = zgui.getContentRegionAvail()[0];
     const height: f32 = pane_fit.height(180);
@@ -116,15 +146,28 @@ fn drawCurve(app: anytype, clip: *ws.Clip, length_beats: f32, value_range: [2]f3
     const draw_list = zgui.getWindowDrawList();
     draw_list.addRectFilled(.{ .pmin = origin, .pmax = .{ origin[0] + width, origin[1] + height }, .col = color(theme.bg0), .rounding = style.panel_rounding });
 
-    const plot_origin = [2]f32{ origin[0] + 58, origin[1] + 14 };
-    const plot_size = [2]f32{ @max(1, width - 72), height - 42 };
+    const target = app.core.automation_focus;
+    var tick_bufs: [5][48]u8 = undefined;
+    var labels: [5][]const u8 = undefined;
+    var widest: f32 = 0;
+    for (&labels, &tick_bufs, 0..) |*label, *buf, i| {
+        const fraction = @as(f32, @floatFromInt(i)) / 4;
+        const value = value_range[1] - fraction * (value_range[1] - value_range[0]);
+        label.* = if (target == .gain)
+            std.fmt.bufPrint(buf, "{d:.0}", .{value}) catch ""
+        else
+            std.fmt.bufPrint(buf, "{d:.2}", .{value}) catch "";
+        widest = @max(widest, zgui.calcTextSize(label.*, .{})[0]);
+    }
+    const inset = axisInset(widest);
+    const plot_origin = [2]f32{ origin[0] + inset, origin[1] + 14 };
+    const plot_size = [2]f32{ @max(1, width - inset - 14), height - 42 };
     const plot_end = [2]f32{ plot_origin[0] + plot_size[0], plot_origin[1] + plot_size[1] };
 
     // The draggable/insertable/deletable curve itself - background, snap
     // grid, connecting lines, and one node per point, all in one widget
     // (widgets.zig's curveEditor). The view-specific chrome below (bar
     // ruler, axis labels, zero line, cursor readout) draws on top of it.
-    const target = app.core.automation_focus;
     const points = automation_ed.curvePointsConst(clip, target);
     var trace_buf: [512]f32 = undefined;
     const trace: ?[]const f32 = for (&trace_buf, 0..) |*value, i| {
@@ -187,6 +230,7 @@ fn drawCurve(app: anytype, clip: *ws.Clip, length_beats: f32, value_range: [2]f3
     const line_stride = grid_strides[0];
     const label_stride = grid_strides[1];
     const last_unit: u32 = @intFromFloat(@floor(length_units));
+    var label_end = plot_origin[0] - style.space_sm;
     for (0..last_unit / line_stride + 1) |line_index| {
         const unit: u32 = @intCast(line_index * line_stride);
         const bar_line = unit % grid.per_bar == 0;
@@ -195,7 +239,13 @@ fn drawCurve(app: anytype, clip: *ws.Clip, length_beats: f32, value_range: [2]f3
         const x = plot_origin[0] + @as(f32, @floatFromInt(unit)) / length_units * plot_size[0];
         draw_list.addLine(.{ .p1 = .{ x, plot_origin[1] }, .p2 = .{ x, plot_end[1] }, .col = color(if (bar_line) theme.bg5 else theme.line), .thickness = if (bar_line) 1.5 else 1 });
         if (quarter and unit % label_stride == 0) {
-            draw_list.addText(.{ x + 4, plot_end[1] + 7 }, color(if (bar_line) theme.fg2 else theme.fg3), "{d}", .{unit / grid.per_quarter + 1});
+            var buf: [16]u8 = undefined;
+            const label = std.fmt.bufPrint(&buf, "{d}", .{unit / grid.per_quarter + 1}) catch unreachable;
+            const label_w = zgui.calcTextSize(label, .{})[0];
+            const left = @min(x + style.space_xs, origin[0] + width - style.space_xs - label_w);
+            if (left < label_end + style.space_sm) continue;
+            draw_list.addText(.{ left, plot_end[1] + 7 }, color(if (bar_line) theme.fg2 else theme.fg3), "{s}", .{label});
+            label_end = left + label_w;
         }
     }
     for (1..4) |i| {
@@ -203,15 +253,10 @@ fn drawCurve(app: anytype, clip: *ws.Clip, length_beats: f32, value_range: [2]f3
         const y = plot_origin[1] + plot_size[1] * fraction;
         draw_list.addLine(.{ .p1 = .{ plot_origin[0], y }, .p2 = .{ plot_end[0], y }, .col = color(theme.line), .thickness = 1 });
     }
-    for (0..5) |i| {
+    for (labels, 0..) |label, i| {
         const fraction = @as(f32, @floatFromInt(i)) / 4;
-        const value = value_range[1] - fraction * (value_range[1] - value_range[0]);
         const y = plot_origin[1] + plot_size[1] * fraction;
-        if (std.meta.activeTag(app.core.automation_focus) == .gain) {
-            draw_list.addText(.{ origin[0] + 8, y - 7 }, color(theme.fg3), "{d:.0}", .{value});
-        } else {
-            draw_list.addText(.{ origin[0] + 8, y - 7 }, color(theme.fg3), "{d:.2}", .{value});
-        }
+        draw_list.addText(.{ origin[0] + style.space_sm, y - zgui.getTextLineHeight() / 2 }, color(theme.fg3), "{s}", .{label});
     }
     if (value_range[0] < 0 and value_range[1] > 0) {
         const zero = curvePoint(plot_origin, plot_size, 0, 0, length_beats, value_range);
@@ -224,8 +269,6 @@ fn drawCurve(app: anytype, clip: *ws.Clip, length_beats: f32, value_range: [2]f3
         const ink = color(.{ theme.rhythm[0], theme.rhythm[1], theme.rhythm[2], 0.7 });
         var x = plot_origin[0];
         while (x < plot_end[0]) : (x += 9) draw_list.addLine(.{ .p1 = .{ x, y }, .p2 = .{ @min(x + 5, plot_end[0]), y }, .col = ink, .thickness = 1.5 });
-        const label = if (target == .gain) "FADER" else "KNOB";
-        draw_list.addText(.{ plot_end[0] - zgui.calcTextSize(label, .{})[0] - 6, if (y - 18 < plot_origin[1]) y + 3 else y - 18 }, ink, "{s}", .{label});
     }
 
     if (app.core.modal.mode == .visual) {
@@ -258,13 +301,23 @@ fn drawCurve(app: anytype, clip: *ws.Clip, length_beats: f32, value_range: [2]f3
         draw_list.addLine(.{ .p1 = .{ cursor[0], cursor[1] - 5 }, .p2 = .{ cursor[0], cursor[1] + 5 }, .col = color(theme.focus), .thickness = 2 });
     }
     widgets.focusRing(draw_list, cursor, 5, theme.focus);
-    const badge_width: f32 = if (stored_point) 88 else 134;
-    const badge = [2]f32{ @min(cursor[0] + 9, plot_end[0] - badge_width - 6), @max(plot_origin[1] + 7, cursor[1] - 29) };
-    draw_list.addRectFilled(.{ .pmin = badge, .pmax = .{ badge[0] + badge_width, badge[1] + 22 }, .col = color(theme.bg4), .rounding = style.item_rounding });
-    if (stored_point) {
-        draw_list.addText(.{ badge[0] + 7, badge[1] + 2 }, color(theme.fg0), "{d:.2}  {d:.2}", .{ cursor_beat, cursor_value });
-    } else {
-        draw_list.addText(.{ badge[0] + 7, badge[1] + 2 }, color(theme.fg1), "INSERT  {d:.2}  {d:.2}", .{ cursor_beat, cursor_value });
+    var buf: [96]u8 = undefined;
+    const readout = std.fmt.bufPrint(&buf, "{s}{d:.2}  {d:.2}", .{ if (stored_point) "" else "INSERT  ", cursor_beat, cursor_value }) catch unreachable;
+    const text_size = zgui.calcTextSize(readout, .{});
+    const badge_size = [2]f32{ text_size[0] + 2 * style.space_sm, text_size[1] + 4 };
+    const badge = readoutPosition(cursor, badge_size, plot_origin, plot_end);
+    const badge_end = [2]f32{ badge[0] + badge_size[0], badge[1] + badge_size[1] };
+    draw_list.addRectFilled(.{ .pmin = badge, .pmax = badge_end, .col = color(theme.bg4), .rounding = style.item_rounding });
+    draw_list.addText(.{ badge[0] + style.space_sm, badge[1] + 2 }, color(if (stored_point) theme.fg0 else theme.fg1), "{s}", .{readout});
+    if (rest) |value| {
+        const y = curvePoint(plot_origin, plot_size, 0, value, length_beats, value_range)[1];
+        const label = if (target == .gain) "FADER" else "KNOB";
+        const size = zgui.calcTextSize(label, .{});
+        const top = if (y - size[1] - 2 < plot_origin[1]) y + 2 else y - size[1] - 2;
+        const right = plot_end[0] - size[0] - style.space_sm;
+        const overlap = badge_end[0] > right and badge_end[1] > top and badge[1] < top + size[1];
+        const x = if (overlap) plot_origin[0] + style.space_sm else right;
+        draw_list.addText(.{ x, top }, color(theme.rhythm), "{s}", .{label});
     }
     draw_list.addRect(.{ .pmin = plot_origin, .pmax = plot_end, .col = color(theme.bg5), .rounding = style.panel_rounding, .thickness = 1 });
 }
