@@ -626,7 +626,7 @@ fn drawWaveformRegion(app: anytype, target: Target, samples: []const f32) void {
 
     if (slicer == null and start > 0) draw_list.addRectFilled(.{ .pmin = origin, .pmax = .{ start_x, origin[1] + height }, .col = style.color(.{ theme.bg0[0], theme.bg0[1], theme.bg0[2], 0.6 }) });
     if (slicer == null and played_end < 1) draw_list.addRectFilled(.{ .pmin = .{ played_end_x, origin[1] }, .pmax = .{ origin[0] + width, origin[1] + height }, .col = style.color(.{ theme.bg0[0], theme.bg0[1], theme.bg0[2], 0.6 }) });
-    if (slicer) |sl| drawSliceBoundaries(sl, target.pad.index, draw_list, origin, width, height);
+    if (slicer) |sl| drawSliceBoundaries(sl, target.pad.index, draw_list, origin, width, height, true);
 
     const fade_in_x = origin[0] + (start + fade_in_norm) * width;
     const fade_out_x = origin[0] + (played_end - fade_out_norm) * width;
@@ -784,7 +784,7 @@ pub fn drawSliceOverview(app: anytype, sl: *const ws.dsp.Slicer, height: f32) vo
         const column = sliceColumn(app, sl, norm, bands[i]) orelse SliceColumn{ .gain = 1, .color = bandColor(bands[i]) };
         wave.column(origin[0] + norm * width, column_w, @max(1, peak * column.gain * height / 2 * 0.94), column.color);
     }
-    drawSliceBoundaries(sl, selected, draw_list, origin, width, height);
+    drawSliceBoundaries(sl, selected, draw_list, origin, width, height, false);
 
     if (clicked and sl.slice_count > 0) {
         const norm = std.math.clamp((zgui.getMousePos()[0] - origin[0]) / width, 0, 1);
@@ -798,9 +798,11 @@ pub fn drawSliceOverview(app: anytype, sl: *const ws.dsp.Slicer, height: f32) vo
     }
 }
 
-fn drawSliceBoundaries(slicer: *const ws.dsp.Slicer, selected: usize, draw_list: zgui.DrawList, origin: [2]f32, width: f32, height: f32) void {
-    const labels = sliceLabelsFit(width, slicer.slice_count);
-    for (slicer.slices[0..slicer.slice_count], 0..) |slice, index| {
+fn drawSliceBoundaries(slicer: *const ws.dsp.Slicer, selected: usize, draw_list: zgui.DrawList, origin: [2]f32, width: f32, height: f32, editing: bool) void {
+    const slices = slicer.slices[0..slicer.slice_count];
+    // The top edge in the editor also carries the fade handles.
+    const label_y = origin[1] + (if (editing) 8 + plot.handle_r + 4 else @as(f32, 4));
+    for (slices, 0..) |*slice, index| {
         const x = origin[0] + slice.start_norm * width;
         const current = index == selected;
         draw_list.addLine(.{
@@ -809,18 +811,47 @@ fn drawSliceBoundaries(slicer: *const ws.dsp.Slicer, selected: usize, draw_list:
             .col = style.color(if (current) theme.focus else .{ theme.fg2[0], theme.fg2[1], theme.fg2[2], 0.42 }),
             .thickness = if (current) 2 else 1,
         });
-        if (labels) draw_list.addText(.{ x + 4, origin[1] + 4 }, style.color(if (current) theme.focus else theme.fg2), "{d}", .{index + 1});
+        var buf: [3]u8 = undefined;
+        const label = std.fmt.bufPrint(&buf, "{d}", .{index + 1}) catch unreachable;
+        const size = zgui.calcTextSize(label, .{});
+        if (!sliceLabelFits(slices, index, selected, width, size[0])) continue;
+        draw_list.addRectFilled(.{
+            .pmin = .{ x + 2, label_y },
+            .pmax = .{ x + 6 + size[0], label_y + size[1] },
+            .col = style.color(theme.bg0),
+        });
+        draw_list.addText(.{ x + 4, label_y }, style.color(if (current) theme.focus else theme.fg2), "{s}", .{label});
     }
 }
 
-fn sliceLabelsFit(width: f32, count: u8) bool {
-    return count > 0 and width / @as(f32, @floatFromInt(count)) >= 28;
+fn sliceLabelFits(slices: []const ws.dsp.Pad, index: usize, selected: usize, width: f32, label_w: f32) bool {
+    const start = slices[index].start_norm;
+    const needed = @max(28, label_w + 8);
+    if ((slices[index].end_norm - start) * width < needed) return false;
+    // Cuts can overlap or be out of order. Coincident starts share one label,
+    // with the current slice taking priority.
+    for (slices, 0..) |*other, i| {
+        if (i == index) continue;
+        const dx = (other.start_norm - start) * width;
+        if (dx > 0 and dx < needed) return false;
+        if (dx == 0 and (i == selected or (index != selected and i < index))) return false;
+    }
+    return true;
 }
 
-test "slice boundary labels hide before they overlap" {
-    try std.testing.expect(sliceLabelsFit(800, 8));
-    try std.testing.expect(!sliceLabelsFit(800, 32));
-    try std.testing.expect(!sliceLabelsFit(800, 0));
+test "slice boundary labels fit uneven, overlapping and coincident cuts" {
+    const slices = [_]ws.dsp.Pad{
+        .{ .samples = &.{}, .start_norm = 0 },
+        .{ .samples = &.{}, .start_norm = 0.99 },
+        .{ .samples = &.{}, .start_norm = 0.02, .end_norm = 0.06 },
+        .{ .samples = &.{}, .start_norm = 0.02 },
+    };
+    try std.testing.expect(!sliceLabelFits(&slices, 0, 0, 800, 8));
+    try std.testing.expect(!sliceLabelFits(&slices, 1, 0, 800, 16));
+    try std.testing.expect(sliceLabelFits(&slices, 2, 0, 800, 16));
+    try std.testing.expect(!sliceLabelFits(&slices, 2, 0, 800, 28));
+    try std.testing.expect(!sliceLabelFits(&slices, 2, 3, 800, 16));
+    try std.testing.expect(sliceLabelFits(&slices, 3, 3, 800, 16));
 }
 
 fn drawRegionHandle(draw_list: zgui.DrawList, x: f32, top: f32, height: f32, accent: [4]f32, active: bool) void {
