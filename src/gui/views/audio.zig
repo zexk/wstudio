@@ -94,16 +94,31 @@ pub fn draw(app: anytype) void {
     if (zgui.button("Show in arrangement", .{})) core.handleKey(.{ .char = 'a' }, core.now_ns);
 }
 
+fn waveformClick(pressed: bool, right_clicked: bool, right_released: bool) ?zgui.MouseButton {
+    // Both buttons activate the invisible button on release. The right
+    // button has already run its action on press.
+    if (right_clicked) return .right;
+    if (pressed and !right_released) return .left;
+    return null;
+}
+
+test "GUI audio right-click runs one action without also firing the left binding" {
+    try std.testing.expectEqual(zgui.MouseButton.right, waveformClick(false, true, false).?);
+    try std.testing.expectEqual(null, waveformClick(true, false, true));
+    try std.testing.expectEqual(zgui.MouseButton.left, waveformClick(true, false, false).?);
+    try std.testing.expectEqual(null, waveformClick(false, false, false));
+}
+
 fn drawWaveform(app: anytype, samples: []const f32) void {
     const width = zgui.getContentRegionAvail()[0];
     const height: f32 = 240;
     const origin = zgui.getCursorScreenPos();
-    const left_clicked = zgui.invisibleButton("##audio-waveform", .{ .w = width, .h = height, .flags = .{ .mouse_button_left = true, .mouse_button_right = true } });
+    const pressed = zgui.invisibleButton("##audio-waveform", .{ .w = width, .h = height, .flags = .{ .mouse_button_left = true, .mouse_button_right = true } });
     const hovered = zgui.isItemHovered(.{});
     const right_clicked = hovered and zgui.isMouseClicked(.right);
     if (hovered) zgui.setMouseCursor(.hand);
-    if (left_clicked or right_clicked) audio_ed.runMouseAction(&app.core, audio_ed.mouseAction(
-        right_clicked,
+    if (waveformClick(pressed, right_clicked, zgui.isMouseReleased(.right))) |button| audio_ed.runMouseAction(&app.core, audio_ed.mouseAction(
+        button == .right,
         zgui.isKeyDown(.mod_shift),
         zgui.isKeyDown(.mod_ctrl),
         zgui.isKeyDown(.mod_alt),
