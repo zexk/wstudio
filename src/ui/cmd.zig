@@ -197,19 +197,25 @@ pub fn suggestionRows(cmds: []const Def, buf: []const u8, active: Scope, max_row
     return @min(n, max_rows);
 }
 
+pub fn suggestionStart(selected: usize, max_rows: usize) usize {
+    return (selected +| 1) -| max_rows;
+}
+
 /// Neovim-wildmenu-style popup: every in-scope, real-candidate command name
 /// fuzzy-matching `buf` (see `hiddenFromCompletion`/`visible`), one per line,
 /// `selected` drawn as a solid reverse-video bar (index into the match
 /// list, not `cmds` - clamp/compare against `suggestionCount`).
-/// Truncates silently past `max_rows` (matching what `suggestionRows`
-/// reserved) rather than showing a "N more" line - narrowing the typed
-/// prefix is how the rest becomes reachable, same as Tab-cycling already
-/// requires for large match sets.
+/// Slide the window down once the selection passes the first page.
 pub fn writeSuggestionBox(w: *std.Io.Writer, cmds: []const Def, buf: []const u8, active: Scope, selected: usize, max_rows: usize) !void {
+    const first = suggestionStart(selected, max_rows);
     var idx: usize = 0;
     for (cmds) |c| {
         if (!suggestionMatch(cmds, c, buf, active)) continue;
-        if (idx >= max_rows) break;
+        if (idx < first) {
+            idx += 1;
+            continue;
+        }
+        if (idx - first >= max_rows) break;
         const is_sel = idx == selected;
         if (is_sel) try w.writeAll(style.sel);
         try w.print("  {s: <16}", .{c.name});

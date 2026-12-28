@@ -1150,6 +1150,19 @@ test "completion audit offers canonical commands even when a key also invokes th
     }
 }
 
+test "completion audit scrolls a short suggestion box to the selected command" {
+    const defs = [_]cmd_mod.Def{
+        .{ .name = "one", .desc = "", .run = undefined },
+        .{ .name = "other", .desc = "", .run = undefined },
+        .{ .name = "only", .desc = "", .run = undefined },
+    };
+    var buf: [256]u8 = undefined;
+    var w = std.Io.Writer.fixed(&buf);
+    try cmd_mod.writeSuggestionBox(&w, &defs, "o", .any, 2, 2);
+    try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "only") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "one") == null);
+}
+
 test ":export-midi protects project and failed-write destinations" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
