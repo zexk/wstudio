@@ -349,15 +349,6 @@ pub const Session = struct {
                 rack.label = "acoustic";
             },
         }
-        // A track added after the project's temperament was chosen has to
-        // join it, or it plays the piece in 12-TET against everything else.
-        // Same instrument set `setTuning` covers - see its doc comment.
-        switch (rack.instrument) {
-            .poly_synth => |*s| s.tuning = self.project.tuning,
-            .sampler => |*s| s.tuning = self.project.tuning,
-            .soundfont, .acoustic => |*s| s.tuning = self.project.tuning,
-            else => {},
-        }
         switch (kind) {
             .poly_synth, .sampler, .clap, .vst3, .soundfont, .acoustic => {
                 rack.pattern_player = PatternPlayer.init(rack.instrument.device().?, &self.engine.transport);
@@ -405,6 +396,8 @@ pub const Session = struct {
     /// arrangement. The buffer is regenerated before the per-device flags
     /// flip so the audio thread never sees a flag ahead of valid data.
     fn adoptRack(self: *Session, track_idx: usize, rack: *Rack) void {
+        // A restored rack may have been frozen under another temperament.
+        setRackTuning(rack, self.project.tuning);
         if (self.song_mode) self.rebuildSongData() else self.syncPatternAudio(@intCast(track_idx));
         setRackSongMode(rack, self.song_mode);
         self.syncTrackChain(@intCast(track_idx), rack);
@@ -1165,13 +1158,13 @@ pub const Session = struct {
     /// for this one.
     pub fn setTuning(self: *Session, t: tuning_mod.Tuning) void {
         self.project.tuning = t;
-        for (self.racks.items) |rack| {
-            switch (rack.instrument) {
-                .poly_synth => |*s| s.tuning = t,
-                .sampler => |*s| s.tuning = t,
-                .soundfont, .acoustic => |*s| s.tuning = t,
-                else => {},
-            }
+        for (self.racks.items) |rack| setRackTuning(rack, t);
+    }
+
+    fn setRackTuning(rack: *Rack, t: tuning_mod.Tuning) void {
+        switch (rack.instrument) {
+            inline .poly_synth, .sampler, .soundfont, .acoustic => |*s| s.tuning = t,
+            else => {},
         }
     }
 

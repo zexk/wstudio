@@ -1069,8 +1069,13 @@ test ":freeze unloads MIDI devices, persists source state, and :unfreeze restore
     try std.testing.expect(app.session.racks.items[0].frozen_state.len > 0);
     try std.testing.expect(app.session.racks.items[0].rendered_loop);
 
+    const original_tuning = app.session.project.tuning;
+    const tuning = ws.dsp.tuning.Preset.just_major.tuning(2);
+    app.session.setTuning(tuning);
     commands.run(&app, "unfreeze");
     try std.testing.expect(app.session.racks.items[0].instrument == .poly_synth);
+    try std.testing.expectEqualDeep(tuning, app.session.racks.items[0].instrument.poly_synth.tuning);
+    app.session.setTuning(original_tuning);
     try std.testing.expectEqual(@as(u16, 1), app.session.racks.items[0].pattern_player.?.note_count);
     try std.testing.expectEqual(@as(u8, 64), app.session.racks.items[0].pattern_player.?.notes[0].pitch);
 
