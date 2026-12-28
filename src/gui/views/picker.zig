@@ -118,19 +118,52 @@ pub fn rowSurface(draw_list: zgui.DrawList, origin: [2]f32, size: [2]f32, select
 /// and a one-line subtitle. `pub` so the file browser heads up the same way.
 pub fn header(accent: [4]f32, title: []const u8, target: []const u8, subtitle: []const u8, count: usize, filter: []const u8) void {
     widgets.coloredTitle(accent, "{s}", .{title});
+    zgui.pushTextWrapPos(0);
+    defer zgui.popTextWrapPos();
     if (target.len > 0) {
-        widgets.besideTitle(style.space_sm);
+        const target_w = zgui.calcTextSize(target, .{})[0] + zgui.calcTextSize("\"\"", .{})[0];
+        if (headerFits(lineRoom(), style.space_sm, target_w, null)) widgets.besideTitle(style.space_sm);
         zgui.textColored(theme.audio, "\"{s}\"", .{target});
     }
-    // The count only says something once a filter narrows the list.
-    if (filter.len > 0) {
-        widgets.besideTitle(style.space_md);
-        zgui.textColored(theme.focus, "/{s}", .{filter});
-        widgets.besideTitle(style.space_sm);
-        zgui.textDisabled("{d} match{s}", .{ count, if (count == 1) "" else "es" });
-    }
-    if (subtitle.len > 0) zgui.textDisabled("{s}", .{subtitle});
+    if (filter.len > 0) searchLabel(filter, count, target.len == 0);
+    if (subtitle.len > 0) zgui.textColored(theme.fg2, "{s}", .{subtitle});
     widgets.rule();
+}
+
+fn lineRoom() f32 {
+    const right = zgui.getCursorScreenPos()[0] + zgui.getContentRegionAvail()[0];
+    return right - zgui.getItemRectMax()[0];
+}
+
+fn headerFits(room: f32, gap: f32, text_w: f32, count_w: ?f32) bool {
+    const extra = if (count_w) |w| style.space_sm + w else 0;
+    return gap + text_w + extra <= room;
+}
+
+test "picker headers reserve the match count and both gaps before staying on one line" {
+    const need = style.space_md + 110 + style.space_sm + 72;
+    try std.testing.expect(headerFits(need, style.space_md, 110, 72));
+    try std.testing.expect(!headerFits(need - 1, style.space_md, 110, 72));
+    try std.testing.expect(headerFits(need - 1, style.space_md, 110, null));
+    try std.testing.expect(!headerFits(600, style.space_sm, 640, null));
+}
+
+/// Keep the filter and count together if they fit on a fresh line. Browser
+/// search only moves the cursor, so it has no match count.
+pub fn searchLabel(filter: []const u8, count: ?usize, beside_title: bool) void {
+    const prefix: []const u8 = if (count != null) "/" else "search: ";
+    var buf: [32]u8 = undefined;
+    const matches = if (count) |n| std.fmt.bufPrint(&buf, "{d} match{s}", .{ n, if (n == 1) "" else "es" }) catch unreachable else "";
+    const count_w = if (count != null) zgui.calcTextSize(matches, .{})[0] else null;
+    const text_w = zgui.calcTextSize(prefix, .{})[0] + zgui.calcTextSize(filter, .{})[0];
+    if (headerFits(lineRoom(), style.space_md, text_w, count_w)) {
+        if (beside_title) widgets.besideTitle(style.space_md) else zgui.sameLine(.{ .spacing = style.space_md });
+    }
+    zgui.textColored(theme.focus, "{s}{s}", .{ prefix, filter });
+    if (count_w) |w| {
+        if (headerFits(lineRoom(), style.space_sm, w, null)) zgui.sameLine(.{ .spacing = style.space_sm });
+        zgui.textColored(theme.fg2, "{s}", .{matches});
+    }
 }
 
 /// The "nothing here" line the picker overlays share, worded like the TUI's
@@ -138,10 +171,12 @@ pub fn header(accent: [4]f32, title: []const u8, target: []const u8, subtitle: [
 /// otherwise the list says what it is missing. `pub` so the param picker and
 /// the file browser fall back the same way.
 pub fn emptyRow(hidden_by_filter: bool, filter: []const u8, empty_label: []const u8) void {
+    zgui.pushTextWrapPos(0);
+    defer zgui.popTextWrapPos();
     if (hidden_by_filter) {
-        zgui.textDisabled("no match for /{s}", .{filter});
+        zgui.textColored(theme.fg2, "no match for /{s}", .{filter});
     } else {
-        zgui.textDisabled("{s}", .{empty_label});
+        zgui.textColored(theme.fg2, "{s}", .{empty_label});
     }
 }
 
