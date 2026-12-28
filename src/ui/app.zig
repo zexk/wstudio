@@ -5216,23 +5216,9 @@ pub const App = struct {
     }
 
     fn warnMissingBanks(self: *App, prefix: []const u8) void {
-        const library = ws.dsp.builtin_library;
-        var missing = std.EnumSet(library.Id).initEmpty();
-        for (self.session.racks.items) |rack| switch (rack.instrument) {
-            .soundfont, .acoustic => |*sf| if (sf.font == null) {
-                if (sf.builtin) |id| missing.insert(id);
-            },
-            else => {},
-        };
-        if (missing.count() == 0) return;
-        var buf: [library.id_names.len]u8 = undefined;
-        var names = std.Io.Writer.fixed(&buf);
-        var it = missing.iterator();
-        while (it.next()) |id| {
-            if (names.end > 0) names.writeByte(',') catch unreachable;
-            names.writeAll(@tagName(id)) catch unreachable;
-        }
-        self.setStatus("{s}missing acoustic banks: {s}", .{ prefix, names.buffered() });
+        var buf: [ws.dsp.builtin_library.id_names.len]u8 = undefined;
+        const names = self.session.missingBankNames(&buf);
+        if (names.len > 0) self.setStatus("{s}missing acoustic banks: {s}", .{ prefix, names });
     }
 
     pub fn installPreparedReload(self: *App, prepared: PreparedReload) void {

@@ -22,6 +22,7 @@ const Note = pattern_mod.Note;
 const DrumMachine = @import("dsp/drum_sampler.zig").DrumMachine;
 const drum_kit = @import("dsp/drum_kit.zig");
 const Slicer = @import("dsp/slicer.zig").Slicer;
+const builtin_library = @import("dsp/builtin_library.zig");
 const SoundfontPlayer = @import("dsp/soundfont_player.zig").SoundfontPlayer;
 const Compressor = @import("dsp/compressor.zig").Compressor;
 const sidechain_node_count: usize = @as(usize, engine_mod.max_tracks) + engine_mod.max_groups + 1;
@@ -155,6 +156,24 @@ pub const Session = struct {
             self.fx.deinit(allocator);
         }
     };
+
+    /// Missing bundled banks in stable order, once per bank across all tracks.
+    pub fn missingBankNames(self: *const Session, buf: *[builtin_library.id_names.len]u8) []const u8 {
+        var missing = std.EnumSet(builtin_library.Id).initEmpty();
+        for (self.racks.items) |rack| switch (rack.instrument) {
+            .soundfont, .acoustic => |*sf| if (sf.font == null) {
+                if (sf.builtin) |id| missing.insert(id);
+            },
+            else => {},
+        };
+        var names = std.Io.Writer.fixed(buf);
+        var it = missing.iterator();
+        while (it.next()) |id| {
+            if (names.end > 0) names.writeByte(',') catch unreachable;
+            names.writeAll(@tagName(id)) catch unreachable;
+        }
+        return names.buffered();
+    }
 
     /// Build the default session: a single blank track. Instruments are added
     /// per-track via `setInstrument`; `demos/night-ferry.wsj` is a finished
