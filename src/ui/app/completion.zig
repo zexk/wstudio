@@ -188,8 +188,17 @@ pub fn completeArgument(self: *App, buf: []const u8, name_end: usize, direction:
     } else if (std.mem.eql(u8, name, "comp")) {
         self.cycleCompletion(name_end + 1, arg, .comp_take, &.{ "1", "2", "3", "4", "5", "6", "7", "8" }, direction);
     } else if (std.mem.eql(u8, name, "scale") or std.mem.eql(u8, name, "snap-scale")) {
-        // First token can be "off", a root pitch class, or a scale-type
-        // name (cmdScale accepts either order) - offer all three sets.
+        // A root followed by a space narrows the next token to scale types.
+        const first = std.mem.trimStart(u8, arg, " ");
+        if (std.mem.indexOfScalar(u8, first, ' ')) |sp| {
+            if (ws.theory.parsePitchClass(first[0..sp]) == null) return;
+            const rest = std.mem.trimStart(u8, first[sp..], " ");
+            const kinds = std.meta.tags(ws.theory.ScaleType);
+            for (kinds, 0..) |kind, i| name_buf[i] = kind.label();
+            self.cycleCompletion(buf.len - rest.len, rest, .scale, name_buf[0..kinds.len], direction);
+            return;
+        }
+        // The first token can be off, a root pitch class, or a scale type.
         // `:snap-scale` parses its args through cmdScale, so it completes
         // the same way, minus "off" (there's nothing to snap to).
         var n: usize = 0;
@@ -205,7 +214,7 @@ pub fn completeArgument(self: *App, buf: []const u8, name_end: usize, direction:
             name_buf[n] = t.label();
             n += 1;
         }
-        self.cycleCompletion(name_end + 1, arg, .scale, name_buf[0..n], direction);
+        self.cycleCompletion(buf.len - first.len, first, .scale, name_buf[0..n], direction);
     } else if (std.mem.eql(u8, name, "colorscheme") or std.mem.eql(u8, name, "colo")) {
         // TUI also offers "none" (turns the terminal-palette theme back
         // off); the GUI panel skin has no such state.

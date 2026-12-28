@@ -1236,6 +1236,18 @@ test "completion audit offers piano commands on hosted instruments" {
     }
 }
 
+test "completion audit offers scale types after a root" {
+    var app = try testApp();
+    defer app.deinit();
+    typeKeys(&app, ":scale C dor");
+    app.handleKey(.tab, 0);
+    try std.testing.expectEqualStrings("scale C dorian ", app.modal.cmd_buf[0..app.modal.cmd_len]);
+    app.handleKey(.escape, 0);
+    typeKeys(&app, ":snap-scale   F#  dor");
+    app.handleKey(.tab, 0);
+    try std.testing.expectEqualStrings("snap-scale   F#  dorian ", app.modal.cmd_buf[0..app.modal.cmd_len]);
+}
+
 test ":export-midi protects project and failed-write destinations" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
