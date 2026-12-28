@@ -232,24 +232,27 @@ fn drawTabbedCardSized(app: anytype, synth: *ws.dsp.PolySynth, g: synth_layout.T
                 app.core.synth_cursor = tab_section.params[0].id;
             }
         }
-        if (synth_layout.sectionGate(section)) |id| {
-            const header_w = zgui.getContentRegionAvail()[0];
-            const tabs_w = zgui.getItemRectMax()[0] - zgui.getCursorScreenPos()[0];
-            const gate_w = widgets.knobCellW();
-            if (gateSpacing(header_w, tabs_w, gate_w)) |gap| zgui.sameLine(.{ .spacing = gap });
-            const on = !synth_layout.sectionOff(section, synth);
-            if (widgets.segmentedBox("##synth-tab-gate", &.{ "off", "on" }, @intFromBool(on), theme.focus, app.core.synth_cursor == id, gate_w, 0) != null)
-                nudgeParam(app, id, 'h');
-        }
+        drawSectionGate(app, synth, section);
         drawSectionBody(app, synth, section);
         if (content_h) |h| h.* = widgets.cardContentHeight();
     }
     widgets.endCard();
 }
 
+fn drawSectionGate(app: anytype, synth: *ws.dsp.PolySynth, section: synth_layout.SectionDef) void {
+    const id = synth_layout.sectionGate(section) orelse return;
+    const header_w = zgui.getContentRegionAvail()[0];
+    const label_w = zgui.getItemRectMax()[0] - zgui.getCursorScreenPos()[0];
+    const gate_w = widgets.knobCellW();
+    if (gateSpacing(header_w, label_w, gate_w)) |gap| zgui.sameLine(.{ .spacing = gap });
+    const on = !synth_layout.sectionOff(section, synth);
+    if (widgets.segmentedBox("##synth-gate", &.{ "off", "on" }, @intFromBool(on), instrument_accent.*, app.core.synth_cursor == id, gate_w, 0) != null)
+        nudgeParam(app, id, 'h');
+}
+
 /// Keep the switch on its own line when the tabs need the full header.
-fn gateSpacing(available: f32, tabs_w: f32, gate_w: f32) ?f32 {
-    const gap = available - tabs_w - gate_w;
+fn gateSpacing(available: f32, label_w: f32, gate_w: f32) ?f32 {
+    const gap = available - label_w - gate_w;
     return if (gap >= gui_style.space_sm) gap else null;
 }
 
@@ -259,7 +262,7 @@ test "synth tab gates fit beside the tabs or wrap clear of them" {
     try std.testing.expectEqual(@as(?f32, null), gateSpacing(287, 192, 88));
 }
 
-test "synth tab switches edit the enabled parameter of the displayed module" {
+test "synth tab and ARP switches edit the enabled parameter of the displayed module" {
     var app: @import("../app.zig").App = .{ .core = try @import("../../ui/app.zig").App.init(std.testing.allocator, std.testing.io) };
     defer app.deinit();
     try app.core.session.setInstrument(0, .poly_synth);
@@ -267,7 +270,7 @@ test "synth tab switches edit the enabled parameter of the displayed module" {
     const synth = &app.core.session.racks.items[0].instrument.poly_synth;
     var block: [64]ws.types.Sample = undefined;
     app.core.session.engine.process(&block);
-    for ([_]u16{ 6, 50, 45 }) |id| {
+    for ([_]u16{ 6, 50, 45, 116 }) |id| {
         const section = synth_layout.mainSectionOf(id).?.*;
         const was_off = synth_layout.sectionOff(section, synth);
         nudgeParam(&app, synth_layout.sectionGate(section).?, 'h');
@@ -323,19 +326,8 @@ fn drawCardSized(
 }
 
 fn drawSectionCard(app: anytype, synth: *ws.dsp.PolySynth, section: synth_layout.SectionDef) void {
-    const accent = instrument_accent.*;
-    const gate = synth_layout.sectionGate(section);
-    if (gate) |id| {
-        var gate_buf: [32]u8 = undefined;
-        const gate_id = std.fmt.bufPrintZ(&gate_buf, "synth-gate-{d}", .{id}) catch "synth-gate";
-        const on = (synth.paramValue(id) orelse 0) >= 0.5;
-        if (widgets.sectionTitleGate(section.title, accent, .{ .id = gate_id, .on = on, .focused = app.core.synth_cursor == id })) {
-            nudgeParam(app, id, 'h');
-        }
-    } else {
-        widgets.sectionTitle(section.title, accent);
-    }
-
+    widgets.sectionTitle(section.title, instrument_accent.*);
+    drawSectionGate(app, synth, section);
     drawSectionBody(app, synth, section);
 }
 
