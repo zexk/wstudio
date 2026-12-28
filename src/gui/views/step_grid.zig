@@ -30,9 +30,8 @@ test "step grid gutter mouse bindings select audition and edit rows" {
 const min_row_h: f32 = 32;
 const min_cell_w: f32 = 18;
 const ruler_h: f32 = 27;
-/// Height `draw` needs for one bank of rows, with its snap controls and the
-/// section title above them.
-pub const bank_h: f32 = min_row_h * shared_step_grid.rows_per_bank + ruler_h + 80;
+/// One full bank of rows and its ruler, without the toolbar.
+pub const bank_h: f32 = min_row_h * shared_step_grid.rows_per_bank + ruler_h;
 
 const CellRange = struct { first: usize, count: usize };
 

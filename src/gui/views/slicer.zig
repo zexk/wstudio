@@ -10,6 +10,19 @@ const commands = @import("../../ui/commands.zig");
 
 const theme = &style.palette;
 
+fn overviewHeight(available_h: f32, frame_h: f32, spacing: f32) f32 {
+    // Two frames (title and toolbar), three item gaps, and one spacer on
+    // either side of the overview. The grid needs a full bank of rows.
+    const spare = available_h - step_grid.bank_h - 2 * frame_h - 5 * spacing;
+    return if (spare < 40) 0 else @min(spare, 96);
+}
+
+test "GUI slicer fits the overview above a whole bank of grid rows" {
+    try std.testing.expectEqual(57, overviewHeight(430, 25, 8));
+    try std.testing.expectEqual(96, overviewHeight(530, 25, 8));
+    try std.testing.expectEqual(0, overviewHeight(430, 36, 8));
+}
+
 pub fn draw(app: anytype) void {
     const track = app.core.slicer_track;
     if (track >= app.core.session.racks.items.len) return;
@@ -26,11 +39,10 @@ pub fn draw(app: anytype) void {
         return;
     }
     drawSliceState(app, slicer);
-    // Only the height the grid can spare: one bank of rows comes first.
-    const spare = zgui.getContentRegionAvail()[1] - step_grid.bank_h;
-    if (spare >= 40) {
+    const overview_h = overviewHeight(zgui.getContentRegionAvail()[1], zgui.getFrameHeight(), zgui.getStyle().item_spacing[1]);
+    if (overview_h > 0) {
         zgui.spacing();
-        sampler_view.drawSliceOverview(app, slicer, @min(spare, 96));
+        sampler_view.drawSliceOverview(app, slicer, overview_h);
     }
     zgui.spacing();
     widgets.sectionTitle("SLICE SEQUENCE", theme.focus);
