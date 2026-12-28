@@ -1117,9 +1117,9 @@ fn newPhrase(app: *App) void {
 fn setLoopStart(app: *App) void {
     const p = &app.session.project;
     p.loop_start_bar = p.barAtTick(cursorTick(app)).bar;
-    if (p.loop_end_bar > p.loop_start_bar) {
+    p.loop_enabled = p.loop_end_bar > p.loop_start_bar;
+    if (p.loop_enabled) {
         app.arr_loop_start_pending = false;
-        p.loop_enabled = true;
         app.setStatus("loop: bars {d}–{d}", .{ p.loop_start_bar + 1, p.loop_end_bar });
     } else {
         app.arr_loop_start_pending = true;
@@ -1133,9 +1133,9 @@ fn setLoopStart(app: *App) void {
 fn setLoopEnd(app: *App) void {
     const p = &app.session.project;
     p.loop_end_bar = p.barAtTick(cursorTick(app)).bar + 1;
-    if (p.loop_end_bar > p.loop_start_bar) {
+    p.loop_enabled = p.loop_end_bar > p.loop_start_bar;
+    if (p.loop_enabled) {
         app.arr_loop_start_pending = false;
-        p.loop_enabled = true;
         app.setStatus("loop: bars {d}–{d}", .{ p.loop_start_bar + 1, p.loop_end_bar });
     } else {
         app.setStatus("loop end: bar {d} - ( sets the start", .{p.loop_end_bar});

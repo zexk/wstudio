@@ -9802,6 +9802,26 @@ test "\".\" is a no-op with nothing to repeat, or after switching to a different
     try std.testing.expectEqual(before, pp.note_count); // no-op, not a stray delete
 }
 
+test "A/B loop survives reopening with the start past the end" {
+    var app = try arrangementApp();
+    defer app.deinit();
+    app.session.setSongMode(true);
+    app.arr_cursor_bar = 4;
+    typeKeys(&app, ")");
+    try std.testing.expect(app.session.project.loop_enabled);
+    app.arr_cursor_bar = 12;
+    typeKeys(&app, "(");
+    try expectReopen(&app);
+    try std.testing.expect(!app.session.project.loop_enabled);
+    try std.testing.expect(app.arr_loop_start_pending);
+    typeKeys(&app, ")");
+    try std.testing.expect(app.session.project.loop_enabled);
+    app.arr_cursor_bar = 0;
+    typeKeys(&app, ")");
+    try expectReopen(&app);
+    try std.testing.expect(!app.session.project.loop_enabled);
+}
+
 test "A/B loop: ( ) b arm the region and the transport wraps inside it" {
     var app = try arrangementApp();
     defer app.deinit();
