@@ -19,7 +19,13 @@ const commands = @import("../../ui/commands.zig");
 const color = gui_style.color;
 const theme = &gui_style.palette;
 
-pub const ClipSelection = struct { track: usize, clip: usize, start_tick: u32, rack: *ws.Rack };
+pub const ClipSelection = struct {
+    track: usize,
+    clip: usize,
+    start_tick: u32,
+    layer: u8 = 0,
+    rack: *ws.Rack,
+};
 /// `copy` is decided when the drag starts, not when it ends: holding the
 /// modifier is what turns a move into a duplicate, and releasing it midway
 /// through a drag should not silently change what the gesture does.
@@ -38,7 +44,7 @@ fn clipSelectionValid(session: *const ws.Session, selection: ClipSelection) bool
     const arrangement = &session.arrangement;
     if (selection.track >= arrangement.lanes.items.len) return false;
     const clips = arrangement.lanes.items[selection.track].clips.items;
-    return selection.clip < clips.len and clips[selection.clip].start_tick == selection.start_tick;
+    return selection.clip < clips.len and clips[selection.clip].start_tick == selection.start_tick and clips[selection.clip].layer == selection.layer;
 }
 
 /// Width of a fade ramp on a clip `clip_w` pixels wide. Fades are counted in
@@ -697,7 +703,7 @@ fn drawTimeline(app: anytype, ruler_h: f32, tempo_h: f32, map_h: f32) void {
             // clip in list order is the BOTTOM of a stack (see clipIndexAt).
             if (app.core.session.arrangement.lanes.items[ti].clipIndexAt(tick)) |ci| {
                 const clip = app.core.session.arrangement.lanes.items[ti].clips.items[ci];
-                app.arrangement_clip = .{ .track = ti, .clip = ci, .start_tick = clip.start_tick, .rack = app.core.session.racks.items[ti] };
+                app.arrangement_clip = .{ .track = ti, .clip = ci, .start_tick = clip.start_tick, .layer = clip.layer, .rack = app.core.session.racks.items[ti] };
                 app.arrangement_drag = .{
                     .selection = app.arrangement_clip.?,
                     .target_tick = clip.start_tick,
@@ -716,7 +722,7 @@ fn drawTimeline(app: anytype, ruler_h: f32, tempo_h: f32, map_h: f32) void {
                 const clip = app.core.session.arrangement.lanes.items[ti].clips.items[ci];
                 app.core.cursor = ti;
                 app.core.arr_cursor_bar = tick / app.core.arr_grid.ticks();
-                app.arrangement_clip = .{ .track = ti, .clip = ci, .start_tick = clip.start_tick, .rack = app.core.session.racks.items[ti] };
+                app.arrangement_clip = .{ .track = ti, .clip = ci, .start_tick = clip.start_tick, .layer = clip.layer, .rack = app.core.session.racks.items[ti] };
                 zgui.openPopup("clip-context", .{});
             }
         }
@@ -827,12 +833,19 @@ fn finishClipCopy(app: anytype, drag: ClipDrag) void {
         return;
     };
     if (app.core.session.song_mode) app.core.session.rebuildSongData();
-    app.core.dirty = true;
-    app.core.cursor = drag.selection.track;
-    app.core.arr_cursor_bar = copy.start_tick / app.core.arr_grid.ticks();
+    followClip(app, drag.selection, copy.start_tick);
+}
+
+// Moving or copying a clip can change its slot. A different layer can
+// begin at exactly the same tick, so both coordinates have to match.
+fn followClip(app: anytype, selection: ClipSelection, start: u32) void {
+    const lane = &app.core.session.arrangement.lanes.items[selection.track];
+    app.core.cursor = selection.track;
+    app.core.arr_cursor_bar = start / app.core.arr_grid.ticks();
+    app.arrangement_clip = null;
     for (lane.clips.items, 0..) |clip, index| {
-        if (clip.start_tick != copy.start_tick) continue;
-        app.arrangement_clip = .{ .track = drag.selection.track, .clip = index, .start_tick = clip.start_tick, .rack = drag.selection.rack };
+        if (clip.start_tick != start or clip.layer != selection.layer) continue;
+        app.arrangement_clip = .{ .track = selection.track, .clip = index, .start_tick = start, .layer = selection.layer, .rack = selection.rack };
         return;
     }
 }
@@ -843,16 +856,28 @@ fn finishClipDrag(app: anytype, drag: ClipDrag) void {
     const from = drag.selection.start_tick / grid;
     const to = drag.target_tick / grid;
     if (from == to) return;
-    app.core.cursor = drag.selection.track;
-    app.core.arr_cursor_bar = from;
-    app.core.modal.count = if (to > from) to - from else from - to;
-    app.core.handleKey(.{ .char = if (to > from) '>' else '<' }, std.Io.Timestamp.now(app.core.io, .awake).nanoseconds);
-    const lane = app.core.session.arrangement.lanes.items[drag.selection.track];
-    for (lane.clips.items, 0..) |clip, index| {
-        if (clip.start_tick != drag.target_tick) continue;
-        app.arrangement_clip = .{ .track = drag.selection.track, .clip = index, .start_tick = clip.start_tick, .rack = drag.selection.rack };
+    moveSelectedClip(app, drag.selection, @as(i64, to) - from);
+}
+
+fn moveSelectedClip(app: anytype, selection: ClipSelection, delta: i64) void {
+    // The grid cell at the start of a drag can belong to a different
+    // clip. Move the slot the mouse grabbed, including its sub-grid offset.
+    const lane = &app.core.session.arrangement.lanes.items[selection.track];
+    const clip = &lane.clips.items[selection.clip];
+    const tick = @as(i64, clip.start_tick) + delta * app.core.arr_grid.ticks();
+    const start: u32 = @intCast(std.math.clamp(tick, 0, std.math.maxInt(u32) - clip.length_ticks));
+    if (start == clip.start_tick) return;
+    history.recordLane(&app.core, @intCast(selection.track));
+    clip.start_tick = start;
+    lane.reseat(app.core.allocator, selection.clip) catch {
+        app.arrangement_clip = null;
+        app.core.setStatus("move failed (out of memory)", .{});
         return;
-    }
+    };
+    app.core.last_edit = .{ .arr_move_clip = .{ .delta = std.math.lossyCast(i32, delta) } };
+    followClip(app, selection, start);
+    if (app.core.session.song_mode) app.core.session.rebuildSongData();
+    app.core.setStatus("clip → bar {d}", .{app.core.session.project.barAtTick(start).bar + 1});
 }
 
 test "clip selection rejects a replacement track at the same coordinates" {
@@ -1042,8 +1067,30 @@ fn applyInspectorAction(app: anytype, selection: ClipSelection, key: u8) void {
     const cursor_tick = app.core.arr_cursor_bar *| app.core.arr_grid.ticks();
     const lane = &app.core.session.arrangement.lanes.items[selection.track];
     if (lane.clipIndexAt(cursor_tick)) |index| {
-        app.arrangement_clip = .{ .track = selection.track, .clip = index, .start_tick = lane.clips.items[index].start_tick, .rack = selection.rack };
+        app.arrangement_clip = .{ .track = selection.track, .clip = index, .start_tick = lane.clips.items[index].start_tick, .layer = lane.clips.items[index].layer, .rack = selection.rack };
         return;
     }
     app.arrangement_clip = null;
+}
+
+test "arrangement drag moves the grabbed layer even when another covers its start" {
+    const allocator = std.testing.allocator;
+    var app: @import("../app.zig").App = .{ .core = try @import("../../ui/app.zig").App.init(allocator, std.testing.io) };
+    defer app.deinit();
+    app.core.view = .arrangement;
+    const lane = &app.core.session.arrangement.lanes.items[0];
+    var upper = try ws.Clip.initMelodic(allocator, 0, 256, &.{}, 1.0);
+    upper.layer = 1;
+    try lane.place(allocator, upper);
+    try lane.place(allocator, try ws.Clip.initMelodic(allocator, 128, 384, &.{}, 1.0));
+    const selection: ClipSelection = .{ .track = 0, .clip = 1, .start_tick = 128, .rack = app.core.session.racks.items[0] };
+    app.arrangement_clip = selection;
+    finishClipDrag(&app, .{ .selection = selection, .target_tick = 192, .grab_offset_tick = 224 });
+    try std.testing.expect(lane.clipStartingAt(0, 1) != null);
+    try std.testing.expect(lane.clipStartingAt(192, 0) != null);
+    try std.testing.expectEqual(192, app.arrangement_clip.?.start_tick);
+    history.doUndo(&app.core);
+    try std.testing.expect(lane.clipStartingAt(128, 0) != null);
+    history.doRedo(&app.core);
+    try std.testing.expect(lane.clipStartingAt(192, 0) != null);
 }
