@@ -214,10 +214,44 @@ fn labelTops(origin_y: f32, height: f32) struct { name: f32, detail: f32 } {
     return .{ .name = top, .detail = top + line + 2 };
 }
 
-fn drawDetail(draw_list: zgui.DrawList, pos: [2]f32, comptime fmt: []const u8, args: anytype) void {
-    gui_style.pushFont(.caption);
-    defer gui_style.popFont();
-    draw_list.addText(pos, color(theme.fg2), fmt, args);
+fn textWidth(text: []const u8) f32 {
+    return zgui.calcTextSize(text, .{})[0];
+}
+
+/// Fit names in the current font, keeping whole UTF-8 characters.
+pub fn fitLabel(text: []const u8, width: f32, buf: []u8) []const u8 {
+    return fitMeasured(text, width, buf, textWidth);
+}
+
+fn fitMeasured(text: []const u8, width: f32, buf: []u8, comptime measure: fn ([]const u8) f32) []const u8 {
+    if (text.len <= buf.len and measure(text) <= width) return text;
+    const ellipsis = "…";
+    const room = width - measure(ellipsis);
+    if (room < 0 or buf.len < ellipsis.len) return "";
+    var len: usize = 0;
+    var limit: usize = @min(text.len, buf.len - ellipsis.len);
+    while (len < limit) {
+        const mid = (len + limit + 1) / 2;
+        var end = mid;
+        while (end < text.len and text[end] & 0xc0 == 0x80) end += 1;
+        if (end <= limit and measure(text[0..end]) <= room) len = end else limit = mid - 1;
+    }
+    @memcpy(buf[0..len], text[0..len]);
+    @memcpy(buf[len..][0..ellipsis.len], ellipsis);
+    return buf[0 .. len + ellipsis.len];
+}
+
+test "mixer labels keep whole characters at width and buffer limits" {
+    const measure = struct {
+        fn f(text: []const u8) f32 {
+            return @floatFromInt(std.unicode.utf8CountCodepoints(text) catch unreachable);
+        }
+    }.f;
+    var buf: [16]u8 = undefined;
+    try std.testing.expectEqualStrings("démo", fitMeasured("démo", 4, &buf, measure));
+    try std.testing.expectEqualStrings("dé…", fitMeasured("démo", 3, &buf, measure));
+    try std.testing.expectEqualStrings("d…", fitMeasured("démo long", 9, buf[0..5], measure));
+    try std.testing.expectEqualStrings("", fitMeasured("démo", 0, &buf, measure));
 }
 
 const chip_h: f32 = 20;
@@ -381,32 +415,24 @@ fn drawMixerRow(app: anytype, track_index: u16, display_row: usize, height: f32)
     const draw_list = chrome.draw;
     const origin = chrome.origin;
     const width = chrome.width;
-    const selected = chrome.selected;
-    const row_fg = if (selected) theme.fg0 else theme.fg1;
-    const row_muted = theme.fg3;
 
     drawSideStrip(draw_list, origin, height, accent, "{d:0>2}", .{track_index + 1});
 
     const grouped = if (track.group) |group| group < ws.engine.max_groups and app.core.session.groups[group] != null else false;
     const text_x = origin[0] + strip_w + gui_style.space_md + @as(f32, if (grouped) gui_style.space_md else 0);
     const rack_label: []const u8 = if (std.meta.activeTag(rack.instrument) == .empty) "-- empty --" else rack.label;
-    const label_y = labelTops(origin[1], height);
-    draw_list.addText(.{ text_x, label_y.name }, color(row_fg), "{s}", .{track.name});
-    drawDetail(draw_list, .{ text_x, label_y.detail }, "{s}", .{rack_label});
-
     const block_x0 = drawInfoBlockBg(draw_list, origin, width, height);
-    drawFxChips(draw_list, &rack.fx, text_x + 160, chipTop(origin[1], height), block_x0 - gui_style.space_md);
-
-    // Aux-send count - same quiet "only shown when non-default" convention
-    // the TUI track row's own indicator uses (see tui/views/tracks.zig).
-    // Set with `:track-send` (shared command console, same as `:track-group`).
-    {
-        var send_count: usize = 0;
-        for (track.sends) |s| if (s != null) {
-            send_count += 1;
-        };
-        if (send_count > 0) draw_list.addText(.{ block_x0 - 24, chipTop(origin[1], height) + 2 }, color(row_muted), "\u{2192}{d}", .{send_count});
+    var send_count: usize = 0;
+    for (track.sends) |s| send_count += @intFromBool(s != null);
+    var right = block_x0 - gui_style.space_md;
+    if (send_count > 0) {
+        var buf: [12]u8 = undefined;
+        const sends = std.fmt.bufPrint(&buf, "\u{2192}{d}", .{send_count}) catch unreachable;
+        const x = block_x0 - gui_style.space_sm - textWidth(sends);
+        draw_list.addText(.{ x, chipTop(origin[1], height) + 2 }, color(theme.fg2), "{s}", .{sends});
+        right = x - gui_style.space_sm;
     }
+    drawRowLabels(chrome, height, text_x, right, track.name, rack_label, &rack.fx);
     const center_y = origin[1] + (height - 2) / 2;
     const controls_h = @max(badge_h, zgui.getFrameHeight());
     const stack = stackTops(center_y, height, controls_h, 2 * meter_bar_h + meter_gap);
@@ -495,7 +521,6 @@ fn drawGroupRow(app: anytype, group_index: u8, display_row: usize, height: f32) 
     const draw_list = chrome.draw;
     const origin = chrome.origin;
     const width = chrome.width;
-    const selected = chrome.selected;
     const accent = theme.routing;
 
     drawSideStrip(draw_list, origin, height, accent, "{s}", .{if (group.folded) icons.fold_closed else icons.fold_open});
@@ -505,12 +530,12 @@ fn drawGroupRow(app: anytype, group_index: u8, display_row: usize, height: f32) 
         member_count += 1;
     };
     const text_x = origin[0] + strip_w + gui_style.space_md;
-    const label_y = labelTops(origin[1], height);
-    draw_list.addText(.{ text_x, label_y.name }, color(if (selected) theme.fg0 else theme.fg1), "{d:0>2}  {s}", .{ group_index + 1, group.name });
-    drawDetail(draw_list, .{ text_x, label_y.detail }, "group \u{00b7} {d} track{s}", .{ member_count, if (member_count == 1) "" else "s" });
-
     const block_x0 = drawInfoBlockBg(draw_list, origin, width, height);
-    drawFxChips(draw_list, &group.fx, text_x + 160, chipTop(origin[1], height), block_x0 - gui_style.space_md);
+    var name_buf: [512]u8 = undefined;
+    var detail_buf: [32]u8 = undefined;
+    const name = std.fmt.bufPrint(&name_buf, "{d:0>2}  {s}", .{ group_index + 1, group.name }) catch group.name;
+    const detail = std.fmt.bufPrint(&detail_buf, "group \u{00b7} {d} track{s}", .{ member_count, if (member_count == 1) "" else "s" }) catch unreachable;
+    drawRowLabels(chrome, height, text_x, block_x0 - gui_style.space_md, name, detail, &group.fx);
     const center_y = origin[1] + (height - 2) / 2;
     const controls_h = @max(badge_h, zgui.getFrameHeight());
     const stack = stackTops(center_y, height, controls_h, 2 * meter_bar_h + meter_gap);
@@ -564,18 +589,13 @@ fn drawMasterRow(app: anytype, height: f32) void {
     const draw_list = chrome.draw;
     const origin = chrome.origin;
     const width = chrome.width;
-    const selected = chrome.selected;
     const accent = theme.audio;
 
     drawSideStrip(draw_list, origin, height, accent, icons.master, .{});
 
     const text_x = origin[0] + strip_w + gui_style.space_md;
-    const label_y = labelTops(origin[1], height);
-    draw_list.addText(.{ text_x, label_y.name }, color(if (selected) theme.fg0 else theme.fg1), "MASTER", .{});
-    drawDetail(draw_list, .{ text_x, label_y.detail }, "bus", .{});
-
     const block_x0 = drawInfoBlockBg(draw_list, origin, width, height);
-    drawFxChips(draw_list, &app.core.session.master_fx, text_x + 160, chipTop(origin[1], height), block_x0 - gui_style.space_md);
+    drawRowLabels(chrome, height, text_x, block_x0 - gui_style.space_md, "MASTER", "bus", &app.core.session.master_fx);
     const center_y = origin[1] + (height - 2) / 2;
     // Master's bars are one px fatter than a track's; same centered stack.
     const master_meter_h: f32 = 2 * 5 + 3;
@@ -674,18 +694,71 @@ fn drawTrackBadgeToggle(draw_list: zgui.DrawList, id: [:0]const u8, x: f32, y: f
     return activated;
 }
 
-fn drawFxChips(draw_list: zgui.DrawList, fx: *const ws.Fx, start_x: f32, y: f32, max_x: f32) void {
-    var x = start_x;
-    for (fx.units.items, 0..) |unit, index| {
-        if (index == 4) {
-            draw_list.addText(.{ x, y + 2 }, color(theme.fg3), "+{d}", .{fx.units.items.len - index});
-            break;
-        }
+fn rowLabelLayout(left: f32, right: f32, text_w: f32, fx_w: f32) struct { width: f32, fx: f32 } {
+    // Keep the usual FX column until a longer label needs the spare room.
+    const gap = gui_style.space_md;
+    const fx = @max(left + 160, @min(left + text_w + gap, right - fx_w));
+    const end = if (fx_w == 0) right else @min(right, fx - gap);
+    return .{ .width = @max(0, end - left), .fx = fx };
+}
+
+test "mixer labels share spare space with FX and stop before sends" {
+    try std.testing.expectEqual(224, rowLabelLayout(64, 652, 93, 180).fx);
+    try std.testing.expectEqual(380, rowLabelLayout(64, 652, 300, 180).fx);
+    const long = rowLabelLayout(80, 652, 840, 240);
+    try std.testing.expectEqual(652, long.fx + 240);
+    try std.testing.expectEqual(long.fx, 80 + long.width + gui_style.space_md);
+    try std.testing.expectEqual(572, rowLabelLayout(80, 652, 840, 0).width);
+}
+
+fn drawRowLabels(chrome: RowChrome, height: f32, left: f32, right: f32, name: []const u8, detail: []const u8, fx: *const ws.Fx) void {
+    const draw_list = chrome.draw;
+    const top = labelTops(chrome.origin[1], height);
+    const y = chipTop(chrome.origin[1], height);
+    const units = fx.units.items;
+    var widths: [4]f32 = undefined;
+    const shown = units[0..@min(units.len, widths.len)];
+    var fx_w: f32 = 0;
+    for (shown, 0..) |unit, i| {
+        widths[i] = textWidth(spectrum_ed.stripLabel(unit.kind())) + 2 * gui_style.space_sm;
+        if (i > 0) fx_w += gui_style.space_xs;
+        fx_w += widths[i];
+    }
+    var count_buf: [24]u8 = undefined;
+    const more = if (units.len > shown.len) std.fmt.bufPrint(&count_buf, "+{d}", .{units.len - shown.len}) catch unreachable else "";
+    if (more.len > 0) fx_w += gui_style.space_xs + textWidth(more);
+
+    const name_w = textWidth(name);
+    gui_style.pushFont(.caption);
+    const layout = rowLabelLayout(left, right, @max(name_w, textWidth(detail)), fx_w);
+    var buf: [512]u8 = undefined;
+    const caption = fitLabel(detail, layout.width, &buf);
+    draw_list.addText(.{ left, top.detail }, color(theme.fg2), "{s}", .{caption});
+    gui_style.popFont();
+    const fitted_name = fitLabel(name, layout.width, &buf);
+    draw_list.addText(.{ left, top.name }, color(if (chrome.selected) theme.fg0 else theme.fg1), "{s}", .{fitted_name});
+    const mouse = zgui.getMousePos();
+    if (mouse[0] >= left and mouse[0] < left + layout.width and zgui.isItemHovered(.{})) {
+        if (fitted_name.ptr != name.ptr or caption.ptr != detail.ptr) showLabelTooltip(name, detail);
+    }
+
+    var x = layout.fx;
+    for (shown, 0..) |unit, index| {
         const label = spectrum_ed.stripLabel(unit.kind());
-        const chip_w = zgui.calcTextSize(label, .{})[0] + 2 * gui_style.space_sm;
-        if (x + chip_w > max_x) break;
+        const chip_w = widths[index];
+        if (x + chip_w > right) return;
         draw_list.addRectFilled(.{ .pmin = .{ x, y }, .pmax = .{ x + chip_w, y + chip_h }, .col = color(theme.bg2), .rounding = gui_style.item_rounding });
         draw_list.addText(.{ x + gui_style.space_sm, y + 2 }, color(if (unit.bypassed) theme.fg3 else gui_style.fxKindAccent(unit.kind())), "{s}", .{label});
         x += chip_w + gui_style.space_xs;
     }
+    if (more.len > 0 and x + textWidth(more) <= right) draw_list.addText(.{ x, y + 2 }, color(theme.fg2), "{s}", .{more});
+}
+
+pub fn showLabelTooltip(name: []const u8, detail: []const u8) void {
+    if (!zgui.beginTooltip()) return;
+    defer zgui.endTooltip();
+    zgui.pushTextWrapPos(480);
+    defer zgui.popTextWrapPos();
+    zgui.textUnformatted(name);
+    zgui.textColored(theme.fg2, "{s}", .{detail});
 }
