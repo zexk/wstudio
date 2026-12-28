@@ -89,6 +89,15 @@ fn rowScrollTarget(top_y: f32, height: f32, win_top: f32, win_height: f32, pad: 
     return std.math.clamp(current + delta, 0, max);
 }
 
+test "GUI focus uses the full cell bounds once its caption is submitted" {
+    defer clearFocusRow();
+    noteFocusRow(true, 482, 42);
+    noteFocusRow(true, 482, 82);
+    noteFocusRow(false, 570, 82);
+    const row = takeFocusRow(false).?;
+    try std.testing.expectEqual(@as(f32, 14), rowScrollTarget(row.top, row.height, 76, 490, 16, 0, 500));
+}
+
 test "cursor following scrolls only when focused row leaves viewport" {
     try std.testing.expectEqual(@as(f32, 40), rowScrollTarget(130, 20, 100, 100, 10, 40, 200));
     // Row bottom 205, viewport bottom minus padding 190: scroll the 15 that

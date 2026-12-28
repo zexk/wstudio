@@ -546,8 +546,7 @@ pub fn knob(label: [:0]const u8, args: Knob) KnobResult {
     const draw_list = zgui.getWindowDrawList();
 
     _ = zgui.invisibleButton(label, .{ .w = args.diameter, .h = args.diameter });
-    // Covers the dial plus the label/value line under it in `knobCell`.
-    scroll.noteFocusRow(args.focused, cursor[1], args.diameter + zgui.getFontSize() + 6);
+    scroll.noteFocusRow(args.focused, cursor[1], args.diameter);
     const active = zgui.isItemActive();
     const hovered = zgui.isItemHovered(.{});
     if (hovered or active) zgui.setMouseCursor(.resize_ns);
@@ -699,8 +698,7 @@ pub fn stackedKnob(label_text: []const u8, id: [:0]const u8, args: Knob, cell_w:
     // as wide as its widest line, and a row of cells would creep left of
     // where the caller's flow math expects the next one.
     zgui.dummy(.{ .w = cell_w, .h = 0 });
-    zgui.popStyleVar(.{});
-    zgui.endGroup();
+    endCell(args.focused);
     return result;
 }
 
@@ -790,6 +788,13 @@ pub fn pushCellSpacing() void {
     zgui.pushStyleVar2f(.{ .idx = .item_spacing, .v = .{ zgui.getStyle().item_spacing[0], cell_line_gap } });
 }
 
+// The group includes the caption and any padding above or below a box.
+fn endCell(focused: bool) void {
+    zgui.popStyleVar(.{});
+    zgui.endGroup();
+    if (focused) scroll.noteFocusRow(true, zgui.getItemRectMin()[1], zgui.getItemRectSize()[1]);
+}
+
 /// `stackedKnob` at the standard cell width. `value_text` is passed in (not
 /// derived from `cfmt`) so it is the status bar's string.
 pub fn knobCell(label_text: []const u8, id: [:0]const u8, value_text: []const u8, args: Knob) KnobResult {
@@ -824,8 +829,7 @@ pub fn stepperCell(label_text: []const u8, id: [:0]const u8, display: []const u8
         cellName(label_text, if (focused) accent else theme.fg2, cell_w);
         zgui.dummy(.{ .w = cell_w, .h = 0 });
     }
-    zgui.popStyleVar(.{});
-    zgui.endGroup();
+    endCell(focused);
     return delta;
 }
 
@@ -840,7 +844,7 @@ pub fn stepperBox(id: [:0]const u8, display: []const u8, accent: [4]f32, focused
     if (band_pad > 0) zgui.dummy(.{ .w = cell_w, .h = pad_item });
     const origin = zgui.getCursorScreenPos();
     _ = zgui.invisibleButton(id, .{ .w = cell_w, .h = box_h });
-    scroll.noteFocusRow(focused, origin[1], box_h + zgui.getFontSize() + 6);
+    if (band == 0) scroll.noteFocusRow(focused, origin[1], box_h);
     const hovered = zgui.isItemHovered(.{});
     if (hovered) zgui.setMouseCursor(.hand);
     var delta: i8 = 0;
@@ -897,7 +901,7 @@ pub fn segmentedBox(id: [:0]const u8, names: []const []const u8, chosen: usize, 
     const pad_item = @max(0, band_pad - zgui.getStyle().item_spacing[1]);
     if (band_pad > 0) zgui.dummy(.{ .w = w, .h = pad_item });
     const origin = zgui.getCursorScreenPos();
-    scroll.noteFocusRow(focused, origin[1], box_h + zgui.getFontSize() + 6);
+    if (band == 0) scroll.noteFocusRow(focused, origin[1], box_h);
     draw_list.addRectFilled(.{ .pmin = origin, .pmax = .{ origin[0] + w, origin[1] + box_h }, .col = gui_style.color(theme.bg0), .rounding = gui_style.item_rounding });
     // Options share the box's spare room, not its width: an even split cut
     // the longer name of a pair that fits as a whole.
@@ -951,8 +955,7 @@ pub fn segmentedCell(label_text: []const u8, id: [:0]const u8, names: []const []
     const picked = segmentedBox(id, names, chosen, accent, focused, cell_w, band);
     cellName(label_text, if (focused) accent else theme.fg2, cell_w);
     zgui.dummy(.{ .w = cell_w, .h = 0 });
-    zgui.popStyleVar(.{});
-    zgui.endGroup();
+    endCell(focused);
     return picked;
 }
 
