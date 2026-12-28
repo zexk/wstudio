@@ -20,6 +20,23 @@ test "GUI audio file details wrap before the gap runs off the right edge" {
     try std.testing.expect(!inlineDetails(928, 1000, 500));
 }
 
+fn regionSamples(region: ws.Clip.AudioRegion, samples: []const f32, channel_count: u16) ?[]const f32 {
+    const channels: u64 = @max(channel_count, 1);
+    const range = audio_ed.peakSampleRange(region.source_start_frame, region.source_length_frames, samples.len / channels, channels);
+    return if (range.start == range.end) null else samples[range.start..range.end];
+}
+
+test "GUI audio distinguishes a silent region from one with no source frames" {
+    var region = ws.Clip.AudioRegion{ .source_id = 1, .source_start_frame = 1, .source_length_frames = 10 };
+    const samples = [_]f32{ 0.5, 0.5, 0, 0 };
+    try std.testing.expectEqualSlices(f32, &.{ 0, 0 }, regionSamples(region, &samples, 2).?);
+    try std.testing.expectEqual(null, regionSamples(region, &.{}, 2));
+    region.source_start_frame = 2;
+    try std.testing.expectEqual(null, regionSamples(region, &samples, 2));
+    region.source_length_frames = 0;
+    try std.testing.expectEqual(null, regionSamples(region, &samples, 1));
+}
+
 pub fn draw(app: anytype) void {
     const core = &app.core;
     if (core.audio_track >= core.session.project.tracks.items.len or core.audio_track >= core.session.arrangement.lanes.items.len) return;
@@ -38,9 +55,6 @@ pub fn draw(app: anytype) void {
     core.audio_clip = @min(core.audio_clip, clips.len - 1);
     const clip = clips[core.audio_clip];
     const region = clip.content.audio;
-    const source = core.session.project.audioSource(region.source_id) orelse return;
-    const channels: u64 = @max(source.channel_count, 1);
-    const range = audio_ed.peakSampleRange(region.source_start_frame, region.source_length_frames, source.samples.len / channels, channels);
     widgets.sectionTitle("region", theme.audio);
     zgui.sameLine(.{ .spacing = gui_style.space_md });
     zgui.textDisabled("{d}/{d}", .{ core.audio_clip + 1, clips.len });
@@ -59,7 +73,13 @@ pub fn draw(app: anytype) void {
     if (widgets.iconButton(icons.right ++ "##audio-take-next", "Next take  ]")) core.handleKey(.{ .char = ']' }, core.now_ns);
     zgui.endDisabled();
 
-    drawWaveform(app, source.samples[range.start..range.end]);
+    // Keep navigation and track actions available when another take or
+    // region is the only one with usable audio.
+    const source = core.session.project.audioSource(region.source_id) orelse
+        return drawUnavailable(core, region, "This region's audio source is missing.");
+    const samples = regionSamples(region, source.samples, source.channel_count) orelse
+        return drawUnavailable(core, region, "This region contains no audio from the source file.");
+    drawWaveform(app, samples);
 
     const seconds = @as(f64, @floatFromInt(region.source_length_frames)) / @as(f64, @floatFromInt(@max(source.sample_rate, 1)));
     const name = std.fs.path.basename(source.path);
@@ -85,10 +105,29 @@ pub fn draw(app: anytype) void {
     zgui.spacing();
     if (zgui.button("Normalize", .{})) audio_ed.normalizeSelected(core);
     zgui.sameLine(.{ .spacing = gui_style.space_sm });
+    drawActions(core, region, true);
+}
+
+fn drawUnavailable(core: anytype, region: ws.Clip.AudioRegion, reason: []const u8) void {
+    if (widgets.emptyState(.{
+        .id = "audio-unavailable",
+        .title = "AUDIO UNAVAILABLE",
+        .explanation = reason,
+        .shortcut = "i",
+        .action = "Import audio",
+        .accent = theme.audio,
+    })) core.handleKey(.{ .char = 'i' }, core.now_ns);
+    zgui.spacing();
+    drawActions(core, region, false);
+}
+
+fn drawActions(core: anytype, region: ws.Clip.AudioRegion, show_import: bool) void {
     if (zgui.button(if (region.reverse) "Play forward" else "Reverse", .{})) audio_ed.reverseSelected(core);
     zgui.sameLine(.{ .spacing = gui_style.space_sm });
-    if (zgui.button("Import audio", .{})) core.handleKey(.{ .char = 'i' }, core.now_ns);
-    zgui.sameLine(.{ .spacing = gui_style.space_sm });
+    if (show_import) {
+        if (zgui.button("Import audio", .{})) core.handleKey(.{ .char = 'i' }, core.now_ns);
+        zgui.sameLine(.{ .spacing = gui_style.space_sm });
+    }
     if (zgui.button("Track effects", .{})) core.handleKey(.{ .char = 'x' }, core.now_ns);
     zgui.sameLine(.{ .spacing = gui_style.space_sm });
     if (zgui.button("Show in arrangement", .{})) core.handleKey(.{ .char = 'a' }, core.now_ns);
@@ -125,7 +164,6 @@ fn drawWaveform(app: anytype, samples: []const f32) void {
     ));
     const draw_list = zgui.getWindowDrawList();
     draw_list.addRectFilled(.{ .pmin = origin, .pmax = .{ origin[0] + width, origin[1] + height }, .col = gui_style.color(theme.bg0), .rounding = gui_style.panel_rounding });
-    if (samples.len == 0) return;
     var peaks: [2048]f32 = undefined;
     const count: usize = @min(@min(samples.len, peaks.len), @as(usize, @intFromFloat(@max(width, 1))));
     waveform.peakBucketsSampled(samples, peaks[0..count], 64);
