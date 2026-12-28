@@ -305,6 +305,60 @@ pub const TrackFullState = struct {
     }
 };
 
+/// The first sampler represents the original drum track in older history.
+/// Other pads can move independently, even across an unrelated track.
+pub const DrumSplit = struct {
+    original: ?TrackFullState,
+    count: u8,
+    rows: [DrumMachine.max_pads]u16 = undefined,
+
+    pub fn sortedRows(self: *const DrumSplit, buf: *[DrumMachine.max_pads]u16) []u16 {
+        const sorted = buf[0..self.count];
+        @memcpy(sorted, self.rows[0..self.count]);
+        std.mem.sort(u16, sorted, {}, std.sort.asc(u16));
+        return sorted;
+    }
+
+    pub fn collapsed(self: *const DrumSplit, track: u16) ?u16 {
+        var index = track;
+        for (self.rows[1..self.count]) |row| {
+            if (row == track) return null;
+            if (row < track) index -= 1;
+        }
+        return index;
+    }
+
+    fn expanded(self: *const DrumSplit, track: u16) u16 {
+        var index = track;
+        var buf: [DrumMachine.max_pads]u16 = undefined;
+        for (self.sortedRows(&buf)) |row| {
+            if (row != self.rows[0] and row <= index) index += 1;
+        }
+        return index;
+    }
+
+    fn swapRows(self: *DrumSplit, op: TrackRemap) ?TrackRemap {
+        if (self.original) |*s| {
+            const a = self.collapsed(op.swap.a);
+            const b = self.collapsed(op.swap.b);
+            for (self.rows[0..self.count]) |*row| row.* = op.apply(row.*).?;
+            const earlier = TrackRemap{ .swap = .{ .a = a orelse return null, .b = b orelse return null } };
+            s.track = earlier.apply(s.track).?;
+            earlier.applyFx(&s.rack.fx);
+            for (s.refs.sidechains.items) |*ref| {
+                if (ref.target == .track) ref.target.track = earlier.apply(ref.target.track).?;
+            }
+            for (s.refs.targets.items) |*ref| ref.target.track = s.track;
+            for (s.refs.bindings.items) |*ref| ref.binding.target.track = s.track;
+            for (s.refs.sends.items) |*ref| ref.lane.target.send_level.track = s.track;
+            return earlier;
+        }
+        const later = TrackRemap{ .swap = .{ .a = self.expanded(op.swap.a), .b = self.expanded(op.swap.b) } };
+        self.rows[0] = later.apply(self.rows[0]).?;
+        return later;
+    }
+};
+
 /// A live track's rack + arrangement clips before a `Session.changeInstrumentKind`
 /// swap (`:track-instrument`, the `I` keybind) - undo/redo's counterpart, applied
 /// via `Session.restoreRackAt`. Unlike `TrackFullState` this carries no mixer
@@ -373,6 +427,7 @@ pub const Entry = union(enum) {
     /// A deleted track's full backup; applying re-inserts it (undo of a
     /// delete, or redo of a restore).
     track_insert: TrackFullState,
+    drum_split: DrumSplit,
     /// Just the index of a live track; applying captures it fresh and
     /// deletes it (redo of a delete, or undo of a restore) - lightweight
     /// since `Session.deleteTrack` needs no prior snapshot to run.
@@ -404,6 +459,7 @@ pub const Entry = union(enum) {
             .mixer, .routing, .modulation, .clip_name, .macro_name => {},
             .rename => |r| allocator.free(r.name),
             .track_insert => |*t| t.deinit(allocator),
+            .drum_split => |*d| if (d.original) |*s| s.deinit(allocator),
             .track_delete => {},
             .track_kind_swap => |*t| t.deinit(allocator),
         }
@@ -432,6 +488,7 @@ pub const Entry = union(enum) {
             .swing => "swing",
             .mixer => "mixer",
             .track_insert, .track_delete => "track",
+            .drum_split => "split drums",
             .track_kind_swap => "instrument",
         };
     }
@@ -496,6 +553,11 @@ pub const History = struct {
             retargetStack(&self.redo_stack, allocator, remap);
     }
 
+    /// Newer redo entries already refer to the split layout.
+    pub fn retargetBeforeSplit(self: *History, allocator: std.mem.Allocator, remap: TrackRemap) void {
+        _ = retargetStack(&self.undo_stack, allocator, remap);
+    }
+
     /// Drop every `.fx` entry targeting group `idx` on both stacks. Unlike
     /// `retarget`, a deleted group is never remapped to a new index - its
     /// slot is reused as-is by the next `addGroup`, so any entry still
@@ -533,7 +595,8 @@ fn dropGroupStack(stack: *std.ArrayListUnmanaged(Entry), allocator: std.mem.Allo
                 f.fx.clearGroupSidechains(idx);
                 break :blk f.target == .group and f.target.group == idx;
             },
-            inline .track_insert, .routing => |*s, tag| blk: {
+            inline .track_insert, .routing, .drum_split => |*state, tag| blk: {
+                const s = if (tag == .drum_split) &(state.original orelse break :blk false) else state;
                 if (s.group == idx) s.group = null;
                 for (&s.sends) |*slot| {
                     const send = slot.* orelse continue;
@@ -584,6 +647,7 @@ fn swapSavedReferences(entries: []Entry, live: TrackRemap) void {
                     if (slot.*) |*b| b.target.track = op.apply(b.target.track).?;
                 }
             },
+            .drum_split => |*split| op = split.swapRows(op) orelse return,
             .fx => |*f| op.applyFx(&f.fx),
             .track_kind_swap => |s| op.applyFx(&s.rack.fx),
             .track_insert => |*s| {
@@ -658,7 +722,7 @@ fn retargetStack(stack: *std.ArrayListUnmanaged(Entry), allocator: std.mem.Alloc
             // This is a gap at the time of deletion. Newer inserts and
             // deletes unwind first. Shifting the gap loses which side of
             // it an adjacent track used to occupy.
-            .track_insert => {},
+            .track_insert, .drum_split => {},
             // zig fmt: on
         }
         if (!keep) {

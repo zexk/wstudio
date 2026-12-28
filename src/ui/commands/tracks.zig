@@ -44,7 +44,7 @@ pub fn cmdSplitDrums(app: *App, args: []const u8) void {
         app.setStatus("split-drums: select a drum track", .{});
         return;
     }
-    const count = app.session.splitDrumTrack(app.cursor) catch |err| {
+    const count = history.splitDrums(app, @intCast(app.cursor)) catch |err| {
         app.setStatus("split-drums: {s}", .{@errorName(err)});
         return;
     };

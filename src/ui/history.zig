@@ -870,6 +870,114 @@ pub fn dropGroupPending(app: *App, idx: u8) usize {
     return app.history.dropGroup(app.allocator, idx);
 }
 
+fn insertBackup(app: *App, s: undo_mod.TrackFullState, at: u16) !void {
+    try app.session.mix_automation.ensureUnusedCapacity(app.allocator, s.refs.sends.items.len);
+    try app.session.restoreTrack(at, s.name, .{
+        // zig fmt: off
+        .gain_db = s.gain_db, .pan = s.pan, .muted = s.muted,
+        .soloed = s.soloed, .color = s.color, .group = s.group,
+        .sends = s.sends,
+        // zig fmt: on
+    }, s.rack, s.clips);
+    app.allocator.free(s.name);
+}
+
+fn remapSplit(app: *App, split: *const undo_mod.DrumSplit, undoing: bool) void {
+    const first = split.rows[0];
+    const kit = split.collapsed(first).?;
+    var buf: [ws.dsp.DrumMachine.max_pads]u16 = undefined;
+    const rows = split.sortedRows(&buf);
+    if (undoing) std.mem.reverse(u16, rows) else app.remapTrackFields(.{ .delete = kit });
+    for (rows) |row| {
+        const op: undo_mod.TrackRemap = if (undoing) .{ .delete = row } else .{ .insert = row };
+        app.remapTrackFields(op);
+        if (row != first) app.history.retargetBeforeSplit(app.allocator, op);
+    }
+    if (undoing) app.remapTrackFields(.{ .insert = kit });
+    app.cursor = if (undoing) kit else first;
+    app.invalidateTrackRow();
+    app.exitStaleEditors();
+}
+
+pub fn splitDrums(app: *App, track: u16) !u8 {
+    if (app.session.racks.items[track].instrument != .drum_machine) return error.NotDrumMachine;
+    flushParamNudge(app);
+    flushFxNudge(app);
+    var original = captureTrackFull(app, track) orelse return error.OutOfMemory;
+    errdefer original.deinit(app.allocator);
+    const count = try app.session.splitDrumTrack(track);
+    var split = undo_mod.DrumSplit{ .original = original, .count = count };
+    for (split.rows[0..count], 0..) |*row, i| row.* = track + @as(u16, @intCast(i));
+    remapSplit(app, &split, false);
+    push(app, .{ .drum_split = split });
+    return count;
+}
+
+/// A split produces consecutive tracks. Replay any subsequent J/K moves
+/// without changing the order of the other tracks.
+fn orderSplit(app: *App, split: *const undo_mod.DrumSplit, kit: u16) void {
+    const rows = split.rows[0..split.count];
+    var order: [ws.engine.max_tracks]u16 = undefined;
+    const tracks = order[0..app.session.racks.items.len];
+    for (tracks, 0..) |*t, i| t.* = @intCast(i);
+    var next: u16 = 0;
+    for (tracks, 0..) |*t, i| {
+        const wanted = if (std.mem.indexOfScalar(u16, rows, @intCast(i))) |pad|
+            kit + @as(u16, @intCast(pad))
+        else blk: {
+            if (next == kit) next += split.count;
+            next += 1;
+            break :blk next - 1;
+        };
+        if (t.* == wanted) continue;
+        const j = std.mem.indexOfScalarPos(u16, tracks, i + 1, wanted).?;
+        std.mem.swap(u16, t, &tracks[j]);
+        app.session.swapTracks(i, j);
+    }
+}
+
+fn applySplit(app: *App, saved: undo_mod.DrumSplit) ?undo_mod.Entry {
+    var split = saved;
+    if (split.original) |*s| {
+        const first = split.rows[0];
+        var buf: [ws.dsp.DrumMachine.max_pads]u16 = undefined;
+        const rows = split.sortedRows(&buf);
+        for (rows) |row| {
+            if (row >= app.session.racks.items.len or app.session.racks.items[row].instrument != .sampler) return null;
+        }
+        // Insert before deleting so allocation failure cannot leave half a kit.
+        // Its sidechains must temporarily count the sampler rows too.
+        app.session.retired_racks.ensureUnusedCapacity(app.allocator, rows.len) catch return null;
+        for (rows) |*row| {
+            if (row.* >= first) row.* += 1;
+            const insert = undo_mod.TrackRemap{ .insert = row.* };
+            insert.applyFx(&s.rack.fx);
+        }
+        insertBackup(app, s.*, first) catch return null;
+        std.mem.reverse(u16, rows);
+        for (rows) |row| app.session.deleteTrack(row) catch unreachable;
+        restoreTrackReferences(app, s.track, &s.refs);
+        split.original = null;
+        remapSplit(app, &split, true);
+    } else {
+        const kit = split.collapsed(split.rows[0]) orelse return null;
+        if (kit >= app.session.racks.items.len or app.session.racks.items[kit].instrument != .drum_machine) return null;
+        const dm = &app.session.racks.items[kit].instrument.drum_machine;
+        var count: u8 = 0;
+        for (dm.pads) |pad| count += @intFromBool(pad != null);
+        if (count != split.count) return null;
+        var original = captureTrackFull(app, kit) orelse return null;
+        _ = app.session.splitDrumTrack(kit) catch {
+            original.deinit(app.allocator);
+            return null;
+        };
+        split.original = original;
+        orderSplit(app, &split, kit);
+        remapSplit(app, &split, false);
+    }
+    return .{ .drum_split = split };
+}
+
 /// Swap `entry`'s state with the live one. On success the entry is
 /// consumed and the displaced state is returned for the opposite stack;
 /// null means the target no longer accepts it (track gone, kind changed)
@@ -1196,17 +1304,10 @@ fn applyEntry(app: *App, entry: undo_mod.Entry) ?undo_mod.Entry {
             };
             return .{ .mixer = .{ .target = m.target, .field = m.field, .value = displaced } };
         },
+        .drum_split => |d| return applySplit(app, d),
         .track_insert => |s| {
             var refs = s.refs;
-            app.session.mix_automation.ensureUnusedCapacity(app.allocator, refs.sends.items.len) catch return null;
-            app.session.restoreTrack(s.track, s.name, .{
-                // zig fmt: off
-                .gain_db = s.gain_db, .pan = s.pan, .muted = s.muted,
-                .soloed = s.soloed, .color = s.color, .group = s.group,
-                .sends = s.sends,
-                // zig fmt: on
-            }, s.rack, s.clips) catch return null;
-            app.allocator.free(s.name);
+            insertBackup(app, s, s.track) catch return null;
             restoreTrackReferences(app, s.track, &refs);
             const remap: undo_mod.TrackRemap = .{ .insert = s.track };
             app.remapTrackFields(remap);

@@ -7127,6 +7127,57 @@ test "tracks visual mode supports counts, endpoints, and anchor swap" {
     try std.testing.expectEqual(@as(usize, 0), app.track_row);
 }
 
+fn splitDrumsApp() !App {
+    var app = try testApp();
+    errdefer app.deinit();
+    app.cursor = 1;
+    try app.session.setInstrument(1, .drum_machine);
+    const dm = &app.session.racks.items[1].instrument.drum_machine;
+    for ([_]u8{ 0, 3, 5 }, 0..) |pad, i| {
+        dm.setPadSamples(pad, try app.allocator.dupe(f32, &.{ 0.25, -0.5, 0.75, -1 }), "hit");
+        dm.pads[pad].?.pad.user_sample = true;
+        dm.toggleStep(pad, @intCast(i * 16));
+    }
+    try app.session.stampClip(1, 0);
+    app.session.assignTrackGroup(1, try app.session.addGroup("bus"));
+    app.session.setTrackSend(1, 0, .master, -3.25, true);
+    app.session.project.cc_bindings[0] = .{ .cc = 74, .target = .{ .track = 1, .param_id = 1, .center = 0.5, .lo = 0, .hi = 1 } };
+    const f = &app.session.racks.items[1].fx;
+    _ = try f.insert(app.allocator, 0, .sidechain, app.session.project.sample_rate);
+    f.units.items[0].payload.sidechain.sidechain_source = .{ .track = 2 };
+    return app;
+}
+
+test "split-drums undo restores the kit and the edits before the split" {
+    var app = try splitDrumsApp();
+    defer app.deinit();
+    const initial = try savedProject(&app);
+    defer std.testing.allocator.free(initial);
+    commands.run(&app, "rename 3 hats");
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
+    commands.run(&app, "split-drums");
+    try std.testing.expectEqual(@as(usize, 5), app.session.racks.items.len);
+    try expectUndoRedo(&app, before);
+    history.doUndo(&app);
+    history.doUndo(&app);
+    try expectSavedProject(&app, initial);
+    history.doRedo(&app);
+    try expectSavedProject(&app, before);
+}
+
+test "split-drums undo and redo follow sampler tracks moved around a neighbour" {
+    var app = try splitDrumsApp();
+    defer app.deinit();
+    const initial = try savedProject(&app);
+    defer std.testing.allocator.free(initial);
+    commands.run(&app, "split-drums");
+    app.cursor = 3;
+    typeKeys(&app, "J");
+    try std.testing.expect(app.session.racks.items[4].instrument == .sampler);
+    try expectUndoRedo(&app, initial);
+}
+
 test "track routing undo restores groups, send levels and pre-fader mode" {
     var app = try testApp();
     defer app.deinit();
