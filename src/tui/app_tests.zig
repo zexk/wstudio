@@ -10892,6 +10892,41 @@ test ":load with no path browses and targets the selected instrument" {
     try std.testing.expectEqual(@as(u8, 2), app.browser_purpose.load_pad);
 }
 
+test "slicer load undo and redo swap the sample, slices and pattern" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try redirectHome(&tmp);
+    var app = try App.init(std.testing.allocator, std.testing.io);
+    defer app.deinit();
+    try app.session.setInstrument(0, .slicer);
+    app.view = .slicer_grid;
+    app.slicer_track = 0;
+    try installSlicerTestClip(&app);
+    const sl = app.slicerInst();
+    sl.user_sample = true;
+    sl.rename("original");
+    sl.sliceInto(3);
+    sl.slices[1].pan = -0.375;
+    sl.toggleStep(1, 0);
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
+
+    var wav_buf: [96]u8 = undefined;
+    var fw = std.Io.Writer.fixed(&wav_buf);
+    var path_buf: [128]u8 = undefined;
+    const path = try std.fmt.bufPrint(&path_buf, ".zig-cache/tmp/{s}/new.wav", .{&tmp.sub_path});
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "new.wav", .data = "bad" });
+    commands_load.loadSliceFromPath(&app, path);
+    try std.testing.expectEqual(@as(usize, 0), app.history.undo_stack.items.len);
+    try expectSavedProject(&app, before);
+
+    try ws.wav.write(&fw, app.session.project.sample_rate, 1, &.{ 0.25, -0.5, 0.75, -1.0 }, .pcm16);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "new.wav", .data = fw.buffered() });
+    commands_load.loadSliceFromPath(&app, path);
+    try std.testing.expectEqual(@as(u8, 0), app.slicerInst().slice_count);
+    try expectUndoRedo(&app, before);
+}
+
 test ":load routes synth and slicer editor views to their audio types" {
     var tmp = std.testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();

@@ -680,19 +680,26 @@ pub fn cmdLoadSlice(app: *App, args: []const u8) void {
 /// afterward (unlike the session-restore path in persist.zig, which keeps
 /// the saved boundaries - see `Slicer.loadWav`'s own doc comment).
 pub fn loadSliceFromPath(app: *App, path: []const u8) void {
-    const sl = cursorSlicer(app) orelse {
+    const track = cursorSlicerTrack(app) orelse {
         app.setStatus("load: select a slicer track first", .{});
         return;
     };
+    const sl = &app.session.racks.items[track].instrument.slicer;
     const data = readFileForLoad(app, "load", path) orelse return;
     defer app.allocator.free(data);
     const stem = stemOf(path);
+    // A layout snapshot borrows the audio that loadWav is about to free.
+    var backup = history.captureTrackKindSwap(app, track) orelse {
+        app.setStatus("load: out of memory", .{});
+        return;
+    };
     sl.loadWav(data, stem, true) catch |e| {
+        backup.deinit(app.allocator);
         app.setStatus("load: parse error: {s}", .{@errorName(e)});
         return;
     };
+    history.push(app, backup);
     clampSlicerCursor(app, sl);
-    app.dirty = true;
     app.setStatus("clip loaded: {s}  q chop or :slice <n>", .{stem});
 }
 
