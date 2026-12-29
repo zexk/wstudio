@@ -975,14 +975,10 @@ pub const App = struct {
     /// Track shown in the automation view - mirrors `piano_track`/
     /// `drum_track` etc. so `currentTrack()` can find it.
     automation_track: u16 = 0,
-    /// Which curve h/l + j/k currently edit; tab cycles, `p` opens a picker
-    /// for synth params not yet on this clip. See `automation_ed.
-    /// AutomationFocus`.
+    /// Tab cycles existing lanes. The picker also offers new targets.
     automation_focus: automation_ed.AutomationFocus = .gain,
-    /// Cursor index into `automation_ed.instrumentAutomatableParams(self)`
-    /// (PolySynth's or Sampler's table, whichever the current track holds)
-    /// while `.automation_param_picker` is open.
-    automation_param_cursor: u8 = 0,
+    automation_picker: automation_ed.ParamPicker = .{},
+    automation_param_cursor: usize = 0,
     /// Scroll offset (in printed display rows, headers included) for the
     /// param picker - mirrors `track_scroll`'s "clamped at draw" convention.
     automation_param_scroll: usize = 0,
@@ -1237,6 +1233,7 @@ pub const App = struct {
         user_drum_kits.deinit(self.allocator, &self.user_drum_kits);
         if (self.arr_range_clip) |r| r.deinit(self.allocator);
         if (self.automation_range_clip) |r| self.allocator.free(r.points);
+        self.automation_picker.deinit(self.allocator);
         if (self.drum_range_clip) |*c| c.deinit(self.allocator);
         if (self.slicer_range_clip) |*c| c.deinit(self.allocator);
         if (self.drum_clip) |*c| DrumMachine.freeMidi(self.allocator, &c.midi);
@@ -3908,20 +3905,20 @@ pub const App = struct {
         }
     }
 
-    /// Synth-param automation picker: j/k move (skipping rows the active
+    /// Automation picker: j/k move (skipping rows the active
     /// `/` filter hides), g/G jump to ends, enter/space start automating the
     /// highlighted param on the current clip, esc cancels back to the
     /// automation view. Opened by `p` in editors/automation.zig.
     fn handleAutomationParamPickerKey(self: *App, key: modal_mod.Key) void {
         switch (key) {
             .escape => self.view = .automation,
-            .enter => self.automationParamPick(),
+            .enter => automation_ed.pickParam(self),
             .char => |c| switch (c) {
                 'k' => automation_ed.moveParamCursor(self, -1),
                 'j' => automation_ed.moveParamCursor(self, 1),
                 'g' => self.automation_param_cursor = automation_ed.firstParamCursor(self),
                 'G' => self.automation_param_cursor = automation_ed.lastParamCursor(self),
-                ' ' => self.automationParamPick(),
+                ' ' => automation_ed.pickParam(self),
                 'q' => self.view = .automation,
                 else => {},
             },
@@ -3930,20 +3927,10 @@ pub const App = struct {
     }
     // zig fmt: on
 
-    fn automationParamPick(self: *App) void {
-        const params = automation_ed.instrumentAutomatableParams(self);
-        var buf: [automation_ed.max_param_display_rows]automation_ed.ParamDisplayRow = undefined;
-        const rows = automation_ed.buildParamDisplayRows(params, automation_ed.activeParamFilter(self), &buf);
-        for (rows) |row| {
-            if (row == .param and row.param == self.automation_param_cursor)
-                return automation_ed.selectParam(self, params[row.param].id);
-        }
-    }
-
     pub fn clickAutomationParamPickerItem(self: *App, index: usize, now_ns: i96) void {
         if (self.modal.mode == .search) self.handleKey(.enter, now_ns);
-        self.automation_param_cursor = @intCast(index);
-        self.automationParamPick();
+        self.automation_param_cursor = index;
+        automation_ed.pickParam(self);
     }
 
     // zig fmt: off
@@ -3952,13 +3939,12 @@ pub const App = struct {
     /// Ctrl ten entries.
     /// Row math mirrors `views/automation.zig`'s `drawAutomationParamPicker`
     /// exactly (title(1) + blank(1) before the display-row list starts) -
-    /// both build the same list via `automation_ed.buildParamDisplayRows`.
+    /// both build the same list via `automation_ed.paramDisplayRows`.
     fn automationParamPickerMouse(self: *App, ev: modal_mod.MouseEvent, row: usize) void {
         switch (ev.kind) {
             .press => {
                 if (row < 2) return;
-                var buf: [automation_ed.max_param_display_rows]automation_ed.ParamDisplayRow = undefined;
-                const rows_list = automation_ed.buildParamDisplayRows(automation_ed.instrumentAutomatableParams(self), automation_ed.activeParamFilter(self), &buf);
+                const rows_list = automation_ed.paramDisplayRows(self);
                 const display_row = self.automation_param_scroll + (row - 2);
                 if (display_row >= rows_list.len) return;
                 switch (rows_list[display_row]) {

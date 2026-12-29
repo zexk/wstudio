@@ -5088,13 +5088,13 @@ test "the automation param picker hides the synth's dead FX params" {
     }
     try std.testing.expect(fx_in_table > 0);
 
-    var rows_buf: [automation_ed.max_param_display_rows]automation_ed.ParamDisplayRow = undefined;
-    const params = automation_ed.instrumentAutomatableParams(&app);
-    const rows = automation_ed.buildParamDisplayRows(params, "", &rows_buf);
+    const rows = automation_ed.paramDisplayRows(&app);
     var listed: usize = 0;
     for (rows) |row| switch (row) {
         .param => |i| {
-            try std.testing.expect(!params[i].modDestOnly());
+            const target = app.automation_picker.params[i].target;
+            try std.testing.expectEqual(0, target.instance_id);
+            try std.testing.expect(!automation_ed.findAutomatableParam(&app, target.param_id).?.modDestOnly());
             listed += 1;
         },
         .header => |name| try std.testing.expect(!std.mem.startsWith(u8, name, "FX ")),
@@ -5122,6 +5122,138 @@ test "automation picker targets current slicer row" {
     app.automation_param_cursor = pan_idx;
     app.handleKey(.enter, 0);
     try std.testing.expectEqual(automation_ed.AutomationFocus{ .synth_param = .{ .param_id = pan_id } }, app.automation_focus);
+}
+
+test "automation picker selects the right filter and reopens its lane by instance" {
+    var app = try arrangementApp();
+    defer app.deinit();
+    const fx = &app.session.racks.items[0].fx;
+    const first = try fx.insert(app.allocator, 0, .filter, app.session.project.sample_rate);
+    const second = try fx.insert(app.allocator, 1, .filter, app.session.project.sample_rate);
+    app.session.syncTrackChain(0, app.session.racks.items[0]);
+    try app.session.stampClip(0, 0);
+    try app.session.stampClip(0, 1);
+    app.session.setSongMode(true);
+    typeKeys(&app, "ap/filter cutoff");
+    app.handleKey(.enter, 0);
+    typeKeys(&app, "j");
+    app.handleKey(.enter, 0);
+    try std.testing.expectEqual(AppView.automation, app.view);
+    const target = automation_ed.AutomationFocus{ .synth_param = .{ .instance_id = second.instance_id, .param_id = 1 } };
+    try std.testing.expectEqual(target, app.automation_focus);
+    try std.testing.expect(app.session.song_mode);
+    try std.testing.expectEqual([2]f32{ 20, 20000 }, automation_ed.curveRange(&app, app.automation_focus));
+    try std.testing.expectEqual(1, app.history.undo_stack.items.len);
+    const clip = automation_ed.currentClip(&app).?;
+    try std.testing.expectEqual(0, clip.automation.findSynthParam(second.instance_id, 1).?.len);
+    try std.testing.expect(clip.automation.findSynthParam(first.instance_id, 1) == null);
+    try std.testing.expect(clip.automation.findSynthParam(0, 1) == null);
+
+    typeKeys(&app, "u");
+    try std.testing.expectEqual(0, automation_ed.currentClip(&app).?.automation.synth_params.items.len);
+    typeKeys(&app, "U");
+    var label_buf: [64]u8 = undefined;
+    try std.testing.expectEqualStrings("FX 2 FILTER / cutoff", automation_ed.focusLabel(&app, target, &label_buf));
+    fx.swap(0, 1);
+    app.session.syncTrackChain(0, app.session.racks.items[0]);
+    try std.testing.expectEqualStrings("FX 1 FILTER / cutoff", automation_ed.focusLabel(&app, target, &label_buf));
+    typeKeys(&app, "p ");
+    try std.testing.expectEqual(target, app.automation_focus);
+    try std.testing.expectEqual(1, app.history.undo_stack.items.len);
+    typeKeys(&app, "f");
+    try std.testing.expectEqual(second.payload.filter.cutoff_hz, automation_ed.currentClip(&app).?.automation.findSynthParam(second.instance_id, 1).?[0].value);
+    app.handleKey(.escape, 0);
+    typeKeys(&app, "2Ga");
+    try std.testing.expectEqual(target, app.automation_focus);
+    try std.testing.expectEqual(0, automation_ed.currentClip(&app).?.automation.synth_params.items.len);
+}
+
+test "automation picker cannot create a lane for an effect removed while it was open" {
+    var app = try testApp();
+    defer app.deinit();
+    _ = try app.apiFxAdd(.{ .track = 0 }, .filter, 0);
+    try app.session.stampClip(0, 0);
+    automation_ed.switchTo(&app, 0, 0);
+    typeKeys(&app, "p/fx");
+    app.handleKey(.enter, 0);
+    try app.apiFxDel(.{ .track = 0 }, 0);
+    const before = app.history.undo_stack.items.len;
+    app.handleKey(.enter, 0);
+    try std.testing.expectEqual(0, automation_ed.currentClip(&app).?.automation.synth_params.items.len);
+    try std.testing.expectEqual(before, app.history.undo_stack.items.len);
+    try std.testing.expectEqual(AppView.automation, app.view);
+    try std.testing.expectEqual(automation_ed.AutomationFocus.gain, app.automation_focus);
+}
+
+test "automation picker on audio tracks skips sidechain routing and accepts a filtered click" {
+    var app = try testApp();
+    defer app.deinit();
+    try app.session.setInstrument(0, .audio);
+    const lane = app.session.arrangement.lane(0).?;
+    try lane.place(app.allocator, ws.Clip.initAudio(0, 128, .{ .source_id = 1, .source_start_frame = 0, .source_length_frames = 256 }));
+    automation_ed.switchTo(&app, 0, 0);
+    typeKeys(&app, "p");
+    try std.testing.expectEqual(AppView.automation, app.view);
+    const unit = try app.session.racks.items[0].fx.insert(app.allocator, 0, .sidechain, app.session.project.sample_rate);
+    app.session.syncTrackChain(0, app.session.racks.items[0]);
+    typeKeys(&app, "p");
+    try std.testing.expectEqual(AppView.automation_param_picker, app.view);
+    typeKeys(&app, "/sidechain");
+    var raw: [16384]u8 = undefined;
+    var w = std.Io.Writer.fixed(&raw);
+    try tui_mod.draw(&app, &w, .{ .cols = 80, .rows = 24 });
+    var text: [16384]u8 = undefined;
+    const frame = ansi.stripAnsi(w.buffered(), &text);
+    try std.testing.expect(std.mem.indexOf(u8, frame, "4 matches") != null);
+    try std.testing.expect(std.mem.indexOf(u8, frame, "depth") != null);
+    app.handleMouse(.{ .x = 4, .y = app_mod.content_top + 3, .button = .left, .kind = .press }, 80, 24, 0);
+    try std.testing.expectEqual(ws.input.Mode.normal, app.modal.mode);
+    try std.testing.expectEqual(AppView.automation, app.view);
+    try std.testing.expectEqual(unit.instance_id, app.automation_focus.synth_param.instance_id);
+    try std.testing.expectEqual(1, app.automation_focus.synth_param.param_id);
+}
+
+test "automation picker reaches the last EQ band past 256 rows" {
+    var app = try testApp();
+    defer app.deinit();
+    const fx = &app.session.racks.items[0].fx;
+    for (0..4) |i| _ = try fx.insert(app.allocator, i, .eq, app.session.project.sample_rate);
+    app.session.syncTrackChain(0, app.session.racks.items[0]);
+    try app.session.stampClip(0, 0);
+    automation_ed.switchTo(&app, 0, 0);
+    typeKeys(&app, "pG");
+    try std.testing.expect(app.automation_param_cursor > 255);
+    typeKeys(&app, "/eq 8 freq");
+    app.handleKey(.enter, 0);
+    typeKeys(&app, "G ");
+    try std.testing.expectEqual(AppView.automation, app.view);
+    try std.testing.expectEqual(fx.units.items[3].instance_id, app.automation_focus.synth_param.instance_id);
+    try std.testing.expectEqual(7 * spectrum_ed.eq_fields_per_band + spectrum_ed.eq_field_freq, app.automation_focus.synth_param.param_id);
+}
+
+test "automation picker and curve keep the effect visible beside a long track name" {
+    var app = try testApp();
+    defer app.deinit();
+    try std.testing.expect(app.apiRenameTrack(0, "音楽室" ** 14));
+    _ = try app.session.racks.items[0].fx.insert(app.allocator, 0, .eq, app.session.project.sample_rate);
+    app.session.syncTrackChain(0, app.session.racks.items[0]);
+    try app.session.stampClip(0, 0);
+    automation_ed.switchTo(&app, 0, 0);
+    typeKeys(&app, "p/eq 8 stereo");
+    app.handleKey(.enter, 0);
+
+    var frame = std.Io.Writer.Allocating.init(std.testing.allocator);
+    defer frame.deinit();
+    var out = std.Io.Writer.Allocating.init(std.testing.allocator);
+    defer out.deinit();
+    var text: [16384]u8 = undefined;
+    const picker = ansi.stripAnsi(try tui_mod.drawFrame(&app, .{ .cols = 80, .rows = 14 }, &frame, &out), &text);
+    try std.testing.expect(std.mem.indexOf(u8, picker, "1 match  /eq 8 stereo") != null);
+    app.handleKey(.enter, 0);
+    const curve = ansi.stripAnsi(try tui_mod.drawFrame(&app, .{ .cols = 80, .rows = 14 }, &frame, &out), &text);
+    try std.testing.expect(std.mem.indexOf(u8, curve, "音楽室") != null);
+    try std.testing.expect(std.mem.indexOf(u8, curve, "FX 1 EQ / band 8 stereo") != null);
+    try std.testing.expect(std.mem.indexOf(u8, curve, "(tab") == null);
 }
 
 test "automation picker cannot add a hidden parameter after a search with no matches" {
@@ -5177,8 +5309,7 @@ test "automation param mouse click during live search selects lane and leaves se
             break;
         }
     }
-    var rows_buf: [automation_ed.max_param_display_rows]automation_ed.ParamDisplayRow = undefined;
-    const rows = automation_ed.buildParamDisplayRows(automation_ed.instrumentAutomatableParams(&app), automation_ed.activeParamFilter(&app), &rows_buf);
+    const rows = automation_ed.paramDisplayRows(&app);
     var display_row: usize = 0;
     for (rows, 0..) |row, i| switch (row) {
         .param => |param_idx| if (param_idx == cutoff_idx) {

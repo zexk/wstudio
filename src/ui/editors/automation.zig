@@ -1,10 +1,10 @@
-//! Per-clip gain/pan/instrument-param automation editor: a breakpoint
+//! Per-clip gain, pan, instrument and effect automation: a breakpoint
 //! grid, vim-style. The cursor walks the clip's beat axis in 16th steps;
 //! j/k nudge the value at the cursor's exact beat, creating a point from
 //! the curve's interpolated value there (so a nudge on a bare stretch
 //! doesn't jump to an arbitrary default). tab cycles gain -> pan -> the
-//! instrument params already automated on this clip; `p` opens the param
-//! picker (see `instrumentAutomatableParams`), so paste is `P` here.
+//! parameters already automated on this clip. `p` opens the parameter
+//! picker, so paste is `P` here.
 //! Motions, operators, visual mode and `.` follow the shared grammar
 //! (docs/editing-grammar.md); range ops act on breakpoints only, not the
 //! interpolated shape between them. Render half: views/automation.zig.
@@ -175,11 +175,11 @@ pub fn restValue(app: *App, target: AutomationFocus) ?f32 {
     };
 }
 
-pub fn focusLabel(app: *App, target: AutomationFocus) []const u8 {
+pub fn focusLabel(app: *App, target: AutomationFocus, buf: []u8) []const u8 {
     return switch (target) {
         .gain => "GAIN",
         .pan => "PAN",
-        .synth_param => |t| targetLabel(app, t),
+        .synth_param => |t| targetLabel(app, t, buf),
     };
 }
 
@@ -192,10 +192,7 @@ pub fn clipBars(project: *const ws.Project, clip: *const ws.Clip) [2]u32 {
 
 /// The current automation track's own `automatable_params` table - PolySynth,
 /// Sampler, drum machine, slicer, SoundFont, CLAP, or VST3 params, and empty for any other instrument kind
-/// (drum machine and slicer use current row's packed id space; empty stays empty,
-/// matching the picker's own gate in `openParamPicker`). `pub` so app.zig's picker key/mouse
-/// handling can resolve the same table without duplicating the instrument
-/// dispatch.
+/// (drum machine and slicer use the current row's packed id space).
 pub fn instrumentAutomatableParams(app: *App) []const ws.dsp.device.AutomatableParam {
     if (app.automation_track >= app.session.racks.items.len) return &.{};
     return switch (app.session.racks.items[app.automation_track].instrument) {
@@ -223,15 +220,30 @@ pub fn findFxUnit(app: *App, instance_id: u32) ?*ws.FxUnit {
     return app.session.racks.items[app.automation_track].fx.findInstance(instance_id);
 }
 
-/// Display label for `target` - an instrument param's own label, or an FX
-/// unit's local param name (no per-unit label table exists, unlike
-/// instrument params - `dsp.fx_params.paramName` is the short knob name the
-/// FX chain editor itself uses).
-pub fn targetLabel(app: *App, target: SynthParamTarget) []const u8 {
+fn trackEffects(app: *App) []const *ws.FxUnit {
+    if (app.automation_track >= app.session.racks.items.len) return &.{};
+    return app.session.racks.items[app.automation_track].fx.units.items;
+}
+
+/// Show the current slot for duplicate effects, but keep the lane bound to
+/// the instance ID when the chain moves.
+fn effectLabel(buf: []u8, slot: usize, unit: *const ws.FxUnit, index: usize) []const u8 {
+    var name_buf: [256]u8 = undefined;
+    const name = fx_editor.formatParamName(&name_buf, &unit.payload, index);
+    if (unit.kind() == .eq)
+        return std.fmt.bufPrint(buf, "FX {d} EQ / band {d} {s}", .{ slot, fx_editor.eqBandField(index).band + 1, name }) catch "?";
+    return std.fmt.bufPrint(buf, "FX {d} {s} / {s}", .{ slot, fx_editor.unitLabel(unit.kind()), name }) catch "?";
+}
+
+pub fn targetLabel(app: *App, target: SynthParamTarget, buf: []u8) []const u8 {
     if (target.instance_id == 0)
         return if (findAutomatableParam(app, target.param_id)) |info| info.label else "?";
-    const unit = findFxUnit(app, target.instance_id) orelse return "?";
-    return ws.dsp.fx_params.paramName(&unit.payload, target.param_id);
+    for (trackEffects(app), 1..) |unit, slot| {
+        if (unit.instance_id != target.instance_id) continue;
+        if (!ws.dsp.fx_params.isPayloadAutomatable(&unit.payload, target.param_id)) return "?";
+        return effectLabel(buf, slot, unit, target.param_id);
+    }
+    return "?";
 }
 
 /// [min, max] for `target`, instrument or FX unit.
@@ -239,7 +251,7 @@ pub fn targetRange(app: *App, target: SynthParamTarget) [2]f32 {
     if (target.instance_id == 0)
         return if (findAutomatableParam(app, target.param_id)) |info| info.range else .{ 0.0, 1.0 };
     const unit = findFxUnit(app, target.instance_id) orelse return .{ 0.0, 1.0 };
-    return ws.dsp.fx_params.paramRange(&unit.payload, target.param_id);
+    return fx_editor.paramRange(app, &unit.payload, target.param_id);
 }
 
 pub fn curveRange(app: *App, target: AutomationFocus) [2]f32 {
@@ -400,9 +412,6 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
             // curve.
             'd' => { armOperator(app, 'd'); return true; },
             'y' => { armOperator(app, 'y'); return true; },
-            // Open the instrument parameter picker to start
-            // automating a param that isn't on this clip yet - tab only
-            // cycles curves that already have a lane (see nextTarget).
             'p' => { openParamPicker(app); return true; },
             // 'p' is already the param-picker key (above), so paste - which
             // piano/drum/arrangement all bind to plain p/P - lives on 'P'
@@ -823,35 +832,40 @@ fn deletePoint(app: *App, clip: *ws.Clip) void {
     app.setStatus("point removed", .{});
 }
 
-/// Open the instrument-param picker (`p`) for any track kind exposing a
-/// `setParamAbsolute` id space. Drum machine/slicer params remain per-pad or
-/// per-slice rather than a single track curve. CLAP remains outside this picker.
-/// Start on the focused parameter if it is listed, else the first choice.
+pub fn hasPickerParams(app: *App) bool {
+    if (instrumentAutomatableParams(app).len != 0) return true;
+    for (trackEffects(app)) |unit| {
+        if (fx_editor.visibleParamCount(app, unit.kind(), &unit.payload) != 0) return true;
+    }
+    return false;
+}
+
 fn openParamPicker(app: *App) void {
-    const params = instrumentAutomatableParams(app);
+    app.automation_picker.deinit(app.allocator);
+    app.automation_picker = ParamPicker.init(app) catch {
+        app.setStatus("couldn't open parameter picker (out of memory)", .{});
+        return;
+    };
+    const params = app.automation_picker.params;
     if (params.len == 0) {
-        app.setStatus("no automatable parameters on this track kind", .{});
+        app.setStatus("no automatable parameters on this track", .{});
         return;
     }
     app.automation_param_scroll = 0;
     app.automation_param_filter_len = 0;
-    app.automation_param_cursor = firstParamCursor(app);
-    if (std.meta.activeTag(app.automation_focus) == .synth_param) {
-        const cur = app.automation_focus.synth_param;
-        if (cur.instance_id == 0) {
-            for (params, 0..) |p, i| {
-                // zig fmt: off
-                if (!p.modDestOnly() and p.id == cur.param_id) { app.automation_param_cursor = @intCast(i); break; }
-                // zig fmt: on
+    app.automation_param_cursor = 0;
+    if (app.automation_focus == .synth_param) {
+        for (params, 0..) |p, i| {
+            if (std.meta.eql(p.target, app.automation_focus.synth_param)) {
+                app.automation_param_cursor = i;
+                break;
             }
         }
     }
     app.view = .automation_param_picker;
 }
 
-/// Chosen from the picker (enter/click) - creates an empty lane for the
-/// param on the current clip if none exists yet, switches focus to it, and
-/// returns to the automation view.
+/// Choose an instrument parameter on the current clip.
 pub fn selectParam(app: *App, param_id: u32) void {
     const clip = currentClip(app) orelse return;
     focusParam(app, clip, .{ .param_id = param_id });
@@ -871,16 +885,7 @@ fn focusParam(app: *App, clip: *ws.Clip, target: SynthParamTarget) void {
     app.view = .automation;
 }
 
-/// Create (or focus, if it already exists) an automation lane for FX unit
-/// `instance_id`'s param `param_id`, on the clip the automation editor was
-/// last opened on for `track` - the FX-chain-view counterpart to
-/// `selectParam`, reached from there (spectrum_ed's `A` key) instead of the
-/// instrument picker, since an FX unit's params aren't shaped like
-/// `AutomatableParam` (no shared section/label/range table across every FX
-/// kind) so they don't fit that picker. Automation is clip-scoped, so this
-/// needs a clip already selected via the arrangement's own `a` - there's no
-/// clip to attach a lane to otherwise (matches master/group FX chains never
-/// being automatable at all: they have no clip).
+/// The FX chain's A key needs a clip previously selected with a.
 pub fn addFxParamLane(app: *App, track: u16, instance_id: u32, param_id: u32) void {
     if (app.automation_clip == null or app.automation_track != track) {
         app.setStatus("open automation on a clip first ('a' in the arrangement)", .{});
@@ -893,119 +898,139 @@ pub fn addFxParamLane(app: *App, track: u16, instance_id: u32, param_id: u32) vo
     focusParam(app, clip, .{ .instance_id = instance_id, .param_id = param_id });
 }
 
-/// One printed row of the param picker: either a section header (dim label
-/// row, not selectable) or a param (index into the instrument's own
-/// `automatable_params` table - PolySynth's or Sampler's, whichever `params`
-/// the caller resolved via `instrumentAutomatableParams`). Shared by the
-/// picker's render (views/automation.zig) and its mouse hit-testing
-/// (App.automationParamPickerMouse) so the two can't drift out of sync -
-/// same "shared row math" convention views/synth.zig's import of
-/// editors/synth.zig's `paramRow` already uses.
 pub const ParamDisplayRow = union(enum) {
     header: []const u8,
     param: usize,
 };
 
-/// Room for every param plus one header per distinct section - generous
-/// fixed cap, not a computed expression, so it doesn't need updating if
-/// either instrument's `automatable_params` grows a little. PolySynth alone
-/// is past 100 params across 30+ sections now, so this has real headroom
-/// above that, not just above the old 64 (which one FX-chain-params batch
-/// silently overflowed: `buf[n] = ...` with no bounds check, an out-of-
-/// bounds write that panics under the default Debug build the moment a
-/// synth track's picker had enough rows).
-pub const max_param_display_rows = 256;
+/// Snapshot the list on open. Hosted effects can require a round trip to
+/// the plugin for each label and range, and a chain of EQs can easily
+/// exceed the size of any one instrument's parameter table.
+pub const ParamPicker = struct {
+    const Param = struct {
+        target: SynthParamTarget,
+        section: []const u8,
+        label: []const u8,
+        range: [2]f32,
+    };
 
-/// The `/` filter narrowing the param picker right now: the modal search
-/// buffer while it's being typed (live narrowing), else the last submitted
-/// pattern - same shape as `preset_ed.activeFilter`.
+    arena: std.heap.ArenaAllocator.State = .init,
+    params: []const Param = &.{},
+    rows: []ParamDisplayRow = &.{},
+
+    pub fn deinit(self: *ParamPicker, allocator: std.mem.Allocator) void {
+        self.arena.promote(allocator).deinit();
+        self.* = .{};
+    }
+
+    fn init(app: *App) !ParamPicker {
+        var arena = std.heap.ArenaAllocator.init(app.allocator);
+        errdefer arena.deinit();
+        const alloc = arena.allocator();
+        var params: std.ArrayListUnmanaged(Param) = .empty;
+        for (instrumentAutomatableParams(app)) |p| {
+            if (p.modDestOnly()) continue;
+            try params.append(alloc, .{
+                .target = .{ .param_id = p.id },
+                .section = p.section,
+                // A plugin can own the name and disappear under a Lua keymap.
+                .label = try alloc.dupe(u8, p.label),
+                .range = p.range,
+            });
+        }
+        for (trackEffects(app), 1..) |unit, slot| {
+            const count = fx_editor.visibleParamCount(app, unit.kind(), &unit.payload);
+            for (0..count) |index| {
+                if (!ws.dsp.fx_params.isPayloadAutomatable(&unit.payload, index)) continue;
+                var buf: [320]u8 = undefined;
+                const label = effectLabel(&buf, slot, unit, index);
+                try params.append(alloc, .{
+                    .target = .{ .instance_id = unit.instance_id, .param_id = @intCast(index) },
+                    .section = "TRACK EFFECTS",
+                    .label = try alloc.dupe(u8, label),
+                    .range = fx_editor.paramRange(app, &unit.payload, index),
+                });
+            }
+        }
+        const rows = try alloc.alloc(ParamDisplayRow, params.items.len * 2);
+        return .{ .arena = arena.state, .params = params.items, .rows = rows };
+    }
+};
+
 pub fn activeParamFilter(app: *App) []const u8 {
     return app.pickerFilterText(.automation_param_picker, &app.automation_param_filter_buf, app.automation_param_filter_len);
 }
 
-fn paramMatches(p: ws.dsp.device.AutomatableParam, filter: []const u8) bool {
-    if (filter.len == 0) return true;
-    return fuzzy.matches(filter, p.label) or fuzzy.matches(filter, p.section);
-}
-
-/// `params` is the current track's own `automatable_params` table (see
-/// `instrumentAutomatableParams`) - the caller resolves it, since views/
-/// automation.zig can't import `App` to call that helper itself (see its own
-/// `currentClip` doc comment for why view renderers take `app: anytype`).
-/// `filter` narrows to params (and their section) matching the fuzzy `/`
-/// pattern; a section with no matching params drops its header too.
-/// Mod-destination-only params never list: see `AutomatableParam.modDestOnly`
-/// for why an automation lane on one would write a field nothing plays.
-pub fn buildParamDisplayRows(params: []const ws.dsp.device.AutomatableParam, filter: []const u8, buf: *[max_param_display_rows]ParamDisplayRow) []ParamDisplayRow {
+/// Header rows count for scrolling and hit testing, but never for selection.
+pub fn paramDisplayRows(app: *App) []const ParamDisplayRow {
+    const filter = activeParamFilter(app);
+    const buf = app.automation_picker.rows;
     var n: usize = 0;
     var last_section: []const u8 = "";
-    for (params, 0..) |p, i| {
-        if (p.modDestOnly()) continue;
-        if (!paramMatches(p, filter)) continue;
+    for (app.automation_picker.params, 0..) |p, i| {
+        if (!fuzzy.matches(filter, p.label) and !fuzzy.matches(filter, p.section)) continue;
         if (!std.mem.eql(u8, p.section, last_section)) {
-            if (n >= buf.len) return buf[0..n];
             buf[n] = .{ .header = p.section };
             n += 1;
             last_section = p.section;
         }
-        if (n >= buf.len) return buf[0..n];
         buf[n] = .{ .param = i };
         n += 1;
     }
     return buf[0..n];
 }
 
-/// Move the picker cursor by `delta` among displayed (filter-matching) rows
-/// only, so j/k never lands on something the current filter is hiding.
-pub fn moveParamCursor(app: *App, delta: i32) void {
-    const params = instrumentAutomatableParams(app);
-    var buf: [max_param_display_rows]ParamDisplayRow = undefined;
-    const rows_list = buildParamDisplayRows(params, activeParamFilter(app), &buf);
-    var pos: usize = 0;
-    var count: usize = 0;
-    for (rows_list) |r| switch (r) {
-        .param => |i| {
-            if (i == app.automation_param_cursor) pos = count;
-            count += 1;
-        },
-        .header => {},
-    };
-    if (count == 0) return;
-    const cur: i64 = @intCast(pos);
-    const new_pos: usize = @intCast(std.math.clamp(cur + delta, 0, @as(i64, @intCast(count - 1))));
-    var n: usize = 0;
-    for (rows_list) |r| switch (r) {
-        .param => |i| {
-            if (n == new_pos) {
-                app.automation_param_cursor = @intCast(i);
-                return;
+pub fn pickParam(app: *App) void {
+    for (paramDisplayRows(app)) |row| {
+        if (row != .param or row.param != app.automation_param_cursor) continue;
+        const target = app.automation_picker.params[row.param].target;
+        if (target.instance_id == 0) {
+            if (findAutomatableParam(app, target.param_id)) |p| {
+                if (!p.modDestOnly()) return selectParam(app, target.param_id);
             }
-            n += 1;
-        },
-        .header => {},
-    };
+        } else if (findFxUnit(app, target.instance_id)) |unit| {
+            if (ws.dsp.fx_params.isPayloadAutomatable(&unit.payload, target.param_id))
+                return addFxParamLane(app, app.automation_track, target.instance_id, target.param_id);
+        }
+        app.view = .automation;
+        app.setStatus("parameter no longer available", .{});
+        return;
+    }
 }
 
-/// `g`/`G`: first/last displayed param, mirroring preset_ed's ordinal jump.
-pub fn firstParamCursor(app: *App) u8 {
-    var buf: [max_param_display_rows]ParamDisplayRow = undefined;
-    const rows_list = buildParamDisplayRows(instrumentAutomatableParams(app), activeParamFilter(app), &buf);
-    for (rows_list) |r| switch (r) {
-        .param => |i| return @intCast(i),
-        .header => {},
-    };
+/// Move among matching parameters, skipping section headers.
+pub fn moveParamCursor(app: *App, delta: i32) void {
+    const rows = paramDisplayRows(app);
+    var pos: i64 = 0;
+    var count: i64 = 0;
+    for (rows) |row| {
+        if (row != .param) continue;
+        if (row.param == app.automation_param_cursor) pos = count;
+        count += 1;
+    }
+    if (count == 0) return;
+    var wanted = ws.input.clampDelta(pos, delta, count - 1);
+    for (rows) |row| {
+        if (row != .param) continue;
+        if (wanted == 0) {
+            app.automation_param_cursor = row.param;
+            return;
+        }
+        wanted -= 1;
+    }
+}
+
+pub fn firstParamCursor(app: *App) usize {
+    for (paramDisplayRows(app)) |row| if (row == .param) return row.param;
     return app.automation_param_cursor;
 }
 
-pub fn lastParamCursor(app: *App) u8 {
-    var buf: [max_param_display_rows]ParamDisplayRow = undefined;
-    const rows_list = buildParamDisplayRows(instrumentAutomatableParams(app), activeParamFilter(app), &buf);
-    var last: usize = app.automation_param_cursor;
-    for (rows_list) |r| switch (r) {
-        .param => |i| last = i,
-        .header => {},
-    };
-    return @intCast(last);
+pub fn lastParamCursor(app: *App) usize {
+    var last = app.automation_param_cursor;
+    for (paramDisplayRows(app)) |row| {
+        if (row == .param) last = row.param;
+    }
+    return last;
 }
 
 test "playhead beat is clip-relative and only visible inside clip" {
