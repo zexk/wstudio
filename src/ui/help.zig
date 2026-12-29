@@ -326,7 +326,7 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.key("g[ / g]",      "shorten / extend by snap (4g] = four). In visual edit use [ / ] for selected hits");
     t.key("",             "  new notes last one cell. Gate follows length, one-shot plays through");
     t.key("",             "  = held note, + multiple hits. Ctrl-drag to size, right-drag to erase");
-    t.key("t / T",        "tune the step under the cursor down / up a semitone (±24, count-scaled)");
+    t.key("t / T",        "tune down / up (±24 semitones). V, extend, Enter, 5t");
     t.key("cr",           "cycle the step into a roll (off/2/3/4/6/8 hits across the note)");
     t.key("%",            "cycle the step's fire chance (100/75/50/25/10%)");
     t.key("&",            "cycle the step's trig condition (1ST, FILL, 1:2, 2:4 … - ANDed with the chance)");
@@ -644,6 +644,12 @@ fn expectBinding(t: *const HelpText, section: Section, keys: []const u8, hint: [
         return;
     }
     return error.MissingBinding;
+}
+
+test "slicer grid help shows counted selection tuning" {
+    var t = HelpText{};
+    buildHelp(&t, &.{}, &.{});
+    try expectBinding(&t, .slicer_grid, "t / T", "Enter, 5t");
 }
 
 test "help describes drum and slicer loop resize in musical bars" {

@@ -5424,6 +5424,12 @@ test "drum and slicer visual edit changes every selected hit" {
     app.handleKey(.{ .char = 'l' }, 0);
     app.handleKey(.enter, 0);
     try std.testing.expectEqualStrings("V-E", app.modeLabel());
+    typeKeys(&app, "5t");
+    try std.testing.expectEqual(-5, sl.stepTune(0, 0));
+    try std.testing.expectEqual(-5, sl.stepTune(1, 1));
+    history.doUndo(&app);
+    try std.testing.expectEqual(0, sl.stepTune(0, 0));
+    try std.testing.expectEqual(0, sl.stepTune(1, 1));
     app.handleKey(.{ .char = 'T' }, 0);
     app.handleKey(.{ .char = '&' }, 0);
     app.handleKey(.{ .char = 'R' }, 0);
