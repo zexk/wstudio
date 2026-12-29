@@ -56,10 +56,39 @@ pub fn stemName(buf: []u8, name: []const u8, index: usize) []const u8 {
 pub fn soloStem(session: *Session, selected: ?usize) void {
     const engine = session.engine;
     engine.drainControls();
-    for (session.project.tracks.items, 0..) |track, i|
-        engine.trackAt(@intCast(i)).soloed = if (selected) |solo| i == solo else track.soloed;
+    for (session.project.tracks.items, 0..) |track, i| {
+        const state = engine.trackAt(@intCast(i));
+        state.soloed = if (selected) |solo| i == solo else track.soloed;
+        state.skip_in_stem = selected != null and !state.soloed and canSkipStemRack(session, i);
+    }
     for (&session.groups, &engine.groups) |group, *bus|
         bus.soloed = selected == null and group != null and group.?.soloed;
+}
+
+/// Keep hosted devices and moving parameters running. Their state can
+/// affect the next pass or the latency of this one, even when inaudible.
+fn canSkipStemRack(session: *const Session, ti: usize) bool {
+    const rack = session.racks.items[ti];
+    switch (rack.instrument) {
+        .clap, .vst3 => return false,
+        .poly_synth => |*s| for (&s.mod_matrix) |row| {
+            if (row.source != .none and row.fx_instance_id != 0) return false;
+        },
+        else => {},
+    }
+    for (rack.fx.units.items) |unit| {
+        if (unit.payload == .clap or unit.payload == .vst3) return false;
+    }
+    for (&session.engine.automation[ti].synth_slots) |*slot| {
+        if (slot.active.load(.acquire)) return false;
+    }
+    for (&session.engine.controllers) |maybe| {
+        const ctrl = maybe orelse continue;
+        for (ctrl.targets) |target| {
+            if (target != null and target.?.track == ti) return false;
+        }
+    }
+    return true;
 }
 
 pub fn contentBeats(session: *const Session) f64 {
@@ -848,6 +877,82 @@ test "bounce removes route and master latency without losing the last frame" {
     // Freeze taps the rack before the group, master effects and output limiter.
     renderTrack(&session, 0, &out, .{ .start_frame = 0, .content_frames = source.len, .total_frames = source.len, .has_loop_region = false });
     for (source, 0..) |sample, i| try std.testing.expectEqual(sample, out[i * engine_mod.channels]);
+}
+
+test "a solo stem skips unrelated racks only during offline mixdown" {
+    var session = try Session.initDefaultWithSampleRate(std.testing.allocator, 48_000);
+    defer session.deinit();
+    try session.setInstrument(0, .poly_synth);
+    const other = try session.addTrack("other");
+    try session.setInstrument(other, .sampler);
+    const engine = session.engine;
+    // The free-running LFO records whether the rack processed this block.
+    const pad = &session.racks.items[other].instrument.sampler.pad;
+    pad.mod_dest = .gain;
+    var block: [128 * engine_mod.channels]types.Sample = undefined;
+    soloStem(&session, 0);
+    engine.processOffline(null, &block);
+    try std.testing.expectEqual(0, pad.mod_lfo.phase);
+
+    engine.processTrack(other, &block);
+    try std.testing.expect(pad.mod_lfo.phase > 0);
+    pad.resetModulation();
+    engine.process(&block);
+    try std.testing.expect(pad.mod_lfo.phase > 0);
+    pad.resetModulation();
+    soloStem(&session, null);
+    engine.processOffline(null, &block);
+    try std.testing.expect(pad.mod_lfo.phase > 0);
+
+    // An automated rack must still receive its parameter events.
+    pad.resetModulation();
+    engine.setTrackSynthParam(other, 0, 0, 0, &.{.{ .beat = 0, .value = 0.5 }});
+    soloStem(&session, 0);
+    engine.processOffline(null, &block);
+    try std.testing.expect(pad.mod_lfo.phase > 0);
+}
+
+test "a solo stem matches the full graph with a drum pad detector and a latent parallel track" {
+    const allocator = std.testing.allocator;
+    var session = try Session.initDefaultWithSampleRate(allocator, 48_000);
+    defer session.deinit();
+    try session.setInstrument(0, .sampler);
+    const rack = session.racks.items[0];
+    const tone = try allocator.alloc(f32, 2048);
+    @memset(tone, 0.125);
+    rack.instrument.sampler.setSamples(tone, "tone");
+    rack.pattern_player.?.addNote(.{ .pitch = 60, .start_beat = 0, .duration_beat = 1 });
+    const key = try session.addTrack("key");
+    try session.setInstrument(key, .drum_machine);
+    const dm = &session.racks.items[key].instrument.drum_machine;
+    const hit = try allocator.alloc(f32, 2048);
+    @memset(hit, 0.75);
+    dm.setPadSamples(0, hit, "kick");
+    dm.toggleStep(0, 0);
+    const comp = &(try rack.fx.insert(allocator, 0, .sidechain, 48_000)).payload.sidechain;
+    comp.sidechain_source = .{ .track = key, .pad = 0 };
+    comp.attack_ms = 0.1;
+    comp.threshold_db = -30;
+    session.syncTrackChain(0, rack);
+    const other = try session.addTrack("parallel");
+    try session.setInstrument(other, .audio);
+    const parallel = session.racks.items[other];
+    const fx = try parallel.fx.insert(allocator, 0, .limiter, 48_000);
+    fx.payload.limiter.lookahead_ms = 10;
+    session.syncTrackChain(other, parallel);
+
+    var reference: [1025 * engine_mod.channels]types.Sample = undefined;
+    var stem: @TypeOf(reference) = undefined;
+    session.engine.trackAt(0).soloed = true;
+    render(&session, &reference, 0);
+    soloStem(&session, 0);
+    render(&session, &stem, 0);
+    try std.testing.expectEqualSlices(types.Sample, &reference, &stem);
+    try std.testing.expect(std.mem.max(types.Sample, &stem) > 0.001);
+    comp.sidechain_source = null;
+    session.syncTrackChain(0, rack);
+    render(&session, &reference, 0);
+    try std.testing.expect(reference[1024] > 2 * stem[1024]);
 }
 
 test "bounce aligns a soloed stem in a loop shorter than the other track's latency" {
