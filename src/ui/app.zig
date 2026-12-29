@@ -501,6 +501,7 @@ pub const App = struct {
     should_quit: bool = false,
     status_buf: [256]u8 = undefined,
     status_len: usize = 0,
+    status_is_warning: bool = false,
     /// How long a status message stays up, from `status_message_ms`.
     /// `setStatus` can't compute an absolute deadline (no reliable "now" at
     /// every call site - see `now_ns` below), so it just flags
@@ -5308,7 +5309,14 @@ pub const App = struct {
         const names = self.session.missingBankNames(&buf);
         if (names.len > 0) {
             self.setStatus("missing acoustic banks: {s}" ++ (if (fmt.len > 0) "  " else "") ++ fmt, .{names} ++ args);
+            self.status_is_warning = true;
         } else if (fmt.len > 0) self.setStatus(fmt, args);
+    }
+
+    /// Keep a warning ahead of cursor details and hover hints on short status lines.
+    pub fn statusWarning(self: *const App) ?[]const u8 {
+        if (!self.status_is_warning or self.status_len == 0) return null;
+        return self.status_buf[0..self.status_len];
     }
 
     pub fn installPreparedReload(self: *App, prepared: PreparedReload) void {
@@ -5375,6 +5383,7 @@ pub const App = struct {
         var w = std.Io.Writer.fixed(&self.status_buf);
         w.print(fmt, args) catch {};
         self.status_len = @import("format.zig").completeUtf8Prefix(w.buffered()).len;
+        self.status_is_warning = false;
         self.status_pending = true;
     }
 };

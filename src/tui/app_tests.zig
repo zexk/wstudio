@@ -6553,6 +6553,21 @@ test "arrangement status still draws with a long UTF-8 track name" {
     try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "saved") != null);
 }
 
+test "missing acoustic bank names fit ahead of arrangement details on a narrow terminal" {
+    var app = try testApp();
+    defer app.deinit();
+    try app.session.setInstrument(0, .acoustic);
+    app.session.racks.items[0].instrument.acoustic.builtin = .electric_guitar;
+    app.view = .arrangement;
+    app.setStatusWithBanks("bounced: mix.wav", .{});
+    var w = std.Io.Writer.Allocating.init(std.testing.allocator);
+    defer w.deinit();
+    try tui_mod.draw(&app, &w.writer, .{ .cols = 80, .rows = 24 });
+    try std.testing.expect(std.mem.indexOf(u8, w.written(), "missing acoustic banks: electric_guitar  bounced: mix.wav") != null);
+    app.setStatus("saved", .{});
+    try std.testing.expect(app.statusWarning() == null);
+}
+
 test "audio health waits for the current status to expire and keeps the misses" {
     var app = try testApp();
     defer app.deinit();

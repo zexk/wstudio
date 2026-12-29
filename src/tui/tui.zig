@@ -291,6 +291,11 @@ pub fn draw(self: *App, w: *std.Io.Writer, size: terminal_mod.Size) !void {
         .slicer_grid     => try status.drawSlicerStatus(self, &status_w, &status_right_w),
         .preset_picker   => try status.drawPresetPickerStatus(self, &status_w, &status_right_w),
     }
+    if (self.statusWarning()) |warning| {
+        status_w = std.Io.Writer.fixed(&status_scratch);
+        try style.writeModeBadge(&status_w, self.modal.mode, self.modeLabel());
+        try status_w.print("  {s}", .{warning});
+    }
     try style.writeSplitRow(w, status_w.buffered(), status_right_w.buffered(), size.cols -| 1);
     // Erase from cursor to end of screen so stale content from taller
     // previous frames never bleeds through.
