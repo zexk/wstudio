@@ -9459,6 +9459,42 @@ test ":gain/:pan with only a value show the track-first command" {
     try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], ":pan 2 -0.1") != null);
 }
 
+test ":gain/:pan suggest a track for whole-number values that cannot be track numbers" {
+    var app = try testApp();
+    defer app.deinit();
+    app.cursor = 1;
+    const track = &app.session.project.tracks.items[1];
+    track.gain_db = -3;
+    track.pan = 0.5;
+
+    commands.run(&app, "gain 0");
+    try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], ":gain 2 0") != null);
+    commands.run(&app, "pan 0");
+    try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], ":pan 2 0") != null);
+    commands.run(&app, "gain 6");
+    try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], ":gain 2 6") != null);
+
+    // A real track number still queries it. An explicit invalid index stays an error.
+    commands.run(&app, "pan 1");
+    try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], "track 1 pan") != null);
+    commands.run(&app, "gain 0 -5");
+    try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], "track must be") != null);
+    commands.run(&app, "pan 4");
+    try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], "track must be") != null);
+    try std.testing.expectEqual(@as(f32, -3), track.gain_db);
+    try std.testing.expectEqual(@as(f32, 0.5), track.pan);
+    try std.testing.expectEqual(0, app.history.undo_stack.items.len);
+}
+
+test ":gain/:pan prompt help makes the value conditional on the track" {
+    var buf: [512]u8 = undefined;
+    var w = std.Io.Writer.fixed(&buf);
+    try cmd_mod.writePrompt(&w, commands.cmds, "gain ", 5, 80);
+    try cmd_mod.writePrompt(&w, commands.cmds, "pan ", 4, 80);
+    try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "[<track> [<dB>]]") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "[<track> [<-1..1>]]") != null);
+}
+
 test "enter on synth track opens synth editor" {
     var app = try testApp();
     defer app.deinit();
