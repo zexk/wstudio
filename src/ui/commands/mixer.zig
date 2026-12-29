@@ -162,6 +162,69 @@ pub fn cmdBounce(app: *App, args: []const u8) void {
     });
 }
 
+pub fn cmdBounceSlicer(app: *App, args: []const u8) void {
+    var path_buf: [path_buf_len]u8 = undefined;
+    const path = expandHome(&path_buf, std.mem.trim(u8, args, " "));
+    if (path.len == 0) return bounceSlicer(app, &app.session, "bounce");
+
+    var source = ws.persist.load(app.allocator, app.io, path) catch |err| {
+        var buf: [512]u8 = undefined;
+        return app.setStatus("{s}", .{ws.project_load_error.message(&buf, path, err)});
+    };
+    defer source.deinit();
+    bounceSlicer(app, &source, std.fs.path.stem(path));
+}
+
+fn bounceSlicer(app: *App, source: *ws.Session, name: []const u8) void {
+    // Measure each beat on the source tempo map. A release tail would
+    // create extra cuts beyond the end of the phrase.
+    const project = &source.project;
+    const range = ws.bounce.range(source, 0);
+    const first = if (range.has_loop_region) project.beatAtBar(project.loop_start_bar) else 0;
+    var starts: [Slicer.max_slices]f32 = undefined;
+    var count: usize = 0;
+    while (true) : (count += 1) {
+        const beat = first + @as(f64, @floatFromInt(count));
+        const offset = project.framesAtBeat(beat) -| range.start_frame;
+        if (offset >= range.content_frames) break;
+        if (count == starts.len) return app.setStatus("bounce-slicer: set a loop of {d} beats or fewer", .{starts.len});
+        starts[count] = @floatCast(@as(f64, @floatFromInt(offset)) / @as(f64, @floatFromInt(range.content_frames)));
+    }
+
+    if (count == 0 or range.content_frames > ws.dsp.audio_file.max_decoded_samples / engine_mod.channels)
+        return app.setStatus("bounce-slicer: invalid render length", .{});
+    const frames: usize = @intCast(range.content_frames);
+    const stereo = app.allocator.alloc(f32, frames * engine_mod.channels) catch
+        return app.setStatus("bounce-slicer: out of memory", .{});
+    defer app.allocator.free(stereo);
+    if (source == &app.session and !parkAudio(app)) return app.setStatus("bounce-slicer: audio thread did not park", .{});
+    ws.bounce.render(source, stereo, range.start_frame);
+    if (source == &app.session) {
+        source.engine.bounce_active.store(false, .release);
+        source.engine.bounce_parked.store(false, .release);
+    }
+
+    for (0..frames) |i| stereo[i] = (stereo[2 * i] + stereo[2 * i + 1]) * 0.5;
+    const mono = ws.dsp.pad.resample(app.allocator, stereo[0..frames], project.sample_rate, app.session.project.sample_rate) catch |err|
+        return app.setStatus("bounce-slicer: {s}", .{@errorName(err)});
+    const track = app.apiTrackAdd(.slicer, name) orelse return app.allocator.free(mono);
+    const sl = switch (app.session.racks.items[track].instrument) {
+        .slicer => |*s| s,
+        else => return app.allocator.free(mono),
+    };
+    sl.setSamples(mono, name);
+    sl.chopAt(starts[0..count]);
+    sl.clip_bpm = if (project.tempo_points.items.len == 0) @floatCast(project.tempo_bpm) else 0;
+    sl.clip_root = if (project.scale) |scale| scale.root else null;
+
+    // Keep the destination's song mode and loop intact across the edit and undo.
+    app.slicer_track = @intCast(track);
+    app.slicer_cursor = .{ 0, 0 };
+    app.stamp_link = null;
+    app.view = .slicer_grid;
+    app.setStatusWithSourceBanks(source, "bounced {d} slice{s} to track {d}", .{ count, if (count == 1) "" else "s", track + 1 });
+}
+
 /// `:bounce-stems` in progress. The audio thread stays parked and input stays
 /// blocked (`App.handleKey`, `App.handleMouse`, the GUI's disabled workspace)
 /// from start to finish, because the render drives the live engine and its

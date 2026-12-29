@@ -5305,8 +5305,12 @@ pub const App = struct {
 
     /// Put missing banks first so a long project or export path cannot hide them.
     pub fn setStatusWithBanks(self: *App, comptime fmt: []const u8, args: anytype) void {
+        self.setStatusWithSourceBanks(&self.session, fmt, args);
+    }
+
+    pub fn setStatusWithSourceBanks(self: *App, source: *const ws.Session, comptime fmt: []const u8, args: anytype) void {
         var buf: [ws.dsp.builtin_library.id_names.len]u8 = undefined;
-        const names = self.session.missingBankNames(&buf);
+        const names = source.missingBankNames(&buf);
         if (names.len > 0) {
             self.setStatus("missing acoustic banks: {s}" ++ (if (fmt.len > 0) "  " else "") ++ fmt, .{names} ++ args);
             self.status_is_warning = true;

@@ -3253,6 +3253,97 @@ test ":slice with a beat count leaves the clip's tail out" {
     try std.testing.expectApproxEqAbs(@as(f32, 1.0), sl.slices[1].end_norm, 1e-6);
 }
 
+test ":bounce-slicer cuts a song loop at its tempo changes and undoes the entire track" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try redirectHome(&tmp);
+    var threaded = std.Io.Threaded.init(std.testing.allocator, .{});
+    defer threaded.deinit();
+    var app = try App.init(std.testing.allocator, threaded.io());
+    defer app.deinit();
+    try app.session.setInstrument(0, .poly_synth);
+    app.session.racks.items[0].pattern_player.?.addNote(.{ .pitch = 60, .start_beat = 0, .duration_beat = 0.5 });
+    try app.session.stampClip(0, 1);
+    commands.run(&app, "tempo-point 5 60");
+    app.session.setSongMode(true);
+    app.apiSetLoop(true, 1, 2);
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
+    {
+        var audio = app.audioHost(types.default_block_frames, "");
+        try audio.start(threaded.io(), .none);
+        defer audio.stop();
+        commands.run(&app, "bounce-slicer");
+    }
+
+    try std.testing.expectEqual(2, app.session.racks.items.len);
+    try std.testing.expectEqual(AppView.slicer_grid, app.view);
+    try std.testing.expectEqual(1, app.slicer_track);
+    const sl = app.slicerInst();
+    try std.testing.expectEqual(168_000, sl.samples.len);
+    try std.testing.expect(std.mem.max(f32, sl.samples) > 0.001);
+    try std.testing.expectEqual(4, sl.slice_count);
+    for ([_]f32{ 0, 0.5, 1.5, 2.5 }, 0..) |seconds, i|
+        try std.testing.expectApproxEqAbs(seconds / 3.5, sl.slices[i].start_norm, 1e-6);
+    try std.testing.expectEqual(1, sl.slices[3].end_norm);
+    try std.testing.expect(app.session.song_mode);
+    try std.testing.expect(!app.session.engine.bounce_active.load(.acquire));
+    try expectUndoRedo(&app, before);
+}
+
+test ":bounce-slicer takes beats from the saved project and resamples for the destination" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try redirectHome(&tmp);
+    var path_buf: [128]u8 = undefined;
+    const path = try std.fmt.bufPrint(&path_buf, ".zig-cache/tmp/{s}/Rush take.wsj", .{&tmp.sub_path});
+    {
+        var source = try ws.Session.initDefaultWithSampleRate(std.testing.allocator, 44_100);
+        defer source.deinit();
+        try source.setInstrument(0, .poly_synth);
+        const pp = &source.racks.items[0].pattern_player.?;
+        pp.length_beats = 4;
+        pp.addNote(.{ .pitch = 60, .start_beat = 0, .duration_beat = 0.5 });
+        try ws.persist.save(std.testing.allocator, &source, std.testing.io, path);
+    }
+
+    var app = try App.init(std.testing.allocator, std.testing.io);
+    defer app.deinit();
+    try std.testing.expect(app.apiSetTempo(92));
+    try app.session.setInstrument(0, .acoustic);
+    app.session.racks.items[0].instrument.acoustic.builtin = .grand;
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
+    var buf: [160]u8 = undefined;
+    commands.run(&app, try std.fmt.bufPrint(&buf, "bounce-slicer {s}.missing", .{path}));
+    try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], "file not found") != null);
+    try std.testing.expectEqual(1, app.session.racks.items.len);
+    commands.run(&app, try std.fmt.bufPrint(&buf, "bounce-slicer {s}", .{path}));
+    try std.testing.expectEqual(2, app.session.racks.items.len);
+    try std.testing.expectEqual(92, app.apiGetTempo());
+    try std.testing.expect(app.statusWarning() == null);
+    try std.testing.expectEqualStrings("Rush take", app.session.project.tracks.items[1].name);
+    const sl = app.slicerInst();
+    try std.testing.expectEqual(120, sl.clip_bpm);
+    try std.testing.expectEqual(96_000, sl.samples.len);
+    try std.testing.expect(std.mem.max(f32, sl.samples) > 0.001);
+    try std.testing.expectEqual(4, sl.slice_count);
+    try std.testing.expectEqual(0.75, sl.slices[3].start_norm);
+    try expectUndoRedo(&app, before);
+}
+
+test ":bounce-slicer refuses an overlong loop before adding a track" {
+    var app = try testApp();
+    defer app.deinit();
+    app.session.setSongMode(true);
+    app.apiSetLoop(true, 0, 17);
+    const undo_count = app.history.undo_stack.items.len;
+    commands.run(&app, "bounce-slicer");
+    try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], "64 beats") != null);
+    try std.testing.expectEqual(3, app.session.racks.items.len);
+    try std.testing.expectEqual(undo_count, app.history.undo_stack.items.len);
+}
+
 test "bounce and bounce-stems report missing acoustic banks once each" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

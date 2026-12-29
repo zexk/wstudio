@@ -171,6 +171,7 @@ pub const cmds: []const cmd_mod.Def = &.{
     .{ .name = "x",           .desc = "[file]  save project and quit (alias for :write-quit)", .run = wrap(commands_mixer.cmdWriteQuit) },
     .{ .name = "wq!",         .desc = "[file]  save project and quit (alias for :write-quit)", .run = wrap(commands_mixer.cmdWriteQuit) },
     .{ .name = "bounce",       .desc = "[file] [16|24]  render session (wav, or .flac/.ogg by extension)", .run = wrap(commands_mixer.cmdBounce) },
+    .{ .name = "bounce-slicer", .desc = "[project.wsj]  bounce to a new slicer at source beats (max 64)", .run = wrap(commands_mixer.cmdBounceSlicer) },
     .{ .name = "bounce-stems", .desc = "[dir] [16|24]  render each non-empty track soloed to <dir>/<N>-<track>.wav (default: stems/)", .run = wrap(commands_mixer.cmdBounceStems) },
     .{ .name = "freeze",       .desc = "render MIDI track through its FX and unload its devices", .run = noArgs("freeze", commands_mixer.cmdFreeze), .scope = cmd_mod.scopes.pattern },
     .{ .name = "unfreeze",     .desc = "restore devices and MIDI state on a frozen track", .run = noArgs("unfreeze", commands_mixer.cmdUnfreeze) },

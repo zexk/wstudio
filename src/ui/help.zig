@@ -298,6 +298,8 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.taggedSection(.slicer_grid, "SLICER");
     t.key("",             "sequence one slice per row. Taller grids show the waveform");
     t.key("",             "  with the current slice highlighted. e opens its panel");
+    t.key(":bounce-slicer", "[project.wsj]  mix or loop to a new slicer, one cut per beat");
+    t.key("",             "  uses the source tempo, up to 64 beats, without the tail");
     t.key(":load",        "[file.wav]  load a WAV as the shared clip (opens the file browser with no path)");
     t.key(":chop",        "[1-9] [ms]  chop at detected transients (sensitivity, default 5 - higher finds more)");
     t.key("",             "  ms keeps cuts at least that far apart: 5 150 gives a strummed chord one slice");
