@@ -2587,6 +2587,18 @@ test "slicer grid rows start where the mouse hit-test looks for them" {
     try std.testing.expectEqual(slicer_ed.grid_top, row);
 }
 
+test "slicer grid: clicks below the visible bank leave later slices alone" {
+    var app = try slicerGridApp();
+    defer app.deinit();
+    const sl = app.slicerInst();
+    sl.sliceInto(16);
+    const below = app_mod.content_top + slicer_ed.grid_top + step_grid.rows_per_bank;
+    app.handleMouse(.{ .x = slicer_ed.gutter + 1, .y = below, .button = .left, .kind = .press }, 100, 40, 0);
+    try std.testing.expectEqual(0, app.slicer_cursor[0]);
+    try std.testing.expect(!sl.stepActive(8, 0));
+    try std.testing.expect(!app.dirty);
+}
+
 test "slicer grid: a click past the 256th step lands on it instead of panicking" {
     var app = try slicerGridApp();
     defer app.deinit();

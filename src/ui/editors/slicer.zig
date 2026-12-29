@@ -883,8 +883,8 @@ pub fn handleMouse(app: *App, ev: modal_mod.MouseEvent, row: usize) void {
         return;
     }
 
-    if (row < grid_top) return;
-    const bank_start = (@as(usize, app.slicer_cursor[0]) / 8) * 8;
+    if (row < grid_top or row >= grid_top + bankRows(sl.slice_count)) return;
+    const bank_start = step_grid.bankWindow(app.slicer_cursor[0], 1);
     const slice = bank_start + (row - grid_top);
     if (slice >= sl.slice_count) return;
 
