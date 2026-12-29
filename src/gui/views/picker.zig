@@ -528,7 +528,7 @@ pub fn drawPreset(app: anytype) void {
         std.fmt.bufPrint(&title_buf, "{s}  {s}  Pad {d}", .{ kind_icon, kind.label(), app.core.browser_purpose.load_pad + 1 }) catch kind.label()
     else
         std.fmt.bufPrint(&title_buf, "{s}  {s}", .{ kind_icon, kind.label() }) catch kind.label();
-    header(kind_accent, title, app.core.pickerTargetName(), if (kind == .drum_hit) "Shift-click to audition, click to load" else "", count, filter);
+    header(kind_accent, title, app.core.pickerTargetName(), if (kind == .drum_hit) "Shift-click to audition, click to load, Tab to load and advance a pad" else "", count, filter);
     zgui.spacing();
     if (count == 0) {
         emptyRow(filter.len > 0, filter, "No presets");

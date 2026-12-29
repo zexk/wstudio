@@ -427,13 +427,15 @@ fn jumpSection(app: *App, direction: i32) void {
 }
 
 /// j/k move, J/K page, `[`/`]` jump sections, g/G jump to ends,
-/// enter/space apply. For synth presets, `a` applies the highlighted patch
+/// enter/space apply. Tab loads a factory hit and advances one pad.
+/// For synth presets, `a` applies the highlighted patch
 /// temporarily and sounds C3; cancel restores the pre-picker patch. `/` is
 /// routed to the modal search prompt by App.handleKey before this runs.
 pub fn handleKey(app: *App, key: modal_mod.Key) void {
     switch (key) {
         .escape => close(app),
         .enter => applySelected(app),
+        .tab => if (app.preset_picker_kind == .drum_hit) applyEntry(app, .next_pad),
         .char => |c| switch (c) {
             'q' => close(app),
             'f' => if (app.preset_picker_kind == .drum_hit) close(app),
@@ -643,6 +645,10 @@ fn deleteSelected(app: *App) void {
 /// opening view. An apply error keeps the picker open with the error in the
 /// status row.
 pub fn applySelected(app: *App) void {
+    applyEntry(app, .close);
+}
+
+fn applyEntry(app: *App, after: enum { close, next_pad }) void {
     var buf: [max_display_rows]DisplayRow = undefined;
     const rows_list = buildDisplayRows(app, &buf);
     const chosen = selectedEntry(rows_list, app.preset_picker_cursor) orelse return;
@@ -727,5 +733,13 @@ pub fn applySelected(app: *App) void {
     if (app.preset_audition_original_fx) |*fx| fx.deinit(app.allocator);
     app.preset_audition_original_fx = null;
     app.preset_audition_active = false;
-    if (chosen.source == .hit) app.closeBrowser() else close(app);
+    if (chosen.source != .hit) return close(app);
+    const next = app.browser_purpose.load_pad + 1;
+    if (after == .close or next == ws.dsp.DrumMachine.max_pads) return app.closeBrowser();
+
+    // Keep the search, scroll and selection. Returning to files should
+    // target the same pad as the picker and the grid cursor.
+    _ = app.session.engine.send(.preview_stop);
+    app.browser_purpose.load_pad = next;
+    app.drum_cursor[0] = next;
 }

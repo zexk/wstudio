@@ -273,7 +273,8 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.key("(insert) esc", "back to normal - while playing, hits recorded at the playhead");
     t.group("SOUND AND PATTERNS");
     t.key("f",            "kit picker - factory + saved kits, / filters by name/tag/author, d deletes a save");
-    t.key(":load then f","pick one factory drum for the current pad, leaving the rest of the kit in place");
+    t.key(":load then f","pick a factory hit for the current pad");
+    t.key("",             "  tab loads and advances a pad, enter loads and closes");
     t.key(":preset-save",   "<name>  save pads 0-7's tuning (name/gain/pan/pitch/ADSR/choke, no audio) as a reusable kit");
     t.key(":spread",      "[semitones]  ramp pitch across the loaded pads, one step each (default 1)");
     t.key("R",            "rename current pad (opens :rename <n>, 24 bytes max)");
@@ -579,7 +580,8 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.key("~",            "jump to $HOME");
     t.key("/",            "fuzzy-search filenames, n / N repeat forward / backward - matches are highlighted");
     t.key("f",            "drum pads only: browse factory hits by kit-padname, e.g. trap-kick");
-    t.key("",             "  / filter, [ ] jump kits, a audition, enter load, f or esc back to files");
+    t.key("",             "  / filter, [ ] jump kits, a audition, f or esc back to files");
+    t.key("",             "  tab loads and keeps the filter for the next pad, enter loads and closes");
     t.key("v",            "drum pad loads only: start a multi-file selection - j/k/g/G extend it");
     t.key("enter (visual)","load every selected file into consecutive pads from the cursor pad up (vG enter takes the whole folder)");
     t.key("a",            "audition the file under the cursor - plays off-mixer, picks nothing");

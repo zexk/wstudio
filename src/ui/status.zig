@@ -775,7 +775,7 @@ pub fn drawPresetPickerStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Wr
     try w.writeAll(dim ++ "  " ++ rst ++ "j/k move");
     switch (app.preset_picker_kind) {
         .synth => try w.writeAll("  a audition C3"),
-        .drum_hit => return w.writeAll("  a audition  enter load  / filter  [ ] kit  f files"),
+        .drum_hit => return w.writeAll("  tab load + next pad  enter load  a audition  / filter  [ ] kit  f files"),
         .soundfont, .acoustic => try w.writeAll("  a audition"),
         .drum => {},
     }

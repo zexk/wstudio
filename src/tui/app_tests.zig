@@ -13231,6 +13231,76 @@ test "file browser: enter on a file loads a sample and closes the browser" {
     try std.testing.expectEqual(@as(usize, 2), app.session.racks.items[0].instrument.sampler.pad.samples.len);
 }
 
+test "factory hits: Tab loads a pad and keeps the filtered picker on the same hit" {
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var app = try appRootedAt(&tmp);
+    defer app.deinit();
+    try app.session.setInstrument(0, .drum_machine);
+    app.openStepEditor(0);
+    app.drum_cursor = .{ 7, 16 };
+
+    typeKeys(&app, ":load");
+    app.handleKey(.enter, 0);
+    typeKeys(&app, "f/digital-snare");
+    app.handleKey(.enter, 0);
+    typeKeys(&app, "ja");
+    app.handleKey(.tab, 0);
+    try std.testing.expectEqual(AppView.preset_picker, app.view);
+    try std.testing.expectEqualStrings("digital-snare-2", app.drumMachine().padName(7));
+    try std.testing.expectEqualStrings("empty", app.drumMachine().padName(8));
+    try std.testing.expectEqual([2]u16{ 8, 16 }, app.drum_cursor);
+    try std.testing.expectEqual(8, app.browser_purpose.load_pad);
+    try std.testing.expectEqualStrings("digital-snare", preset_ed.activeFilter(&app));
+    try std.testing.expectEqual(1, app.preset_picker_cursor);
+    try std.testing.expect(app.dirty);
+
+    typeKeys(&app, "k");
+    app.handleKey(.enter, 0);
+    try std.testing.expectEqual(AppView.drum_grid, app.view);
+    try std.testing.expectEqualStrings("digital-snare", app.drumMachine().padName(8));
+    typeKeys(&app, "u");
+    try std.testing.expectEqualStrings("empty", app.drumMachine().padName(8));
+    try std.testing.expectEqualStrings("digital-snare-2", app.drumMachine().padName(7));
+    typeKeys(&app, "u");
+    try std.testing.expectEqualStrings("empty", app.drumMachine().padName(7));
+    typeKeys(&app, "UU");
+    try std.testing.expectEqualStrings("digital-snare-2", app.drumMachine().padName(7));
+    try std.testing.expectEqualStrings("digital-snare", app.drumMachine().padName(8));
+}
+
+test "factory hits: Tab needs a match, advances the file target and stops at the last pad" {
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var app = try appRootedAt(&tmp);
+    defer app.deinit();
+    try app.session.setInstrument(0, .drum_machine);
+    app.openStepEditor(0);
+    app.drum_cursor[0] = 62;
+    typeKeys(&app, ":load");
+    app.handleKey(.enter, 0);
+    typeKeys(&app, "f/no-such-hit");
+    app.handleKey(.enter, 0);
+    app.handleKey(.tab, 0);
+    try std.testing.expectEqual(62, app.browser_purpose.load_pad);
+    try std.testing.expectEqual(0, app.history.undo_stack.items.len);
+
+    typeKeys(&app, "/digital-snare");
+    app.handleKey(.enter, 0);
+    app.handleKey(.tab, 0);
+    app.handleKey(.escape, 0);
+    try std.testing.expectEqual(AppView.file_browser, app.view);
+    try std.testing.expectEqual(63, app.browser_purpose.load_pad);
+    typeKeys(&app, "f/digital-snare-2");
+    app.handleKey(.enter, 0);
+    app.handleKey(.tab, 0);
+    try std.testing.expectEqual(AppView.drum_grid, app.view);
+    try std.testing.expectEqual(63, app.drum_cursor[0]);
+    try std.testing.expectEqualStrings("digital-snare", app.drumMachine().padName(62));
+    try std.testing.expectEqualStrings("digital-snare-2", app.drumMachine().padName(63));
+    try std.testing.expectEqualStrings("empty", app.drumMachine().padName(0));
+}
+
 test "file browser: v selects a range, enter loads it into consecutive pads" {
     var tmp = std.testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
