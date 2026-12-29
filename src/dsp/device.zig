@@ -105,7 +105,9 @@ pub const Event = union(enum) {
     /// its stable id (see `rack.FxUnit.instance_id`); `id` is then a local
     /// index into that unit's own `dsp.fx_params` table. 0 is never a real
     /// instance id (see `Fx.allocInstanceId`), so it's a safe sentinel.
-    automation_param: struct { id: u32, value: f32, instance_id: u32 = 0, sample_offset: u32 = 0 },
+    /// Only clip lanes give the knob back when leaving song mode. CC
+    /// bindings and controllers also use this event.
+    automation_param: struct { id: u32, value: f32, instance_id: u32 = 0, sample_offset: u32 = 0, from_clip: bool = false },
     /// CLAP parameters use stable opaque u32 IDs. `target` keeps a
     /// track-wide event broadcast from changing every CLAP in the chain.
     clap_param: struct { target: *anyopaque, id: u32, cookie: ?*anyopaque, value: f64, sample_offset: u32 = 0 },
@@ -222,6 +224,8 @@ pub const Device = struct {
         process_at: ?*const fn (ptr: *anyopaque, buf: []types.Sample, frame_offset: u32) void = null,
         /// Instruments receive note events; effects leave this null.
         event: ?*const fn (ptr: *anyopaque, ev: Event) void = null,
+        /// Called under the graph gate when the lane stops owning a knob.
+        release_clip_param: ?*const fn (ptr: *anyopaque, id: u32) void = null,
         /// Clear tails, voices, and envelopes (e.g. on transport stop).
         reset: *const fn (ptr: *anyopaque) void,
         latency_frames: *const fn (ptr: *anyopaque) u32 = struct {
@@ -290,6 +294,10 @@ pub fn deviceOf(comptime T: type) fn (*T) Device {
             const self: *T = @ptrCast(@alignCast(ptr));
             self.handleEvent(ev);
         }
+        fn releaseClipParamOpaque(ptr: *anyopaque, id: u32) void {
+            const self: *T = @ptrCast(@alignCast(ptr));
+            self.releaseClipParam(id);
+        }
         fn latencyOpaque(ptr: *anyopaque) u32 {
             const self: *T = @ptrCast(@alignCast(ptr));
             return if (@hasDecl(T, "latencyFrames")) self.latencyFrames() else 0;
@@ -302,6 +310,7 @@ pub fn deviceOf(comptime T: type) fn (*T) Device {
             .process_at = if (@hasDecl(T, "processBlockAt")) processAtOpaque else null,
             .reset = resetOpaque,
             .event = if (@hasDecl(T, "handleEvent")) eventOpaque else null,
+            .release_clip_param = if (@hasDecl(T, "releaseClipParam")) releaseClipParamOpaque else null,
             .latency_frames = latencyOpaque,
             .sample_offset_events = sampleOffsetEventsOpaque,
         };

@@ -523,6 +523,38 @@ test "sidechain defaults to a track source without sends" {
     for (session.project.tracks.items[0].sends) |s| try testing.expectEqual(@as(?project_mod.SendSlot, null), s);
 }
 
+test "saving during clip automation preserves the underlying synth patch" {
+    const testing = std.testing;
+    var path = TestProjectPath.init();
+    defer path.deinit();
+    var session = try Session.initDefault(testing.allocator);
+    defer session.deinit();
+    try session.setInstrument(0, .poly_synth);
+    const synth = &session.racks.items[0].instrument.poly_synth;
+    synth.macro1 = 0.52;
+    synth.mod_matrix[0].depth = 0.22;
+    try session.stampClipAtTick(0, 0);
+    const clip = session.arrangement.lane(0).?.clipAt(0).?;
+    for ([_]u16{ 99, PolySynth.matrixParamId(0, 2) }) |id| {
+        const points = try clip.automation.synthParamPoints(session.allocator, 0, id);
+        try automation_mod.setPoint(session.allocator, points, 0, 0);
+    }
+    session.setSongMode(true);
+    var block: [512]types.Sample = undefined;
+    session.engine.process(&block);
+    try testing.expectEqual(0, synth.macro1);
+    try testing.expectEqual(0, synth.mod_matrix[0].depth);
+
+    var loaded = try testRoundTrip(&session, try path.get());
+    defer loaded.deinit();
+    loaded.setSongMode(false);
+    loaded.engine.process(&block);
+    const restored = &loaded.racks.items[0].instrument.poly_synth;
+    try testing.expectEqual(0.52, restored.macro1);
+    try testing.expectEqual(0.22, restored.mod_matrix[0].depth);
+    try testing.expectEqual(0.52, synth.toPatch().macro1);
+}
+
 test "save/load keeps sample automation whose ids overlap synth parameters" {
     const testing = std.testing;
     var path = TestProjectPath.init();

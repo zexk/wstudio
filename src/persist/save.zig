@@ -369,6 +369,9 @@ pub fn rackToSnap(aa: std.mem.Allocator, rack: *Rack) !RackSnap {
         .poly_synth => |*s| {
             
             var ss = synthToSnap(s);
+            const rows = try aa.dupe(PolySynth.ModRow, &s.mod_matrix);
+            s.copyManualDepths(rows);
+            ss.mod_matrix = rows;
             if (rack.pattern_player) |*pp| {
                 ss.pattern = try patternToSnap(aa, pp);
             }
@@ -933,8 +936,8 @@ pub fn synthToSnap(s: *const PolySynth) SynthSnap {
             @field(snap, f.name) = @field(s, f.name);
         }
     }
-    // Slices the live synth's rows - fine, the snapshot is serialized
-    // synchronously in save() while the rack is alive.
+    s.copyManualParams(&snap);
+    // rackToSnap takes its own copy for the unautomated matrix depths.
     snap.mod_matrix = s.mod_matrix[0..];
     snap.lfo_custom = s.lfo_custom[0][0..s.lfo_custom_count[0]];
     snap.lfo2_custom = s.lfo_custom[1][0..s.lfo_custom_count[1]];
