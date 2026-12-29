@@ -6188,6 +6188,34 @@ test "arrangement e on an empty bar starts a new linked phrase" {
     try std.testing.expect(lane.clipAt(0).?.content.melodic.notes[0].pitch != 64);
 }
 
+test "linked step stamp scope stays visible with feedback on a narrow grid" {
+    var app = try slicerGridApp();
+    defer app.deinit();
+    try installSlicerTestClip(&app);
+    app.slicerInst().sliceInto(2);
+    try app.session.project.setMeterPoint(.{ .beat = 8, .numerator = 3, .denominator = 4 });
+    for ([_]u16{ 2, 0 }) |track| {
+        try app.session.stampClip(track, 3);
+        app.view = .arrangement;
+        app.cursor = track;
+        app.arr_cursor_bar = 12; // beat two of bar four
+        typeKeys(&app, "e");
+        app.setStatus("hit changed", .{});
+        var buf: [32 * 1024]u8 = undefined;
+        var plain: [32 * 1024]u8 = undefined;
+        var w = std.Io.Writer.fixed(&buf);
+        try tui_mod.draw(&app, &w, .{ .cols = 80, .rows = 24 });
+        const frame = ansi.stripAnsi(w.buffered(), &plain);
+        try std.testing.expect(std.mem.indexOf(u8, frame, "pat A + stamp at bar 4 only") != null);
+        try std.testing.expect(std.mem.indexOf(u8, frame, "hit changed") != null);
+
+        app.openStepEditor(track);
+        const live = if (track == 2) footerText(&app, status_view.drawDrumStatus) else footerText(&app, status_view.drawSlicerStatus);
+        try std.testing.expect(std.mem.indexOf(u8, live, "pat A") != null);
+        try std.testing.expect(std.mem.indexOf(u8, live, "stamp at") == null);
+    }
+}
+
 test "linked step stamp keeps the last edit when exiting before the next tick" {
     var app = try arrangementApp();
     defer app.deinit();

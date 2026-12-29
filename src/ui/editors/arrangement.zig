@@ -1110,7 +1110,7 @@ fn editStepStamp(app: *App, start_tick: u32, layer: u8, stamp: ws.arrangement.Cl
         else => return,
     }
     app.stamp_link = .{ .track = track, .start_tick = start_tick, .layer = layer };
-    app.setStatus("stamp @ bar {d}: edits land here and in pattern {c}, not in other stamps", .{ app.session.project.barAtTick(start_tick).bar + 1, letter });
+    app.status_len = 0;
 }
 
 /// `e` on an empty bar of a melodic track: stamp an empty clip there and
