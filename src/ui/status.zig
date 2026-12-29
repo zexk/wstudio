@@ -47,11 +47,15 @@ fn writeStatus(w: *std.Io.Writer, app: anytype) !void {
     try w.writeAll(app.status_buf[0..app.status_len]);
 }
 
+pub fn hasPriorityStatus(app: anytype) bool {
+    return app.stem_job != null or (app.status_priority and app.status_len != 0);
+}
+
 /// Editing is parked during a stem render. Keep progress and the cancel key
 /// ahead of the track name so even a narrow footer can show both.
-pub fn drawStemStatus(app: anytype, w: *std.Io.Writer) !void {
+pub fn drawPriorityStatus(app: anytype, w: *std.Io.Writer) !void {
     try writeModeBadge(w, app);
-    const job = &app.stem_job.?;
+    const job = if (app.stem_job) |*active| active else return writeStatus(w, app);
     const done = job.rendered + job.failed;
     const render = job.render orelse return w.print("  bounce-stems: {d}/{d}  esc cancels", .{ done, job.total });
     const name = app.session.project.tracks.items[job.track - 1].name;

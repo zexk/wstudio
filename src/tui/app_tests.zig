@@ -3200,6 +3200,14 @@ test ":slice with a beat count leaves the clip's tail out" {
     try std.testing.expectApproxEqAbs(@as(f32, 1.0), sl.slices[1].end_norm, 1e-6);
 }
 
+fn expectStemFooter(app: *App, parts: []const []const u8) !void {
+    var frame: [64 * 1024]u8 = undefined;
+    var w = std.Io.Writer.fixed(&frame);
+    try tui_mod.draw(app, &w, .{ .cols = 80, .rows = 24 });
+    const footer = w.buffered()[(std.mem.lastIndexOfScalar(u8, w.buffered(), '\n') orelse return error.MissingFooter) + 1 ..];
+    for (parts) |part| try std.testing.expect(std.mem.indexOf(u8, footer, part) != null);
+}
+
 test ":bounce-stems renders across ticks, blocks edits and cancels cleanly" {
     var threaded = std.Io.Threaded.init(std.testing.allocator, .{});
     defer threaded.deinit();
@@ -3231,6 +3239,7 @@ test ":bounce-stems renders across ticks, blocks edits and cancels cleanly" {
     app.session.setGroupSoloed(group, true);
     app.session.racks.items[1].pattern_player.?.addNote(.{ .pitch = 60, .start_beat = 0, .duration_beat = 0.5 });
 
+    app.view = .arrangement;
     var cmd_buf: [256]u8 = undefined;
     const cmd = try std.fmt.bufPrint(&cmd_buf, "bounce-stems .zig-cache/tmp/{s}/stems", .{tmp.sub_path});
     commands.run(&app, cmd);
@@ -3243,6 +3252,7 @@ test ":bounce-stems renders across ticks, blocks edits and cancels cleanly" {
     try std.testing.expectEqual(@as(usize, 2), app.session.project.tracks.items.len);
     while (app.stem_job != null) app.tick(0);
     try std.testing.expect(!app.session.engine.bounce_active.load(.acquire));
+    try expectStemFooter(&app, &.{ "bounce-stems:", "2 track(s)" });
     try std.testing.expect(!app.session.project.tracks.items[0].soloed and app.session.project.tracks.items[1].soloed);
     var first: [96]u8 = undefined;
     var stem_buf: [64]u8 = undefined;
@@ -3258,18 +3268,16 @@ test ":bounce-stems renders across ticks, blocks edits and cancels cleanly" {
     // Long enough that one tick can't finish it; esc drops the partial file.
     app.bounce_tail_seconds = 60 * 60;
     try tmp.dir.deleteFile(threaded.io(), name);
-    app.view = .arrangement;
     commands.run(&app, cmd);
-    app.tick(0);
+    while (app.stem_job != null and app.stem_job.?.render == null) app.tick(0);
     try std.testing.expect(app.stem_job != null);
-    var frame: [64 * 1024]u8 = undefined;
-    var w = std.Io.Writer.fixed(&frame);
-    try tui_mod.draw(&app, &w, .{ .cols = 80, .rows = 24 });
-    const footer = w.buffered()[(std.mem.lastIndexOfScalar(u8, w.buffered(), '\n') orelse return error.MissingFooter) + 1 ..];
-    for ([_][]const u8{ "1/2", "%", "esc cancels", "Long lead" }) |part|
-        try std.testing.expect(std.mem.indexOf(u8, footer, part) != null);
+    try expectStemFooter(&app, &.{ "1/2", "%", "esc cancels", "Long lead" });
     app.handleKey(.escape, 0);
     try std.testing.expect(app.stem_job == null);
+    try expectStemFooter(&app, &.{ "cancelled", "0 of 2 written" });
+    app.tick(1);
+    app.tick(1 + app.status_message_ns);
+    try expectStemFooter(&app, &.{"Long lead"});
     try std.testing.expect(!app.session.engine.bounce_active.load(.acquire));
     try std.testing.expect(app.session.groups[group].?.soloed);
     try std.testing.expect(app.session.engine.groups[group].soloed);

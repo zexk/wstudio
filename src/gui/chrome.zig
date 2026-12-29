@@ -306,7 +306,7 @@ pub fn drawStatus(app: anytype) void {
             x = drawStatusSegment(draw, x, pos[1], size[1], theme.bg3, theme.fg0, showcmd);
         }
         x += 12;
-        const context = if (app.core.stem_job != null) text.left else statusContext(std.mem.trim(u8, text.left, " "), widgets.hover_status);
+        const context = if (status.hasPriorityStatus(&app.core)) text.left else statusContext(std.mem.trim(u8, text.left, " "), widgets.hover_status);
         var right = pos[0] + size[0];
         var buf: [2048]u8 = undefined;
         if (text.right.len > 0) {
@@ -401,7 +401,7 @@ fn tuiStatusText(app: anytype, left_out: []u8, right_out: []u8) StatusText {
     var right_writer = std.Io.Writer.fixed(&right_ansi);
     const core = &app.core;
     if (core.view == .tracks) core.tracksRowSync();
-    (if (core.stem_job != null) status.drawStemStatus(core, &left_writer) else switch (core.view) {
+    (if (status.hasPriorityStatus(core)) status.drawPriorityStatus(core, &left_writer) else switch (core.view) {
         .tracks => status.drawTracksStatus(core, &left_writer, &right_writer),
         .audio_editor => status.drawAudioStatus(core, &left_writer, &right_writer),
         .drum_grid => status.drawDrumStatus(core, &left_writer, &right_writer),
