@@ -460,9 +460,6 @@ fn zoom(app: *App, delta: i8) void {
     app.setStatus("grid: {s}", .{app.slicer_grid.label()});
 }
 
-/// Cycle the active pattern variant, keeping the step cursor inside the
-/// new variant's step count - same shape as the drum grid's.
-
 /// Nudge the slicer's swing and echo the new value.
 fn adjustSwing(app: *App, delta: f32) void {
     const sl = app.slicerInst();
