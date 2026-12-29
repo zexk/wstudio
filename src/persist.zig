@@ -3694,6 +3694,7 @@ const example_songs = [_][]const u8{
     "demos/fine-print.wsj",
     "demos/paper-jam.wsj",
     "demos/paper-jam-rush.wsj",
+    "demos/redial.wsj",
 };
 
 // A field the load path drops, clamps or defaults differently from what the
