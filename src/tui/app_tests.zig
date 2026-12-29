@@ -3151,6 +3151,38 @@ test "slicer grid: variant bank keys [ ] N D, undoable as one stack" {
     try std.testing.expectEqual(@as(u8, 2), app.slicerInst().variant_count);
 }
 
+test "slicer grid: counted brackets and gt switch variants in one undo" {
+    var app = try slicerGridApp();
+    defer app.deinit();
+    const sl = app.slicerInst();
+    sl.sliceInto(2);
+    sl.toggleStep(1, 0);
+    sl.setStepTune(1, 0, -5);
+    for (1..ws.dsp.Slicer.max_variants) |_| try std.testing.expect(sl.addVariant());
+    sl.setStepCount(32);
+    sl.selectVariant(0);
+    app.slicer_cursor = .{ 1, 64 };
+    typeKeys(&app, "3]");
+    try std.testing.expectEqual(3, sl.variant);
+    typeKeys(&app, "5[");
+    try std.testing.expectEqual(6, sl.variant);
+    typeKeys(&app, "8gt");
+    try std.testing.expectEqual(7, sl.variant);
+    try std.testing.expectEqual(32 - app.slicer_grid.ticks(), app.slicer_cursor[1]);
+    typeKeys(&app, "gt");
+    try std.testing.expectEqual(0, sl.variant);
+    typeKeys(&app, "99gt");
+    try std.testing.expectEqual(7, sl.variant);
+    typeKeys(&app, "0");
+    typeKeys(&app, "8]8gt");
+    try std.testing.expectEqual(-5, sl.stepTune(1, 0));
+    try std.testing.expectEqual(5, app.history.undo_stack.items.len);
+    typeKeys(&app, "u");
+    try std.testing.expectEqual(0, sl.variant);
+    typeKeys(&app, "U");
+    try std.testing.expectEqual(7, sl.variant);
+}
+
 test "gN adds a blank pattern on both step grids, undone in one step" {
     var slicer_app = try slicerGridApp();
     defer slicer_app.deinit();

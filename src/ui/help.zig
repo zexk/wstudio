@@ -349,7 +349,8 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.key("{ / }",        "nudge current slice's end earlier / later by 10 ms");
     t.key("r",            "toggle current slice's reverse");
     t.key("< / >",        "swing (50% straight ... 75% hardest shuffle)");
-    t.key("[ / ]",        "prev / next pattern variant (A–H; the drum grid's same pair)");
+    t.key("[ / ]",        "previous / next pattern, wrapping around (3] advances three)");
+    t.key("gt",           "next pattern or jump by number (1gt = A, 8gt = H)");
     t.key("N / D",        "new pattern variant (copy of current) / delete current");
     t.key("gN",           "new blank pattern variant, same length");
     t.key("C",            "cycle current slice's choke group (grouped slices cut each other)");

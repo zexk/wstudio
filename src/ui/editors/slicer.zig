@@ -100,6 +100,11 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
                 return true;
             },
             'g' => { step.* = 0; return true; },
+            't' => {
+                const count = app.pending_prefix_count;
+                cycleVariant(app, if (count == 0) 1 else @as(i32, @intCast(@min(count, sl.variant_count))) - 1 - sl.variant);
+                return true;
+            },
             'N' => { addBlankVariant(app); return true; },
             'G' => { step.* = @intCast(step_grid.lastGridStep(app.slicer_grid.ticks(), sl.step_count)); return true; },
             else => {},
@@ -290,8 +295,8 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
                 '.' => if (hasCursorSlice(app)) repeatLastEdit(app),
                 // [/] cycle the pattern variant - the same pair as the drum
                 // grid; ( ) nudge the slice start instead (see above).
-                '[' => cycleVariant(app, -1),
-                ']' => cycleVariant(app, 1),
+                '[' => cycleVariant(app, -app.takeCount()),
+                ']' => cycleVariant(app, app.takeCount()),
                 'N' => {
                     if (sl.variant_count < Slicer.max_variants)
                         history.recordSlicer(app, app.slicer_track);
@@ -464,8 +469,10 @@ fn cycleVariant(app: *App, delta: i32) void {
         app.setStatus("one pattern - N creates another", .{});
         return;
     }
-    sl.cycleVariant(delta);
-    app.dirty = true;
+    if (@rem(delta, sl.variant_count) != 0) {
+        history.recordSlicer(app, app.slicer_track);
+        sl.cycleVariant(delta);
+    }
     step_grid.clampToGrid(&app.slicer_cursor[1], app.slicer_grid.ticks(), sl.step_count);
     app.setStatus("pattern {c} ({d}/{d})", .{
         Slicer.variantLetter(sl.variant), sl.variant + 1, sl.variant_count,
