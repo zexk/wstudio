@@ -6195,6 +6195,46 @@ test "layered links write step edits to the stamp opened under the cursor" {
     try std.testing.expectEqual(old, lane.clips.items[1].content.drum.midi[0][0] != null);
 }
 
+test "arrangement e starts a blank phrase at step zero even after a late entrance" {
+    var app = try arrangementApp();
+    defer app.deinit();
+    const pp = &app.session.racks.items[0].pattern_player.?;
+    pp.length_beats = 16;
+    pp.setSwing(55);
+    app.piano_division = .thirty_second;
+    pp.addNote(.{ .pitch = 43, .start_beat = 13, .duration_beat = 0.5 });
+    try app.session.stampClip(0, 0);
+
+    typeKeys(&app, "5Ge");
+    try std.testing.expectEqual(AppView.piano_roll, app.view);
+    try std.testing.expectEqual(0, app.piano_cursor_step);
+    try std.testing.expectEqual(0, app.piano_scroll_step);
+    try std.testing.expectEqual(16, pp.length_beats);
+    try std.testing.expectEqual(55, pp.swing.load(.monotonic));
+    try std.testing.expectEqual(ws.time_grid.Division.thirty_second, app.piano_division);
+    typeKeys(&app, "n`");
+    try std.testing.expectEqual(AppView.arrangement, app.view);
+    const lane = app.session.arrangement.lane(0).?;
+    try std.testing.expectEqual(0, lane.clipAt(app.session.project.tickAtBar(4)).?.content.melodic.notes[0].start_beat);
+    try std.testing.expectEqual(13, lane.clipAt(0).?.content.melodic.notes[0].start_beat);
+}
+
+test "arrangement e positions the roll on the selected clip's first note" {
+    var app = try arrangementApp();
+    defer app.deinit();
+    const pp = &app.session.racks.items[0].pattern_player.?;
+    pp.addNote(.{ .pitch = 65, .start_beat = 1, .duration_beat = 0.5 });
+    try app.session.stampClip(0, 0);
+    pp.setNotes(&.{.{ .pitch = 42, .start_beat = 13, .duration_beat = 0.5 }}, 16);
+
+    typeKeys(&app, "e");
+    try std.testing.expectEqual(4, app.piano_cursor_step);
+    try std.testing.expectEqual(65, app.piano_cursor_pitch);
+    typeKeys(&app, "u");
+    try std.testing.expectEqual(42, pp.notes[0].pitch);
+    try std.testing.expectEqual(16, pp.length_beats);
+}
+
 test "arrangement e on an empty bar starts a new linked phrase" {
     var app = try testApp();
     defer app.deinit();
