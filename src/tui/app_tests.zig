@@ -3611,6 +3611,19 @@ test "slicer source-order sequence lands one slice per grid cell" {
     }
 }
 
+test "slicer grid: undoing a longer pattern keeps the cursor on the last grid cell" {
+    var app = try slicerGridApp();
+    defer app.deinit();
+    const sl = app.slicerInst();
+    sl.sliceInto(2);
+    sl.setStepCount(32);
+    typeKeys(&app, "+gG");
+    try std.testing.expect(app.slicer_cursor[1] >= 32);
+    typeKeys(&app, "u");
+    try std.testing.expectEqual(32, sl.step_count);
+    try std.testing.expectEqual(32 - app.slicer_grid.ticks(), app.slicer_cursor[1]);
+}
+
 test "slicer grid +/- resize the loop by musical bars" {
     var app = try slicerGridApp();
     defer app.deinit();

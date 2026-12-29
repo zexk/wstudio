@@ -1070,7 +1070,7 @@ fn applyEntry(app: *App, entry: undo_mod.Entry) ?undo_mod.Entry {
             restoreStamp(app, d.track, d.stamp, &displaced.slicer.stamp);
             sl.resetAll(); // ringing tails would finish through relocated slices
             app.slicer_cursor[0] = @min(app.slicer_cursor[0], sl.slice_count -| 1);
-            app.slicer_cursor[1] = @min(app.slicer_cursor[1], sl.step_count -| 1);
+            step_grid.clampToGrid(&app.slicer_cursor[1], app.slicer_grid.ticks(), sl.step_count);
             return displaced;
         },
         .lane => |l| {
