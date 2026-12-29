@@ -3200,6 +3200,34 @@ test ":slice with a beat count leaves the clip's tail out" {
     try std.testing.expectApproxEqAbs(@as(f32, 1.0), sl.slices[1].end_norm, 1e-6);
 }
 
+test "bounce and bounce-stems report missing acoustic banks once each" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try redirectHome(&tmp);
+    var threaded = std.Io.Threaded.init(std.testing.allocator, .{});
+    defer threaded.deinit();
+    var app = try App.init(std.testing.allocator, threaded.io());
+    defer app.deinit();
+    for ([_]ws.dsp.builtin_library.Id{ .finger_bass, .grand, .grand }, 0..) |bank, i| {
+        if (i > 0) _ = try app.session.addTrack("keys");
+        try app.session.setInstrument(i, .acoustic);
+        app.session.racks.items[i].instrument.acoustic.builtin = bank;
+    }
+    var audio = app.audioHost(types.default_block_frames, "");
+    try audio.start(threaded.io(), .none);
+    defer audio.stop();
+    app.bounce_tail_seconds = 0;
+    var buf: [128]u8 = undefined;
+    for ([_][]const u8{ "bounce", "bounce-stems" }, [_][]const u8{ "mix.wav", "stems" }) |cmd, path| {
+        commands.run(&app, try std.fmt.bufPrint(&buf, "{s} .zig-cache/tmp/{s}/{s}", .{ cmd, tmp.sub_path, path }));
+        while (app.stem_job != null) app.tick(0);
+        const status = app.status_buf[0..app.status_len];
+        try std.testing.expect(std.mem.startsWith(u8, status, "missing acoustic banks: grand,finger_bass  "));
+        try std.testing.expect(std.mem.indexOf(u8, status, path) != null);
+        try tmp.dir.access(threaded.io(), path, .{});
+    }
+}
+
 test ":bounce-stems renders across ticks, blocks edits and cancels cleanly" {
     var threaded = std.Io.Threaded.init(std.testing.allocator, .{});
     defer threaded.deinit();

@@ -157,11 +157,9 @@ pub fn cmdBounce(app: *App, args: []const u8) void {
         return;
     };
 
-    if (range.has_loop_region) {
-        app.setStatus("bounced {d:.1}s (loop region) -> {s}", .{ types.framesToSeconds(range.total_frames, sr), path });
-    } else {
-        app.setStatus("bounced {d:.1}s -> {s}", .{ types.framesToSeconds(range.total_frames, sr), path });
-    }
+    app.setStatusWithBanks("bounced {d:.1}s{s} -> {s}", .{
+        types.framesToSeconds(range.total_frames, sr), if (range.has_loop_region) " (loop region)" else "", path,
+    });
 }
 
 /// `:bounce-stems` in progress. The audio thread stays parked and input stays
@@ -235,7 +233,7 @@ pub fn pumpStems(app: *App) void {
             if (done.failed > 0) {
                 app.setStatus("bounce-stems: {d} track(s) -> {s}/, {d} failed: {s}", .{ done.rendered, done.dir, done.failed, done.last_error });
             } else {
-                app.setStatus("bounce-stems: {d} track(s) -> {s}/", .{ done.rendered, done.dir });
+                app.setStatusWithBanks("bounce-stems: {d} track(s) -> {s}/", .{ done.rendered, done.dir });
             }
             return endStems(app);
         };
