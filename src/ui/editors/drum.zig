@@ -347,6 +347,7 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
                     if (dm.variant_count > 1)
                         history.recordDrum(app, app.drum_track);
                     if (dm.removeVariant()) {
+                        step_grid.detachDeletedVariant(app, app.drum_track);
                         step_grid.clampToGrid(step, app.drum_grid.ticks(), dm.step_count);
                         app.setStatus("deleted pattern - now on {c}", .{DrumMachine.variantLetter(dm.variant)});
                     } else app.setStatus("can't delete the only pattern", .{});

@@ -6237,6 +6237,33 @@ test "linked step stamp undo and redo survive reopening the live grid" {
     }
 }
 
+test "linked step stamp survives deleting a variant whose letter gets reused" {
+    var app = try slicerGridApp();
+    defer app.deinit();
+    try installSlicerTestClip(&app);
+    app.slicerInst().sliceInto(2);
+    inline for (.{ &app.session.racks.items[2].instrument.drum_machine, app.slicerInst() }, .{ 2, 0 }) |grid, track| {
+        grid.toggleStep(0, 0);
+        const hit = grid.stepActive(0, 0);
+        try app.session.stampClip(track, 0);
+        try std.testing.expect(grid.addVariant());
+        grid.toggleStep(0, 0);
+        app.view = .arrangement;
+        app.cursor = track;
+        typeKeys(&app, "eD");
+        const stamp = &app.session.arrangement.lane(track).?.clipAt(0).?.content.drum;
+        try std.testing.expectEqual(hit, stamp.midi[0][0] != null);
+        try std.testing.expectEqual(!hit, grid.stepActive(0, 0));
+        try std.testing.expect(app.stamp_link == null);
+        typeKeys(&app, "u");
+        try std.testing.expect(app.stamp_link != null);
+        try std.testing.expectEqual(hit, grid.stepActive(0, 0));
+        typeKeys(&app, "U");
+        try std.testing.expect(app.stamp_link == null);
+        try std.testing.expectEqual(hit, stamp.midi[0][0] != null);
+    }
+}
+
 test "linked step stamp undo of opening never overwrites the original stamp" {
     var app = try arrangementApp();
     defer app.deinit();

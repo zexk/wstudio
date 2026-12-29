@@ -405,6 +405,13 @@ test "unit resize clamps large count prefixes and floors at one unit" {
     try std.testing.expectEqual(@as(u16, 32), barSteps(0.0, 32));
 }
 
+/// The next variant can inherit the deleted one's letter, so comparing
+/// letters in syncLinkedStamp would write its hits into the old stamp.
+pub fn detachDeletedVariant(app: anytype, track: u16) void {
+    const link = app.stamp_link orelse return;
+    if (link.track == track) app.stamp_link = null;
+}
+
 /// Copy the drum or slicer grid into the arrangement stamp it was opened on
 /// (see `App.stamp_link`). Runs after key dispatch and on each tick for
 /// edits from other sources. Drops the link once the grid moves to another

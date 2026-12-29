@@ -304,6 +304,7 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
                     if (sl.variant_count > 1)
                         history.recordSlicer(app, app.slicer_track);
                     if (sl.removeVariant()) {
+                        step_grid.detachDeletedVariant(app, app.slicer_track);
                         step_grid.clampToGrid(step, app.slicer_grid.ticks(), sl.step_count);
                         app.setStatus("deleted pattern - now on {c}", .{Slicer.variantLetter(sl.variant)});
                     } else app.setStatus("can't delete the only pattern", .{});
