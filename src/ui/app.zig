@@ -4560,7 +4560,10 @@ pub const App = struct {
         if (!playing and was_playing) self.recording_punch_end_bar = null;
     }
 
-    pub fn reportAudioHealth(self: *App, health: ws.AudioHost.Health) void {
+    pub fn reportAudioHealth(self: *App, audio: *ws.AudioHost) void {
+        // The host accumulates misses until read. Let foreground messages finish first.
+        if (self.status_len != 0) return;
+        const health = audio.takeHealth();
         if (health.deadline_misses == 0) return;
         self.setStatus("audio: {d} deadline miss{s}, peak {d:.2}ms", .{
             health.deadline_misses,

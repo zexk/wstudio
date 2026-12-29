@@ -6553,6 +6553,23 @@ test "arrangement status still draws with a long UTF-8 track name" {
     try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "saved") != null);
 }
 
+test "audio health waits for the current status to expire and keeps the misses" {
+    var app = try testApp();
+    defer app.deinit();
+    var audio = app.audioHost(types.default_block_frames, "");
+    app.setStatus("missing acoustic banks: grand", .{});
+    app.tick(0);
+    audio.callback_deadline_misses.store(2, .monotonic);
+    audio.peak_callback_ns.store(8 * std.time.ns_per_ms, .monotonic);
+    app.reportAudioHealth(&audio);
+    try std.testing.expectEqualStrings("missing acoustic banks: grand", app.status_buf[0..app.status_len]);
+
+    app.tick(app.status_message_ns);
+    app.reportAudioHealth(&audio);
+    try std.testing.expectEqualStrings("audio: 2 deadline misses, peak 8.00ms", app.status_buf[0..app.status_len]);
+    try std.testing.expectEqual(0, audio.takeHealth().deadline_misses);
+}
+
 test "a long status message ends on a complete UTF-8 character" {
     var app = try testApp();
     defer app.deinit();

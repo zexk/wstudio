@@ -455,9 +455,10 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process
             },
             else => app.handleKey(key, now),
         };
-        app.tick(now);
+        // A synchronous bounce can outlast the status timeout. Start it after the command.
+        app.tick(std.Io.Timestamp.now(io, .awake).nanoseconds);
         if (app.stem_job == null) pad.poll(&app);
-        app.reportAudioHealth(audio.takeHealth());
+        app.reportAudioHealth(&audio);
 
         // zig fmt: off
         // :e / :new asked for a session swap. Build the replacement first

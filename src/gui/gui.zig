@@ -282,7 +282,7 @@ pub fn run(init: std.process.Init, init_path: ?[]const u8, runtime: *config_mod.
         if (window.shouldClose() and !app.core.requestQuit()) window.setShouldClose(false);
         app.core.tick(std.Io.Timestamp.now(init.io, .awake).nanoseconds);
         if (app.core.stem_job == null) app.core.pad_instrument.update(&app.core, gamepadInput(), window.getAttribute(.focused));
-        app.core.reportAudioHealth(audio.takeHealth());
+        app.core.reportAudioHealth(&audio);
         if (app.core.preparePendingReload()) |prepared| {
             audio.stop();
             // Both readers point at the engine `deinit` is about to
