@@ -35,9 +35,9 @@ pub const Section = enum {
 /// Collects pre-rendered help lines into a fixed buffer so the view can show
 /// an arbitrary scroll window instead of spilling off the bottom of the screen.
 pub const HelpText = struct {
-    buf: [56 * 1024]u8 = undefined,
+    buf: [64 * 1024]u8 = undefined,
     len: usize = 0,
-    ends: [672]usize = undefined,
+    ends: [768]usize = undefined,
     count: usize = 0,
     /// Set when a line didn't fit in `buf`/`ends` - from then on lines render
     /// blank, so the build test below asserts this never trips with the real
@@ -273,7 +273,8 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.key("(insert) esc", "back to normal - while playing, hits recorded at the playhead");
     t.group("SOUND AND PATTERNS");
     t.key("f",            "kit picker - factory + saved kits, / filters by name/tag/author, d deletes a save");
-    t.key(":load then f","pick one factory drum for the current pad, leaving the rest of the kit in place");
+    t.key(":load then f","pick a factory hit for the current pad");
+    t.key("",             "  tab loads and advances a pad, enter loads and closes");
     t.key(":preset-save",   "<name>  save pads 0-7's tuning (name/gain/pan/pitch/ADSR/choke, no audio) as a reusable kit");
     t.key(":spread",      "[semitones]  ramp pitch across the loaded pads, one step each (default 1)");
     t.key("R",            "rename current pad (opens :rename <n>, 24 bytes max)");
@@ -282,10 +283,15 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.key("+ / -",        "lengthen / shorten loop by one bar (2+ adds two bars)");
     t.key("m / M",        "shorten / lengthen THIS pad's own loop - a 7-step hat drifts against a 16-step kick");
     t.key(":pad-len",     "<n|off>  set the cursor pad's own loop length exactly (off = follow the pattern)");
+    t.key(":pad-copy",    "<pad> [velocity%] [offset%]  defaults to 100 and 0");
+    t.key("",             "  replace that pad's row with this one, including rests");
+    t.key("",             "  :pad-copy 4 75 12 copies to pad 4 at 75% velocity");
+    t.key("",             "  and adds 12% of a tick to each hit's timing (-50 to +50%)");
     t.key("E",            "double loop length and copy its content");
     t.key("X",            "clear all steps on current pad");
     t.key("F",            "fill all steps on current pad");
-    t.key("[ / ]",        "prev / next pattern variant (A–H)");
+    t.key("[ / ]",        "previous / next pattern, wrapping (3] moves three slots)");
+    t.key("gt",           "next pattern, or jump to a slot (1gt = A, 8gt = H)");
     t.key("N",            "new pattern variant (copy of current)");
     t.key("gN",           "new blank pattern variant, same length");
     t.key("D",            "delete current pattern variant");
@@ -473,9 +479,12 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.key("G / gG",       "jump to song end (gg = start, 3G = start of bar 3)");
     t.key("j / k",        "move between track lanes");
     t.key("enter",        "stamp the live pattern as a clip - HOLD it and h/l resize the new clip");
-    t.key("e",            "edit the clip: melodic in the piano roll, a drum or slicer stamp in its grid (edits save into it); on an empty bar, start a new phrase");
+    t.key("e",            "open the clip in its piano roll or step grid");
+    t.key("",             "  drum or slice hits change this stamp and its live pattern only");
+    t.key("",             "  on an empty bar of a melodic track, start a new phrase");
     t.key(":load",        "[file.wav]  stamp a sampler clip, or drop audio straight on any other cursor lane");
-    t.key("[ / ]",        "cycle drum/slicer pattern variant to stamp");
+    t.key("[ / ]",        "cycle the drum or slice pattern to stamp (3] moves three)");
+    t.key("gt",           "next drum or slice pattern, or jump to a slot (8gt = H)");
     t.key("x",            "cut one grid cell from the clip at the cursor");
     t.key("d / y",        "add a motion to cut / yank a range on the current lane");
     t.key("dd / yy",      "clear / yank the entire lane");
@@ -575,7 +584,8 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.key("~",            "jump to $HOME");
     t.key("/",            "fuzzy-search filenames, n / N repeat forward / backward - matches are highlighted");
     t.key("f",            "drum pads only: browse factory hits by kit-padname, e.g. trap-kick");
-    t.key("",             "  / filter, [ ] jump kits, a audition, enter load, f or esc back to files");
+    t.key("",             "  / filter, [ ] jump kits, a audition, f or esc back to files");
+    t.key("",             "  tab loads and keeps the filter for the next pad, enter loads and closes");
     t.key("v",            "drum pad loads only: start a multi-file selection - j/k/g/G extend it");
     t.key("enter (visual)","load every selected file into consecutive pads from the cursor pad up (vG enter takes the whole folder)");
     t.key("a",            "audition the file under the cursor - plays off-mixer, picks nothing");

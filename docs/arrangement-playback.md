@@ -8,10 +8,12 @@ through `Project.barAtTick`, never by dividing by one fixed bar length: a
 meter point opens a new bar and cuts the one it lands in short.
 
 Clips own private copies of their musical content. A melodic clip owns its
-notes, while a drum or slicer clip owns its step data. Editing or duplicating
-one clip therefore cannot change another clip or the live pattern it was
-stamped from. An audio clip is the exception: it holds a region addressing a
-shared source in `Project.audio_sources`, not a copy of the audio.
+notes, while a drum or slicer clip owns its step data. Opening one with
+`e` loads it into the live pattern for editing. Hit edits change that
+placement and the live variant only. Other stamps keep their own hits,
+even when they share the same letter. Switching or deleting the variant
+ends the link. An audio clip points to a region of a shared source in
+`Project.audio_sources`.
 
 Each clip also carries its own gain/pan and instrument/FX-param automation,
 in clip-relative beats. A point past the clip's own span is kept but not

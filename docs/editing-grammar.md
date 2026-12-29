@@ -70,12 +70,15 @@ operator is pending extend the count without cancelling the operator.
 A few commands read the count as a quantity rather than a repeat: `p`
 pastes that many copies, `+`/`-` transpose by that many semitones, and the
 piano roll's `cc` chord stamp takes it as an inversion (`2cc` = second
-inversion; the arming `c` stashes the count so the pair can read it).
-In the drum and slicer grids `4g]` lengthens the pattern by four steps, and
-on a synth's choice rows `3L` moves three choices along.
-Those read the raw count, so a bare press means zero inversions rather
-than one. In the pad and slice panels `12gt` selects slot 12, and a bare
-`gt` the next slot.
+inversion, a bare `cc` uses root position). In the drum and slicer grids
+`4g]` lengthens the current hit by four snap cells. On a synth's choice
+rows `3L` moves three choices along.
+
+In the drum and slicer grids and on their arrangement lanes, `[` and `]`
+cycle patterns with wraparound (`3]` moves three slots). Use `1gt` for A
+or `8gt` for H. A count past the last pattern picks the last one.
+In the pad and slice panels `12gt` selects slot 12. A bare `gt` goes to
+the next slot in each view.
 
 ## Motions
 
@@ -157,8 +160,7 @@ than a one-row yank: it is the cross-track pattern-copy vehicle (`p`
 pastes it into another track), and a one-pitch/one-pad yank would have
 no paste story of its own. Whole-pattern clears live in `:clear` or a
 full-range visual `d`. The slicer grid's `yy` is a full-width range
-yank instead (it has no pattern variants and its rows are clip-specific
-chops, so there is no cross-track paste story).
+yank instead, since its rows refer to chops of a particular sample.
 
 ## Paste
 

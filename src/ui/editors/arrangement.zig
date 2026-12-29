@@ -114,6 +114,7 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
     if (app.takePrefix(key)) |p| switch (p) {
         'g' => switch (key.char) {
             's' => { playFromCursor(app); return true; },
+            't' => { step_grid.changeVariant(app, app.cursor, .jump); return true; },
             'g' => { app.arr_cursor_bar = 0; return true; },
             '0' => {
                 if (app.modal.count > 0) return false;
@@ -344,11 +345,11 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
                 return true;
             },
             '[' => {
-                cycleDrumVariant(app, -1);
+                step_grid.changeVariant(app, app.cursor, .previous);
                 return true;
             },
             ']' => {
-                cycleDrumVariant(app, 1);
+                step_grid.changeVariant(app, app.cursor, .next);
                 return true;
             },
             'a' => {
@@ -960,39 +961,6 @@ fn playFromCursor(app: *App) void {
     app.setStatus("play from bar {d}", .{p.barAtTick(tick).bar + 1});
 }
 
-/// On a drum or slicer lane, cycle which pattern variant `enter` will
-/// stamp. This is the machine's active variant - the same one the grid
-/// edits and pattern mode plays - so there is only one notion of
-/// "selected pattern".
-fn cycleDrumVariant(app: *App, delta: i32) void {
-    if (app.cursor >= app.session.racks.items.len) return;
-    switch (app.session.racks.items[app.cursor].instrument) {
-        .drum_machine => |*dm| {
-            if (dm.variant_count <= 1) {
-                app.setStatus("one pattern - create variants in the drum grid (N)", .{});
-                return;
-            }
-            dm.cycleVariant(delta);
-            app.dirty = true;
-            app.setStatus("pattern {c} ({d}/{d})", .{
-                DrumMachine.variantLetter(dm.variant), dm.variant + 1, dm.variant_count,
-            });
-        },
-        .slicer => |*sl| {
-            if (sl.variant_count <= 1) {
-                app.setStatus("one pattern - create variants in the slicer grid (N)", .{});
-                return;
-            }
-            sl.cycleVariant(delta);
-            app.dirty = true;
-            app.setStatus("pattern {c} ({d}/{d})", .{
-                ws.dsp.Slicer.variantLetter(sl.variant), sl.variant + 1, sl.variant_count,
-            });
-        },
-        else => app.setStatus("not a drum or slicer track", .{}),
-    }
-}
-
 /// End a stamp session: the cursor jumps past the clip's end so the next
 /// enter places the following one. Deferred from `stampClip` so the cursor
 /// stays on the clip while enter is held and h/l can resize it.
@@ -1110,7 +1078,7 @@ fn editStepStamp(app: *App, start_tick: u32, layer: u8, stamp: ws.arrangement.Cl
         else => return,
     }
     app.stamp_link = .{ .track = track, .start_tick = start_tick, .layer = layer };
-    app.setStatus("stamp @ bar {d}: edits land here and in pattern {c}, not in other stamps", .{ app.session.project.barAtTick(start_tick).bar + 1, letter });
+    app.status_len = 0;
 }
 
 /// `e` on an empty bar of a melodic track: stamp an empty clip there and

@@ -139,6 +139,7 @@ pub const cmds: []const cmd_mod.Def = &.{
     .{ .name = "bpm-sync",    .desc = "[clip-bpm]  warp the clip to project tempo, tune it to the project key", .run = wrap(commands_load.cmdBpmSync), .scope = cmd_mod.scopes.sampler_slicer },
     .{ .name = "spread",      .desc = "[semitones]  ramp pitch across the slices/pads, one step each (default 1)", .run = wrap(commands_load.cmdSpread), .scope = cmd_mod.scopes.drum_slicer },
     .{ .name = "pad-len",     .desc = "<n|off>  loop the cursor pad/slice over its own n steps (polymeter)", .run = wrap(commands_load.cmdPadLen), .scope = .{ .drum = true, .slicer = true } },
+    .{ .name = "pad-copy",    .desc = "<pad> [velocity%] [offset%]  replace a pad's rhythm with the cursor row", .run = atMost(3, "pad-copy <pad> [velocity%] [offset%]", commands_pattern.cmdPadCopy), .scope = .{ .drum = true } },
     .{ .name = "edit",        .desc = "[file]  open a project (refuses if unsaved changes; omit the file to browse)", .run = wrap(cmdEdit) },
     .{ .name = "edit!",       .desc = "[file]  open a project, discarding changes; no file reverts the current one", .run = wrap(cmdEditForce) },
     .{ .name = "e",           .desc = "[file]  open a project (alias for :edit)", .run = wrap(cmdEdit) },

@@ -43,6 +43,7 @@ fn syncWindowTitle(window: *glfw.Window, app: *const App, last: []u8, last_len: 
 // frame there keeps the window live. zglfw doesn't wrap the refresh
 // callback, so declare it against the statically linked GLFW.
 extern fn glfwSetWindowRefreshCallback(*glfw.Window, ?*const fn (*glfw.Window) callconv(.c) void) ?*const fn (*glfw.Window) callconv(.c) void;
+extern fn glfwGetKeyName(glfw.Key, c_int) ?[*:0]const u8;
 
 // The two backend halves `zgui.backend.newFrame` calls before it clobbers
 // the display size - see `drawFrame`. Declared here rather than reached
@@ -65,25 +66,43 @@ fn onFramebufferSize(_: *glfw.Window, _: c_int, _: c_int) callconv(.c) void {
     drawFrame();
 }
 
-// zgui.backend.init installs ImGui's own GLFW char callback; replacing it
-// here (glfwSetCharCallback only keeps one) means we must forward the
-// codepoint to ImGui ourselves so widgets that take typed text (inputFloat,
-// sliderFloat's ctrl-click edit) keep working. app_mod.pushChar stashes the
-// same codepoint for the modal layer - see its doc comment for why that
-// beats guessing the character from the named OEM key.
-fn onChar(_: *glfw.Window, codepoint: u32) callconv(.c) void {
-    const cp = std.math.cast(u21, codepoint) orelse return;
-    app_mod.pushChar(cp);
-    var buf: [5]u8 = undefined;
-    const len = std.unicode.utf8Encode(cp, buf[0..4]) catch return;
-    buf[len] = 0;
-    zgui.io.addInputCharactersUTF8(buf[0..len :0]);
+// Modifier shortcuts can suppress GLFW's character callback. Use the
+// layout's letter and the same platform modifier ImGui used for Ctrl.
+fn shortcutInput(key: glfw.Key, mods: glfw.Mods, name: ?[*:0]const u8, macos: bool) struct { key: glfw.Key, mods: glfw.Mods } {
+    var mapped = mods;
+    if (macos) mapped.control = mods.super;
+    if (mapped.control) if (name) |s| {
+        if (std.ascii.isAlphabetic(s[0]) and s[1] == 0)
+            return .{ .key = @enumFromInt(std.ascii.toUpper(s[0])), .mods = mapped };
+    };
+    return .{ .key = key, .mods = mapped };
 }
 
-// Same takeover-and-reforward as onChar: zgui.backend.init installs ImGui's
-// own GLFW scroll callback (GLFW keeps one slot per window, so ours replaces
-// it). Stash the delta until custom controls can claim it; drawFrame forwards
-// unclaimed input to ImGui one frame later for list/child scrolling.
+fn onKey(_: *glfw.Window, key: glfw.Key, scancode: c_int, action: glfw.Action, mods: glfw.Mods) callconv(.c) void {
+    const printable = key != .unknown and @intFromEnum(key) < @intFromEnum(glfw.Key.escape);
+    const name = if ((mods.control or mods.super) and printable and action != .release) glfwGetKeyName(key, scancode) else null;
+    const input = shortcutInput(key, mods, name, builtin.os.tag == .macos);
+    app_mod.pushKey(input.key, action, input.mods);
+}
+
+test "GUI modifier shortcuts follow the keyboard layout and the platform command key" {
+    // On AZERTY, the physical Q key types A.
+    const select_start = shortcutInput(.q, .{ .control = true }, "a", false);
+    try std.testing.expectEqual(glfw.Key.a, select_start.key);
+    try std.testing.expect(select_start.mods.control);
+    const redo = shortcutInput(.r, .{ .super = true, .shift = true }, "r", true);
+    try std.testing.expect(redo.mods.control and redo.mods.shift);
+    try std.testing.expect(!shortcutInput(.r, .{ .super = true }, "r", false).mods.control);
+    try std.testing.expectEqual(glfw.Key.left, shortcutInput(.left, .{ .control = true }, null, false).key);
+    try std.testing.expectEqual(glfw.Key.q, shortcutInput(.q, .{}, "a", false).key);
+}
+
+fn onChar(_: *glfw.Window, codepoint: u32) callconv(.c) void {
+    app_mod.pushChar(std.math.cast(u21, codepoint) orelse return);
+}
+
+// Unlike key and text events, only unclaimed wheel input should reach
+// ImGui. Stash it until the custom controls have had their turn.
 fn onScroll(_: *glfw.Window, xoffset: f64, yoffset: f64) callconv(.c) void {
     gui_style.wheel_x_delta += @floatCast(xoffset);
     gui_style.wheel_delta += @floatCast(yoffset);
@@ -226,12 +245,12 @@ pub fn run(init: std.process.Init, init_path: ?[]const u8, runtime: *config_mod.
     gui_style.piano_row_height = user_config.gui_piano_row_height;
     gui_style.meter_decay_db_per_s = user_config.gui_meter_decay_db_s;
     app_mod.imgui_metrics_open = std.c.getenv("WSTUDIO_IMGUI_METRICS") != null;
+    // The backend chains previously installed callbacks, so text entry in
+    // ImGui widgets still receives the same key and character events.
+    _ = window.setKeyCallback(onKey);
+    _ = window.setCharCallback(onChar);
     zgui.backend.init(window);
     defer zgui.backend.deinit();
-    // Takes over from the char/scroll callbacks zgui.backend.init just
-    // installed - see onChar/onScroll's doc comments for why, and why they
-    // re-forward to ImGui.
-    _ = window.setCharCallback(onChar);
     _ = window.setScrollCallback(onScroll);
 
     // `App.init` reports an unreadable project before returning its error.

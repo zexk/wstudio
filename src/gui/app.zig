@@ -25,6 +25,7 @@ const tracks_view = @import("views/tracks.zig");
 const widgets = @import("widgets.zig");
 const scroll = @import("scroll.zig");
 const zgui = @import("zgui");
+const glfw = @import("zglfw");
 
 pub const App = struct {
     pub const PluginScanPhase = enum { idle, clap, vst3, finish };
@@ -184,40 +185,20 @@ pub const App = struct {
 
     pub fn handleShortcuts(self: *App) void {
         defer queued_len = 0;
-        if (zgui.isAnyItemActive()) return;
-        if (zgui.isKeyPressed(.f1, false)) {
-            self.core.handleKey(.{ .char = '?' }, std.Io.Timestamp.now(self.core.io, .awake).nanoseconds);
-            return;
-        }
-        // Enter's key-up drives hold-gestures (the piano/drum stamp session
-        // shapes a note only while enter is physically held); everything
-        // without hold semantics ignores the variant.
-        if (zgui.isKeyReleased(.enter) or zgui.isKeyReleased(.keypad_enter)) {
-            self.core.handleKey(.enter_release, std.Io.Timestamp.now(self.core.io, .awake).nanoseconds);
-        }
+        if (queued_len == 0 or zgui.isAnyItemActive()) return;
         const before = scrollCursor(&self.core);
         defer if (!std.meta.eql(before, scrollCursor(&self.core))) scroll.followFocus();
-        const mode = self.core.modal.mode;
-        const chars = queued_chars[0..queued_len];
-        if (mode == .command or mode == .search) self.typePrompt(chars);
-        if (pressedModalKey(mode)) |key| {
-            const now_ns = std.Io.Timestamp.now(self.core.io, .awake).nanoseconds;
-            if (key == .escape and isPickerView(self.core.view)) {
-                picker_view.dismiss(self, now_ns);
-                return;
-            }
-            self.core.handleKey(key, now_ns);
-            // The prompt opener and the first characters can share a frame.
-            if (key == .char and chars.len > 1 and
-                (self.core.modal.mode == .command or self.core.modal.mode == .search))
-                self.typePrompt(chars[1..]);
-        }
-    }
-
-    fn typePrompt(self: *App, chars: []const u8) void {
-        if (chars.len == 0) return;
         const now = std.Io.Timestamp.now(self.core.io, .awake).nanoseconds;
-        for (chars) |c| self.core.handleKey(.{ .char = c }, now);
+        for (queued_keys[0..queued_len]) |event| {
+            // An earlier event in this batch can open or submit a prompt.
+            const mode = self.core.modal.mode;
+            const key = event.modalKey(mode) orelse continue;
+            if (event.action == .repeat and !keyRepeats(mode, key)) continue;
+            if (key == .escape and isPickerView(self.core.view))
+                picker_view.dismiss(self, now)
+            else
+                self.core.handleKey(key, now);
+        }
     }
 };
 
@@ -362,16 +343,92 @@ fn workspaceViewChanged(previous: *app_mod.AppView, current: app_mod.AppView) bo
     return true;
 }
 
-/// GLFW delivers text in layout order. ImGui can report the corresponding
-/// physical keys on later frames, so prompts consume only this text stream.
-var queued_chars: [ws.ModalInput.max_cmd_len + 1]u8 = undefined;
+// ImGui can spread key transitions over later frames. Keep the GLFW key
+// and its layout-dependent text together, in the order they arrived.
+const Shortcut = struct {
+    code: glfw.Key = .unknown,
+    action: glfw.Action = .press,
+    mods: glfw.Mods = .{},
+    text: ?u8 = null,
+
+    fn takesText(self: Shortcut) bool {
+        const code = @intFromEnum(self.code);
+        if (code < @intFromEnum(glfw.Key.escape)) return true;
+        return code >= @intFromEnum(glfw.Key.kp_0) and code <= @intFromEnum(glfw.Key.kp_equal) and self.code != .kp_enter;
+    }
+
+    fn modalKey(self: Shortcut, mode: ws.input.Mode) ?ws.input.Key {
+        if (self.action == .release) return .enter_release;
+        if (self.text) |c| return .{ .char = c };
+        if (self.mods.control) switch (self.code) {
+            .a => return .ctrl_a,
+            .b => return .ctrl_b,
+            .c => return .ctrl_c,
+            .e => return .ctrl_e,
+            .k => return .ctrl_k,
+            .n => return .ctrl_n,
+            .p => return .ctrl_p,
+            .r => return .ctrl_r,
+            .u => return .ctrl_u,
+            .w => return .ctrl_w,
+            .y => return .ctrl_y,
+            else => {},
+        };
+        const prompt = mode == .command or mode == .search;
+        const shift = self.mods.shift;
+        const word = prompt and (self.mods.control or shift);
+        return switch (self.code) {
+            .F1 => .{ .char = '?' },
+            .escape => .escape,
+            .enter, .kp_enter => .enter,
+            .tab => if (shift and mode == .command) .backtab else .tab,
+            .backspace => .backspace,
+            .delete => .delete,
+            .home => .home,
+            .end => .end,
+            .up => if (shift and prompt) .history_prev else .arrow_up,
+            .down => if (shift and prompt) .history_next else .arrow_down,
+            .page_up => if (prompt) .history_prev else null,
+            .page_down => if (prompt) .history_next else null,
+            .left => if (word) .word_left else .arrow_left,
+            .right => if (word) .word_right else .arrow_right,
+            // A layout may supply no ASCII text for a physical shortcut.
+            else => if (prompt) null else switch (@intFromEnum(self.code)) {
+                'A'...'Z' => |c| .{ .char = if (shift) @intCast(c) else std.ascii.toLower(@intCast(c)) },
+                '0'...'9' => |c| .{ .char = numberRowChar(@intCast(c), shift) },
+                ' ' => .{ .char = ' ' },
+                else => null,
+            },
+        };
+    }
+};
+
+// Room for a full prompt plus its opening key, Enter and Enter release.
+var queued_keys: [ws.ModalInput.max_cmd_len + 3]Shortcut = undefined;
 var queued_len: usize = 0;
 
-/// Called from gui.zig's GLFW char callback with the Unicode codepoint the
-/// OS produced for the current keyboard layout.
+pub fn pushKey(code: glfw.Key, action: glfw.Action, mods: glfw.Mods) void {
+    // Only Enter drives a hold gesture. Modifier state travels with each key.
+    if (action == .release and code != .enter and code != .kp_enter) return;
+    if (@intFromEnum(code) >= @intFromEnum(glfw.Key.left_shift)) return;
+    if (queued_len == queued_keys.len) return;
+    queued_keys[queued_len] = .{ .code = code, .action = action, .mods = mods };
+    queued_len += 1;
+}
+
 pub fn pushChar(codepoint: u21) void {
-    if (codepoint < 0x20 or codepoint >= 0x7f or queued_len == queued_chars.len) return;
-    queued_chars[queued_len] = @intCast(codepoint);
+    if (codepoint < 0x20 or codepoint >= 0x7f) return;
+    // GLFW normally delivers the text immediately after the physical key.
+    // Composed input can also supply text without a corresponding key.
+    if (queued_len > 0) {
+        const last = &queued_keys[queued_len - 1];
+        if (last.text == null and last.takesText()) {
+            last.text = @intCast(codepoint);
+            return;
+        }
+    }
+    if (queued_len == queued_keys.len) return;
+    queued_keys[queued_len] = .{ .text = @intCast(codepoint) };
     queued_len += 1;
 }
 
@@ -390,72 +447,87 @@ fn keyRepeats(mode: ws.input.Mode, key: ws.input.Key) bool {
     };
 }
 
-fn pressedModalKey(mode: ws.input.Mode) ?ws.input.Key {
-    const ctrl = zgui.isKeyDown(.mod_ctrl);
-    if (ctrl and zgui.isKeyPressed(.a, false)) return .ctrl_a;
-    if (ctrl and zgui.isKeyPressed(.b, false)) return .ctrl_b;
-    if (ctrl and zgui.isKeyPressed(.c, false)) return .ctrl_c;
-    if (ctrl and zgui.isKeyPressed(.e, false)) return .ctrl_e;
-    if (ctrl and zgui.isKeyPressed(.k, false)) return .ctrl_k;
-    if (ctrl and zgui.isKeyPressed(.n, false)) return .ctrl_n;
-    if (ctrl and zgui.isKeyPressed(.p, false)) return .ctrl_p;
-    if (ctrl and zgui.isKeyPressed(.r, false)) return .ctrl_r;
-    if (ctrl and zgui.isKeyPressed(.u, false)) return .ctrl_u;
-    if (ctrl and zgui.isKeyPressed(.w, false)) return .ctrl_w;
-    if (ctrl and zgui.isKeyPressed(.y, false)) return .ctrl_y;
-    const shifted = zgui.isKeyDown(.mod_shift);
-    if (shifted and mode == .command and zgui.isKeyPressed(.tab, true)) return .backtab;
-    if (mode == .command or mode == .search) {
-        if (shifted and zgui.isKeyPressed(.up_arrow, true)) return .history_prev;
-        if (shifted and zgui.isKeyPressed(.down_arrow, true)) return .history_next;
-        if (zgui.isKeyPressed(.page_up, true)) return .history_prev;
-        if (zgui.isKeyPressed(.page_down, true)) return .history_next;
-    }
-    if ((ctrl or shifted) and (mode == .command or mode == .search)) {
-        if (zgui.isKeyPressed(.left_arrow, true)) return .word_left;
-        if (zgui.isKeyPressed(.right_arrow, true)) return .word_right;
-    }
-    const special = [_]struct { gui: zgui.Key, modal: ws.input.Key }{
-        .{ .gui = .escape, .modal = .escape },
-        .{ .gui = .enter, .modal = .enter },
-        .{ .gui = .keypad_enter, .modal = .enter },
-        .{ .gui = .tab, .modal = .tab },
-        .{ .gui = .back_space, .modal = .backspace },
-        .{ .gui = .delete, .modal = .delete },
-        .{ .gui = .home, .modal = .home },
-        .{ .gui = .end, .modal = .end },
-        .{ .gui = .up_arrow, .modal = .arrow_up },
-        .{ .gui = .down_arrow, .modal = .arrow_down },
-        .{ .gui = .left_arrow, .modal = .arrow_left },
-        .{ .gui = .right_arrow, .modal = .arrow_right },
-    };
-    for (special) |entry| if (zgui.isKeyPressed(entry.gui, keyRepeats(mode, entry.modal))) return entry.modal;
+test "GUI keeps counts with their drum hits when a second batch arrives before the first drains" {
+    var app: App = .{ .core = try app_mod.App.init(std.testing.allocator, std.testing.io) };
+    defer app.deinit();
+    try app.core.session.setInstrument(0, .drum_machine);
+    app.core.openStepEditor(0);
+    const dm = app.core.drumMachine();
+    _ = dm.clearGrid();
 
-    if (mode == .command or mode == .search) return null;
-    const queued_char: ?u8 = if (queued_len > 0) queued_chars[0] else null;
-    if (zgui.isKeyPressed(.space, false)) return .{ .char = ' ' };
-    const letters = "abcdefghijklmnopqrstuvwxyz";
-    inline for (letters, 0..) |c, i| {
-        const key: zgui.Key = @enumFromInt(@intFromEnum(zgui.Key.a) + i);
-        const modal_key: ws.input.Key = .{ .char = queued_char orelse if (shifted) std.ascii.toUpper(c) else c };
-        if (zgui.isKeyPressed(key, keyRepeats(mode, modal_key))) return modal_key;
+    zgui.init(std.testing.allocator);
+    defer zgui.deinit();
+    zgui.io.setIniFilename(null);
+    zgui.io.setBackendFlags(.{ .renderer_has_textures = true });
+    zgui.io.setDisplaySize(640, 480);
+
+    // GLFW supplies each burst together. ImGui spreads down/up events
+    // across frames, so its next key can still belong to the first burst.
+    for (0..24) |frame| {
+        const batch: []const u8 = switch (frame) {
+            0 => "4n4n4n4n",
+            1 => "j04n4n4n4n",
+            else => "",
+        };
+        for (batch) |c| {
+            const key: zgui.Key = switch (c) {
+                '4' => .four,
+                'n' => .n,
+                'j' => .j,
+                '0' => .zero,
+                else => unreachable,
+            };
+            zgui.io.addKeyEvent(key, true);
+            pushChar(c);
+            zgui.io.addKeyEvent(key, false);
+        }
+        zgui.newFrame();
+        app.handleShortcuts();
+        zgui.endFrame();
     }
-    const digits = "0123456789";
-    inline for (digits, 0..) |c, i| {
-        const key: zgui.Key = @enumFromInt(@intFromEnum(zgui.Key.zero) + i);
-        const modal_key: ws.input.Key = .{ .char = queued_char orelse numberRowChar(c, shifted) };
-        if (zgui.isKeyPressed(key, keyRepeats(mode, modal_key))) return modal_key;
+    try std.testing.expectEqual(1, app.core.drum_cursor[0]);
+    const beat: usize = ws.dsp.DrumMachine.ticks_per_beat;
+    for (dm.midi, 0..) |row, pad| {
+        for (row, 0..) |hit, tick| {
+            try std.testing.expectEqual(pad < 2 and tick < 4 * beat and tick % beat == 0, hit != null);
+        }
     }
-    // Punctuation depends on the active keyboard layout.
-    const oem_keys = [_]zgui.Key{
-        .apostrophe, .comma,         .minus,        .period,
-        .semicolon,  .slash,         .equal,        .left_bracket,
-        .back_slash, .right_bracket, .grave_accent,
-    };
-    for (oem_keys) |key| if (queued_char) |c| {
-        if (zgui.isKeyPressed(key, keyRepeats(mode, .{ .char = c }))) return .{ .char = c };
-    };
-    return null;
+}
+
+test "GUI shortcuts keep prompt text, Enter release and key repeats in order" {
+    var app: App = .{ .core = try app_mod.App.init(std.testing.allocator, std.testing.io) };
+    defer app.deinit();
+    try app.core.session.setInstrument(0, .drum_machine);
+    app.core.openStepEditor(0);
+    zgui.init(std.testing.allocator);
+    defer zgui.deinit();
+    zgui.io.setIniFilename(null);
+    zgui.io.setBackendFlags(.{ .renderer_has_textures = true });
+    zgui.io.setDisplaySize(640, 480);
+    zgui.newFrame();
+    defer zgui.endFrame();
+
+    pushKey(.semicolon, .press, .{ .shift = true });
+    pushChar(':');
+    for ("swing 55") |c| pushChar(c);
+    pushKey(.kp_enter, .press, .{});
+    pushKey(.kp_enter, .release, .{});
+    pushKey(.enter, .press, .{});
+    pushKey(.enter, .release, .{});
+    pushKey(.j, .press, .{});
+    pushChar('j');
+    pushKey(.j, .repeat, .{});
+    pushChar('j');
+    pushKey(.n, .repeat, .{});
+    pushChar('n');
+    app.handleShortcuts();
+
+    const dm = app.core.drumMachine();
+    try std.testing.expectEqual(55, dm.swing.load(.monotonic));
+    try std.testing.expect(dm.stepActive(0, 0));
+    try std.testing.expect(!app.core.drum_stamp);
+    try std.testing.expectEqual([2]u16{ 2, 0 }, app.core.drum_cursor);
+    try std.testing.expect(!dm.stepActive(2, 0));
 }
 
 test "GUI key repeat stays on navigation and prompt editing" {

@@ -119,6 +119,7 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
             },
             'g' => { app.drum_cursor[1] = 0; return true; },
             'N' => { addBlankVariant(app); return true; },
+            't' => { step_grid.changeVariant(app, app.drum_track, .jump); return true; },
             '0' => {
                 if (app.modal.count > 0) return false;
                 app.drum_cursor[1] = 0;
@@ -326,8 +327,8 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
                 },
                 '.' => repeatLastEdit(app),
                 // zig fmt: off
-                '[' => { cycleVariant(app, -1); },
-                ']' => { cycleVariant(app, 1); },
+                '[' => { step_grid.changeVariant(app, app.drum_track, .previous); },
+                ']' => { step_grid.changeVariant(app, app.drum_track, .next); },
                 // zig fmt: on
                 'N' => {
                     const dm = app.drumMachine();
@@ -347,6 +348,7 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
                     if (dm.variant_count > 1)
                         history.recordDrum(app, app.drum_track);
                     if (dm.removeVariant()) {
+                        step_grid.detachDeletedVariant(app, app.drum_track);
                         step_grid.clampToGrid(step, app.drum_grid.ticks(), dm.step_count);
                         app.setStatus("deleted pattern - now on {c}", .{DrumMachine.variantLetter(dm.variant)});
                     } else app.setStatus("can't delete the only pattern", .{});
@@ -854,22 +856,6 @@ fn cycleChokeGroup(app: *App, pad: u8) void {
     app.dirty = true;
     const g = dm.choke_group[pad];
     if (g == 0) app.setStatus("choke group: none", .{}) else app.setStatus("choke group: {d}", .{g});
-}
-
-/// Cycle the drum grid's active pattern variant, keeping the step cursor
-/// inside the new variant's step count.
-fn cycleVariant(app: *App, delta: i32) void {
-    const dm = app.drumMachine();
-    if (dm.variant_count <= 1) {
-        app.setStatus("one pattern - N creates another", .{});
-        return;
-    }
-    dm.cycleVariant(delta);
-    app.dirty = true;
-    step_grid.clampToGrid(&app.drum_cursor[1], app.drum_grid.ticks(), dm.step_count);
-    app.setStatus("pattern {c} ({d}/{d})", .{
-        DrumMachine.variantLetter(dm.variant), dm.variant + 1, dm.variant_count,
-    });
 }
 
 /// Click a step cell to toggle it (same as enter); click the pad-name

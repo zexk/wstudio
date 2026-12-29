@@ -697,6 +697,110 @@ test ":swing sets the cursor track's pattern swing, clamped, and reports with no
     try std.testing.expectApproxEqAbs(@as(f32, 75.0), pp.swing.load(.monotonic), 1e-6);
 }
 
+test ":pad-copy scales and offsets a whole rhythm on just the active variant" {
+    var app = try drumGridApp();
+    defer app.deinit();
+    const dm = app.drumMachine();
+    _ = dm.clearGrid();
+    app.drum_cursor = .{ 2, 8 };
+    const hit: ws.dsp.DrumMachine.MidiNote = .{
+        .pitch = 2,
+        .step = 3,
+        .duration_steps = 6,
+        .velocity = 101,
+        .micro = -7,
+        .prob = 75,
+        .cond = .fill,
+        .retrig = 3,
+        .tune = -5,
+    };
+    dm.midi[2][3] = hit; // off the current snap
+    const last = dm.step_count - 1;
+    dm.toggleStep(2, last);
+    dm.setStepVel(2, last, 1);
+    dm.setStepMicro(2, last, 43);
+    dm.toggleStep(4, 40);
+    dm.pad_len[4] = 48;
+    try std.testing.expect(dm.addVariant());
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
+
+    typeKeys(&app, ":pad-copy 5 75 12");
+    app.handleKey(.enter, 0);
+    var copy = hit;
+    copy.pitch = 4;
+    copy.velocity = 76;
+    copy.micro = 5;
+    try std.testing.expectEqual(copy, dm.midi[4][3] orelse return error.MissingCopy);
+    try std.testing.expectEqual(hit, dm.midi[2][3].?);
+    try std.testing.expect(!dm.stepActive(4, 40));
+    try std.testing.expectEqual(48, dm.pad_len[4]);
+    try std.testing.expectEqual(1, dm.midi[4][last].?.velocity);
+    try std.testing.expectEqual(50, dm.stepMicro(4, last));
+    try std.testing.expect(dm.variantData(0).midi[4][40] != null);
+    try std.testing.expect(dm.variantData(0).midi[4][3] == null);
+    try std.testing.expectEqual(1, app.history.undo_stack.items.len);
+    try std.testing.expect(app.dirty);
+    try expectUndoRedo(&app, before);
+}
+
+test ":pad-copy defaults, limits and rejected copies leave other pads intact" {
+    var app = try drumGridApp();
+    defer app.deinit();
+    const dm = app.drumMachine();
+    _ = dm.clearGrid();
+    dm.toggleStep(0, 0);
+    dm.setStepVel(0, 0, 92);
+    dm.setStepMicro(0, 0, -21);
+    dm.toggleStep(1, 8);
+    app.dirty = false;
+    for ([_][]const u8{
+        "pad-copy",          "pad-copy 0",       "pad-copy 65",           "pad-copy 1 50",
+        "pad-copy 2 0",      "pad-copy 2 -1",    "pad-copy 2 x",          "pad-copy 2 80 z",
+        "pad-copy 2 80 -51", "pad-copy 2 80 51", "pad-copy 2 80 0 extra",
+    }) |cmd| commands.run(&app, cmd);
+    app.drum_cursor[0] = 3;
+    commands.run(&app, "pad-copy 2"); // empty source must not erase the destination
+    try std.testing.expect(dm.stepActive(1, 8));
+    try std.testing.expect(!dm.stepActive(1, 0));
+    try std.testing.expect(!app.dirty);
+    try std.testing.expectEqual(0, app.history.undo_stack.items.len);
+
+    app.drum_cursor[0] = 0;
+    commands.run(&app, "pad-copy 2");
+    try std.testing.expectEqual(92, dm.stepVel(1, 0));
+    try std.testing.expectEqual(-21, dm.stepMicro(1, 0));
+    commands.run(&app, "pad-copy 2");
+    try std.testing.expectEqual(1, app.history.undo_stack.items.len);
+    commands.run(&app, "pad-copy 64 200 -40");
+    try std.testing.expectEqual(127, dm.stepVel(63, 0));
+    try std.testing.expectEqual(-50, dm.stepMicro(63, 0));
+    try std.testing.expectEqual(92, dm.stepVel(0, 0));
+}
+
+test ":pad-copy through arrangement e updates only the linked stamp and live pattern" {
+    var app = try arrangementApp();
+    defer app.deinit();
+    app.cursor = 2;
+    const dm = &app.session.racks.items[2].instrument.drum_machine;
+    _ = dm.clearGrid();
+    dm.toggleStep(0, 0);
+    try app.session.stampClip(2, 0);
+    try app.session.stampClip(2, 4);
+    typeKeys(&app, "5Ge");
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
+    typeKeys(&app, ":pad-copy 2 50 -12");
+    app.handleKey(.enter, 0);
+    const lane = app.session.arrangement.lane(2).?;
+    const stamp = &lane.clipAt(app.session.project.tickAtBar(4)).?.content.drum;
+    try std.testing.expectEqual(64, dm.stepVel(1, 0));
+    try std.testing.expectEqual(-12, dm.stepMicro(1, 0));
+    try std.testing.expectEqual(dm.midi[1][0], stamp.midi[1][0]);
+    try std.testing.expect(lane.clipAt(0).?.content.drum.midi[1][0] == null);
+    try expectUndoRedo(&app, before);
+}
+
 test "drum and slicer swing nudges are undoable" {
     var app = try drumGridApp();
     defer app.deinit();
@@ -3321,6 +3425,43 @@ test "slicer grid: C cycles the cursor slice's choke group" {
     try std.testing.expectEqual(@as(u8, 1), app.slicerInst().choke_group[0]);
 }
 
+test "arrangement variant counts and gt choose the next stamp on drum and slice lanes" {
+    var app = try slicerGridApp();
+    defer app.deinit();
+    try installSlicerTestClip(&app);
+    app.slicerInst().sliceInto(2);
+    app.view = .arrangement;
+    inline for (.{ &app.session.racks.items[2].instrument.drum_machine, app.slicerInst() }, .{ 2, 0 }) |grid, track| {
+        app.cursor = track;
+        try std.testing.expect(grid.addVariant());
+        try std.testing.expect(grid.addVariant());
+        typeKeys(&app, "2[");
+        try std.testing.expectEqual(0, grid.variant);
+        typeKeys(&app, "2gt");
+        try std.testing.expectEqual(1, grid.variant);
+        typeKeys(&app, "u");
+        try std.testing.expectEqual(0, grid.variant);
+        typeKeys(&app, "U2]");
+        try std.testing.expectEqual(0, grid.variant);
+        typeKeys(&app, "gt");
+        try std.testing.expectEqual(1, grid.variant);
+        const status = footerText(&app, status_view.drawArrangementStatus);
+        try std.testing.expect(std.mem.indexOf(u8, status, "pat B/3") != null);
+        for ([_][]const u8{ "13G", "41G" }) |keys| {
+            typeKeys(&app, keys);
+            app.handleKey(.enter, 0);
+            app.handleKey(.enter_release, 0);
+        }
+        typeKeys(&app, "99gt");
+        try std.testing.expectEqual(2, grid.variant);
+        const lane = app.session.arrangement.lane(track).?;
+        for ([_]u32{ 12, 40 }) |bar| {
+            const clip = lane.clipAt(app.session.project.tickAtBar(bar)).?;
+            try std.testing.expectEqual(1, clip.content.drum.variant);
+        }
+    }
+}
+
 test "arrangement: slicer lane stamps a clip and song mode plays it" {
     var app = try testApp();
     defer app.deinit();
@@ -3689,6 +3830,38 @@ test "drum step cursor stays on the grid after running into the right edge" {
     _ = drum_ed.handleKey(&app, .{ .char = 'z' });
     _ = drum_ed.handleKey(&app, .{ .char = 'G' });
     try std.testing.expectEqual(@as(u16, 0), app.drum_cursor[1] % @as(u16, @intCast(app.drum_grid.ticks())));
+}
+
+test "drum grid variant counts wrap, gt jumps and each switch takes one undo" {
+    var app = try drumGridApp();
+    defer app.deinit();
+    const dm = app.drumMachine();
+    dm.setStepCount(32);
+    for (1..8) |_| try std.testing.expect(dm.addVariant());
+    dm.setStepCount(128);
+    app.drum_cursor[1] = 120;
+    typeKeys(&app, "7[");
+    try std.testing.expectEqual(0, dm.variant);
+    try std.testing.expectEqual(step_grid.lastGridStep(app.drum_grid.ticks(), 32), app.drum_cursor[1]);
+    try std.testing.expectEqual(1, app.history.undo_stack.items.len);
+    typeKeys(&app, "u");
+    try std.testing.expectEqual(7, dm.variant);
+    typeKeys(&app, "U");
+    try std.testing.expectEqual(0, dm.variant);
+    typeKeys(&app, "10]");
+    try std.testing.expectEqual(2, dm.variant);
+    typeKeys(&app, "8gt");
+    try std.testing.expectEqual(7, dm.variant);
+    typeKeys(&app, "gt");
+    try std.testing.expectEqual(0, dm.variant);
+    typeKeys(&app, "99999999999gt");
+    try std.testing.expectEqual(7, dm.variant);
+    const edits = app.history.undo_stack.items.len;
+    app.dirty = false;
+    typeKeys(&app, "8]8gt");
+    try std.testing.expectEqual(edits, app.history.undo_stack.items.len);
+    try std.testing.expect(!app.dirty);
+    try std.testing.expectEqual(0, app.modal.count);
 }
 
 test "drum grid g jumps the step cursor to the pattern start" {
@@ -6204,6 +6377,34 @@ test "arrangement e on an empty bar starts a new linked phrase" {
     try std.testing.expect(lane.clipAt(0).?.content.melodic.notes[0].pitch != 64);
 }
 
+test "linked step stamp scope stays visible with feedback on a narrow grid" {
+    var app = try slicerGridApp();
+    defer app.deinit();
+    try installSlicerTestClip(&app);
+    app.slicerInst().sliceInto(2);
+    try app.session.project.setMeterPoint(.{ .beat = 8, .numerator = 3, .denominator = 4 });
+    for ([_]u16{ 2, 0 }) |track| {
+        try app.session.stampClip(track, 3);
+        app.view = .arrangement;
+        app.cursor = track;
+        app.arr_cursor_bar = 12; // beat two of bar four
+        typeKeys(&app, "e");
+        app.setStatus("hit changed", .{});
+        var buf: [32 * 1024]u8 = undefined;
+        var plain: [32 * 1024]u8 = undefined;
+        var w = std.Io.Writer.fixed(&buf);
+        try tui_mod.draw(&app, &w, .{ .cols = 80, .rows = 24 });
+        const frame = ansi.stripAnsi(w.buffered(), &plain);
+        try std.testing.expect(std.mem.indexOf(u8, frame, "pat A + stamp at bar 4 only") != null);
+        try std.testing.expect(std.mem.indexOf(u8, frame, "hit changed") != null);
+
+        app.openStepEditor(track);
+        const live = if (track == 2) footerText(&app, status_view.drawDrumStatus) else footerText(&app, status_view.drawSlicerStatus);
+        try std.testing.expect(std.mem.indexOf(u8, live, "pat A") != null);
+        try std.testing.expect(std.mem.indexOf(u8, live, "stamp at") == null);
+    }
+}
+
 test "linked step stamp keeps the last edit when exiting before the next tick" {
     var app = try arrangementApp();
     defer app.deinit();
@@ -6250,6 +6451,33 @@ test "linked step stamp undo and redo survive reopening the live grid" {
         history.doRedo(&app);
         app.tick(0);
         try expectSavedProject(&app, edited);
+    }
+}
+
+test "linked step stamp survives deleting a variant whose letter gets reused" {
+    var app = try slicerGridApp();
+    defer app.deinit();
+    try installSlicerTestClip(&app);
+    app.slicerInst().sliceInto(2);
+    inline for (.{ &app.session.racks.items[2].instrument.drum_machine, app.slicerInst() }, .{ 2, 0 }) |grid, track| {
+        grid.toggleStep(0, 0);
+        const hit = grid.stepActive(0, 0);
+        try app.session.stampClip(track, 0);
+        try std.testing.expect(grid.addVariant());
+        grid.toggleStep(0, 0);
+        app.view = .arrangement;
+        app.cursor = track;
+        typeKeys(&app, "eD");
+        const stamp = &app.session.arrangement.lane(track).?.clipAt(0).?.content.drum;
+        try std.testing.expectEqual(hit, stamp.midi[0][0] != null);
+        try std.testing.expectEqual(!hit, grid.stepActive(0, 0));
+        try std.testing.expect(app.stamp_link == null);
+        typeKeys(&app, "u");
+        try std.testing.expect(app.stamp_link != null);
+        try std.testing.expectEqual(hit, grid.stepActive(0, 0));
+        typeKeys(&app, "U");
+        try std.testing.expect(app.stamp_link == null);
+        try std.testing.expectEqual(hit, stamp.midi[0][0] != null);
     }
 }
 
@@ -13121,6 +13349,76 @@ test "file browser: enter on a file loads a sample and closes the browser" {
     try std.testing.expectEqual(AppView.sampler_editor, app.view); // back to the caller's view
     try std.testing.expect(app.session.racks.items[0].instrument.sampler.pad.user_sample);
     try std.testing.expectEqual(@as(usize, 2), app.session.racks.items[0].instrument.sampler.pad.samples.len);
+}
+
+test "factory hits: Tab loads a pad and keeps the filtered picker on the same hit" {
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var app = try appRootedAt(&tmp);
+    defer app.deinit();
+    try app.session.setInstrument(0, .drum_machine);
+    app.openStepEditor(0);
+    app.drum_cursor = .{ 7, 16 };
+
+    typeKeys(&app, ":load");
+    app.handleKey(.enter, 0);
+    typeKeys(&app, "f/digital-snare");
+    app.handleKey(.enter, 0);
+    typeKeys(&app, "ja");
+    app.handleKey(.tab, 0);
+    try std.testing.expectEqual(AppView.preset_picker, app.view);
+    try std.testing.expectEqualStrings("digital-snare-2", app.drumMachine().padName(7));
+    try std.testing.expectEqualStrings("empty", app.drumMachine().padName(8));
+    try std.testing.expectEqual([2]u16{ 8, 16 }, app.drum_cursor);
+    try std.testing.expectEqual(8, app.browser_purpose.load_pad);
+    try std.testing.expectEqualStrings("digital-snare", preset_ed.activeFilter(&app));
+    try std.testing.expectEqual(1, app.preset_picker_cursor);
+    try std.testing.expect(app.dirty);
+
+    typeKeys(&app, "k");
+    app.handleKey(.enter, 0);
+    try std.testing.expectEqual(AppView.drum_grid, app.view);
+    try std.testing.expectEqualStrings("digital-snare", app.drumMachine().padName(8));
+    typeKeys(&app, "u");
+    try std.testing.expectEqualStrings("empty", app.drumMachine().padName(8));
+    try std.testing.expectEqualStrings("digital-snare-2", app.drumMachine().padName(7));
+    typeKeys(&app, "u");
+    try std.testing.expectEqualStrings("empty", app.drumMachine().padName(7));
+    typeKeys(&app, "UU");
+    try std.testing.expectEqualStrings("digital-snare-2", app.drumMachine().padName(7));
+    try std.testing.expectEqualStrings("digital-snare", app.drumMachine().padName(8));
+}
+
+test "factory hits: Tab needs a match, advances the file target and stops at the last pad" {
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var app = try appRootedAt(&tmp);
+    defer app.deinit();
+    try app.session.setInstrument(0, .drum_machine);
+    app.openStepEditor(0);
+    app.drum_cursor[0] = 62;
+    typeKeys(&app, ":load");
+    app.handleKey(.enter, 0);
+    typeKeys(&app, "f/no-such-hit");
+    app.handleKey(.enter, 0);
+    app.handleKey(.tab, 0);
+    try std.testing.expectEqual(62, app.browser_purpose.load_pad);
+    try std.testing.expectEqual(0, app.history.undo_stack.items.len);
+
+    typeKeys(&app, "/digital-snare");
+    app.handleKey(.enter, 0);
+    app.handleKey(.tab, 0);
+    app.handleKey(.escape, 0);
+    try std.testing.expectEqual(AppView.file_browser, app.view);
+    try std.testing.expectEqual(63, app.browser_purpose.load_pad);
+    typeKeys(&app, "f/digital-snare-2");
+    app.handleKey(.enter, 0);
+    app.handleKey(.tab, 0);
+    try std.testing.expectEqual(AppView.drum_grid, app.view);
+    try std.testing.expectEqual(63, app.drum_cursor[0]);
+    try std.testing.expectEqualStrings("digital-snare", app.drumMachine().padName(62));
+    try std.testing.expectEqualStrings("digital-snare-2", app.drumMachine().padName(63));
+    try std.testing.expectEqualStrings("empty", app.drumMachine().padName(0));
 }
 
 test "file browser: v selects a range, enter loads it into consecutive pads" {

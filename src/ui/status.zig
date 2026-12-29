@@ -8,7 +8,6 @@
 const std = @import("std");
 const ws = @import("wstudio");
 const DrumMachine = ws.dsp.DrumMachine;
-const Slicer = ws.dsp.Slicer;
 const Sampler = ws.dsp.Sampler;
 const ansi = @import("ansi.zig");
 const format = @import("format.zig");
@@ -132,6 +131,20 @@ fn writeNoteLength(w: *std.Io.Writer, ticks: u16) !void {
     try w.print(dim ++ "  len " ++ rst ++ "{d}/{d}", .{ ticks / divisor, 128 / divisor });
 }
 
+// Keep the hit target and live feedback ahead of details that can be
+// clipped on narrow grids. Pad settings still apply across the track.
+fn writeStepTarget(app: anytype, w: *std.Io.Writer, track: u16, variant: u8) !void {
+    const letter = DrumMachine.variantLetter(variant);
+    if (app.stamp_link) |link| {
+        if (link.track == track) {
+            const bar = app.session.project.barAtTick(link.start_tick).bar + 1;
+            try w.print(dim ++ "  hits to " ++ rst ++ "pat {c} + stamp at bar {d} only", .{ letter, bar });
+            return;
+        }
+    }
+    try w.print(dim ++ "  pat " ++ rst ++ "{c}", .{letter});
+}
+
 pub fn drawDrumStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Writer) !void {
     const p = app.drum_cursor[0];
     const dm = app.drumMachine();
@@ -140,6 +153,8 @@ pub fn drawDrumStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Writer) !v
     try writeModeBadge(w, app);
     try right.print(bcyn ++ "{s}" ++ rst ++ "  ", .{app.drum_grid.label()});
     try writeViewBadge(right, "DRUM", app.modal.mode);
+    try writeStepTarget(app, w, app.drum_track, dm.variant);
+    try writeStatus(w, app);
     try w.writeAll(dim ++ "  pad " ++ rst);
     try w.print("{d}/{d}", .{ p + 1, DrumMachine.max_pads });
     try w.writeAll(dim ++ "  bars " ++ rst);
@@ -200,7 +215,6 @@ pub fn drawDrumStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Writer) !v
     try w.writeAll(bold);
     try w.writeAll(dm.padName(@intCast(p)));
     try w.writeAll(rst);
-    try writeStatus(w, app);
 }
 
 pub fn drawSlicerStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Writer) !void {
@@ -211,18 +225,17 @@ pub fn drawSlicerStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Writer) 
     try writeModeBadge(w, app);
     try right.print(bcyn ++ "{s}" ++ rst ++ "  ", .{app.slicer_grid.label()});
     try writeViewBadge(right, "SLICER", app.modal.mode);
+    try writeStepTarget(app, w, app.slicer_track, sl.variant);
+    try writeStatus(w, app);
     if (sl.slice_count == 0) {
         try w.writeAll(dim ++ "  no slices  " ++ rst);
-        if (app.status_len > 0)
-            try w.writeAll(app.status_buf[0..app.status_len])
-        else if (sl.hasAudio())
+        if (app.status_len > 0) return;
+        if (sl.hasAudio())
             try w.writeAll("q chop  :slice <n> equal parts")
         else
             try w.writeAll("enter load");
         return;
     }
-    try w.writeAll(dim ++ "  pat " ++ rst);
-    try w.print("{c}", .{Slicer.variantLetter(sl.variant)});
     try w.writeAll(dim ++ "  slice " ++ rst);
     try w.print("{d}/{d}", .{ sIdx + 1, sl.slice_count });
     {
@@ -286,7 +299,6 @@ pub fn drawSlicerStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Writer) 
         }
         if (pad.reverse) try w.writeAll(dim ++ "  " ++ blu ++ "rev" ++ rst);
     }
-    try writeStatus(w, app);
 }
 
 /// Shared footer keeps selection views inside the same status contract as the
@@ -622,14 +634,14 @@ pub fn drawArrangementStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Wri
         try w.writeAll(rst);
     }
 
-    // On a drum lane, show which pattern variant enter would stamp.
+    // The pattern Enter will stamp can differ from the clip under the cursor.
     if (app.cursor < app.session.racks.items.len) {
         switch (app.session.racks.items[app.cursor].instrument) {
-            .drum_machine => |*dm| {
+            inline .drum_machine, .slicer => |*grid| {
                 try w.writeAll(dim ++ "  pat " ++ rst);
-                try w.print("{c}", .{ws.dsp.DrumMachine.variantLetter(dm.variant)});
+                try w.print("{c}", .{DrumMachine.variantLetter(grid.variant)});
                 try w.writeAll(dim ++ "/" ++ rst);
-                try w.print("{d}", .{dm.variant_count});
+                try w.print("{d}", .{grid.variant_count});
             },
             else => {},
         }
@@ -780,7 +792,7 @@ pub fn drawPresetPickerStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Wr
     try w.writeAll(dim ++ "  " ++ rst ++ "j/k move");
     switch (app.preset_picker_kind) {
         .synth => try w.writeAll("  a audition C3"),
-        .drum_hit => return w.writeAll("  a audition  enter load  / filter  [ ] kit  f files"),
+        .drum_hit => return w.writeAll("  tab load + next pad  enter load  a audition  / filter  [ ] kit  f files"),
         .soundfont, .acoustic => try w.writeAll("  a audition"),
         .drum => {},
     }
