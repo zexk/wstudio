@@ -43,6 +43,7 @@ fn syncWindowTitle(window: *glfw.Window, app: *const App, last: []u8, last_len: 
 // frame there keeps the window live. zglfw doesn't wrap the refresh
 // callback, so declare it against the statically linked GLFW.
 extern fn glfwSetWindowRefreshCallback(*glfw.Window, ?*const fn (*glfw.Window) callconv(.c) void) ?*const fn (*glfw.Window) callconv(.c) void;
+extern fn glfwGetKeyName(glfw.Key, c_int) ?[*:0]const u8;
 
 // The two backend halves `zgui.backend.newFrame` calls before it clobbers
 // the display size - see `drawFrame`. Declared here rather than reached
@@ -65,8 +66,35 @@ fn onFramebufferSize(_: *glfw.Window, _: c_int, _: c_int) callconv(.c) void {
     drawFrame();
 }
 
-fn onKey(_: *glfw.Window, key: glfw.Key, _: c_int, action: glfw.Action, mods: glfw.Mods) callconv(.c) void {
-    app_mod.pushKey(key, action, mods);
+// Modifier shortcuts can suppress GLFW's character callback. Use the
+// layout's letter and the same platform modifier ImGui used for Ctrl.
+fn shortcutInput(key: glfw.Key, mods: glfw.Mods, name: ?[*:0]const u8, macos: bool) struct { key: glfw.Key, mods: glfw.Mods } {
+    var mapped = mods;
+    if (macos) mapped.control = mods.super;
+    if (mapped.control) if (name) |s| {
+        if (std.ascii.isAlphabetic(s[0]) and s[1] == 0)
+            return .{ .key = @enumFromInt(std.ascii.toUpper(s[0])), .mods = mapped };
+    };
+    return .{ .key = key, .mods = mapped };
+}
+
+fn onKey(_: *glfw.Window, key: glfw.Key, scancode: c_int, action: glfw.Action, mods: glfw.Mods) callconv(.c) void {
+    const printable = key != .unknown and @intFromEnum(key) < @intFromEnum(glfw.Key.escape);
+    const name = if ((mods.control or mods.super) and printable and action != .release) glfwGetKeyName(key, scancode) else null;
+    const input = shortcutInput(key, mods, name, builtin.os.tag == .macos);
+    app_mod.pushKey(input.key, action, input.mods);
+}
+
+test "GUI modifier shortcuts follow the keyboard layout and the platform command key" {
+    // On AZERTY, the physical Q key types A.
+    const select_start = shortcutInput(.q, .{ .control = true }, "a", false);
+    try std.testing.expectEqual(glfw.Key.a, select_start.key);
+    try std.testing.expect(select_start.mods.control);
+    const redo = shortcutInput(.r, .{ .super = true, .shift = true }, "r", true);
+    try std.testing.expect(redo.mods.control and redo.mods.shift);
+    try std.testing.expect(!shortcutInput(.r, .{ .super = true }, "r", false).mods.control);
+    try std.testing.expectEqual(glfw.Key.left, shortcutInput(.left, .{ .control = true }, null, false).key);
+    try std.testing.expectEqual(glfw.Key.q, shortcutInput(.q, .{}, "a", false).key);
 }
 
 fn onChar(_: *glfw.Window, codepoint: u32) callconv(.c) void {
