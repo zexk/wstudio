@@ -15,6 +15,7 @@
 
 const std = @import("std");
 const zgui = @import("zgui");
+const glfw = @import("zglfw");
 const app_mod = @import("app.zig");
 const icons = @import("../ui/icons.zig");
 const te = zgui.te;
@@ -49,13 +50,12 @@ pub fn afterSwap() ?u8 {
     return if (tested > 0 and tested == passed) 0 else 1;
 }
 
-/// Hold a key down for a frame, the way the modal layer expects to see it:
-/// `handleShortcuts` edge-detects with `isKeyPressed`, so a press and a
-/// release inside one frame is a keystroke nothing ever observes.
-fn pressKey(ctx: *te.TestContext, key: zgui.Key) void {
-    ctx.keyDown(@intFromEnum(key));
+/// Feed the same queue as the window callbacks. The test engine's
+/// ImGui-only keyDown skips GLFW and cannot drive modal shortcuts.
+fn pressKey(ctx: *te.TestContext, key: glfw.Key) void {
+    app_mod.pushKey(key, .press, .{});
     ctx.yield(2);
-    ctx.keyUp(@intFromEnum(key));
+    app_mod.pushKey(key, .release, .{});
     ctx.yield(2);
 }
 
@@ -93,7 +93,7 @@ fn register(engine: *te.TestEngine) void {
     _ = engine.registerTest("modal", "a key reaches the modal layer", @src(), struct {
         pub fn run(ctx: *te.TestContext) !void {
             const before = app.core.view;
-            pressKey(ctx, .f1);
+            pressKey(ctx, .F1);
             _ = te.check(@src(), .{}, app.core.view == .help, "F1 opens help");
             pressKey(ctx, .escape);
             _ = te.check(@src(), .{}, app.core.view == before, "escape returns to the view it came from");

@@ -65,25 +65,16 @@ fn onFramebufferSize(_: *glfw.Window, _: c_int, _: c_int) callconv(.c) void {
     drawFrame();
 }
 
-// zgui.backend.init installs ImGui's own GLFW char callback; replacing it
-// here (glfwSetCharCallback only keeps one) means we must forward the
-// codepoint to ImGui ourselves so widgets that take typed text (inputFloat,
-// sliderFloat's ctrl-click edit) keep working. app_mod.pushChar stashes the
-// same codepoint for the modal layer - see its doc comment for why that
-// beats guessing the character from the named OEM key.
-fn onChar(_: *glfw.Window, codepoint: u32) callconv(.c) void {
-    const cp = std.math.cast(u21, codepoint) orelse return;
-    app_mod.pushChar(cp);
-    var buf: [5]u8 = undefined;
-    const len = std.unicode.utf8Encode(cp, buf[0..4]) catch return;
-    buf[len] = 0;
-    zgui.io.addInputCharactersUTF8(buf[0..len :0]);
+fn onKey(_: *glfw.Window, key: glfw.Key, _: c_int, action: glfw.Action, mods: glfw.Mods) callconv(.c) void {
+    app_mod.pushKey(key, action, mods);
 }
 
-// Same takeover-and-reforward as onChar: zgui.backend.init installs ImGui's
-// own GLFW scroll callback (GLFW keeps one slot per window, so ours replaces
-// it). Stash the delta until custom controls can claim it; drawFrame forwards
-// unclaimed input to ImGui one frame later for list/child scrolling.
+fn onChar(_: *glfw.Window, codepoint: u32) callconv(.c) void {
+    app_mod.pushChar(std.math.cast(u21, codepoint) orelse return);
+}
+
+// Unlike key and text events, only unclaimed wheel input should reach
+// ImGui. Stash it until the custom controls have had their turn.
 fn onScroll(_: *glfw.Window, xoffset: f64, yoffset: f64) callconv(.c) void {
     gui_style.wheel_x_delta += @floatCast(xoffset);
     gui_style.wheel_delta += @floatCast(yoffset);
@@ -226,12 +217,12 @@ pub fn run(init: std.process.Init, init_path: ?[]const u8, runtime: *config_mod.
     gui_style.piano_row_height = user_config.gui_piano_row_height;
     gui_style.meter_decay_db_per_s = user_config.gui_meter_decay_db_s;
     app_mod.imgui_metrics_open = std.c.getenv("WSTUDIO_IMGUI_METRICS") != null;
+    // The backend chains previously installed callbacks, so text entry in
+    // ImGui widgets still receives the same key and character events.
+    _ = window.setKeyCallback(onKey);
+    _ = window.setCharCallback(onChar);
     zgui.backend.init(window);
     defer zgui.backend.deinit();
-    // Takes over from the char/scroll callbacks zgui.backend.init just
-    // installed - see onChar/onScroll's doc comments for why, and why they
-    // re-forward to ImGui.
-    _ = window.setCharCallback(onChar);
     _ = window.setScrollCallback(onScroll);
 
     // `App.init` reports an unreadable project before returning its error.
