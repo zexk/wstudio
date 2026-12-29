@@ -617,14 +617,14 @@ pub fn drawArrangementStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Wri
         try w.writeAll(rst);
     }
 
-    // On a drum lane, show which pattern variant enter would stamp.
+    // The pattern Enter will stamp can differ from the clip under the cursor.
     if (app.cursor < app.session.racks.items.len) {
         switch (app.session.racks.items[app.cursor].instrument) {
-            .drum_machine => |*dm| {
+            inline .drum_machine, .slicer => |*grid| {
                 try w.writeAll(dim ++ "  pat " ++ rst);
-                try w.print("{c}", .{ws.dsp.DrumMachine.variantLetter(dm.variant)});
+                try w.print("{c}", .{DrumMachine.variantLetter(grid.variant)});
                 try w.writeAll(dim ++ "/" ++ rst);
-                try w.print("{d}", .{dm.variant_count});
+                try w.print("{d}", .{grid.variant_count});
             },
             else => {},
         }

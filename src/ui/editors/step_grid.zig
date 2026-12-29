@@ -5,12 +5,8 @@
 //! toggleStep/stepActive/stepVel/setStepVel (DrumMachine's pads, Slicer's
 //! slices) - this file holds the row-agnostic logic so a fix to the range
 //! math (the part most prone to off-by-one bugs) lands in both at once.
-//! Key dispatch, undo/status wiring, and view-specific rendering stay in
-//! each editor; they differ enough (chop gestures, choke groups, pad
-//! rename, ...) that merging them would cost more than it'd save.
-//! `armOperator`/`exitVisual` are the one exception: thin enough (pure
-//! App-state, no instrument or undo involvement) that sharing them costs
-//! nothing extra to keep in sync.
+//! Variant switches and stamp links also span the arrangement. Key
+//! dispatch and instrument-specific gestures stay in each editor.
 //!
 //! Both machines index steps as u16 over unbounded, heap-owned per-row note
 //! slices (see dsp/drum_sampler.zig and dsp/slicer.zig), so everything here
@@ -24,6 +20,7 @@
 
 const std = @import("std");
 const DrumMachine = @import("wstudio").dsp.DrumMachine;
+const history = @import("../history.zig");
 
 /// Pads/slices per bank - the row-window unit every step grid pages by, in
 /// both frontends (the drum editor re-exports it as `pads_per_bank`, the
@@ -403,6 +400,38 @@ test "unit resize clamps large count prefixes and floors at one unit" {
     // back to one beat rather than zero.
     try std.testing.expectEqual(@as(u16, 128), barSteps(4.0, 32));
     try std.testing.expectEqual(@as(u16, 32), barSteps(0.0, 32));
+}
+
+/// The arrangement stamps the same active pattern the grid edits. Brackets
+/// wrap, while a counted gt picks a one-based slot like the pad panel.
+pub fn changeVariant(app: anytype, track: usize, motion: enum { previous, next, jump }) void {
+    if (track >= app.session.racks.items.len) return;
+    switch (app.session.racks.items[track].instrument) {
+        inline .drum_machine, .slicer => |*grid, kind| {
+            if (grid.variant_count <= 1) {
+                app.setStatus("one pattern - N creates another in the {s} grid", .{if (kind == .drum_machine) "drum" else "slicer"});
+                return;
+            }
+            const count = app.pending_prefix_count;
+            const delta: i32 = switch (motion) {
+                .previous => -app.takeCount(),
+                .next => app.takeCount(),
+                .jump => if (count == 0) 1 else @as(i32, @intCast(@min(count, grid.variant_count))) - 1 - grid.variant,
+            };
+            if (@mod(delta, grid.variant_count) != 0) {
+                if (kind == .drum_machine) history.recordDrum(app, @intCast(track)) else history.recordSlicer(app, @intCast(track));
+                grid.cycleVariant(delta);
+                if (kind == .drum_machine and app.drum_track == track)
+                    clampToGrid(&app.drum_cursor[1], app.drum_grid.ticks(), grid.step_count);
+                if (kind == .slicer and app.slicer_track == track)
+                    clampToGrid(&app.slicer_cursor[1], app.slicer_grid.ticks(), grid.step_count);
+            }
+            app.setStatus("pattern {c} ({d}/{d})", .{
+                DrumMachine.variantLetter(grid.variant), grid.variant + 1, grid.variant_count,
+            });
+        },
+        else => app.setStatus("not a drum or slicer track", .{}),
+    }
 }
 
 /// The next variant can inherit the deleted one's letter, so comparing

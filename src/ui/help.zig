@@ -285,7 +285,8 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.key("E",            "double loop length and copy its content");
     t.key("X",            "clear all steps on current pad");
     t.key("F",            "fill all steps on current pad");
-    t.key("[ / ]",        "prev / next pattern variant (A–H)");
+    t.key("[ / ]",        "previous / next pattern, wrapping (3] moves three slots)");
+    t.key("gt",           "next pattern, or jump to a slot (1gt = A, 8gt = H)");
     t.key("N",            "new pattern variant (copy of current)");
     t.key("gN",           "new blank pattern variant, same length");
     t.key("D",            "delete current pattern variant");
@@ -477,7 +478,8 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.key("",             "  drum or slice hits change this stamp and its live pattern only");
     t.key("",             "  on an empty bar of a melodic track, start a new phrase");
     t.key(":load",        "[file.wav]  stamp a sampler clip, or drop audio straight on any other cursor lane");
-    t.key("[ / ]",        "cycle drum/slicer pattern variant to stamp");
+    t.key("[ / ]",        "cycle the drum or slice pattern to stamp (3] moves three)");
+    t.key("gt",           "next drum or slice pattern, or jump to a slot (8gt = H)");
     t.key("x",            "cut one grid cell from the clip at the cursor");
     t.key("d / y",        "add a motion to cut / yank a range on the current lane");
     t.key("dd / yy",      "clear / yank the entire lane");

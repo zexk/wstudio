@@ -114,6 +114,7 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
     if (app.takePrefix(key)) |p| switch (p) {
         'g' => switch (key.char) {
             's' => { playFromCursor(app); return true; },
+            't' => { step_grid.changeVariant(app, app.cursor, .jump); return true; },
             'g' => { app.arr_cursor_bar = 0; return true; },
             '0' => {
                 if (app.modal.count > 0) return false;
@@ -344,11 +345,11 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
                 return true;
             },
             '[' => {
-                cycleDrumVariant(app, -1);
+                step_grid.changeVariant(app, app.cursor, .previous);
                 return true;
             },
             ']' => {
-                cycleDrumVariant(app, 1);
+                step_grid.changeVariant(app, app.cursor, .next);
                 return true;
             },
             'a' => {
@@ -958,39 +959,6 @@ fn playFromCursor(app: *App) void {
     _ = app.session.engine.send(.{ .seek_frames = p.framesAtBeat(ws.time_grid.tickToBeat(tick)) });
     if (!app.session.engine.uiSnapshot().playing) _ = app.session.engine.send(.play);
     app.setStatus("play from bar {d}", .{p.barAtTick(tick).bar + 1});
-}
-
-/// On a drum or slicer lane, cycle which pattern variant `enter` will
-/// stamp. This is the machine's active variant - the same one the grid
-/// edits and pattern mode plays - so there is only one notion of
-/// "selected pattern".
-fn cycleDrumVariant(app: *App, delta: i32) void {
-    if (app.cursor >= app.session.racks.items.len) return;
-    switch (app.session.racks.items[app.cursor].instrument) {
-        .drum_machine => |*dm| {
-            if (dm.variant_count <= 1) {
-                app.setStatus("one pattern - create variants in the drum grid (N)", .{});
-                return;
-            }
-            dm.cycleVariant(delta);
-            app.dirty = true;
-            app.setStatus("pattern {c} ({d}/{d})", .{
-                DrumMachine.variantLetter(dm.variant), dm.variant + 1, dm.variant_count,
-            });
-        },
-        .slicer => |*sl| {
-            if (sl.variant_count <= 1) {
-                app.setStatus("one pattern - create variants in the slicer grid (N)", .{});
-                return;
-            }
-            sl.cycleVariant(delta);
-            app.dirty = true;
-            app.setStatus("pattern {c} ({d}/{d})", .{
-                ws.dsp.Slicer.variantLetter(sl.variant), sl.variant + 1, sl.variant_count,
-            });
-        },
-        else => app.setStatus("not a drum or slicer track", .{}),
-    }
 }
 
 /// End a stamp session: the cursor jumps past the clip's end so the next

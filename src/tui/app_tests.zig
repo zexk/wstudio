@@ -3305,6 +3305,43 @@ test "slicer grid: C cycles the cursor slice's choke group" {
     try std.testing.expectEqual(@as(u8, 1), app.slicerInst().choke_group[0]);
 }
 
+test "arrangement variant counts and gt choose the next stamp on drum and slice lanes" {
+    var app = try slicerGridApp();
+    defer app.deinit();
+    try installSlicerTestClip(&app);
+    app.slicerInst().sliceInto(2);
+    app.view = .arrangement;
+    inline for (.{ &app.session.racks.items[2].instrument.drum_machine, app.slicerInst() }, .{ 2, 0 }) |grid, track| {
+        app.cursor = track;
+        try std.testing.expect(grid.addVariant());
+        try std.testing.expect(grid.addVariant());
+        typeKeys(&app, "2[");
+        try std.testing.expectEqual(0, grid.variant);
+        typeKeys(&app, "2gt");
+        try std.testing.expectEqual(1, grid.variant);
+        typeKeys(&app, "u");
+        try std.testing.expectEqual(0, grid.variant);
+        typeKeys(&app, "U2]");
+        try std.testing.expectEqual(0, grid.variant);
+        typeKeys(&app, "gt");
+        try std.testing.expectEqual(1, grid.variant);
+        const status = footerText(&app, status_view.drawArrangementStatus);
+        try std.testing.expect(std.mem.indexOf(u8, status, "pat B/3") != null);
+        for ([_][]const u8{ "13G", "41G" }) |keys| {
+            typeKeys(&app, keys);
+            app.handleKey(.enter, 0);
+            app.handleKey(.enter_release, 0);
+        }
+        typeKeys(&app, "99gt");
+        try std.testing.expectEqual(2, grid.variant);
+        const lane = app.session.arrangement.lane(track).?;
+        for ([_]u32{ 12, 40 }) |bar| {
+            const clip = lane.clipAt(app.session.project.tickAtBar(bar)).?;
+            try std.testing.expectEqual(1, clip.content.drum.variant);
+        }
+    }
+}
+
 test "arrangement: slicer lane stamps a clip and song mode plays it" {
     var app = try testApp();
     defer app.deinit();
@@ -3673,6 +3710,38 @@ test "drum step cursor stays on the grid after running into the right edge" {
     _ = drum_ed.handleKey(&app, .{ .char = 'z' });
     _ = drum_ed.handleKey(&app, .{ .char = 'G' });
     try std.testing.expectEqual(@as(u16, 0), app.drum_cursor[1] % @as(u16, @intCast(app.drum_grid.ticks())));
+}
+
+test "drum grid variant counts wrap, gt jumps and each switch takes one undo" {
+    var app = try drumGridApp();
+    defer app.deinit();
+    const dm = app.drumMachine();
+    dm.setStepCount(32);
+    for (1..8) |_| try std.testing.expect(dm.addVariant());
+    dm.setStepCount(128);
+    app.drum_cursor[1] = 120;
+    typeKeys(&app, "7[");
+    try std.testing.expectEqual(0, dm.variant);
+    try std.testing.expectEqual(step_grid.lastGridStep(app.drum_grid.ticks(), 32), app.drum_cursor[1]);
+    try std.testing.expectEqual(1, app.history.undo_stack.items.len);
+    typeKeys(&app, "u");
+    try std.testing.expectEqual(7, dm.variant);
+    typeKeys(&app, "U");
+    try std.testing.expectEqual(0, dm.variant);
+    typeKeys(&app, "10]");
+    try std.testing.expectEqual(2, dm.variant);
+    typeKeys(&app, "8gt");
+    try std.testing.expectEqual(7, dm.variant);
+    typeKeys(&app, "gt");
+    try std.testing.expectEqual(0, dm.variant);
+    typeKeys(&app, "99999999999gt");
+    try std.testing.expectEqual(7, dm.variant);
+    const edits = app.history.undo_stack.items.len;
+    app.dirty = false;
+    typeKeys(&app, "8]8gt");
+    try std.testing.expectEqual(edits, app.history.undo_stack.items.len);
+    try std.testing.expect(!app.dirty);
+    try std.testing.expectEqual(0, app.modal.count);
 }
 
 test "drum grid g jumps the step cursor to the pattern start" {
