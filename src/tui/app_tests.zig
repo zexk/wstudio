@@ -12999,6 +12999,26 @@ test ":e! with no path reverts to the current project path" {
     try std.testing.expectEqualStrings("song.wsj", app.pendingReloadPath());
 }
 
+test "project reload keeps the engine at the displayed master gain" {
+    var app = try App.init(std.testing.allocator, std.testing.io);
+    defer app.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [96]u8 = undefined;
+    const path = try std.fmt.bufPrint(&buf, ".zig-cache/tmp/{s}/gain.wsj", .{&tmp.sub_path});
+    try ws.persist.save(app.allocator, &app.session, app.io, path);
+
+    commands.run(&app, "volume -5");
+    for ([_]?[]const u8{ path, null }) |project| {
+        app.requestReload(project);
+        const prepared = app.preparePendingReload() orelse return error.TestUnexpectedResult;
+        app.installPreparedReload(prepared);
+        app.session.engine.drainControls();
+        try std.testing.expectEqual(-5, app.master_gain_db);
+        try std.testing.expectApproxEqAbs(types.dbToGain(-5), app.session.engine.master_gain, 1e-6);
+    }
+}
+
 test ":new refuses on unsaved changes; :new! forces a blank-session request" {
     var app = try testApp();
     defer app.deinit();

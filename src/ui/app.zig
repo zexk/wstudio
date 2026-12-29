@@ -5319,6 +5319,8 @@ pub const App = struct {
     pub fn installPreparedReload(self: *App, prepared: PreparedReload) void {
         self.session.deinit();
         self.session = prepared.session;
+        // The volume knob belongs to the app and outlives the engine.
+        _ = self.session.engine.send(.{ .set_master_gain = types.dbToGain(self.master_gain_db) });
         self.resetForNewSession();
         switch (prepared.kind) {
             .load => {

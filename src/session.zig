@@ -2901,12 +2901,22 @@ test "leaving song mode clears instrument parameter automation" {
     const points = try clip.automation.synthParamPoints(s.allocator, 0, 21);
     try automation_mod.setPoint(s.allocator, points, 0.0, 5000.0);
 
-    s.setSongMode(true);
-    s.setSongMode(false);
-    s.racks.items[0].instrument.poly_synth.filter_cutoff = 1234.0;
+    const macro = try clip.automation.synthParamPoints(s.allocator, 0, 99);
+    try automation_mod.setPoint(s.allocator, macro, 0, 0);
+    const synth = &s.racks.items[0].instrument.poly_synth;
+    synth.filter_cutoff = 1234;
+    synth.macro1 = 0.52;
     var block: [512]@import("core/types.zig").Sample = undefined;
+    s.setSongMode(true);
     s.engine.process(&block);
-    try std.testing.expectEqual(@as(f32, 1234.0), s.racks.items[0].instrument.poly_synth.filter_cutoff);
+    try std.testing.expectEqual(5000, synth.filter_cutoff);
+    try std.testing.expectEqual(0, synth.macro1);
+    s.rebuildSongData();
+    s.engine.process(&block);
+    s.setSongMode(false);
+    s.engine.process(&block);
+    try std.testing.expectEqual(1234, synth.filter_cutoff);
+    try std.testing.expectEqual(0.52, synth.macro1);
 }
 
 test "layered automation merges interleaved points in beat order" {

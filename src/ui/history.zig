@@ -729,7 +729,7 @@ pub fn flushFxNudge(app: *App) void {
 pub fn liveParamValue(app: *App, track: u16, id: u16) ?f32 {
     if (track >= app.session.racks.items.len) return null;
     return switch (app.session.racks.items[track].instrument) {
-        .poly_synth => |*s| s.paramValue(id),
+        .poly_synth => |*s| s.manualParamValue(id),
         .sampler => |*s| s.paramValue(id),
         .soundfont, .acoustic => |*sf| sf.paramValue(id),
         .drum_machine => |*dm| dm.paramValue(id),

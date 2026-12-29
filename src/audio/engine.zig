@@ -1221,10 +1221,26 @@ pub const Engine = struct {
     pub fn setTrackSynthParam(self: *Engine, track: u16, slot_index: u8, instance_id: u32, param_id: u32, points: []const AutomationPoint) void {
         const pair = &self.automation[@min(track, max_tracks - 1)];
         const slot = &pair.synth_slots[slot_index];
+        if (points.len == 0 or instance_id != slot.instance_id.load(.acquire) or param_id != slot.param_id.load(.acquire))
+            self.releaseClipSlot(track, slot);
         slot.curve.set(self.allocator, points) catch @panic("out of memory setting parameter automation");
         slot.param_id.store(param_id, .release);
         slot.instance_id.store(instance_id, .release);
         slot.active.store(points.len != 0, .release);
+    }
+
+    fn releaseClipSlot(self: *Engine, track: u16, slot: *SynthAutomationSlot) void {
+        if (!slot.active.load(.acquire)) return;
+        slot.active.store(false, .release);
+        if (slot.instance_id.load(.acquire) != 0) return;
+        // A block that already picked up the old lane must finish before
+        // we return its knob to the manual value.
+        self.lockGraph();
+        defer self.unlockGraph();
+        const state = self.tracks[@min(track, max_tracks - 1)].load(.acquire);
+        for (state.chain.slice()) |dev| {
+            if (dev.vtable.release_clip_param) |release| release(dev.ptr, slot.param_id.load(.acquire));
+        }
     }
 
     /// Clear every synth-param automation slot for a track (control thread).
@@ -1234,8 +1250,8 @@ pub const Engine = struct {
     pub fn clearTrackSynthParams(self: *Engine, track: u16) void {
         const pair = &self.automation[@min(track, max_tracks - 1)];
         for (&pair.synth_slots) |*slot| {
+            self.releaseClipSlot(track, slot);
             slot.curve.set(self.allocator, &.{}) catch unreachable;
-            slot.active.store(false, .release);
         }
     }
 
@@ -2186,6 +2202,7 @@ pub const Engine = struct {
                     .id = slot.param_id.load(.acquire),
                     .value = val,
                     .instance_id = slot.instance_id.load(.acquire),
+                    .from_clip = true,
                 } });
             }
         }
@@ -2216,6 +2233,7 @@ pub const Engine = struct {
                             .value = lane_values[lane][point],
                             .instance_id = slot.instance_id.load(.acquire),
                             .sample_offset = offset,
+                            .from_clip = true,
                         } },
                     };
                     parameter_event_count += 1;
@@ -3335,7 +3353,6 @@ test "renderTracks pushes filter-cutoff automation into the synth before it proc
     // Clearing the curve (empty points) falls back to the manual value again
     // - matches gain/pan's own "no automation" fallback, not a frozen value.
     engine.setTrackSynthParam(0, 21, 0, 21, &.{});
-    synth.filter_cutoff = 1_000.0;
     engine.process(&block);
     try std.testing.expectApproxEqAbs(@as(f32, 1_000.0), synth.filter_cutoff, 1.0);
 }
@@ -3711,6 +3728,7 @@ test "flat synth-param automation sounds like the same manual knob setting" {
 test "renderTracks handles multiple simultaneous synth-param automation slots" {
     var synth = try PolySynth.init(std.testing.allocator, 48_000);
     defer synth.deinit();
+    synth.lfo_rate_hz = 1.0;
     const engine = try testSynthEngine(&synth);
     defer destroyTestEngine(engine);
     engine.setTrackSynthParam(0, 21, 0, 21, &.{.{ .beat = 0.0, .value = 5_000.0 }}); // filter cutoff
@@ -3725,7 +3743,6 @@ test "renderTracks handles multiple simultaneous synth-param automation slots" {
 
     // Clearing one slot frees it without disturbing the other two.
     engine.setTrackSynthParam(0, 29, 0, 29, &.{});
-    synth.lfo_rate_hz = 1.0;
     engine.process(&block);
     try std.testing.expectApproxEqAbs(@as(f32, 1.0), synth.lfo_rate_hz, 1e-3);
     try std.testing.expectApproxEqAbs(@as(f32, 5_000.0), synth.filter_cutoff, 1.0);
@@ -3743,6 +3760,7 @@ test "a 5th+ concurrent synth-param automation slot still applies, past the samp
     defer synth.deinit();
     const engine = try testSynthEngine(&synth);
     defer destroyTestEngine(engine);
+    synth.noise_color = 0.75;
     engine.setTrackSynthParam(0, 0, 0, 21, &.{.{ .beat = 0.0, .value = 5_000.0 }}); // filter cutoff
     engine.setTrackSynthParam(0, 1, 0, 29, &.{.{ .beat = 0.0, .value = 8.0 }}); // lfo rate
     engine.setTrackSynthParam(0, 2, 0, 34, &.{.{ .beat = 0.0, .value = 0.5 }}); // sub level
@@ -3758,6 +3776,27 @@ test "a 5th+ concurrent synth-param automation slot still applies, past the samp
     try std.testing.expectApproxEqAbs(@as(f32, 0.7), synth.noise_level, 1e-3);
     try std.testing.expectApproxEqAbs(@as(f32, 0.6), synth.filter_res, 1e-3);
     try std.testing.expectApproxEqAbs(@as(f32, 0.3), synth.noise_color, 1e-3);
+    engine.clearTrackSynthParams(0);
+    try std.testing.expectEqual(0.75, synth.noise_color);
+}
+
+test "reusing an automation slot releases the original knob with its edits" {
+    var synth = try PolySynth.init(std.testing.allocator, 48_000);
+    defer synth.deinit();
+    const engine = try testSynthEngine(&synth);
+    defer destroyTestEngine(engine);
+    synth.macro1 = 0.5;
+    var block: [512]Sample = undefined;
+    engine.setTrackSynthParam(0, 0, 0, 99, &.{.{ .beat = 0, .value = 0 }});
+    engine.process(&block);
+    synth.adjustParam(99, 5);
+    engine.process(&block);
+    try std.testing.expectEqual(0, synth.macro1);
+    try std.testing.expectApproxEqAbs(0.55, synth.manualParamValue(99).?, 1e-5);
+    engine.setTrackSynthParam(0, 0, 0, 100, &.{.{ .beat = 0, .value = 1 }});
+    engine.process(&block);
+    try std.testing.expectApproxEqAbs(0.55, synth.macro1, 1e-5);
+    try std.testing.expectEqual(1, synth.macro2);
 }
 
 test "setTrackSynthParam covers the complete persisted parameter id space" {

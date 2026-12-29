@@ -593,6 +593,10 @@ pub const PolySynth = struct {
     macro_labels: [4]MacroLabel = @splat(.{}),
     // zig fmt: on
 
+    // Clip events can arrive many times per block. Keep the knob from
+    // before the first event for pattern mode, undo and concurrent saves.
+    clip_base: [clip_span]std.atomic.Value(f32) = @splat(.init(no_override)),
+
     // ── MOD MATRIX ──────────────────────────────────────────────────────────
     /// Free-assign modulation routing: each row sends one source to one
     /// destination (a `mod_dest_ids` entry - an automatable param id or the
@@ -1394,6 +1398,7 @@ pub const PolySynth = struct {
     /// project-load path. A raw `lfo_custom_count` is the sharpest edge: the
     /// audio thread slices `lfo_custom[slot][0..count]` every block.
     pub fn applyPatch(self: *PolySynth, patch: Patch) void {
+        for (&self.clip_base) |*value| value.store(no_override, .release);
         inline for (@typeInfo(Patch).@"struct".fields) |f| {
             if (@hasField(PolySynth, f.name)) {
                 const raw = @field(patch, f.name);
@@ -1459,6 +1464,8 @@ pub const PolySynth = struct {
         patch.wt_table = self.wt_bundled;
         patch.osc_b_wt_table = self.osc_b_wt_bundled;
         patch.osc_c_wt_table = self.osc_c_wt_bundled;
+        self.copyManualParams(&patch);
+        self.copyManualDepths(&patch.mod_matrix);
         return patch;
     }
 
@@ -2993,13 +3000,14 @@ pub const PolySynth = struct {
         }
     }
 
-    fn specSetAbs(self: *PolySynth, comptime spec: ParamSpec, value: f32) void {
-        switch (spec.kind) {
-            .cont, .log, .skew_zero => @field(self.*, spec.field) = std.math.clamp(value, spec.min, spec.max),
-            .toggle => @field(self.*, spec.field) = value >= 0.5,
-            .cycle => @field(self.*, spec.field) = enumFromValue(spec.enum_type, value),
-            .int_cont => @field(self.*, spec.field) = @intFromFloat(@round(std.math.clamp(value, spec.min, spec.max))),
-        }
+    fn specSetAbs(target: anytype, comptime spec: ParamSpec, value: f32) void {
+        const v: @FieldType(PolySynth, spec.field) = switch (spec.kind) {
+            .cont, .log, .skew_zero => std.math.clamp(value, spec.min, spec.max),
+            .toggle => value >= 0.5,
+            .cycle => enumFromValue(spec.enum_type, value),
+            .int_cont => @intFromFloat(@round(std.math.clamp(value, spec.min, spec.max))),
+        };
+        @field(target.*, spec.field) = v;
     }
 
     fn specValue(self: *const PolySynth, comptime spec: ParamSpec) f32 {
@@ -3171,6 +3179,7 @@ pub const PolySynth = struct {
     /// the block reader - the editor sends edits over the command queue rather
     /// than writing these fields directly.
     pub fn adjustParam(self: *PolySynth, id: u16, steps: i32) void {
+        self.releaseClipParam(id);
         if (matrixParamAddr(id)) |addr| {
             const row = &self.mod_matrix[addr.row];
             switch (addr.field) {
@@ -3254,6 +3263,11 @@ pub const PolySynth = struct {
     /// way.
     pub fn setParamAbsolute(self: *PolySynth, id: u16, value: f32) void {
         if (!std.math.isFinite(value)) return;
+        self.releaseClipParam(id);
+        self.writeParam(id, value);
+    }
+
+    fn writeParam(self: *PolySynth, id: u16, value: f32) void {
         if (matrixParamAddr(id)) |addr| {
             const row = &self.mod_matrix[addr.row];
             switch (addr.field) {
@@ -3555,6 +3569,53 @@ pub const PolySynth = struct {
         return null;
     }
 
+    const clip_span = blk: {
+        var end: usize = 0;
+        for (automatable_params) |p| end = @max(end, p.id + 1);
+        break :blk end;
+    };
+    const no_override = std.math.inf(f32);
+
+    fn clipBase(self: *const PolySynth, id: u32) ?f32 {
+        if (id >= clip_span) return null;
+        const value = self.clip_base[id].load(.acquire);
+        return if (value == no_override) null else value;
+    }
+
+    pub fn manualParamValue(self: *const PolySynth, id: u16) ?f32 {
+        return self.clipBase(id) orelse self.paramValue(id);
+    }
+
+    pub fn copyManualParams(self: *const PolySynth, target: anytype) void {
+        inline for (param_specs) |spec| {
+            if (@hasField(PolySynth, spec.field) and @hasField(@TypeOf(target.*), spec.field)) {
+                if (self.clipBase(spec.id)) |v| specSetAbs(target, spec, v);
+            }
+        }
+    }
+
+    pub fn copyManualDepths(self: *const PolySynth, rows: []ModRow) void {
+        for (rows, 0..) |*row, i| {
+            if (self.clipBase(matrixParamId(i, 2))) |v| row.depth = v;
+        }
+    }
+
+    pub fn releaseClipParam(self: *PolySynth, id: u32) void {
+        const value = self.clipBase(id) orelse return;
+        self.writeParam(@intCast(id), value);
+        self.clip_base[id].store(no_override, .release);
+    }
+
+    fn setClipParam(self: *PolySynth, id: u16, value: f32) void {
+        if (id >= clip_span or !std.math.isFinite(value)) return;
+        if (self.clipBase(id) == null) {
+            const manual = self.paramValue(id) orelse return;
+            if (!std.math.isFinite(manual)) return;
+            self.clip_base[id].store(manual, .release);
+        }
+        self.writeParam(id, value);
+    }
+
     /// Apply a MIDI pitch bend. `bend` is −8192..+8191; `range_semitones` = ±range.
     pub fn applyPitchBend(self: *PolySynth, bend: i16, range_semitones: f32) void {
         self.pitch_bend_semitones = @as(f32, @floatFromInt(bend)) / 8192.0 * range_semitones;
@@ -3604,7 +3665,10 @@ pub const PolySynth = struct {
                 self.mod_matrix[e.row].dest = e.id;
                 self.mod_matrix[e.row].fx_instance_id = e.instance_id;
             },
-            .automation_param => |e| if (e.instance_id == 0 and e.id <= std.math.maxInt(u16)) self.setParamAbsolute(@intCast(e.id), e.value),
+            .automation_param => |e| if (e.instance_id == 0 and e.id <= std.math.maxInt(u16)) {
+                const id: u16 = @intCast(e.id);
+                if (e.from_clip) self.setClipParam(id, e.value) else self.setParamAbsolute(id, e.value);
+            },
             .clap_param, .vst3_param, .set_sidechain_buf, .capture_pad, .note_repeat => {},
         }
     }
