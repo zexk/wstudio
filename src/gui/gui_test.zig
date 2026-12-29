@@ -104,6 +104,8 @@ fn register(engine: *te.TestEngine) void {
         pub fn run(ctx: *te.TestContext) !void {
             app.core.openInstrumentPicker(0, false);
             ctx.yield(2);
+            // A loaded project opens on the track's instrument.
+            pressKey(ctx, .g);
             pressKey(ctx, .j);
             _ = te.check(@src(), .{}, app.core.picker_cursor == 1, "j moves picker cursor down");
             pressKey(ctx, .escape);
