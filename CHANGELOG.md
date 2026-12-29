@@ -20,6 +20,17 @@ history lives in [FORMAT.md](FORMAT.md).
   waveform to select a slice.
 - `f` in the automation editor puts a point at the track's fader or knob
   setting, which the graph marks with a dotted rule.
+- `:bounce-slicer [project.wsj]` renders the mix, the loop or a saved project
+  into a new slicer track, cut at its original beats.
+- `gt` steps to the next pattern in the drum and slicer grids and `3gt` jumps to
+  the third. `[` and `]` take a count, also on arrangement step lanes.
+- `:pad-copy <pad> [velocity%] [offset%]` copies the cursor pad's rhythm to
+  another pad.
+- Tab in the drum picker loads a hit and moves on to the next pad.
+- `p` in clip automation also lists the track's effects.
+- The terminal slicer grid shows the waveform below the steps when there is
+  room.
+- Redial (`demos/redial.wsj`), a seven-track rap beat.
 
 ### Changed
 
@@ -34,6 +45,9 @@ history lives in [FORMAT.md](FORMAT.md).
 - Region edges on pads and slices move 10 ms a step instead of 1% of the clip,
   and read in seconds.
 - `:bounce-stems` shows progress while it renders, and escape cancels it.
+- Stem exports skip instruments the soloed track does not need.
+- `e` in the arrangement opens the piano roll at the clip's first note.
+- Loading and exporting name the missing acoustic banks ahead of the path.
 - Synth choice rows step one at a time and take a count. Section names appear
   with the parameter, and switched-off sections are marked in the tabs.
 - The arrangement footer names the selected track and says when `e` opens a new
@@ -59,6 +73,12 @@ history lives in [FORMAT.md](FORMAT.md).
   or velocity.
 - Every render of a song is identical. Group and master effects kept their
   tails between bounces, so the second one in a session started differently.
+  Round-robin takes and pad modulation now restart with each export too.
+- Clip automation no longer overwrites the synth's own settings once it ends.
+- Loading a project no longer changes its master level away from the one shown.
+- Fast typing in the GUI is handled in the order it was typed.
+- Deleting a drum or slicer pattern no longer changes stamps of another one.
+- Clicking below the last slice row no longer edits a hidden slice.
 - GUI windows down to 960 pixels wide keep every readout on screen: the
   transport drops the sample rate and phase first, and bar numbers and clip
   labels shorten instead of overlapping.
