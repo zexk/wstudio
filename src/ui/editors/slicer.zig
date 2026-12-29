@@ -100,8 +100,7 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
             },
             'g' => { step.* = 0; return true; },
             't' => {
-                const count = app.pending_prefix_count;
-                cycleVariant(app, if (count == 0) 1 else @as(i32, @intCast(@min(count, sl.variant_count))) - 1 - sl.variant);
+                step_grid.changeVariant(app, app.slicer_track, .jump);
                 return true;
             },
             'N' => { addBlankVariant(app); return true; },
@@ -294,8 +293,8 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
                 '.' => if (hasCursorSlice(app)) repeatLastEdit(app),
                 // [/] cycle the pattern variant - the same pair as the drum
                 // grid; ( ) nudge the slice start instead (see above).
-                '[' => cycleVariant(app, -app.takeCount()),
-                ']' => cycleVariant(app, app.takeCount()),
+                '[' => step_grid.changeVariant(app, app.slicer_track, .previous),
+                ']' => step_grid.changeVariant(app, app.slicer_track, .next),
                 'N' => {
                     if (sl.variant_count < Slicer.max_variants)
                         history.recordSlicer(app, app.slicer_track);
@@ -463,21 +462,6 @@ fn zoom(app: *App, delta: i8) void {
 
 /// Cycle the active pattern variant, keeping the step cursor inside the
 /// new variant's step count - same shape as the drum grid's.
-fn cycleVariant(app: *App, delta: i32) void {
-    const sl = app.slicerInst();
-    if (sl.variant_count <= 1) {
-        app.setStatus("one pattern - N creates another", .{});
-        return;
-    }
-    if (@rem(delta, sl.variant_count) != 0) {
-        history.recordSlicer(app, app.slicer_track);
-        sl.cycleVariant(delta);
-    }
-    step_grid.clampToGrid(&app.slicer_cursor[1], app.slicer_grid.ticks(), sl.step_count);
-    app.setStatus("pattern {c} ({d}/{d})", .{
-        Slicer.variantLetter(sl.variant), sl.variant + 1, sl.variant_count,
-    });
-}
 
 /// Nudge the slicer's swing and echo the new value.
 fn adjustSwing(app: *App, delta: f32) void {
