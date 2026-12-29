@@ -78,7 +78,7 @@ pub const SoundfontPlayer = struct {
     voices: [max_voices]Voice = [_]Voice{.{}} ** max_voices,
     next_age: u64 = 0,
     note_queue: dsp.NoteQueue = .{},
-    /// Note-ons per key since load, the rotation SFZ round-robin regions
+    /// Note-ons per key since load or reset, the rotation SFZ round-robin regions
     /// index into. Per key, not one counter for the whole preset: the spec
     /// rotates each key group on its own, so a chord must not walk one
     /// shared rotation as many steps as it has notes, and a repeated single
@@ -502,9 +502,11 @@ pub const SoundfontPlayer = struct {
         for (&self.voices) |*v| v.active = false;
     }
 
-    /// `deviceOf`'s expected name; forwards to `resetAll`.
+    /// The offline owner starts every render at the first take. Live
+    /// all-notes-off goes through resetAll and leaves the rotation alone.
     pub fn reset(self: *SoundfontPlayer) void {
         self.resetAll();
+        self.seq_counter = @splat(0);
     }
 
     pub fn handleEvent(self: *SoundfontPlayer, ev: dsp.Event) void {
@@ -1257,6 +1259,22 @@ test "master pan balances a stereo SoundFont pair without crossing its layers" {
         try std.testing.expectApproxEqAbs(reference * @min(1, 1 - pan), out[300], 1e-6);
         try std.testing.expectApproxEqAbs(reference * @min(1, 1 + pan), out[301], 1e-6);
     }
+}
+
+test "bounce restarts the round-robin sequence but live all-off keeps the next take" {
+    var p = try testPlayer();
+    defer p.deinit();
+    try installRoundRobinPair(&p);
+    const dev = p.device();
+    const strike: dsp.Event = .{ .note_on = .{ .note = 60, .velocity = 1 } };
+    dev.sendEvent(strike);
+    try std.testing.expectEqual(1, p.voices[0].region.seq_position);
+    dev.reset();
+    dev.sendEvent(strike);
+    try std.testing.expectEqual(1, p.voices[0].region.seq_position);
+    dev.sendEvent(.all_off);
+    dev.sendEvent(strike);
+    try std.testing.expectEqual(2, p.voices[0].region.seq_position);
 }
 
 test "round-robin regions alternate takes across repeated note-ons" {
