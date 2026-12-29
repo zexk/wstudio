@@ -1152,6 +1152,61 @@ test "rendering the same session twice gives the same audio" {
     try std.testing.expectEqualSlices(types.Sample, first, second);
 }
 
+fn checkPadBounce(kind: @import("rack.zig").InstrumentKind) !void {
+    var session = try Session.initDefaultWithSampleRate(std.testing.allocator, 48_000);
+    defer session.deinit();
+    try session.setInstrument(0, kind);
+    const rack = session.racks.items[0];
+    const samples = try std.testing.allocator.alloc(f32, 2400);
+    @memset(samples, 0.25);
+    const pad = switch (rack.instrument) {
+        .sampler => |*s| blk: {
+            s.setSamples(samples, "tone");
+            rack.pattern_player.?.addNote(.{ .pitch = s.root_note, .start_beat = 0, .duration_beat = 1 });
+            break :blk &s.pad;
+        },
+        .drum_machine => |*dm| blk: {
+            dm.setPadSamples(0, samples, "hit");
+            dm.toggleStep(0, 0);
+            break :blk &dm.pads[0].?.pad;
+        },
+        .slicer => |*sl| blk: {
+            sl.setSamples(samples, "chop");
+            sl.toggleStep(0, 0);
+            break :blk &sl.slices[0];
+        },
+        else => unreachable,
+    };
+    pad.mod_dest = .gain;
+    pad.mod_rate_hz = 7.5;
+    pad.mod_depth = 0.8;
+    pad.mod_lfo.phase = 0.25;
+    pad.mod_frames = 13;
+    rack.instrument.device().?.sendEvent(.all_off);
+    try std.testing.expectEqual(0.25, pad.mod_lfo.phase);
+    try std.testing.expectEqual(13, pad.mod_frames);
+
+    // End partway through a modulation interval to exercise both clocks.
+    var first: [1201 * engine_mod.channels]types.Sample = undefined;
+    var second: @TypeOf(first) = undefined;
+    render(&session, &first, 0);
+    render(&session, &second, 0);
+    try std.testing.expect(std.mem.max(types.Sample, &first) > 0.01);
+    try std.testing.expectEqualSlices(types.Sample, &first, &second);
+}
+
+test "bounce restarts sampler modulation" {
+    try checkPadBounce(.sampler);
+}
+
+test "bounce restarts drum pad modulation" {
+    try checkPadBounce(.drum_machine);
+}
+
+test "bounce restarts slice modulation" {
+    try checkPadBounce(.slicer);
+}
+
 test "offline render excludes the click, preview, monitored input and live MIDI" {
     var session = try Session.initDefaultWithSampleRate(std.testing.allocator, 48_000);
     defer session.deinit();

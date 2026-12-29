@@ -1326,9 +1326,9 @@ pub const DrumMachine = struct {
         self.last_pos_frames = 0;
     }
 
-    /// `deviceOf`'s expected name; forwards to `resetAll`.
     pub fn reset(self: *DrumMachine) void {
         self.resetAll();
+        for (&self.pads) |*p| if (p.*) |*s| s.pad.resetModulation();
     }
 
     pub fn handleEvent(self: *DrumMachine, ev: dsp.Event) void {
