@@ -689,6 +689,15 @@ test "help for track creation describes an empty instrument slot" {
     try std.testing.expect(std.mem.indexOf(u8, t.line(i), "empty track") != null);
 }
 
+test "help explains how to cancel :bounce-stems and what happens to completed files" {
+    const commands = @import("commands.zig");
+    var t = HelpText{};
+    buildHelp(&t, commands.cmds, &.{});
+    const i = search(commands.cmds, &.{}, ":bounce-stems", 0, 1) orelse return error.MissingCommand;
+    try std.testing.expect(std.mem.indexOf(u8, t.line(i), "esc") != null);
+    try std.testing.expect(std.mem.indexOf(u8, t.line(i), "keeps") != null);
+}
+
 test "help respects the configured count-in in all recording grids" {
     var t = HelpText{};
     buildHelp(&t, &.{}, &.{});

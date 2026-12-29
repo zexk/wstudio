@@ -1308,9 +1308,9 @@ pub const Slicer = struct {
         self.last_pos_frames = 0;
     }
 
-    /// `deviceOf`'s expected name; forwards to `resetAll`.
     pub fn reset(self: *Slicer) void {
         self.resetAll();
+        for (self.slices[0..self.slice_count]) |*pad| pad.resetModulation();
     }
 
     pub fn handleEvent(self: *Slicer, ev: dsp.Event) void {

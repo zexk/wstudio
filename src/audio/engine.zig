@@ -255,6 +255,7 @@ const TrackState = struct {
     pan: f32 = 0.0,
     muted: bool = false,
     soloed: bool = false,
+    skip_in_stem: bool = false,
     chain: ChainBank(max_chain_devices) = .{},
     /// Which group submix bus (see `max_groups`) this track's post-gain/pan
     /// signal routes through instead of straight to the master mix. `null`
@@ -2611,6 +2612,9 @@ pub const Engine = struct {
                 };
             }
             if (already_done) continue;
+            // Only a stem export can omit a rack. Its routes still set
+            // compensation above and phase 1 always renders detector keys.
+            if (render_target == .mix and any_solo and self.trackAt(ti).skip_in_stem) continue;
             self.renderOneTrack(ti, out, frames, beat_pos, any_solo, max_route_latency, render_target);
         }
 

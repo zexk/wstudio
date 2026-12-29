@@ -213,7 +213,6 @@ pub fn cmdBounceStems(app: *App, args: []const u8) void {
         return;
     }
     app.stem_job = .{ .dir = own_dir, .range = range, .bit_depth = parsed.bit_depth, .total = total };
-    app.setStatus("bounce-stems: 0/{d}  esc cancels", .{total});
 }
 
 /// How long one `pumpStems` holds the UI thread: short enough that esc feels
@@ -252,13 +251,6 @@ pub fn pumpStems(app: *App) void {
         job.render = null;
         job.rendered += 1;
     }
-    const render = job.render orelse return;
-    app.setStatus("bounce-stems: {d}/{d} {s} {d:.0}%  esc cancels", .{
-        job.rendered + job.failed + 1,
-        job.total,
-        app.session.project.tracks.items[job.track - 1].name,
-        render.progress() * 100,
-    });
 }
 
 /// Solo the next non-empty track and open its file. False past the last one.

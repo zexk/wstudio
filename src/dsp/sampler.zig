@@ -371,11 +371,14 @@ pub const Sampler = struct {
         for (&self.voices) |*nv| nv.* = .{};
     }
 
-    /// `deviceOf`'s expected name; forwards to `resetAll` since a Sampler
-    /// has exactly one thing to reset (its voices).
-    pub fn reset(self: *Sampler) void {
+    fn stopNotes(self: *Sampler) void {
         self.note_queue = .{};
         self.resetAll();
+    }
+
+    pub fn reset(self: *Sampler) void {
+        self.stopNotes();
+        self.pad.resetModulation();
     }
 
     pub fn handleEvent(self: *Sampler, ev: dsp.Event) void {
@@ -390,7 +393,7 @@ pub const Sampler = struct {
             .set_param_abs => |e| self.setParamAbsolute(e.id, e.value),
             .automation_param => |e| if (e.instance_id == 0 and e.id <= std.math.maxInt(u16)) self.setParamAbsolute(@intCast(e.id), e.value),
             .cc, .pitch_bend, .midi2_cc, .midi2_pitch_bend, .midi2_per_note_pitch_bend, .channel_pressure, .poly_pressure, .program_change, .set_mod_target, .clap_param, .vst3_param, .set_sidechain_buf, .capture_pad, .note_repeat => {},
-            .all_off   => self.reset(),
+            .all_off   => self.stopNotes(),
             // zig fmt: on
         }
     }

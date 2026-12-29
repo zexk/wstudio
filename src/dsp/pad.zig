@@ -24,6 +24,13 @@ pub const Pad = struct {
         return norm * @as(f32, @floatFromInt(self.samples.len)) / @as(f32, @floatFromInt(@max(sample_rate, 1)));
     }
 
+    /// Full device resets start a fresh render. Live hits and all-notes-off
+    /// leave the shared LFO running.
+    pub fn resetModulation(self: *Pad) void {
+        self.mod_lfo.reset();
+        self.mod_frames = 0;
+    }
+
     samples: []f32,
     name: [name_len]u8 = @splat(' '),
     /// Cache audio that the track's base kit cannot regenerate, including

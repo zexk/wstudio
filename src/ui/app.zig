@@ -960,6 +960,9 @@ pub const App = struct {
     fx_drag_slot: ?usize = null,
     /// `:bounce-stems` in progress, advanced by `tick`.
     stem_job: ?commands_mixer.StemJob = null,
+    /// The job posts its result just before releasing the engine. Keep
+    /// that message in the progress row until it expires or is replaced.
+    status_priority: bool = false,
     /// The arrangement clip the piano roll is editing, or null when it edits
     /// the track's live pattern (see `ClipLink`). Set by `e` on a clip in the
     /// arrangement; cleared when the roll opens on a live pattern instead.
@@ -5371,6 +5374,7 @@ pub const App = struct {
         var w = std.Io.Writer.fixed(&self.status_buf);
         w.print(fmt, args) catch {};
         self.status_len = @import("format.zig").completeUtf8Prefix(w.buffered()).len;
+        self.status_priority = self.stem_job != null;
         self.status_pending = true;
     }
 };
