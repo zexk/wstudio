@@ -220,6 +220,46 @@ pub fn cmdNormalize(app: *App, _: []const u8) void {
     app.setStatus("normalize: no pattern here", .{});
 }
 
+/// Layer the current rhythm onto another sound. Like a range paste this
+/// replaces rests too. Keep each pad's sound and loop settings intact.
+pub fn cmdPadCopy(app: *App, args: []const u8) void {
+    const track = cursorDrumTrack(app) orelse return app.setStatus("pad-copy needs a drum track", .{});
+    const dm = &app.session.racks.items[track].instrument.drum_machine;
+    const src = app.drum_cursor[0];
+    const usage = "usage: :pad-copy <1-64> [velocity% > 0] [offset% -50..50]";
+    var it = std.mem.tokenizeAny(u8, args, " \t");
+    const pad = std.fmt.parseInt(u8, it.next() orelse "", 10) catch 0;
+    const scale = std.fmt.parseInt(u16, it.next() orelse "100", 10) catch 0;
+    const offset = std.fmt.parseInt(i16, it.next() orelse "0", 10) catch return app.setStatus(usage, .{});
+    if (pad == 0 or pad > DrumMachine.max_pads or scale == 0 or offset < -50 or offset > 50)
+        return app.setStatus(usage, .{});
+    const dest = pad - 1;
+    if (src == dest) return app.setStatus("pad-copy needs a different pad", .{});
+
+    var hits: usize = 0;
+    for (dm.midi[src]) |cell| hits += @intFromBool(cell != null);
+    if (hits == 0) return app.setStatus("pad {d} has no hits to copy", .{src + 1});
+
+    var changed = false;
+    for (dm.midi[src], dm.midi[dest]) |original, *cell| {
+        var copy = original;
+        if (copy) |*note| {
+            note.pitch = @intCast(dest);
+            if (note.velocity != 0) {
+                const scaled = (@as(u32, note.velocity) * scale + 50) / 100;
+                note.velocity = @intCast(std.math.clamp(scaled, 1, DrumMachine.vel_full));
+            }
+            note.micro = @intCast(std.math.clamp(note.micro + offset, -50, 50));
+        }
+        if (std.meta.eql(cell.*, copy)) continue;
+        if (!changed) history.recordDrum(app, track);
+        changed = true;
+        cell.* = copy;
+    }
+    if (!changed) return app.setStatus("pad {d} already matches", .{pad});
+    app.setStatus("pad {d} to {d}, {d} hits at {d}% velocity, offset {d}%", .{ src + 1, pad, hits, scale, offset });
+}
+
 /// `:vel-ramp <from> <to>` - linear velocity ramp, both ends 0-100%. A
 /// melodic pattern interpolates every note from `from` at its first note to
 /// `to` at its last; a drum machine ramps the cursor pad's hits instead -

@@ -697,6 +697,110 @@ test ":swing sets the cursor track's pattern swing, clamped, and reports with no
     try std.testing.expectApproxEqAbs(@as(f32, 75.0), pp.swing.load(.monotonic), 1e-6);
 }
 
+test ":pad-copy scales and offsets a whole rhythm on just the active variant" {
+    var app = try drumGridApp();
+    defer app.deinit();
+    const dm = app.drumMachine();
+    _ = dm.clearGrid();
+    app.drum_cursor = .{ 2, 8 };
+    const hit: ws.dsp.DrumMachine.MidiNote = .{
+        .pitch = 2,
+        .step = 3,
+        .duration_steps = 6,
+        .velocity = 101,
+        .micro = -7,
+        .prob = 75,
+        .cond = .fill,
+        .retrig = 3,
+        .tune = -5,
+    };
+    dm.midi[2][3] = hit; // off the current snap
+    const last = dm.step_count - 1;
+    dm.toggleStep(2, last);
+    dm.setStepVel(2, last, 1);
+    dm.setStepMicro(2, last, 43);
+    dm.toggleStep(4, 40);
+    dm.pad_len[4] = 48;
+    try std.testing.expect(dm.addVariant());
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
+
+    typeKeys(&app, ":pad-copy 5 75 12");
+    app.handleKey(.enter, 0);
+    var copy = hit;
+    copy.pitch = 4;
+    copy.velocity = 76;
+    copy.micro = 5;
+    try std.testing.expectEqual(copy, dm.midi[4][3] orelse return error.MissingCopy);
+    try std.testing.expectEqual(hit, dm.midi[2][3].?);
+    try std.testing.expect(!dm.stepActive(4, 40));
+    try std.testing.expectEqual(48, dm.pad_len[4]);
+    try std.testing.expectEqual(1, dm.midi[4][last].?.velocity);
+    try std.testing.expectEqual(50, dm.stepMicro(4, last));
+    try std.testing.expect(dm.variantData(0).midi[4][40] != null);
+    try std.testing.expect(dm.variantData(0).midi[4][3] == null);
+    try std.testing.expectEqual(1, app.history.undo_stack.items.len);
+    try std.testing.expect(app.dirty);
+    try expectUndoRedo(&app, before);
+}
+
+test ":pad-copy defaults, limits and rejected copies leave other pads intact" {
+    var app = try drumGridApp();
+    defer app.deinit();
+    const dm = app.drumMachine();
+    _ = dm.clearGrid();
+    dm.toggleStep(0, 0);
+    dm.setStepVel(0, 0, 92);
+    dm.setStepMicro(0, 0, -21);
+    dm.toggleStep(1, 8);
+    app.dirty = false;
+    for ([_][]const u8{
+        "pad-copy",          "pad-copy 0",       "pad-copy 65",           "pad-copy 1 50",
+        "pad-copy 2 0",      "pad-copy 2 -1",    "pad-copy 2 x",          "pad-copy 2 80 z",
+        "pad-copy 2 80 -51", "pad-copy 2 80 51", "pad-copy 2 80 0 extra",
+    }) |cmd| commands.run(&app, cmd);
+    app.drum_cursor[0] = 3;
+    commands.run(&app, "pad-copy 2"); // empty source must not erase the destination
+    try std.testing.expect(dm.stepActive(1, 8));
+    try std.testing.expect(!dm.stepActive(1, 0));
+    try std.testing.expect(!app.dirty);
+    try std.testing.expectEqual(0, app.history.undo_stack.items.len);
+
+    app.drum_cursor[0] = 0;
+    commands.run(&app, "pad-copy 2");
+    try std.testing.expectEqual(92, dm.stepVel(1, 0));
+    try std.testing.expectEqual(-21, dm.stepMicro(1, 0));
+    commands.run(&app, "pad-copy 2");
+    try std.testing.expectEqual(1, app.history.undo_stack.items.len);
+    commands.run(&app, "pad-copy 64 200 -40");
+    try std.testing.expectEqual(127, dm.stepVel(63, 0));
+    try std.testing.expectEqual(-50, dm.stepMicro(63, 0));
+    try std.testing.expectEqual(92, dm.stepVel(0, 0));
+}
+
+test ":pad-copy through arrangement e updates only the linked stamp and live pattern" {
+    var app = try arrangementApp();
+    defer app.deinit();
+    app.cursor = 2;
+    const dm = &app.session.racks.items[2].instrument.drum_machine;
+    _ = dm.clearGrid();
+    dm.toggleStep(0, 0);
+    try app.session.stampClip(2, 0);
+    try app.session.stampClip(2, 4);
+    typeKeys(&app, "5Ge");
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
+    typeKeys(&app, ":pad-copy 2 50 -12");
+    app.handleKey(.enter, 0);
+    const lane = app.session.arrangement.lane(2).?;
+    const stamp = &lane.clipAt(app.session.project.tickAtBar(4)).?.content.drum;
+    try std.testing.expectEqual(64, dm.stepVel(1, 0));
+    try std.testing.expectEqual(-12, dm.stepMicro(1, 0));
+    try std.testing.expectEqual(dm.midi[1][0], stamp.midi[1][0]);
+    try std.testing.expect(lane.clipAt(0).?.content.drum.midi[1][0] == null);
+    try expectUndoRedo(&app, before);
+}
+
 test "drum and slicer swing nudges are undoable" {
     var app = try drumGridApp();
     defer app.deinit();

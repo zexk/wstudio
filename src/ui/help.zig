@@ -35,9 +35,9 @@ pub const Section = enum {
 /// Collects pre-rendered help lines into a fixed buffer so the view can show
 /// an arbitrary scroll window instead of spilling off the bottom of the screen.
 pub const HelpText = struct {
-    buf: [56 * 1024]u8 = undefined,
+    buf: [64 * 1024]u8 = undefined,
     len: usize = 0,
-    ends: [672]usize = undefined,
+    ends: [768]usize = undefined,
     count: usize = 0,
     /// Set when a line didn't fit in `buf`/`ends` - from then on lines render
     /// blank, so the build test below asserts this never trips with the real
@@ -283,6 +283,10 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.key("+ / -",        "lengthen / shorten loop by one bar (2+ adds two bars)");
     t.key("m / M",        "shorten / lengthen THIS pad's own loop - a 7-step hat drifts against a 16-step kick");
     t.key(":pad-len",     "<n|off>  set the cursor pad's own loop length exactly (off = follow the pattern)");
+    t.key(":pad-copy",    "<pad> [velocity%] [offset%]  defaults to 100 and 0");
+    t.key("",             "  replace that pad's row with this one, including rests");
+    t.key("",             "  :pad-copy 4 75 12 copies to pad 4 at 75% velocity");
+    t.key("",             "  and adds 12% of a tick to each hit's timing (-50 to +50%)");
     t.key("E",            "double loop length and copy its content");
     t.key("X",            "clear all steps on current pad");
     t.key("F",            "fill all steps on current pad");
