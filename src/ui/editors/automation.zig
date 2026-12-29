@@ -826,26 +826,26 @@ fn deletePoint(app: *App, clip: *ws.Clip) void {
 /// Open the instrument-param picker (`p`) for any track kind exposing a
 /// `setParamAbsolute` id space. Drum machine/slicer params remain per-pad or
 /// per-slice rather than a single track curve. CLAP remains outside this picker.
-/// Places the cursor on the currently-focused param if there is one, else 0,
-/// so re-opening the picker on an already-automated param starts there.
+/// Start on the focused parameter if it is listed, else the first choice.
 fn openParamPicker(app: *App) void {
     const params = instrumentAutomatableParams(app);
     if (params.len == 0) {
         app.setStatus("no automatable parameters on this track kind", .{});
         return;
     }
+    app.automation_param_scroll = 0;
+    app.automation_param_filter_len = 0;
+    app.automation_param_cursor = firstParamCursor(app);
     if (std.meta.activeTag(app.automation_focus) == .synth_param) {
         const cur = app.automation_focus.synth_param;
         if (cur.instance_id == 0) {
             for (params, 0..) |p, i| {
                 // zig fmt: off
-                if (p.id == cur.param_id) { app.automation_param_cursor = @intCast(i); break; }
+                if (!p.modDestOnly() and p.id == cur.param_id) { app.automation_param_cursor = @intCast(i); break; }
                 // zig fmt: on
             }
         }
     }
-    app.automation_param_scroll = 0;
-    app.automation_param_filter_len = 0;
     app.view = .automation_param_picker;
 }
 

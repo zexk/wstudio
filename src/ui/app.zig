@@ -3932,8 +3932,12 @@ pub const App = struct {
 
     fn automationParamPick(self: *App) void {
         const params = automation_ed.instrumentAutomatableParams(self);
-        if (self.automation_param_cursor >= params.len) return;
-        automation_ed.selectParam(self, params[self.automation_param_cursor].id);
+        var buf: [automation_ed.max_param_display_rows]automation_ed.ParamDisplayRow = undefined;
+        const rows = automation_ed.buildParamDisplayRows(params, automation_ed.activeParamFilter(self), &buf);
+        for (rows) |row| {
+            if (row == .param and row.param == self.automation_param_cursor)
+                return automation_ed.selectParam(self, params[row.param].id);
+        }
     }
 
     pub fn clickAutomationParamPickerItem(self: *App, index: usize, now_ns: i96) void {

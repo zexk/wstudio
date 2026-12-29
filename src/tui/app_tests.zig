@@ -5124,6 +5124,43 @@ test "automation picker targets current slicer row" {
     try std.testing.expectEqual(automation_ed.AutomationFocus{ .synth_param = .{ .param_id = pan_id } }, app.automation_focus);
 }
 
+test "automation picker cannot add a hidden parameter after a search with no matches" {
+    var app = try testApp();
+    defer app.deinit();
+    try app.session.stampClip(0, 0);
+    automation_ed.switchTo(&app, 0, 0);
+    typeKeys(&app, "p/zzznever");
+    app.handleKey(.enter, 0);
+    app.handleKey(.enter, 0);
+    try std.testing.expectEqual(AppView.automation_param_picker, app.view);
+    typeKeys(&app, "gG ");
+    try std.testing.expectEqual(AppView.automation_param_picker, app.view);
+    try std.testing.expectEqual(0, automation_ed.currentClip(&app).?.automation.synth_params.items.len);
+    try std.testing.expectEqual(0, app.history.undo_stack.items.len);
+
+    typeKeys(&app, "/cutoff");
+    app.handleKey(.enter, 0);
+    app.handleKey(.enter, 0);
+    try std.testing.expectEqual(AppView.automation, app.view);
+    try std.testing.expectEqual(21, app.automation_focus.synth_param.param_id);
+}
+
+test "automation picker resets a stale highlight when opening another track" {
+    var app = try testApp();
+    defer app.deinit();
+    try app.session.stampClip(0, 0);
+    try app.session.stampClip(1, 0);
+    automation_ed.switchTo(&app, 0, 0);
+    typeKeys(&app, "pG");
+    app.handleKey(.escape, 0);
+    automation_ed.switchTo(&app, 1, 0);
+    typeKeys(&app, "p");
+    try std.testing.expectEqual(automation_ed.firstParamCursor(&app), app.automation_param_cursor);
+    app.handleKey(.enter, 0);
+    try std.testing.expectEqual(AppView.automation, app.view);
+    try std.testing.expectEqual(ws.dsp.Sampler.automatable_params[0].id, app.automation_focus.synth_param.param_id);
+}
+
 test "automation param mouse click during live search selects lane and leaves search mode" {
     var app = try testApp();
     defer app.deinit();
