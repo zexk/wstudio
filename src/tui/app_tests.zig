@@ -2677,8 +2677,11 @@ test "slicer grid rows start where the mouse hit-test looks for them" {
     try @import("views/slicer.zig").drawSlicerGrid(&app, &w, 40, 100, app.session.engine.uiSnapshot());
     const frame = w.buffered();
 
-    // The clip's waveform belongs to the slice panel now, not over the grid.
-    try std.testing.expect(std.mem.indexOf(u8, frame, "\u{2588}") == null);
+    const last_slice = std.mem.indexOf(u8, frame, "Slice 8") orelse return error.MissingSlice;
+    const overview = std.mem.indexOf(u8, frame, "\u{2588}") orelse return error.MissingWaveform;
+    try std.testing.expect(overview > last_slice);
+    try std.testing.expect(std.mem.indexOf(u8, frame[last_slice..overview], "SLICE MAP 1/1") != null);
+    try std.testing.expectEqual(36, std.mem.count(u8, frame, "\n"));
 
     // Title, bar ruler, then Slice 1 - handleMouse maps a click row back to
     // a slice with that same offset (`slicer_ed.grid_top`), so a drift here
@@ -2689,6 +2692,24 @@ test "slicer grid rows start where the mouse hit-test looks for them" {
         if (std.mem.indexOf(u8, line, "Slice 1") != null) break;
     }
     try std.testing.expectEqual(slicer_ed.grid_top, row);
+
+    w = std.Io.Writer.fixed(&buf);
+    try @import("views/slicer.zig").drawSlicerGrid(&app, &w, 14, 80, app.session.engine.uiSnapshot());
+    try std.testing.expectEqual(10, std.mem.count(u8, w.buffered(), "\n"));
+    try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "Slice 8") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "\u{2588}") == null);
+}
+
+test "slicer grid: clicks below the visible bank leave later slices alone" {
+    var app = try slicerGridApp();
+    defer app.deinit();
+    const sl = app.slicerInst();
+    sl.sliceInto(16);
+    const below = app_mod.content_top + slicer_ed.grid_top + step_grid.rows_per_bank;
+    app.handleMouse(.{ .x = slicer_ed.gutter + 1, .y = below, .button = .left, .kind = .press }, 100, 40, 0);
+    try std.testing.expectEqual(0, app.slicer_cursor[0]);
+    try std.testing.expect(!sl.stepActive(8, 0));
+    try std.testing.expect(!app.dirty);
 }
 
 test "slicer grid: a click past the 256th step lands on it instead of panicking" {
@@ -3243,6 +3264,38 @@ test "slicer grid: variant bank keys [ ] N D, undoable as one stack" {
     try std.testing.expectEqual(@as(u8, 2), app.slicerInst().variant_count);
 }
 
+test "slicer grid: counted brackets and gt switch variants in one undo" {
+    var app = try slicerGridApp();
+    defer app.deinit();
+    const sl = app.slicerInst();
+    sl.sliceInto(2);
+    sl.toggleStep(1, 0);
+    sl.setStepTune(1, 0, -5);
+    for (1..ws.dsp.Slicer.max_variants) |_| try std.testing.expect(sl.addVariant());
+    sl.setStepCount(32);
+    sl.selectVariant(0);
+    app.slicer_cursor = .{ 1, 64 };
+    typeKeys(&app, "3]");
+    try std.testing.expectEqual(3, sl.variant);
+    typeKeys(&app, "5[");
+    try std.testing.expectEqual(6, sl.variant);
+    typeKeys(&app, "8gt");
+    try std.testing.expectEqual(7, sl.variant);
+    try std.testing.expectEqual(32 - app.slicer_grid.ticks(), app.slicer_cursor[1]);
+    typeKeys(&app, "gt");
+    try std.testing.expectEqual(0, sl.variant);
+    typeKeys(&app, "99gt");
+    try std.testing.expectEqual(7, sl.variant);
+    typeKeys(&app, "0");
+    typeKeys(&app, "8]8gt");
+    try std.testing.expectEqual(-5, sl.stepTune(1, 0));
+    try std.testing.expectEqual(5, app.history.undo_stack.items.len);
+    typeKeys(&app, "u");
+    try std.testing.expectEqual(0, sl.variant);
+    typeKeys(&app, "U");
+    try std.testing.expectEqual(7, sl.variant);
+}
+
 test "gN adds a blank pattern on both step grids, undone in one step" {
     var slicer_app = try slicerGridApp();
     defer slicer_app.deinit();
@@ -3310,6 +3363,125 @@ fn expectStemFooter(app: *App, parts: []const []const u8) !void {
     try tui_mod.draw(app, &w, .{ .cols = 80, .rows = 24 });
     const footer = w.buffered()[(std.mem.lastIndexOfScalar(u8, w.buffered(), '\n') orelse return error.MissingFooter) + 1 ..];
     for (parts) |part| try std.testing.expect(std.mem.indexOf(u8, footer, part) != null);
+}
+
+test ":bounce-slicer cuts a song loop at its tempo changes and undoes the entire track" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try redirectHome(&tmp);
+    var threaded = std.Io.Threaded.init(std.testing.allocator, .{});
+    defer threaded.deinit();
+    var app = try App.init(std.testing.allocator, threaded.io());
+    defer app.deinit();
+    try app.session.setInstrument(0, .poly_synth);
+    app.session.racks.items[0].pattern_player.?.addNote(.{ .pitch = 60, .start_beat = 0, .duration_beat = 0.5 });
+    try app.session.stampClip(0, 1);
+    commands.run(&app, "tempo-point 5 60");
+    app.session.setSongMode(true);
+    app.apiSetLoop(true, 1, 2);
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
+    {
+        var audio = app.audioHost(types.default_block_frames, "");
+        try audio.start(threaded.io(), .none);
+        defer audio.stop();
+        commands.run(&app, "bounce-slicer");
+    }
+
+    try std.testing.expectEqual(2, app.session.racks.items.len);
+    try std.testing.expectEqual(AppView.slicer_grid, app.view);
+    try std.testing.expectEqual(1, app.slicer_track);
+    const sl = app.slicerInst();
+    try std.testing.expectEqual(168_000, sl.samples.len);
+    try std.testing.expect(std.mem.max(f32, sl.samples) > 0.001);
+    try std.testing.expectEqual(4, sl.slice_count);
+    for ([_]f32{ 0, 0.5, 1.5, 2.5 }, 0..) |seconds, i|
+        try std.testing.expectApproxEqAbs(seconds / 3.5, sl.slices[i].start_norm, 1e-6);
+    try std.testing.expectEqual(1, sl.slices[3].end_norm);
+    try std.testing.expect(app.session.song_mode);
+    try std.testing.expect(!app.session.engine.bounce_active.load(.acquire));
+    try expectUndoRedo(&app, before);
+}
+
+test ":bounce-slicer takes beats from the saved project and resamples for the destination" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try redirectHome(&tmp);
+    var path_buf: [128]u8 = undefined;
+    const path = try std.fmt.bufPrint(&path_buf, ".zig-cache/tmp/{s}/Rush take.wsj", .{&tmp.sub_path});
+    {
+        var source = try ws.Session.initDefaultWithSampleRate(std.testing.allocator, 44_100);
+        defer source.deinit();
+        try source.setInstrument(0, .poly_synth);
+        const pp = &source.racks.items[0].pattern_player.?;
+        pp.length_beats = 4;
+        pp.addNote(.{ .pitch = 60, .start_beat = 0, .duration_beat = 0.5 });
+        try ws.persist.save(std.testing.allocator, &source, std.testing.io, path);
+    }
+
+    var app = try App.init(std.testing.allocator, std.testing.io);
+    defer app.deinit();
+    try std.testing.expect(app.apiSetTempo(92));
+    try app.session.setInstrument(0, .acoustic);
+    app.session.racks.items[0].instrument.acoustic.builtin = .grand;
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
+    var buf: [160]u8 = undefined;
+    commands.run(&app, try std.fmt.bufPrint(&buf, "bounce-slicer {s}.missing", .{path}));
+    try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], "file not found") != null);
+    try std.testing.expectEqual(1, app.session.racks.items.len);
+    commands.run(&app, try std.fmt.bufPrint(&buf, "bounce-slicer {s}", .{path}));
+    try std.testing.expectEqual(2, app.session.racks.items.len);
+    try std.testing.expectEqual(92, app.apiGetTempo());
+    try std.testing.expect(app.statusWarning() == null);
+    try std.testing.expectEqualStrings("Rush take", app.session.project.tracks.items[1].name);
+    const sl = app.slicerInst();
+    try std.testing.expectEqual(120, sl.clip_bpm);
+    try std.testing.expectEqual(96_000, sl.samples.len);
+    try std.testing.expect(std.mem.max(f32, sl.samples) > 0.001);
+    try std.testing.expectEqual(4, sl.slice_count);
+    try std.testing.expectEqual(0.75, sl.slices[3].start_norm);
+    try expectUndoRedo(&app, before);
+}
+
+test ":bounce-slicer refuses an overlong loop before adding a track" {
+    var app = try testApp();
+    defer app.deinit();
+    app.session.setSongMode(true);
+    app.apiSetLoop(true, 0, 17);
+    const undo_count = app.history.undo_stack.items.len;
+    commands.run(&app, "bounce-slicer");
+    try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], "64 beats") != null);
+    try std.testing.expectEqual(3, app.session.racks.items.len);
+    try std.testing.expectEqual(undo_count, app.history.undo_stack.items.len);
+}
+
+test "bounce and bounce-stems report missing acoustic banks once each" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try redirectHome(&tmp);
+    var threaded = std.Io.Threaded.init(std.testing.allocator, .{});
+    defer threaded.deinit();
+    var app = try App.init(std.testing.allocator, threaded.io());
+    defer app.deinit();
+    for ([_]ws.dsp.builtin_library.Id{ .finger_bass, .grand, .grand }, 0..) |bank, i| {
+        if (i > 0) _ = try app.session.addTrack("keys");
+        try app.session.setInstrument(i, .acoustic);
+        app.session.racks.items[i].instrument.acoustic.builtin = bank;
+    }
+    var audio = app.audioHost(types.default_block_frames, "");
+    try audio.start(threaded.io(), .none);
+    defer audio.stop();
+    app.bounce_tail_seconds = 0;
+    var buf: [128]u8 = undefined;
+    for ([_][]const u8{ "bounce", "bounce-stems" }, [_][]const u8{ "mix.wav", "stems" }) |cmd, path| {
+        commands.run(&app, try std.fmt.bufPrint(&buf, "{s} .zig-cache/tmp/{s}/{s}", .{ cmd, tmp.sub_path, path }));
+        while (app.stem_job != null) app.tick(0);
+        const status = app.status_buf[0..app.status_len];
+        try std.testing.expect(std.mem.startsWith(u8, status, "missing acoustic banks: grand,finger_bass  "));
+        try std.testing.expect(std.mem.indexOf(u8, status, path) != null);
+        try tmp.dir.access(threaded.io(), path, .{});
+    }
 }
 
 test ":bounce-stems renders across ticks, blocks edits and cancels cleanly" {
@@ -3726,6 +3898,19 @@ test "slicer source-order sequence lands one slice per grid cell" {
         // Nothing crammed into the tick right after it.
         if (idx > 0) try std.testing.expect(!sl.stepActive(@intCast(idx), @intCast(idx)));
     }
+}
+
+test "slicer grid: undoing a longer pattern keeps the cursor on the last grid cell" {
+    var app = try slicerGridApp();
+    defer app.deinit();
+    const sl = app.slicerInst();
+    sl.sliceInto(2);
+    sl.setStepCount(32);
+    typeKeys(&app, "+gG");
+    try std.testing.expect(app.slicer_cursor[1] >= 32);
+    typeKeys(&app, "u");
+    try std.testing.expectEqual(32, sl.step_count);
+    try std.testing.expectEqual(32 - app.slicer_grid.ticks(), app.slicer_cursor[1]);
 }
 
 test "slicer grid +/- resize the loop by musical bars" {
@@ -5528,6 +5713,12 @@ test "drum and slicer visual edit changes every selected hit" {
     app.handleKey(.{ .char = 'l' }, 0);
     app.handleKey(.enter, 0);
     try std.testing.expectEqualStrings("V-E", app.modeLabel());
+    typeKeys(&app, "5t");
+    try std.testing.expectEqual(-5, sl.stepTune(0, 0));
+    try std.testing.expectEqual(-5, sl.stepTune(1, 1));
+    history.doUndo(&app);
+    try std.testing.expectEqual(0, sl.stepTune(0, 0));
+    try std.testing.expectEqual(0, sl.stepTune(1, 1));
     app.handleKey(.{ .char = 'T' }, 0);
     app.handleKey(.{ .char = '&' }, 0);
     app.handleKey(.{ .char = 'R' }, 0);
@@ -6767,6 +6958,38 @@ test "arrangement status still draws with a long UTF-8 track name" {
     try tui_mod.draw(&app, &w, .{ .cols = 160, .rows = 24 });
     try std.testing.expect(std.unicode.utf8ValidateSlice(w.buffered()));
     try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "saved") != null);
+}
+
+test "missing acoustic bank names fit ahead of arrangement details on a narrow terminal" {
+    var app = try testApp();
+    defer app.deinit();
+    try app.session.setInstrument(0, .acoustic);
+    app.session.racks.items[0].instrument.acoustic.builtin = .electric_guitar;
+    app.view = .arrangement;
+    app.setStatusWithBanks("bounced: mix.wav", .{});
+    var w = std.Io.Writer.Allocating.init(std.testing.allocator);
+    defer w.deinit();
+    try tui_mod.draw(&app, &w.writer, .{ .cols = 80, .rows = 24 });
+    try std.testing.expect(std.mem.indexOf(u8, w.written(), "missing acoustic banks: electric_guitar  bounced: mix.wav") != null);
+    app.setStatus("saved", .{});
+    try std.testing.expect(app.statusWarning() == null);
+}
+
+test "audio health waits for the current status to expire and keeps the misses" {
+    var app = try testApp();
+    defer app.deinit();
+    var audio = app.audioHost(types.default_block_frames, "");
+    app.setStatus("missing acoustic banks: grand", .{});
+    app.tick(0);
+    audio.callback_deadline_misses.store(2, .monotonic);
+    audio.peak_callback_ns.store(8 * std.time.ns_per_ms, .monotonic);
+    app.reportAudioHealth(&audio);
+    try std.testing.expectEqualStrings("missing acoustic banks: grand", app.status_buf[0..app.status_len]);
+
+    app.tick(app.status_message_ns);
+    app.reportAudioHealth(&audio);
+    try std.testing.expectEqualStrings("audio: 2 deadline misses, peak 8.00ms", app.status_buf[0..app.status_len]);
+    try std.testing.expectEqual(0, audio.takeHealth().deadline_misses);
 }
 
 test "a long status message ends on a complete UTF-8 character" {

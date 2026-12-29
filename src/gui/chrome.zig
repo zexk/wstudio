@@ -306,7 +306,7 @@ pub fn drawStatus(app: anytype) void {
             x = drawStatusSegment(draw, x, pos[1], size[1], theme.bg3, theme.fg0, showcmd);
         }
         x += 12;
-        const context = if (status.hasPriorityStatus(&app.core)) text.left else statusContext(std.mem.trim(u8, text.left, " "), widgets.hover_status);
+        const context = if (status.hasPriorityStatus(&app.core)) text.left else app.core.statusWarning() orelse statusContext(std.mem.trim(u8, text.left, " "), widgets.hover_status);
         var right = pos[0] + size[0];
         var buf: [2048]u8 = undefined;
         if (text.right.len > 0) {

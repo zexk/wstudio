@@ -23,8 +23,7 @@ const step_grid = @import("step_grid.zig");
 /// Left gutter before the step columns (matches views/drum.zig's shape).
 pub const gutter: usize = 10;
 
-/// View-content row the slice rows start on: title(1) + bar ruler(1). The
-/// slice waveform itself lives in the slice panel ('e'), not over the grid.
+/// The title and bar ruler precede the slice rows. The overview goes below.
 pub const grid_top: usize = 2;
 
 /// Rows the bank window occupies - a fixed 8-slice page, padded when the
@@ -100,6 +99,11 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
                 return true;
             },
             'g' => { step.* = 0; return true; },
+            't' => {
+                const count = app.pending_prefix_count;
+                cycleVariant(app, if (count == 0) 1 else @as(i32, @intCast(@min(count, sl.variant_count))) - 1 - sl.variant);
+                return true;
+            },
             'N' => { addBlankVariant(app); return true; },
             'G' => { step.* = @intCast(step_grid.lastGridStep(app.slicer_grid.ticks(), sl.step_count)); return true; },
             else => {},
@@ -290,8 +294,8 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
                 '.' => if (hasCursorSlice(app)) repeatLastEdit(app),
                 // [/] cycle the pattern variant - the same pair as the drum
                 // grid; ( ) nudge the slice start instead (see above).
-                '[' => cycleVariant(app, -1),
-                ']' => cycleVariant(app, 1),
+                '[' => cycleVariant(app, -app.takeCount()),
+                ']' => cycleVariant(app, app.takeCount()),
                 'N' => {
                     if (sl.variant_count < Slicer.max_variants)
                         history.recordSlicer(app, app.slicer_track);
@@ -465,8 +469,10 @@ fn cycleVariant(app: *App, delta: i32) void {
         app.setStatus("one pattern - N creates another", .{});
         return;
     }
-    sl.cycleVariant(delta);
-    app.dirty = true;
+    if (@rem(delta, sl.variant_count) != 0) {
+        history.recordSlicer(app, app.slicer_track);
+        sl.cycleVariant(delta);
+    }
     step_grid.clampToGrid(&app.slicer_cursor[1], app.slicer_grid.ticks(), sl.step_count);
     app.setStatus("pattern {c} ({d}/{d})", .{
         Slicer.variantLetter(sl.variant), sl.variant + 1, sl.variant_count,
@@ -884,8 +890,8 @@ pub fn handleMouse(app: *App, ev: modal_mod.MouseEvent, row: usize) void {
         return;
     }
 
-    if (row < grid_top) return;
-    const bank_start = (@as(usize, app.slicer_cursor[0]) / 8) * 8;
+    if (row < grid_top or row >= grid_top + bankRows(sl.slice_count)) return;
+    const bank_start = step_grid.bankWindow(app.slicer_cursor[0], 1);
     const slice = bank_start + (row - grid_top);
     if (slice >= sl.slice_count) return;
 

@@ -501,6 +501,7 @@ pub const App = struct {
     should_quit: bool = false,
     status_buf: [256]u8 = undefined,
     status_len: usize = 0,
+    status_is_warning: bool = false,
     /// How long a status message stays up, from `status_message_ms`.
     /// `setStatus` can't compute an absolute deadline (no reliable "now" at
     /// every call site - see `now_ns` below), so it just flags
@@ -1177,7 +1178,7 @@ pub const App = struct {
             app.session.deinit();
             app.session = loaded;
             app.setProjectPath(path);
-            app.warnMissingBanks("");
+            app.setStatusWithBanks("", .{});
         }
         app.applyUserConfig(user_config, init_path == null);
         app.promptIfBackupNewer(if (init_path) |path| path else app.defaultProjectPath());
@@ -4563,7 +4564,10 @@ pub const App = struct {
         if (!playing and was_playing) self.recording_punch_end_bar = null;
     }
 
-    pub fn reportAudioHealth(self: *App, health: ws.AudioHost.Health) void {
+    pub fn reportAudioHealth(self: *App, audio: *ws.AudioHost) void {
+        // The host accumulates misses until read. Let foreground messages finish first.
+        if (self.status_len != 0) return;
+        const health = audio.takeHealth();
         if (health.deadline_misses == 0) return;
         self.setStatus("audio: {d} deadline miss{s}, peak {d:.2}ms", .{
             health.deadline_misses,
@@ -5302,10 +5306,24 @@ pub const App = struct {
         return .{ .kind = kind, .session = session };
     }
 
-    fn warnMissingBanks(self: *App, prefix: []const u8) void {
+    /// Put missing banks first so a long project or export path cannot hide them.
+    pub fn setStatusWithBanks(self: *App, comptime fmt: []const u8, args: anytype) void {
+        self.setStatusWithSourceBanks(&self.session, fmt, args);
+    }
+
+    pub fn setStatusWithSourceBanks(self: *App, source: *const ws.Session, comptime fmt: []const u8, args: anytype) void {
         var buf: [ws.dsp.builtin_library.id_names.len]u8 = undefined;
-        const names = self.session.missingBankNames(&buf);
-        if (names.len > 0) self.setStatus("{s}missing acoustic banks: {s}", .{ prefix, names });
+        const names = source.missingBankNames(&buf);
+        if (names.len > 0) {
+            self.setStatus("missing acoustic banks: {s}" ++ (if (fmt.len > 0) "  " else "") ++ fmt, .{names} ++ args);
+            self.status_is_warning = true;
+        } else if (fmt.len > 0) self.setStatus(fmt, args);
+    }
+
+    /// Keep a warning ahead of cursor details and hover hints on short status lines.
+    pub fn statusWarning(self: *const App) ?[]const u8 {
+        if (!self.status_is_warning or self.status_len == 0 or self.stem_job != null) return null;
+        return self.status_buf[0..self.status_len];
     }
 
     pub fn installPreparedReload(self: *App, prepared: PreparedReload) void {
@@ -5315,13 +5333,11 @@ pub const App = struct {
         switch (prepared.kind) {
             .load => {
                 self.setProjectPath(self.pendingReloadPath());
-                self.setStatus("loaded: {s}", .{self.projectPath().?});
-                self.warnMissingBanks("");
+                self.setStatusWithBanks("loaded: {s}", .{self.projectPath().?});
             },
             .restore_backup => {
                 self.dirty = true;
-                self.setStatus("restored from autosave backup; :write to keep it", .{});
-                self.warnMissingBanks("restored backup, :write to keep it. ");
+                self.setStatusWithBanks("restored from autosave backup; :write to keep it", .{});
             },
             .blank => {
                 self.clearProjectPath();
@@ -5375,6 +5391,7 @@ pub const App = struct {
         w.print(fmt, args) catch {};
         self.status_len = @import("format.zig").completeUtf8Prefix(w.buffered()).len;
         self.status_priority = self.stem_job != null;
+        self.status_is_warning = false;
         self.status_pending = true;
     }
 };

@@ -291,6 +291,11 @@ pub fn draw(self: *App, w: *std.Io.Writer, size: terminal_mod.Size) !void {
         .slicer_grid     => try status.drawSlicerStatus(self, &status_w, &status_right_w),
         .preset_picker   => try status.drawPresetPickerStatus(self, &status_w, &status_right_w),
     }
+    if (self.statusWarning()) |warning| {
+        status_w = std.Io.Writer.fixed(&status_scratch);
+        try style.writeModeBadge(&status_w, self.modal.mode, self.modeLabel());
+        try status_w.print("  {s}", .{warning});
+    }
     try style.writeSplitRow(w, status_w.buffered(), status_right_w.buffered(), size.cols -| 1);
     // Erase from cursor to end of screen so stale content from taller
     // previous frames never bleeds through.
@@ -455,9 +460,10 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process
             },
             else => app.handleKey(key, now),
         };
-        app.tick(now);
+        // A synchronous bounce can outlast the status timeout. Start it after the command.
+        app.tick(std.Io.Timestamp.now(io, .awake).nanoseconds);
         if (app.stem_job == null) pad.poll(&app);
-        app.reportAudioHealth(audio.takeHealth());
+        app.reportAudioHealth(&audio);
 
         // zig fmt: off
         // :e / :new asked for a session swap. Build the replacement first
