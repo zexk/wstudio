@@ -1,4 +1,4 @@
-//! Per-clip gain/pan automation view + its status bar. The input half lives
+//! Per-clip automation view and parameter picker. The input half lives
 //! in editors/automation.zig.
 
 const std = @import("std");
@@ -74,22 +74,25 @@ pub fn drawAutomation(
     else
         "?";
     const target = app.automation_focus;
-    const target_label = automation_ed.focusLabel(app, target);
+    var target_buf: [320]u8 = undefined;
+    const target_label = automation_ed.focusLabel(app, target, &target_buf);
 
-    try w.writeAll(" ");
-    try w.writeAll(icons.iconOr(icons.automation ++ " ", ""));
-    try w.writeAll(bold ++ "AUTOMATION" ++ rst);
-    try w.print("  \"{s}\"", .{track_name});
     const start_bar, const end_bar = automation_ed.clipBars(&app.session.project, clip);
-    try w.writeAll(dim ++ "  bars " ++ rst);
-    if (start_bar == end_bar) {
-        try w.print("{d}", .{start_bar});
-    } else {
-        try w.print("{d}\u{2192}{d}", .{ start_bar, end_bar });
-    }
-    try w.writeAll(dim ++ "  " ++ rst ++ acc ++ bold);
-    try w.print(" {s} ", .{target_label});
-    try w.writeAll(rst ++ dim ++ " (tab curve, p parameter)" ++ rst);
+    var bar_buf: [32]u8 = undefined;
+    const bars = if (start_bar == end_bar)
+        std.fmt.bufPrint(&bar_buf, "{d}", .{start_bar}) catch unreachable
+    else
+        std.fmt.bufPrint(&bar_buf, "{d}\u{2192}{d}", .{ start_bar, end_bar }) catch unreachable;
+    const icon = icons.iconOr(icons.automation ++ " ", "");
+    const title = bold ++ "AUTOMATION" ++ rst ++ "  \"";
+    const span = "\"" ++ dim ++ "  bars " ++ rst;
+    const hint = "  (tab curve, p parameter)";
+    // Keep the bar span and the effect slot visible even on narrow terminals.
+    const fixed = 1 + style.visibleWidth(icon) + style.visibleWidth(title ++ span) + style.visibleWidth(bars) + 3 + style.visibleWidth(target_label);
+    try w.print(" {s}" ++ title, .{icon});
+    try style.writeClamped(w, track_name, @max(8, cols -| fixed));
+    try w.print(span ++ "{s}   " ++ acc ++ bold ++ "{s}" ++ rst, .{ bars, target_label });
+    if (fixed + style.visibleWidth(track_name) + hint.len <= cols) try w.writeAll(dim ++ hint ++ rst);
     try endLine(w);
 
     // Bar lines in quarter-step units, scaled by the signature's beat unit
@@ -194,21 +197,13 @@ pub fn drawAutomation(
     for (used..@max(used, rows -| 4)) |_| try endLine(w);
 }
 
-/// Synth-param automation picker (`p` in the automation editor): every
-/// continuous param in the current track's own `automatable_params` table
-/// (PolySynth's or Sampler's - see `instrumentAutomatableParams`), grouped by
-/// section header. A leading bullet marks a param that already has a lane on
-/// the current clip (so re-opening the picker shows what's already active).
-/// Row math (title(1) + blank(1) before the display-row list) is shared with
-/// `App.automationParamPickerMouse` via `automation_ed.buildParamDisplayRows`
-/// - keep the two in sync if this layout ever changes.
+/// A bullet marks a parameter with a lane on this clip. Mouse hit testing
+/// expects a title and a blank line before the shared rows.
 pub fn drawAutomationParamPicker(app: anytype, w: *std.Io.Writer, rows: usize) !void {
     const clip = automation_ed.currentClip(app);
-    const params = automation_ed.instrumentAutomatableParams(app);
+    const params = app.automation_picker.params;
     const filter = automation_ed.activeParamFilter(app);
-
-    var buf: [automation_ed.max_param_display_rows]automation_ed.ParamDisplayRow = undefined;
-    const rows_list = automation_ed.buildParamDisplayRows(params, filter, &buf);
+    const rows_list = automation_ed.paramDisplayRows(app);
     const match_count = blk: {
         var n: usize = 0;
         for (rows_list) |r| if (r == .param) {
@@ -217,11 +212,13 @@ pub fn drawAutomationParamPicker(app: anytype, w: *std.Io.Writer, rows: usize) !
         break :blk n;
     };
 
-    try w.writeAll(bold ++ " AUTOMATE PARAM" ++ rst);
-    try w.writeAll(acc);
-    try w.print("  \"{s}\"", .{app.pickerTargetName()});
-    try w.writeAll(rst ++ dim);
-    try w.print("  {d} match{s}", .{ match_count, if (match_count == 1) "" else "es" });
+    const title = bold ++ " AUTOMATE PARAM" ++ rst ++ acc ++ "  \"";
+    var count_buf: [48]u8 = undefined;
+    const count = std.fmt.bufPrint(&count_buf, "  {d} match{s}", .{ match_count, if (match_count == 1) "" else "es" }) catch unreachable;
+    const suffix = 1 + count.len + if (filter.len > 0) 3 + style.visibleWidth(filter) else 0;
+    try w.writeAll(title);
+    try style.writeClamped(w, app.pickerTargetName(), @max(8, app.last_cols -| (style.visibleWidth(title) + suffix)));
+    try w.print(acc ++ "\"" ++ rst ++ dim ++ "{s}", .{count});
     if (filter.len > 0) {
         try w.writeAll(rst ++ yel);
         try w.print("  /{s}", .{filter});
@@ -262,11 +259,12 @@ pub fn drawAutomationParamPicker(app: anytype, w: *std.Io.Writer, rows: usize) !
             .param => |i| {
                 const p = params[i];
                 const is_sel = i == app.automation_param_cursor;
-                const has_lane = if (clip) |c| c.automation.findSynthParam(0, p.id) != null else false;
+                const has_lane = if (clip) |c| c.automation.findSynthParam(p.target.instance_id, p.target.param_id) != null else false;
                 if (is_sel) try w.writeAll(sel);
                 try w.writeAll(if (is_sel) "  > " else "    ");
                 try w.writeAll(if (has_lane) "\u{2022} " else "  ");
-                try style.writeHighlighted(w, p.label, filter, if (is_sel) bold else sel, if (is_sel) sel else "", 12);
+                const width: usize = if (p.target.instance_id == 0) 12 else 28;
+                try style.writeHighlighted(w, p.label, filter, if (is_sel) bold else sel, if (is_sel) sel else "", width);
                 if (!is_sel) try w.writeAll(dim);
                 try w.print(" {d:.2} .. {d:.2}", .{ p.range[0], p.range[1] });
                 try w.writeAll(rst);

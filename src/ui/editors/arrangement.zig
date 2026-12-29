@@ -1026,19 +1026,10 @@ fn editClip(app: *App) void {
         .melodic => |m| {
             const track: u16 = @intCast(app.cursor);
             if (app.session.racks.items[track].pattern_player == null) return;
-            // The load clobbers the working buffer; make it undoable.
-            // Captured before the switch so a previous clip link (if the
-            // buffer held another clip) is part of the snapshot.
-            const pre = history.captureMelodic(app, track);
-            piano.switchTo(app, track);
-            if (app.view != .piano_roll) {
-                // zig fmt: off
-                if (pre) |p| { var e = p; e.deinit(app.allocator); }
-                // zig fmt: on
-                return;
-            }
-            history.push(app, pre);
+            // switchTo positions the cursor from the working pattern's first note.
+            history.recordMelodic(app, track);
             app.session.racks.items[track].pattern_player.?.setNotes(m.notes, m.length_beats);
+            piano.switchTo(app, track);
             app.piano_clip_link = .{ .track = track, .start_tick = clip.start_tick, .layer = clip.layer };
             app.setStatus("editing clip @ bar {d} - edits land in the clip", .{app.session.project.barAtTick(clip.start_tick).bar + 1});
         },
@@ -1091,17 +1082,10 @@ fn newPhrase(app: *App) void {
         app.setStatus("no clip here - enter stamps one", .{});
         return;
     }
-    const pre = history.captureNewPhrase(app, track);
-    piano.switchTo(app, track);
-    if (app.view != .piano_roll) {
-        // zig fmt: off
-        if (pre) |p| { var e = p; e.deinit(app.allocator); }
-        // zig fmt: on
-        return;
-    }
-    history.push(app, pre);
+    history.push(app, history.captureNewPhrase(app, track));
     const pp = &app.session.racks.items[track].pattern_player.?;
     pp.setNotes(&.{}, pp.length_beats);
+    piano.switchTo(app, track);
     const tick = cursorTick(app);
     app.session.stampClipAtTick(track, tick) catch {
         app.setStatus("new phrase failed (out of memory)", .{});

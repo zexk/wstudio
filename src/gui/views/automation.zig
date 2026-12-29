@@ -48,7 +48,8 @@ fn drawCurveTitle(core: anytype, clip: *const ws.Clip) void {
     const project = &core.session.project;
     const first, const last = automation_ed.clipBars(project, clip);
     const name = if (core.automation_track < project.tracks.items.len) project.tracks.items[core.automation_track].name else "?";
-    const target = automation_ed.focusLabel(core, core.automation_focus);
+    var target_buf: [320]u8 = undefined;
+    const target = automation_ed.focusLabel(core, core.automation_focus, &target_buf);
     var buf: [32]u8 = undefined;
     const bars = if (last == first)
         std.fmt.bufPrint(&buf, " / {d} / ", .{first}) catch unreachable
@@ -154,13 +155,13 @@ fn drawTargetStrip(app: anytype, clip: *ws.Clip) void {
         zgui.endChild();
     }
     zgui.sameLine(.{ .spacing = style.space_sm });
-    const disabled = automation_ed.instrumentAutomatableParams(&app.core).len == 0;
+    const disabled = !automation_ed.hasPickerParams(&app.core);
     zgui.beginDisabled(.{ .disabled = disabled });
     if (widgets.iconButton(icons.plus ++ "##automation-param", if (disabled) "" else "Add automation parameter  p"))
         app.core.handleKey(.{ .char = 'p' }, std.Io.Timestamp.now(app.core.io, .awake).nanoseconds);
     zgui.endDisabled();
     if (disabled and zgui.isItemHovered(.{ .allow_when_disabled = true, .for_tooltip = true }) and zgui.beginTooltip()) {
-        zgui.textUnformatted("No automatable instrument parameters on this track");
+        zgui.textUnformatted("No automatable parameters on this track");
         zgui.endTooltip();
     }
 }
@@ -182,7 +183,8 @@ fn drawTargetButton(app: anytype, target: automation_ed.SynthParamTarget, index:
     if (index > 0) zgui.sameLine(.{ .spacing = style.space_xs });
     zgui.pushIntId(@intCast(index));
     defer zgui.popId();
-    const text = automation_ed.targetLabel(&app.core, target);
+    var target_buf: [320]u8 = undefined;
+    const text = automation_ed.targetLabel(&app.core, target, &target_buf);
     const viewport = zgui.getWindowWidth();
     const padding = 2 * zgui.getStyle().frame_padding[0];
     const width = @min(viewport, zgui.calcTextSize(text, .{})[0] + padding);
@@ -539,10 +541,9 @@ fn paramHeader(width: f32, name: []const u8, matches: usize, filter: []const u8)
 }
 
 pub fn drawParamPicker(app: anytype) void {
-    const params = automation_ed.instrumentAutomatableParams(&app.core);
-    var buf: [automation_ed.max_param_display_rows]automation_ed.ParamDisplayRow = undefined;
+    const params = app.core.automation_picker.params;
     const filter = automation_ed.activeParamFilter(&app.core);
-    const rows = automation_ed.buildParamDisplayRows(params, filter, &buf);
+    const rows = automation_ed.paramDisplayRows(&app.core);
     const width = picker.overlayWidth();
     const clip = automation_ed.currentClip(&app.core);
     var match_count: usize = 0;
@@ -577,7 +578,7 @@ pub fn drawParamPicker(app: anytype) void {
             // Same dot the TUI puts on params the clip already automates -
             // without it there's no telling which rows would add a lane and
             // which would only jump to one.
-            const has_lane = if (clip) |c| c.automation.findSynthParam(0, p.id) != null else false;
+            const has_lane = if (clip) |c| c.automation.findSynthParam(p.target.instance_id, p.target.param_id) != null else false;
             const y = origin[1] + (36 - zgui.getTextLineHeight()) / 2;
             if (has_lane) draw_list.addText(.{ origin[0] + 12, y }, color(theme.modulation), "\u{2022}", .{});
             var range_buf: [48]u8 = undefined;
@@ -609,12 +610,12 @@ fn compactParamRange(buf: []u8, label: []const u8, range: [2]f32) []const u8 {
     if (range[0] >= 0 and range[1] <= 1) {
         return std.fmt.bufPrint(buf, "{d:.0} .. {d:.0}%", .{ range[0] * 100, range[1] * 100 }) catch "";
     }
-    const unit: []const u8 = if (containsAny(label, &.{ "FREQ", "CUTOFF", "XOVER", "SHIFT" }))
-        " Hz"
+    const unit: []const u8 = if (containsAny(label, &.{ "DETUNE", "PITCH / fine" }))
+        " ct"
     else if (containsAny(label, &.{ "SEMI", "PITCH" }))
         " st"
-    else if (containsAny(label, &.{"DETUNE"}))
-        " ct"
+    else if (containsAny(label, &.{ "FREQ", "CUTOFF", "XOVER", "SHIFT" }))
+        " Hz"
     else if (containsAny(label, &.{ "THRESH", "MAKEUP", "EQ LO GAIN", "EQ MID GAIN", "EQ HI GAIN", "GAIN IN", "GAIN OUT" }))
         " dB"
     else
@@ -665,6 +666,13 @@ test "beat grid bounds the longest automation clip in a narrow pane" {
 test "beat grid bounds work for long clips" {
     try std.testing.expectEqual([2]u32{ 1, 2 }, beatGridStrides(16, 800));
     try std.testing.expectEqual([2]u32{ 4000, 60_000 }, beatGridStrides(1_000_000, 1000));
+}
+
+test "automation picker shows pitch shifter ranges in semitones and cents" {
+    var buf: [48]u8 = undefined;
+    try std.testing.expectEqualStrings("-24.00 .. 24.00 st", compactParamRange(&buf, "FX 2 PITCH / shift", .{ -24, 24 }));
+    try std.testing.expectEqualStrings("-100.00 .. 100.00 ct", compactParamRange(&buf, "FX 2 PITCH / fine", .{ -100, 100 }));
+    try std.testing.expectEqualStrings("-2000.00 .. 2000.00 Hz", compactParamRange(&buf, "FX 3 FREQ SHIFT / shift", .{ -2000, 2000 }));
 }
 
 test "compactParamRange labels the unit the param's name implies" {

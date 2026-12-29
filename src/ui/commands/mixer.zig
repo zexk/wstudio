@@ -830,7 +830,7 @@ pub fn cmdMeterPoint(app: *App, args: []const u8) void {
 fn badTrackToken(app: *App, command: []const u8, token: []const u8) void {
     if (parseFiniteFloat(f32, token)) |_| {
         const track_1 = if (cursorTrackIdx(app)) |i| i + 1 else 1;
-        app.setStatus("{s}: the track comes first when setting a value - :{s} {d} {s}", .{ command, command, track_1, token });
+        app.setStatus("{s}: put the track (1–{d}) before the value - :{s} {d} {s}", .{ command, app.session.project.tracks.items.len, command, track_1, token });
     } else |_| {
         app.setStatus("{s}: bad track number '{s}'", .{ command, token });
     }
@@ -850,6 +850,8 @@ pub fn cmdGain(app: *App, args: []const u8) void {
         const track_1 = std.fmt.parseInt(usize, track_str, 10) catch
             return badTrackToken(app, "gain", track_str);
         if (track_1 == 0 or track_1 > app.session.project.tracks.items.len) {
+            // A lone integer can still be a gain up to +12 dB.
+            if (it.rest().len == 0 and track_1 <= 12) return badTrackToken(app, "gain", track_str);
             app.setStatus("gain: track must be 1–{d}", .{app.session.project.tracks.items.len});
             return;
         }
@@ -884,6 +886,7 @@ pub fn cmdPan(app: *App, args: []const u8) void {
         const track_1 = std.fmt.parseInt(usize, track_str, 10) catch
             return badTrackToken(app, "pan", track_str);
         if (track_1 == 0 or track_1 > app.session.project.tracks.items.len) {
+            if (it.rest().len == 0 and track_1 == 0) return badTrackToken(app, "pan", track_str);
             app.setStatus("pan: track must be 1–{d}", .{app.session.project.tracks.items.len});
             return;
         }

@@ -775,8 +775,7 @@ pub fn focusedUnit(app: *App, fx: *const Fx) ?*FxUnit {
 }
 
 /// `A`: add (or jump to) an automation lane for the focused unit's focused
-/// param (`app.fx_param`) - see `automation_ed.addFxParamLane`'s doc comment
-/// for why this is a separate entry point from the instrument param picker.
+/// param (`app.fx_param`) on the last selected clip.
 /// Master/group chains have no clip to attach a lane to, so this only fires
 /// for a track's own chain; sidechain rows aren't automatable.
 fn addFocusedFxParamLane(app: *App, target: EqTarget) void {

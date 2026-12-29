@@ -513,7 +513,7 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.key("",             "  transport is stopped set it for you: arrangement = song, tracks (or a");
     t.key("",             "  pattern editor from tracks) = pattern; playback is never interrupted)");
     t.key("zg / zG",       "finer / coarser snap (1/4 to 1/128). Existing notes keep their timing");
-    t.key("a",            "open gain/pan automation editor for the clip at cursor");
+    t.key("a",            "open automation for the clip at cursor (gain, pan, instrument and track effects)");
     t.key("/",            "fuzzy-search lane (track) names, n / N repeat forward / backward");
     t.key("{ / }",        "jump to previous / next named section");
     t.key("s",            "select current named section across every lane");
@@ -535,8 +535,9 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.key("dd / yy",      "clear / yank the whole curve");
     t.key("v / V",        "visual mode: select a step range on the current curve - y/d/p (both keys are equivalent)");
     t.key(".",            "repeat the last nudge or visual range delete/paste");
-    t.key("tab",          "cycle gain -> pan -> instrument params already on this clip -> gain");
-    t.key("p",            "choose a parameter for the instrument, pad or slice");
+    t.key("tab",          "cycle gain -> pan -> instrument and effect lanes on this clip -> gain");
+    t.key("p",            "choose an instrument, pad, slice or track effect parameter");
+    t.key("",             "  /fx lists track effects by slot. Try /filter cutoff, then enter twice");
     t.key("P",            "paste the yanked range at the cursor. A count repeats it. Visual p also pastes");
     t.key("",             "  the curve runs across clips: in / out in the status row are this clip's edge levels");
     t.key("",             "  on one track, 'a' on another clip reopens the last parameter");
