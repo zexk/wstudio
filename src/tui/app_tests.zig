@@ -3222,6 +3222,7 @@ test ":bounce-stems renders across ticks, blocks edits and cancels cleanly" {
     try backend.start(threaded.io());
     defer backend.stop();
     try app.session.setInstrument(0, .poly_synth);
+    try app.session.project.renameTrack(0, "Long lead " ++ "layer " ** 12);
     _ = try app.session.addTrack("two");
     try app.session.setInstrument(1, .poly_synth);
     app.session.project.tracks.items[1].soloed = true;
@@ -3257,9 +3258,16 @@ test ":bounce-stems renders across ticks, blocks edits and cancels cleanly" {
     // Long enough that one tick can't finish it; esc drops the partial file.
     app.bounce_tail_seconds = 60 * 60;
     try tmp.dir.deleteFile(threaded.io(), name);
+    app.view = .arrangement;
     commands.run(&app, cmd);
     app.tick(0);
     try std.testing.expect(app.stem_job != null);
+    var frame: [64 * 1024]u8 = undefined;
+    var w = std.Io.Writer.fixed(&frame);
+    try tui_mod.draw(&app, &w, .{ .cols = 80, .rows = 24 });
+    const footer = w.buffered()[(std.mem.lastIndexOfScalar(u8, w.buffered(), '\n') orelse return error.MissingFooter) + 1 ..];
+    for ([_][]const u8{ "1/2", "%", "esc cancels", "Long lead" }) |part|
+        try std.testing.expect(std.mem.indexOf(u8, footer, part) != null);
     app.handleKey(.escape, 0);
     try std.testing.expect(app.stem_job == null);
     try std.testing.expect(!app.session.engine.bounce_active.load(.acquire));

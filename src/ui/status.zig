@@ -47,6 +47,19 @@ fn writeStatus(w: *std.Io.Writer, app: anytype) !void {
     try w.writeAll(app.status_buf[0..app.status_len]);
 }
 
+/// Editing is parked during a stem render. Keep progress and the cancel key
+/// ahead of the track name so even a narrow footer can show both.
+pub fn drawStemStatus(app: anytype, w: *std.Io.Writer) !void {
+    try writeModeBadge(w, app);
+    const job = &app.stem_job.?;
+    const done = job.rendered + job.failed;
+    const render = job.render orelse return w.print("  bounce-stems: {d}/{d}  esc cancels", .{ done, job.total });
+    const name = app.session.project.tracks.items[job.track - 1].name;
+    try w.print("  bounce-stems: {d}/{d}  {d:.0}%  esc cancels  {s}", .{
+        done + 1, job.total, render.progress() * 100, format.completeUtf8Prefix(name[0..@min(name.len, 256)]),
+    });
+}
+
 /// Return a const pointer to pad `idx`'s underlying Pad, or a placeholder if
 /// the pad is out of range or not yet materialized (lazy-alloc pads).
 fn padOf(dm: anytype, idx: u8) *const ws.dsp.Pad {

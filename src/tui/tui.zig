@@ -271,7 +271,7 @@ pub fn draw(self: *App, w: *std.Io.Writer, size: terminal_mod.Size) !void {
     if (self.macro_recording) |reg| {
         try status_right_w.print(style.red ++ style.bold ++ "{s}rec @{c}" ++ style.rst ++ "  ", .{ icons.iconOr(icons.record ++ " ", ""), 'a' + reg });
     }
-    switch (self.view) {
+    if (self.stem_job != null) try status.drawStemStatus(self, &status_w) else switch (self.view) {
         .tracks          => try status.drawTracksStatus(self, &status_w, &status_right_w),
         .audio_editor    => try status.drawAudioStatus(self, &status_w, &status_right_w),
         .drum_grid       => try status.drawDrumStatus(self, &status_w, &status_right_w),
