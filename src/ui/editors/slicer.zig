@@ -23,8 +23,7 @@ const step_grid = @import("step_grid.zig");
 /// Left gutter before the step columns (matches views/drum.zig's shape).
 pub const gutter: usize = 10;
 
-/// View-content row the slice rows start on: title(1) + bar ruler(1). The
-/// slice waveform itself lives in the slice panel ('e'), not over the grid.
+/// The title and bar ruler precede the slice rows. The overview goes below.
 pub const grid_top: usize = 2;
 
 /// Rows the bank window occupies - a fixed 8-slice page, padded when the

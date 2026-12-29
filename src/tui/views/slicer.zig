@@ -1,13 +1,11 @@
-//! Slicer-grid view + its status bar: the slice step grid, one row per chop.
-//! The clip's waveform (boundaries, cursor region) is drawn by the slice
-//! panel instead - views/sampler.zig, on 'e'. The input half lives in
-//! editors/slicer.zig.
+//! Slice step grid with a source overview below the visible bank.
 
 const std = @import("std");
 const ws = @import("wstudio");
 const Slicer = ws.dsp.Slicer;
 const engine_mod = ws.engine;
 const style = @import("../style.zig");
+const sampler = @import("sampler.zig");
 const icons = @import("../../ui/icons.zig");
 
 const rst = style.rst;
@@ -121,8 +119,7 @@ pub fn drawSlicerGrid(app: anytype, w: *std.Io.Writer, rows: usize, cols: usize,
             try w.writeAll(dim ++ "  :load [file.wav] loads a clip" ++ rst);
         try endLine(w);
         written += 2;
-        for (written..@max(written, rows -| 4)) |_| try endLine(w);
-        return;
+        return sampler.drawSliceOverview(app, w, cols, rows -| 4 -| written);
     }
 
     // Bar ruler, aligned to the beat separators like the piano roll header.
@@ -176,5 +173,5 @@ pub fn drawSlicerGrid(app: anytype, w: *std.Io.Writer, rows: usize, cols: usize,
         written += 1;
     }
 
-    for (written..@max(written, rows -| 4)) |_| try endLine(w);
+    try sampler.drawSliceOverview(app, w, cols, rows -| 4 -| written);
 }

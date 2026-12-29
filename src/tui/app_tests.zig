@@ -2573,8 +2573,11 @@ test "slicer grid rows start where the mouse hit-test looks for them" {
     try @import("views/slicer.zig").drawSlicerGrid(&app, &w, 40, 100, app.session.engine.uiSnapshot());
     const frame = w.buffered();
 
-    // The clip's waveform belongs to the slice panel now, not over the grid.
-    try std.testing.expect(std.mem.indexOf(u8, frame, "\u{2588}") == null);
+    const last_slice = std.mem.indexOf(u8, frame, "Slice 8") orelse return error.MissingSlice;
+    const overview = std.mem.indexOf(u8, frame, "\u{2588}") orelse return error.MissingWaveform;
+    try std.testing.expect(overview > last_slice);
+    try std.testing.expect(std.mem.indexOf(u8, frame[last_slice..overview], "SLICE MAP 1/1") != null);
+    try std.testing.expectEqual(36, std.mem.count(u8, frame, "\n"));
 
     // Title, bar ruler, then Slice 1 - handleMouse maps a click row back to
     // a slice with that same offset (`slicer_ed.grid_top`), so a drift here
@@ -2585,6 +2588,12 @@ test "slicer grid rows start where the mouse hit-test looks for them" {
         if (std.mem.indexOf(u8, line, "Slice 1") != null) break;
     }
     try std.testing.expectEqual(slicer_ed.grid_top, row);
+
+    w = std.Io.Writer.fixed(&buf);
+    try @import("views/slicer.zig").drawSlicerGrid(&app, &w, 14, 80, app.session.engine.uiSnapshot());
+    try std.testing.expectEqual(10, std.mem.count(u8, w.buffered(), "\n"));
+    try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "Slice 8") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "\u{2588}") == null);
 }
 
 test "slicer grid: clicks below the visible bank leave later slices alone" {

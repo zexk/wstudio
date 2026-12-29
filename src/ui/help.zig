@@ -296,8 +296,8 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.key(".",            "repeat last visual-mode range delete/paste at the cursor");
 
     t.taggedSection(.slicer_grid, "SLICER");
-    t.key("",             "chop one loaded sample into slices, step-sequence the chops; each row");
-    t.key("",             "  names its region - e opens the slice panel and its waveform");
+    t.key("",             "sequence one slice per row. Taller grids show the waveform");
+    t.key("",             "  with the current slice highlighted. e opens its panel");
     t.key(":load",        "[file.wav]  load a WAV as the shared clip (opens the file browser with no path)");
     t.key(":chop",        "[1-9] [ms]  chop at detected transients (sensitivity, default 5 - higher finds more)");
     t.key("",             "  ms keeps cuts at least that far apart: 5 150 gives a strummed chord one slice");

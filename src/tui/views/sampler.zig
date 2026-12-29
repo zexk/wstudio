@@ -136,7 +136,7 @@ pub fn drawSamplerEditor(
     // readability.
     const wave_rows = sampler_ed.waveRows(app, rows);
     if (wave_rows >= 2) {
-        try drawWaveformPad(w, pad, app.session.project.sample_rate, cols, wave_rows);
+        try drawWaveformPad(w, pad, app.session.project.sample_rate, cols, wave_rows, .editor);
         written += wave_rows;
     }
 
@@ -266,6 +266,20 @@ fn drawDrumBank(app: anytype, w: *std.Io.Writer, selected: u8, cols: usize) !voi
     }
 }
 
+/// Use only spare rows so the grid keeps its full bank and mouse coordinates.
+pub fn drawSliceOverview(app: anytype, w: *std.Io.Writer, cols: usize, spare: usize) !void {
+    const sl = app.slicerInst();
+    const map_rows: usize = if (sl.slice_count > 0) 3 else 0;
+    var written: usize = 0;
+    if (sl.hasAudio() and spare >= map_rows + 3) {
+        if (map_rows != 0) try drawSliceMap(app, w, cols);
+        const height = @min(spare - map_rows, sampler_ed.wave_max_rows);
+        try drawWaveformPad(w, sliceOf(app), sl.sample_rate, cols -| 2, height, .overview);
+        written = map_rows + height;
+    }
+    for (written..spare) |_| try endLine(w);
+}
+
 fn drawSliceMap(app: anytype, w: *std.Io.Writer, cols: usize) !void {
     const sl = app.slicerInst();
     const width = @min(cols -| 4, wave_max_w);
@@ -338,6 +352,7 @@ fn drawWaveformPad(
     sample_rate: u32,
     cols: usize,
     wave_rows: usize,
+    comptime mode: enum { editor, overview },
 ) !void {
     const gutter = 2;
     const width = @min(cols -| gutter, wave_max_w);
@@ -350,17 +365,17 @@ fn drawWaveformPad(
         return;
     }
 
-    // Per-column peak amplitude over the column's sample bucket, with the
-    // region drawn on the timeline it actually plays on (pitch compresses,
-    // stretch expands - see ui/waveform.zig).
-    const scale = waveform.timeScale(pad.pitch_semitones, pad.stretch_ratio);
     var amp: [wave_max_w]f32 = undefined;
-    waveform.peakBucketsWarped(pad.samples, amp[0..width], pad.start_norm, pad.end_norm, scale);
-    // Tint each in-region column by its frequency content, the way a DJ
-    // waveform does: bass reads at a glance, so a kick and a hat are
-    // distinguishable without zooming in on their shapes.
     var bands: [wave_max_w]waveform.Band = undefined;
-    waveform.bandBuckets(pad.samples, bands[0..width], sample_rate, pad.start_norm, pad.end_norm, scale);
+    const scale = if (mode == .overview) 1.0 else waveform.timeScale(pad.pitch_semitones, pad.stretch_ratio);
+    if (mode == .overview) {
+        // Keep the entire source aligned with the cut map, even on a pitched slice.
+        waveform.peakBucketsSampled(pad.samples, amp[0..width], 64);
+        @memset(bands[0..width], .mid);
+    } else {
+        waveform.peakBucketsWarped(pad.samples, amp[0..width], pad.start_norm, pad.end_norm, scale);
+        waveform.bandBuckets(pad.samples, bands[0..width], sample_rate, pad.start_norm, pad.end_norm, scale);
+    }
     var peak: f32 = 1e-6;
     for (amp[0..width]) |a| peak = @max(peak, a);
     // Normalise to the loudest column so quiet samples are still visible.
