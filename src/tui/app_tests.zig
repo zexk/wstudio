@@ -9345,6 +9345,23 @@ test "J/K track swap remaps an undo entry to follow the moved track" {
     try std.testing.expect(std.meta.eql(before, dm.variantData(dm.variant).midi[0][0]));
 }
 
+test "duplicate track reports a crashed plugin and leaves the original alone" {
+    if (!ws.plugin_host.bridge.sandboxActive()) return error.SkipZigTest;
+    const plugin_path = std.c.getenv("WSTUDIO_TEST_CLAP") orelse return error.SkipZigTest;
+    var app = try testApp();
+    defer app.deinit();
+    try app.session.setClapInstrument(0, std.mem.span(plugin_path), "studio.wstudio.test.instrument");
+    const bridge = app.session.racks.items[0].instrument.clap.impl.bridged;
+    bridge.dead.store(true, .release);
+    defer bridge.dead.store(false, .release);
+
+    app.doTrackDup(0);
+    try std.testing.expectEqual(3, app.session.racks.items.len);
+    try std.testing.expect(!app.dirty);
+    try std.testing.expectEqual(0, app.history.undo_stack.items.len);
+    try std.testing.expectEqualStrings("cannot duplicate track: plugin crashed", app.status_buf[0..app.status_len]);
+}
+
 test "Y duplicates the selected track and jumps the cursor to the copy" {
     var app = try testApp();
     defer app.deinit();

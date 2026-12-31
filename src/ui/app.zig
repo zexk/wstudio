@@ -4999,12 +4999,11 @@ pub const App = struct {
     /// appearing out of nowhere, so it takes the same `track_delete` undo
     /// entry `doTrackAddKind` pushes for `a`.
     pub fn doTrackDup(self: *App, track_idx: usize) void {
-        const idx = self.session.duplicateTrack(track_idx) catch |err| {
-            if (err == error.TrackLimitReached)
-                self.setStatus("track limit reached", .{})
-            else
-                self.setStatus("out of memory", .{});
-            return;
+        const idx = self.session.duplicateTrack(track_idx) catch |err| switch (err) {
+            error.TrackLimitReached => return self.setStatus("track limit reached", .{}),
+            error.OutOfMemory => return self.setStatus("out of memory", .{}),
+            error.PluginCrashed => return self.setStatus("cannot duplicate track: plugin crashed", .{}),
+            else => return self.setStatus("cannot duplicate track: {s}", .{@errorName(err)}),
         };
         history.push(self, .{ .track_delete = @intCast(idx) });
         self.cursor = idx;
