@@ -179,7 +179,7 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
                 step_grid.drawNote(dm, @intCast(pad.*), step.*, app.drum_grid.ticks(), DrumMachine.vel_full);
             if (dm.stepActive(@intCast(pad.*), step.*)) {
                 app.drum_stamp = true;
-                app.setStatus("stamping - hold: h/l length, j/k velocity; release/esc drops", .{});
+                app.setStatus("release/esc finish  h/l length  j/k velocity", .{});
             }
             return true;
         },
@@ -231,7 +231,7 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
                         .note = @intCast(pad.*),
                         .velocity = app.default_velocity,
                     } });
-                    app.setStatus("preview: pad {d}", .{pad.* + 1});
+                    app.setStatus("preview: pad {d} {s}", .{ pad.* + 1, app.drumMachine().padName(@intCast(pad.*)) });
                 },
                 // Resizing by bars keeps the duration independent of grid zoom.
                 // Trailing notes past a shrink are dropped (see setStepCount's doc).

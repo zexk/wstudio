@@ -466,6 +466,7 @@ pub fn drawPianoRollStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Write
     try right.print(bcyn ++ "{s}" ++ rst ++ "  ", .{app.pianoGridLabel()});
     try writeViewBadge(right, "PIANO", app.modal.mode);
     if (app.modal.mode == .insert) return writeInsertStatus(app, w);
+    if (app.piano_stamp and app.status_len > 0) return writeStatus(w, app);
     try w.writeAll(dim ++ "  " ++ rst);
     try w.print("{s}", .{label});
     try w.writeAll(dim ++ "  pos " ++ rst);
@@ -652,6 +653,17 @@ pub fn drawArrangementStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Wri
         bar_pos.bar + 1,
         (cursor_tick - bar_pos.start_tick) / ws.time_grid.ticks_per_beat + 1,
     });
+    try writeStatus(w, app);
+    const lane_at_cursor = app.session.arrangement.lane(app.cursor);
+    if (lane_at_cursor) |lane| {
+        if (lane.clips.items.len == 0 and app.cursor < app.session.racks.items.len) {
+            try w.writeAll(switch (app.session.racks.items[app.cursor].instrument) {
+                .audio => "  i import audio",
+                .empty => "  tab tracks  enter instrument",
+                else => "  enter place pattern",
+            });
+        }
+    }
     try w.writeAll(dim ++ "  track " ++ rst);
     const p = &app.session.project;
     try w.print("{d}/{d}", .{ app.cursor + 1, p.tracks.items.len });
@@ -683,7 +695,7 @@ pub fn drawArrangementStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Wri
         }
     }
 
-    if (app.session.arrangement.lane(app.cursor)) |lane| {
+    if (lane_at_cursor) |lane| {
         if (lane.clipAt(cursor_tick)) |clip| {
             // Bars, like the ruler this row sits under - the span used to
             // print as raw ticks, which is an internal unit.
@@ -706,8 +718,6 @@ pub fn drawArrangementStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Wri
             try w.writeAll(dim ++ "  e " ++ rst ++ "new phrase here");
         }
     }
-
-    try writeStatus(w, app);
 }
 
 pub fn drawFileBrowserStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Writer) !void {

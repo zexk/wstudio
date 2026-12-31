@@ -143,7 +143,7 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
     if (app.arr_stamp) {
         switch (key) {
             // zig fmt: off
-            .escape, .enter, .enter_release => { dropStamp(app); app.setStatus("clip placed", .{}); return true; },
+            .escape, .enter, .enter_release => { dropStamp(app); app.setStatus("clip placed  0 start  j/k lane", .{}); return true; },
             .char => |c| switch (c) {
                 'h' => { resizeClip(app, -app.takeCount()); return true; },
                 'l' => { resizeClip(app, app.takeCount()); return true; },
@@ -999,10 +999,10 @@ fn stampClip(app: *App) void {
     if (app.session.arrangement.lane(app.cursor)) |lane| {
         if (lane.clipAt(cursor_tick)) |clip| {
             switch (clip.content) {
-                .drum => |d| app.setStatus("stamped {d}-bar clip (pat {c}) - hold: h/l length; release/esc drops", .{
+                .drum => |d| app.setStatus("release/esc finish  h/l length  {d}-bar clip (pat {c})", .{
                     barsSpanned(&app.session.project, clip.start_tick, clip.length_ticks), DrumMachine.variantLetter(d.variant),
                 }),
-                .melodic => app.setStatus("stamped {d}-bar clip - hold: h/l length; release/esc drops", .{
+                .melodic => app.setStatus("release/esc finish  h/l length  {d}-bar clip", .{
                     barsSpanned(&app.session.project, clip.start_tick, clip.length_ticks),
                 }),
                 .audio => app.setStatus("stamped audio region", .{}),

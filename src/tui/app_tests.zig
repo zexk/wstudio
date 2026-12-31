@@ -6603,6 +6603,29 @@ test "a linked piano roll names the clip's bar, not its tick" {
     try std.testing.expect(std.mem.indexOf(u8, footerText(&app, status_view.drawPianoRollStatus), "clip@bar 3") != null);
 }
 
+test "stamp help shows how to finish Enter and align the next lane" {
+    var app = try testApp();
+    defer app.deinit();
+    typeKeys(&app, "p");
+    app.handleKey(.enter, 0);
+    try std.testing.expect(app.piano_stamp);
+    const roll = footerText(&app, status_view.drawPianoRollStatus);
+    try std.testing.expect((std.mem.indexOf(u8, roll, "esc") orelse return error.MissingHint) < 55);
+    app.handleKey(.escape, 0);
+    app.handleKey(.escape, 0);
+    app.handleKey(.tab, 0);
+    try std.testing.expect(std.mem.indexOf(u8, footerText(&app, status_view.drawArrangementStatus), "enter place") != null);
+    app.handleKey(.enter, 0);
+    try std.testing.expect(app.arr_stamp);
+    const arrangement = footerText(&app, status_view.drawArrangementStatus);
+    try std.testing.expect((std.mem.indexOf(u8, arrangement, "esc") orelse return error.MissingHint) < 55);
+    app.handleKey(.escape, 0);
+    try std.testing.expect(app.arr_cursor_bar > 0);
+    try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], "0 start") != null);
+    typeKeys(&app, "0");
+    try std.testing.expectEqual(0, app.arr_cursor_bar);
+}
+
 test "arrangement status names the lane and what e does on an empty bar" {
     var app = try testApp();
     defer app.deinit();
