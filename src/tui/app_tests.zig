@@ -15945,6 +15945,29 @@ test "sample bank undo and redo restore acoustic commands and picker choices" {
     }
 }
 
+test "acoustic preset audition sounds outside the cursor's register" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try redirectHome(&tmp);
+    var app = try App.init(std.testing.allocator, std.testing.io);
+    defer app.deinit();
+    try app.session.setInstrument(0, .acoustic);
+    preset_ed.open(&app, .acoustic, 0);
+    for ([_]ws.dsp.builtin_library.Id{ .finger_bass, .recorder, .ukulele }, [_]u7{ 60, 60, 54 }) |id, pitch| {
+        app.piano_cursor_pitch = pitch;
+        app.preset_picker_cursor = @intFromEnum(id);
+        app.handleKey(.{ .char = 'a' }, 0);
+        try std.testing.expectEqual(pitch, app.piano_cursor_pitch);
+        var peak: f32 = 0;
+        for (0..20) |_| {
+            var block: [512]f32 = undefined;
+            app.session.engine.process(&block);
+            for (block) |sample| peak = @max(peak, @abs(sample));
+        }
+        try std.testing.expect(peak > 0.001);
+    }
+}
+
 test "f on an acoustic track lists the bundled library" {
     var app = try testApp();
     defer app.deinit();

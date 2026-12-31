@@ -256,6 +256,26 @@ pub const SoundfontPlayer = struct {
         return .{ .lo = lo, .hi = hi, .region_count = regions.len };
     }
 
+    /// The cursor may sit outside a bank or in a gap between its regions.
+    pub fn auditionPitch(self: *const SoundfontPlayer, pitch: u7, vel: f32) u7 {
+        const font = self.font orelse return pitch;
+        if (self.preset_index >= font.presets.len) return pitch;
+        const midi: u8 = @intFromFloat(std.math.clamp(vel, 0.0, 1.0) * 127.0);
+        var nearest = pitch;
+        var distance: u16 = 128;
+        for (font.presets[self.preset_index].regions) |r| {
+            if (r.key_lo > 127 or midi < r.vel_lo or midi > r.vel_hi or r.velocity.gain(midi, vel) <= 0) continue;
+            const key = std.math.clamp(@as(u8, pitch), r.key_lo, r.key_hi);
+            if (key == pitch) return pitch;
+            const delta = @abs(@as(i16, key) - pitch);
+            if (delta < distance) {
+                nearest = @intCast(key);
+                distance = delta;
+            }
+        }
+        return nearest;
+    }
+
     /// Select a preset by its index into `font.presets` directly - the
     /// picker UI's counterpart to `adjustParam`'s id-3 nudge. Clamped, no-op
     /// while nothing is loaded.
