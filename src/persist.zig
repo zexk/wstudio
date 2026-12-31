@@ -95,6 +95,8 @@ pub const clipToSnap = persist_save.clipToSnap;
 pub const synthToSnap = persist_save.synthToSnap;
 pub const applySnapToDevice = persist_load.applySnapToDevice;
 pub const load = persist_load.load;
+pub const LoadDetails = persist_load.LoadDetails;
+pub const loadWithDetails = persist_load.loadWithDetails;
 pub const loadBytes = persist_load.loadBytes;
 pub const isProjectFile = persist_load.isProjectFile;
 pub const convert = @import("persist/convert.zig");
@@ -3478,7 +3480,9 @@ test "a file from another format version is refused, not half-read" {
     snap.version = file_version + 1;
     try writeSnapshotFile(wsj_path, snap);
 
-    try testing.expectError(error.UnsupportedVersion, load(testing.allocator, testing.io, wsj_path));
+    var details: LoadDetails = .{};
+    try testing.expectError(error.UnsupportedVersion, loadWithDetails(testing.allocator, testing.io, wsj_path, &details));
+    try testing.expectEqual(snap.version, details.version);
 }
 
 test "buildSession: a zero meter denominator is refused and a stray tuning root falls back to C" {

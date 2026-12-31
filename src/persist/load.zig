@@ -132,19 +132,33 @@ pub fn applySnapToDevice(device: anytype, snap: anytype) void {
 /// Must be called before the audio backend starts (the backend captures
 /// the engine pointer at init; swapping mid-session is unsafe in v1).
 pub fn load(allocator: std.mem.Allocator, io: std.Io, path: []const u8) !Session {
+    return loadWithDetails(allocator, io, path, null);
+}
+
+pub const LoadDetails = struct {
+    version: u32 = 0,
+};
+
+/// Report the file's own format even if the rest of the snapshot cannot be read.
+pub fn loadWithDetails(allocator: std.mem.Allocator, io: std.Io, path: []const u8, details: ?*LoadDetails) !Session {
     const data = try std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(max_project_bytes));
     defer allocator.free(data);
 
-    return loadBytes(allocator, io, data);
+    return loadBundle(allocator, io, data, details);
 }
 
 /// Parse a complete in-memory .wsj bundle. Freeze uses this to restore a rack
 /// without keeping its instrument or plugin objects alive while frozen.
 pub fn loadBytes(allocator: std.mem.Allocator, io: std.Io, data: []const u8) !Session {
+    return loadBundle(allocator, io, data, null);
+}
+
+fn loadBundle(allocator: std.mem.Allocator, io: std.Io, data: []const u8, details: ?*LoadDetails) !Session {
     const snap_offset = try bundleSnapOffset(data);
     var arena: std.heap.ArenaAllocator = .init(allocator);
     defer arena.deinit();
     const snap = try persist_bin.decodeCompressed(Snapshot, arena.allocator(), data[@intCast(snap_offset)..]);
+    if (details) |result| result.version = snap.version;
     const cache: AudioCache = .{ .entries = snap.audio_cache, .file = data, .snap_offset = snap_offset };
 
     var session = try buildSession(allocator, &snap);

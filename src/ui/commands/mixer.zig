@@ -167,9 +167,10 @@ pub fn cmdBounceSlicer(app: *App, args: []const u8) void {
     const path = expandHome(&path_buf, std.mem.trim(u8, args, " "));
     if (path.len == 0) return bounceSlicer(app, &app.session, "bounce");
 
-    var source = ws.persist.load(app.allocator, app.io, path) catch |err| {
+    var details: ws.persist.LoadDetails = .{};
+    var source = ws.persist.loadWithDetails(app.allocator, app.io, path, &details) catch |err| {
         var buf: [512]u8 = undefined;
-        return app.setStatus("{s}", .{ws.project_load_error.message(&buf, path, err)});
+        return app.setStatus("{s}", .{ws.project_load_error.message(&buf, path, err, &details)});
     };
     defer source.deinit();
     bounceSlicer(app, &source, std.fs.path.stem(path));

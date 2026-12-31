@@ -387,9 +387,10 @@ test "CLI rendering warns once per unavailable bank and still loads" {
 fn loadCliProject(allocator: std.mem.Allocator, io: std.Io, path: []const u8) !ws.Session {
     var stderr_buffer: [512]u8 = undefined;
     var stderr_writer = std.Io.File.stderr().writer(io, &stderr_buffer);
-    const session = ws.persist.load(allocator, io, path) catch |err| {
+    var details: ws.persist.LoadDetails = .{};
+    const session = ws.persist.loadWithDetails(allocator, io, path, &details) catch |err| {
         stderr_writer.interface.writeAll("wstudio: ") catch {};
-        ws.project_load_error.write(&stderr_writer.interface, path, err) catch {};
+        ws.project_load_error.write(&stderr_writer.interface, path, err, &details) catch {};
         stderr_writer.interface.writeByte('\n') catch {};
         stderr_writer.interface.flush() catch {};
         return error.CliReported;
