@@ -53,13 +53,23 @@ fn writeInsertStatus(app: anytype, w: *std.Io.Writer) !void {
     if (track >= app.session.racks.items.len) return w.writeAll("  then j/k to select an instrument track");
     switch (app.session.racks.items[track].instrument) {
         .empty => return w.writeAll("  then enter to choose an instrument"),
+        .drum_machine => |*dm| {
+            for (&dm.pads) |*pad| {
+                if (pad.*) |*s| if (s.pad.samples.len != 0) break;
+            } else return w.writeAll("  then f for kits or :load for one pad");
+        },
         .audio => return w.writeAll("  then enter to edit audio or I to change instrument"),
         .sampler => |*s| if (s.pad.samples.len == 0) return w.writeAll("  then :load to choose a sample"),
         .soundfont => |*sf| if (sf.presetCount() == 0) return w.writeAll("  then :load to choose a .sf2 file"),
         .slicer => |*sl| if (sl.slice_count == 0) return w.writeAll(if (sl.hasAudio()) "  then :chop to make slices" else "  then :load to choose a sample"),
         else => {},
     }
-    try w.print("  a/q rows play  z/x octave {d}", .{app.modal.octave});
+    const drums = app.session.racks.items[track].instrument == .drum_machine;
+    if (drums and app.modal.octave == 4)
+        try w.writeAll("  d/r/t pads 1/3/5")
+    else
+        try w.writeAll("  a/q rows play");
+    try w.print("  z/x octave {d}", .{app.modal.octave});
     if (app.view != .tracks) try w.writeAll("  space rec/stop");
 }
 
@@ -174,6 +184,9 @@ pub fn drawDrumStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Writer) !v
     try writeStepTarget(app, w, app.drum_track, dm.variant);
     if (app.modal.mode == .insert) return writeInsertStatus(app, w);
     try writeStatus(w, app);
+    if (app.modal.mode == .normal and !dm.stepActive(@intCast(p), s)) {
+        try w.writeAll(if (padOf(dm, @intCast(p)).samples.len == 0) "  f kits  :load sample" else "  n hit + advance  enter toggle");
+    }
     try w.writeAll(dim ++ "  pad " ++ rst);
     try w.print("{d}/{d}", .{ p + 1, DrumMachine.max_pads });
     try w.writeAll(dim ++ "  bars " ++ rst);
@@ -579,10 +592,12 @@ pub fn drawSamplerStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Writer)
         try w.writeAll(app.status_buf[0..app.status_len]);
     } else if (is_slice and app.slicerInst().slice_count == 0) {
         try w.writeAll(dim ++ "  enter grid  :chop  :slice <n>" ++ rst);
+    } else if (is_drum and pad.samples.len == 0) {
+        try w.writeAll(dim ++ "  enter load  p steps  esc back" ++ rst);
     } else if (pad.samples.len == 0) {
         try w.writeAll(dim ++ "  enter load  e/esc back" ++ rst);
     } else if (is_drum or is_slice) {
-        try w.writeAll(dim ++ "  j/k param  h/l adjust  []/J/K select  a hear  p steps" ++ rst);
+        try w.writeAll(dim ++ "  p steps  a hear  j/k param  h/l adjust  []/J/K select" ++ rst);
     } else {
         try w.writeAll(dim ++ "  j/k param  h/l adjust  a hear  p piano" ++ rst);
     }

@@ -4135,12 +4135,14 @@ pub const App = struct {
                 const track_idx = self.currentTrack();
                 if (track_idx >= self.session.racks.items.len) return;
                 switch (self.session.racks.items[track_idx].instrument) {
-                    .drum_machine => {
+                    .drum_machine => |*dm| {
+                        const pad: u7 = @intCast(n.pitch % DrumMachine.max_pads);
                         _ = self.session.engine.send(.{ .note_on = .{
                             .track = track_idx,
-                            .note = @intCast(n.pitch % DrumMachine.max_pads),
+                            .note = pad,
                             .velocity = 0.9,
                         } });
+                        self.setStatus("pad {d} {s}", .{ pad + 1, dm.padName(pad) });
                         if (self.view == .drum_grid) drum_ed.recordNote(self, n.pitch, DrumMachine.vel_full);
                     },
                     .slicer => |*sl| if (sl.slice_count > 0) {

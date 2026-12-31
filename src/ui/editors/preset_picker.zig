@@ -194,7 +194,8 @@ pub fn buildDisplayRows(app: *App, buf: *[max_display_rows]DisplayRow) []Display
             for (ws.dsp.drum_kit.variants, 0..) |v, i| {
                 const e: Entry = .{
                     // zig fmt: off
-                    .name = v.name, .category = v.category, .tags = v.tags,
+                    .name = if (std.mem.eql(u8, v.name, "init")) "init (empty)" else v.name,
+                    .category = v.category, .tags = v.tags,
                     .author = factory_author, .source = .{ .kit = i },
                     // zig fmt: on
                 };
@@ -712,6 +713,8 @@ fn applyEntry(app: *App, after: enum { close, next_pad }) void {
             history.push(app, backup);
             if (pad) |idx|
                 app.setStatus("pad {d} loaded: {s}", .{ idx + 1, chosen.name })
+            else if (app.preset_picker_return == .sampler_editor)
+                app.setStatus("{s}  p steps", .{chosen.name})
             else
                 app.setStatus("drum kit: {s}", .{chosen.name});
         },

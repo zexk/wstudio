@@ -452,8 +452,43 @@ test "picker opens drum kits after inserting a drum machine" {
     try std.testing.expectEqual(AppView.preset_picker, app.view);
     try std.testing.expectEqual(preset_ed.Kind.drum, app.preset_picker_kind);
 
+    var buf: [preset_ed.max_display_rows]preset_ed.DisplayRow = undefined;
+    const rows = preset_ed.buildDisplayRows(&app, &buf);
+    try std.testing.expectEqualStrings("init (empty)", rows[0].entry.name);
     app.handleKey(.enter, 0);
     try std.testing.expectEqual(AppView.sampler_editor, app.view);
+    try std.testing.expectEqualStrings("init", app.drumMachine().kit);
+    typeKeys(&app, "p");
+    try std.testing.expect(std.mem.indexOf(u8, footerText(&app, status_view.drawDrumStatus), "f kits") != null);
+    typeKeys(&app, "ia");
+    try std.testing.expect(std.mem.indexOf(u8, footerText(&app, status_view.drawDrumStatus), "f for kits") != null);
+}
+
+test "drum kit picker leads to the step grid and audible pads" {
+    var app = try App.init(std.testing.allocator, std.Io.failing);
+    defer app.deinit();
+
+    app.handleKey(.enter, 0);
+    typeKeys(&app, "jjj");
+    app.handleKey(.enter, 0);
+    typeKeys(&app, "j");
+    app.handleKey(.enter, 0);
+    try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], "p steps") != null);
+    typeKeys(&app, "p");
+    try std.testing.expectEqual(AppView.drum_grid, app.view);
+    try std.testing.expect(std.mem.indexOf(u8, footerText(&app, status_view.drawDrumStatus), "n hit") != null);
+    typeKeys(&app, "4n");
+    try std.testing.expect(app.drumMachine().stepActive(0, 0));
+    try std.testing.expectEqual(4 * app.drum_grid.ticks(), app.drum_cursor[1]);
+
+    typeKeys(&app, "ia");
+    const silent = footerText(&app, status_view.drawDrumStatus);
+    try std.testing.expect(std.mem.indexOf(u8, silent, "pad 61 empty") != null);
+    try std.testing.expect(std.mem.indexOf(u8, silent, "d/r/t") != null);
+    typeKeys(&app, "d");
+    try std.testing.expect(std.mem.indexOf(u8, footerText(&app, status_view.drawDrumStatus), "pad 1 kick") != null);
+    typeKeys(&app, "z");
+    try std.testing.expect(std.mem.indexOf(u8, footerText(&app, status_view.drawDrumStatus), "pads 1/3/5") == null);
 }
 
 test "instrument picker / narrows instruments and enter inserts match" {
