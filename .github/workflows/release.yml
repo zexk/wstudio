@@ -152,12 +152,15 @@ jobs:
           # A dylib from nix is referenced by its absolute /nix/store path,
           # which does not exist on a user's Mac, so every non-system library
           # in the closure is copied into the bundle and each reference to it
-          # repointed at @executable_path. UNVERIFIED on a real runner: it was
-          # written on Linux, where otool/install_name_tool do not exist.
+          # repointed at @executable_path. Only dependency lines are indented.
+          # The heading can itself be a store path followed by a colon.
+          store_deps() {
+            otool -L "$@" | awk '/^[[:space:]]+\/nix\/store\// {print $1}'
+          }
           bundle_dylibs() {
             app="$1"
             mkdir -p "$app/Frameworks"
-            queue=$(otool -L "$app/MacOS/wstudio" | awk '/\/nix\/store/ {print $1}')
+            queue=$(store_deps "$app/MacOS/wstudio")
             copied=""
             while [ -n "$queue" ]; do
               next=""
@@ -168,7 +171,7 @@ jobs:
                 chmod u+w "$app/Frameworks/$base"
                 install_name_tool -id "@executable_path/../Frameworks/$base" "$app/Frameworks/$base"
                 copied="$copied $dep"
-                next="$next $(otool -L "$dep" | awk '/\/nix\/store/ {print $1}')"
+                next="$next $(store_deps "$dep")"
               done
               queue="$next"
             done
@@ -181,7 +184,11 @@ jobs:
             done
             # Nothing may still point into the store, or it works here and
             # nowhere else.
-            ! otool -L "$app/MacOS/wstudio" "$app/Frameworks"/*.dylib | grep -q /nix/store
+            remaining=$(store_deps "$app/MacOS/wstudio" "$app/Frameworks"/*.dylib)
+            if [ -n "$remaining" ]; then
+              echo "Unbundled libraries: $remaining" >&2
+              exit 1
+            fi
           }
           package() {
             version=${TAG#v}
