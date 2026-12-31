@@ -144,14 +144,33 @@ fn nextCell(raw: []const u8, i: usize) struct { len: usize, width: usize } {
 /// cost nothing, everything else costs what the terminal advances by.
 /// Shared by writeClamped (left content) and writeSplitRow (both sides).
 pub fn visibleWidth(raw: []const u8) usize {
+    return columnPrefix(raw, std.math.maxInt(usize)).cols;
+}
+
+/// Keep whole glyphs and ANSI escapes when splitting or clamping a line.
+pub fn columnPrefix(raw: []const u8, max_cols: usize) struct { bytes: usize, cols: usize } {
     var i: usize = 0;
     var col: usize = 0;
     while (i < raw.len) {
         const cell = nextCell(raw, i);
+        if (col + cell.width > max_cols) break;
         col += cell.width;
         i += cell.len;
     }
-    return col;
+    return .{ .bytes = i, .cols = col };
+}
+
+/// Scroll just far enough to show the cursor, including its whole glyph.
+pub fn promptStart(buf: []const u8, cursor: usize, cols: usize) usize {
+    const block = if (cursor < buf.len) nextCell(buf, cursor).width else 1;
+    var width = visibleWidth(buf[0..cursor]) + block;
+    var start: usize = 0;
+    while (width > cols and start < cursor) {
+        const cell = nextCell(buf, start);
+        width -= cell.width;
+        start += cell.len;
+    }
+    return start;
 }
 
 /// Write `raw` (a single line, no \r\n, may contain ANSI SGR sequences) to
@@ -167,20 +186,10 @@ pub fn writeClamped(w: *std.Io.Writer, raw: []const u8, max_cols: usize) !void {
 }
 
 fn writeClampedWidth(w: *std.Io.Writer, raw: []const u8, max_cols: usize) !usize {
-    var i: usize = 0;
-    var col: usize = 0;
-    while (i < raw.len) {
-        const cell = nextCell(raw, i);
-        // A whole codepoint at a time: stopping inside one would emit half a
-        // glyph. A wide glyph straddling the right edge is dropped entirely -
-        // half of one is a different glyph, not a narrower one.
-        if (cell.width > 0 and col + cell.width > max_cols) break;
-        try w.writeAll(raw[i..][0..cell.len]);
-        col += cell.width;
-        i += cell.len;
-    }
+    const prefix = columnPrefix(raw, max_cols);
+    try w.writeAll(raw[0..prefix.bytes]);
     try w.writeAll(rst);
-    return col;
+    return prefix.cols;
 }
 
 /// Writes `text` highlighting the bytes the `/` pattern fuzzy-matched (see

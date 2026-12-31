@@ -222,10 +222,15 @@ pub fn draw(self: *App, w: *std.Io.Writer, size: terminal_mod.Size) !void {
     // being replaced by the prompt text.
     var prompt_scratch: [1024]u8 = undefined;
     var prompt_w = std.Io.Writer.fixed(&prompt_scratch);
-    switch (self.modal.mode) {
-        .command => try cmd_mod.writePrompt(&prompt_w, self.allCmds(), self.modal.cmd_buf[0..self.modal.cmd_len], self.modal.cmd_cursor, 60),
-        .search => try cmd_mod.writeSearchPrompt(&prompt_w, self.modal.cmd_buf[0..self.modal.cmd_len], self.modal.cmd_cursor),
-        else => {},
+    if (self.modal.mode == .command or self.modal.mode == .search) {
+        const buf = self.modal.cmd_buf[0..self.modal.cmd_len];
+        const cursor = self.modal.cmd_cursor;
+        // Two columns for " :" or " /" and the right margin below.
+        const start = style.promptStart(buf, cursor, size.cols -| 3);
+        if (self.modal.mode == .command) {
+            const cmds = if (start == 0) self.allCmds() else &.{};
+            try cmd_mod.writePrompt(&prompt_w, cmds, buf[start..], cursor - start, 60);
+        } else try cmd_mod.writeSearchPrompt(&prompt_w, buf[start..], cursor - start);
     }
     try style.writeClamped(w, prompt_w.buffered(), size.cols -| 1);
     try style.endLine(w);

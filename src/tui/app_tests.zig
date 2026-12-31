@@ -8337,6 +8337,24 @@ test ":help opens on the current view's section; g jumps to COMMANDS; esc closes
     try std.testing.expectEqual(AppView.tracks, app.view);
 }
 
+test "long command paths and help searches keep the cursor visible" {
+    var app = try App.init(std.testing.allocator, std.Io.failing);
+    defer app.deinit();
+    for ([_][]const u8{ ":write ", "?/" }) |prefix| {
+        typeKeys(&app, prefix);
+        typeKeys(&app, "folder/" ** 12 ++ "song.wsj");
+        var buf: [32 * 1024]u8 = undefined;
+        var w = std.Io.Writer.fixed(&buf);
+        try tui_mod.draw(&app, &w, .{ .cols = 80, .rows = 24 });
+        try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "song.wsj" ++ style.sel ++ " ") != null);
+        app.handleKey(.home, 0);
+        w = std.Io.Writer.fixed(&buf);
+        try tui_mod.draw(&app, &w, .{ .cols = 80, .rows = 24 });
+        try std.testing.expect(std.mem.indexOf(u8, w.buffered(), if (prefix[0] == ':') "rite folder" else "older/") != null);
+        app.handleKey(.escape, 0);
+    }
+}
+
 test "s key switches to track spectrum view" {
     var app = try App.init(std.testing.allocator, std.Io.failing);
     defer app.deinit();
