@@ -3508,6 +3508,42 @@ fn writeSnapshotFile(path: []const u8, snap: Snapshot) !void {
     try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = path, .data = buf.written() });
 }
 
+test "plugin snapshot errors identify missing instruments and effects before the project path" {
+    const testing = std.testing;
+    const sandbox = &@import("plugin_host/bridge.zig").sandbox_enabled;
+    const saved = sandbox.swap(false, .acq_rel);
+    defer sandbox.store(saved, .release);
+    var project_path = TestProjectPath.init();
+    defer project_path.deinit();
+    const path = try project_path.getNamed("long-project-name.wsj");
+
+    for ([_]Snapshot{
+        .{
+            .tracks = &.{.{ .name = "synth" }},
+            .racks = &.{.{ .label = "synth", .content = .{ .clap = .{ .path = "absent/Synth.clap", .plugin_id = "missing" } } }},
+        },
+        .{
+            .tracks = &.{.{ .name = "track" }},
+            .racks = &.{.{ .label = "track", .content = .empty }},
+            .master_fx_chain = &.{.{ .content = .{ .vst3 = .{ .path = "absent/Delay.vst3", .class_id = "0" ** 32 } } }},
+        },
+    }, [_][]const u8{ "Synth.clap", "Delay.vst3" }) |snap, name| {
+        try writeSnapshotFile(path, snap);
+        var details: LoadDetails = .{};
+        if (loadWithDetails(testing.allocator, testing.io, path, &details)) |session| {
+            var loaded = session;
+            loaded.deinit();
+            return error.ExpectedMissingPlugin;
+        } else |err| {
+            var buf: [80]u8 = undefined;
+            const msg = @import("project_load_error.zig").message(&buf, path, err, &details);
+            try testing.expect(std.mem.indexOf(u8, msg, "missing") != null);
+            try testing.expect(std.mem.indexOf(u8, msg, name) != null);
+            try testing.expect(std.mem.indexOf(u8, msg, "settings") != null);
+        }
+    }
+}
+
 test "legacy JSON project files are protected from export and report the version mismatch" {
     const testing = std.testing;
     var project_path = TestProjectPath.init();

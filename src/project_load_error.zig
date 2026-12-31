@@ -3,7 +3,17 @@ const persist_load = @import("persist/load.zig");
 const persist_types = @import("persist/types.zig");
 
 pub fn write(writer: *std.Io.Writer, path: []const u8, err: anyerror, details: *const persist_load.LoadDetails) !void {
-    _ = details;
+    if (details.plugin) |*plugin| {
+        const name = std.fs.path.basename(plugin.path());
+        if (plugin.missing) return writer.print(
+            "missing {s} plugin '{s}'. Saved settings are intact. Restore '{s}' and reopen '{s}'.",
+            .{ @tagName(plugin.format), name, plugin.path(), path },
+        );
+        return writer.print(
+            "cannot load {s} plugin '{s}' ({s}). Saved settings are intact. Check '{s}' before reopening '{s}'.",
+            .{ @tagName(plugin.format), name, @errorName(err), plugin.path(), path },
+        );
+    }
     switch (err) {
         error.UnsupportedVersion => try writer.print(
             "cannot open project '{s}': incompatible .wsj format; this build reads version {d}. Use the wstudio release that created this file.",

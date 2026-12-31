@@ -141,10 +141,43 @@ pub fn load(allocator: std.mem.Allocator, io: std.Io, path: []const u8) !Session
 
 pub const LoadDetails = struct {
     version: u32 = 0,
+    plugin: ?Plugin = null,
+
+    pub const Plugin = struct {
+        const Format = enum { CLAP, VST3 };
+
+        format: Format,
+        missing: bool,
+        path_buf: [std.fs.max_path_bytes]u8 = undefined,
+        path_len: usize,
+
+        pub fn path(self: *const Plugin) []const u8 {
+            return self.path_buf[0..self.path_len];
+        }
+    };
+};
+
+const LoadContext = struct {
+    io: std.Io = std.Io.failing,
+    details: ?*LoadDetails = null,
+
+    // The path in the snapshot expires with the load arena. Copy it only
+    // on failure, while we still know which plugin caused the error.
+    fn pluginFailed(self: LoadContext, format: LoadDetails.Plugin.Format, path: []const u8) void {
+        const details = self.details orelse return;
+        if (path.len == 0 or path.len > std.fs.max_path_bytes or std.mem.indexOfScalar(u8, path, 0) != null) return;
+        var missing = false;
+        std.Io.Dir.cwd().access(self.io, path, .{}) catch |err| {
+            missing = err == error.FileNotFound;
+        };
+        details.plugin = .{ .format = format, .missing = missing, .path_len = path.len };
+        @memcpy(details.plugin.?.path_buf[0..path.len], path);
+    }
 };
 
 /// Report the file's own format even if the rest of the snapshot cannot be read.
 pub fn loadWithDetails(allocator: std.mem.Allocator, io: std.Io, path: []const u8, details: ?*LoadDetails) !Session {
+    if (details) |result| result.* = .{};
     const data = try std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(max_project_bytes));
     defer allocator.free(data);
 
@@ -165,7 +198,7 @@ fn loadBundle(allocator: std.mem.Allocator, io: std.Io, data: []const u8, detail
     if (details) |result| result.version = snap.version;
     const cache: AudioCache = .{ .entries = snap.audio_cache, .file = data, .snap_offset = snap_offset };
 
-    var session = try buildSession(allocator, &snap);
+    var session = try buildWithContext(allocator, &snap, .{ .io = io, .details = details });
     restoreSamples(io, cache, &snap, &session);
     restoreAudioSources(allocator, cache, &snap, &session);
     // setSongMode ran before the audio cache was available. Rendered loops
@@ -352,7 +385,7 @@ pub fn finiteClamp(comptime T: type, value: T, lo: T, hi: T, fallback: T) T {
     return std.math.clamp(value, lo, hi);
 }
 
-fn buildTracks(allocator: std.mem.Allocator, snap: *const Snapshot) !Session {
+fn buildTracks(allocator: std.mem.Allocator, snap: *const Snapshot, context: LoadContext) !Session {
     // Reject files this build cannot represent; clamp what can be clamped.
     // Racks, tracks, and lanes are parallel arrays everywhere downstream
     // (engine slots, editor indices), so a mismatch is a malformed file.
@@ -654,6 +687,7 @@ fn buildTracks(allocator: std.mem.Allocator, snap: *const Snapshot) !Session {
                     sl.setSwing(sls.swing);
             },
             .clap => |cs| {
+                errdefer context.pluginFailed(.CLAP, cs.path);
                 if (cs.path.len == 0 or cs.plugin_id.len == 0) return error.MalformedProject;
                 const plugin = try rack_mod.ClapPlugin.load(allocator, cs.path, cs.plugin_id, sr);
                 var plugin_owned = true;
@@ -669,6 +703,7 @@ fn buildTracks(allocator: std.mem.Allocator, snap: *const Snapshot) !Session {
                 rack.pattern_player.?.setSwing(cs.pattern.swing);
             },
             .vst3 => |vs| {
+                errdefer context.pluginFailed(.VST3, vs.path);
                 if (vs.path.len == 0 or vs.class_id.len != 32) return error.MalformedProject;
                 const plugin = try rack_mod.Vst3Plugin.load(allocator, vs.path, vs.class_id, sr, true);
                 var plugin_owned = true;
@@ -700,7 +735,7 @@ fn buildTracks(allocator: std.mem.Allocator, snap: *const Snapshot) !Session {
             },
         }
 
-        try applyFxChain(allocator, &rack.fx, rs.fx_chain, sr, &engine.transport);
+        try restoreFxChain(context, allocator, &rack.fx, rs.fx_chain, sr, &engine.transport);
         if (rack.instrument == .poly_synth) {
             for (rack.instrument.poly_synth.mod_matrix) |row| reserveFxId(&rack.fx, row.fx_instance_id);
         }
@@ -736,16 +771,20 @@ fn buildTracks(allocator: std.mem.Allocator, snap: *const Snapshot) !Session {
 }
 
 pub fn buildSession(allocator: std.mem.Allocator, snap: *const Snapshot) !Session {
+    return buildWithContext(allocator, snap, .{});
+}
+
+fn buildWithContext(allocator: std.mem.Allocator, snap: *const Snapshot, context: LoadContext) !Session {
     // The session now owns the tracks as well as any mixer state created
     // below, including plugin processes started before a later load fails.
-    var self = try buildTracks(allocator, snap);
+    var self = try buildTracks(allocator, snap, context);
     errdefer self.deinit();
     const sr = self.project.sample_rate;
     for (self.racks.items, 0..) |rack, i| {
         self.syncTrackChain(@intCast(i), rack);
     }
 
-    try applyFxChain(allocator, &self.master_fx, snap.master_fx_chain, sr, &self.engine.transport);
+    try restoreFxChain(context, allocator, &self.master_fx, snap.master_fx_chain, sr, &self.engine.transport);
     self.syncMasterChain();
 
     // Groups: dense, positional (see GroupSnap's doc comment) - restore
@@ -765,7 +804,7 @@ pub fn buildSession(allocator: std.mem.Allocator, snap: *const Snapshot) !Sessio
             .muted = gs.muted,
             .soloed = gs.soloed,
         };
-        try applyFxChain(allocator, &self.groups[idx].?.fx, gs.fx_chain, sr, &self.engine.transport);
+        try restoreFxChain(context, allocator, &self.groups[idx].?.fx, gs.fx_chain, sr, &self.engine.transport);
         self.syncGroupChain(idx);
     }
     for (self.project.tracks.items) |*t| {
@@ -1156,10 +1195,22 @@ pub fn applyFxChain(
     sr: u32,
     transport: ?*const Transport,
 ) !void {
+    return restoreFxChain(.{}, allocator, fx_out, chain, sr, transport);
+}
+
+fn restoreFxChain(
+    context: LoadContext,
+    allocator: std.mem.Allocator,
+    fx_out: *Fx,
+    chain: []const FxUnitSnap,
+    sr: u32,
+    transport: ?*const Transport,
+) !void {
     for (chain) |us| {
         if (fx_out.units.items.len >= Fx.max_units) break;
         const unit = switch (us.content) {
             .clap => |cs| blk: {
+                errdefer context.pluginFailed(.CLAP, cs.path);
                 if (cs.path.len == 0 or cs.plugin_id.len == 0) return error.MalformedProject;
                 const loaded = try fx_out.insertClap(allocator, fx_out.units.items.len, cs.path, cs.plugin_id, sr);
                 if (transport) |value| loaded.payload.clap.attachTransport(value);
@@ -1167,6 +1218,7 @@ pub fn applyFxChain(
                 break :blk loaded;
             },
             .vst3 => |vs| blk: {
+                errdefer context.pluginFailed(.VST3, vs.path);
                 if (vs.path.len == 0 or vs.class_id.len != 32) return error.MalformedProject;
                 const loaded = try fx_out.insertVst3(allocator, fx_out.units.items.len, vs.path, vs.class_id, sr);
                 if (transport) |value| loaded.payload.vst3.attachTransport(value);
