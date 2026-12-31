@@ -4,8 +4,8 @@ A `.wsj` file is a container holding two sections: the audio cache (every
 user-loaded sample the project uses) and a compressed binary `Snapshot` of
 the session (tracks, racks/instruments, arrangement, master FX) plus a
 `version` field. One file, nothing beside it. The authoritative type
-definitions live in `src/persist_types.zig` and the encoding in
-`src/persist_bin.zig`; this doc is the human-readable map of that file, not
+definitions live in `src/persist/types.zig` and the encoding in
+`src/persist/bin.zig`; this doc is the human-readable map of that file, not
 a replacement for it.
 
 ## Container layout
@@ -29,7 +29,7 @@ the start of the snapshot is treated as missing rather than trusted. See
 
 ## Snapshot encoding
 
-`src/persist_bin.zig` walks the snapshot types by comptime reflection and
+`src/persist/bin.zig` walks the snapshot types by comptime reflection and
 writes them positionally:
 
 ```
@@ -75,12 +75,11 @@ in place after the blobs land, since its value isn't known until then.
 
 ## Versioning policy
 
-`persist.zig`'s `file_version` (currently 83) is the only format version
-this build writes or reads. Loading enforces one rule:
-
-- **A file whose `version` is not exactly `file_version` is hard-rejected**
-  (`error.UnsupportedVersion`). Loading never migrates; `wstudio convert`
-  does, outside the load path (see below).
+This build reads and writes **format 83**, set by `file_version` in
+`src/persist/types.zig`. Keep `version` first in `Snapshot`. After checking
+the compressed stream, the loader reads that number before interpreting the
+rest of the snapshot. A different number returns `error.UnsupportedVersion`.
+Opening a project never converts it.
 
 The encoding is positional, so there is no such thing as an unknown field to
 skip: anything that doesn't line up fails the load instead of silently
@@ -92,15 +91,31 @@ fields and enum members.
 
 ### Converting across a bump
 
-`wstudio convert` writes a `.wsj` as JSON, where fields and enum tags go by
-name, and reads such a JSON back into a `.wsj`. Only the build that wrote a
-project can export it, so a bump carries the shipped demos (and anyone's
-projects) forward in two steps:
+Run `wstudio --version` to see the format your build reads. If a project is
+newer, get the build that saved it or update to rolling. A JSON export from a
+newer format cannot be imported into an older build.
 
-```
-wstudio convert demos/night-ferry.wsj night-ferry.json  # build before the bump
-wstudio convert night-ferry.json demos/night-ferry.wsj  # build after it
-```
+For an older project, **keep the original**. When rolling moves to a new
+format, the previous release keeps its files on GitHub under `format-<n>`,
+where `<n>` is the number in the error. For example, after format 83 retires,
+look for `format-83` in [Releases](https://github.com/zexk/wstudio/releases).
+Only formats published through rolling have these downloads.
+
+1. Open a copy with the matching build. Use `:unfreeze` on any frozen tracks
+   you want to edit later, then save the copy. A frozen track contains a
+   second binary snapshot that the JSON converter carries through unchanged.
+2. In an empty folder, put the copy under the name `song.wsj`. Use the
+   matching build to run `wstudio convert song.wsj song.json`.
+3. With the new build, run `wstudio convert song.json new.wsj`. Check the
+   warnings about dropped fields and listen to `new.wsj` before replacing
+   anything. The export includes the audio cache.
+
+Format 82 predates rolling. Build commit `4a6611339a1e` to export it.
+Earlier formats, including beta.9 projects, predate `convert`. Keep their
+original build and any sample folders. Use `:bounce mix.wav` in that build
+to save the mix. Beta.9 also has `wstudio render-stems song.wsj stems`.
+
+### Maintaining the converter
 
 Added fields take their declared defaults and need nothing more. A new field
 without one fails the import (`error.MissingField`) until a migration
@@ -110,6 +125,8 @@ field next to a defaulted one: handle it with an entry in `migrations` in
 `src/persist/convert.zig`, which edits the JSON from the old version's shape
 into the new one before it is parsed. A test sends the example songs in
 `demos/` through the converter and requires identical bytes on re-import.
+
+## Format history
 
 Version 79 makes saved per-note pitch-bend values unbounded. Version 78 adds
 a fixed-capacity per-note pitch-bend curve to melodic notes.

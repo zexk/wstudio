@@ -153,12 +153,26 @@ pub fn loadBytes(allocator: std.mem.Allocator, io: std.Io, data: []const u8) !Se
     return loadBundle(allocator, io, data, null);
 }
 
+pub fn decodeSnapshot(arena: std.mem.Allocator, bytes: []const u8, details: ?*LoadDetails) !Snapshot {
+    // The first two WSJ1 layouts preceded compression.
+    if (std.mem.startsWith(u8, bytes, "{\n  \"version\": 58,") or (bytes.len >= 9 and bytes[0] == 59)) {
+        if (details) |result| result.version = if (bytes[0] == 59) 59 else 58;
+        return error.UnsupportedVersion;
+    }
+    // Only the leading version is stable across positional schema changes.
+    // Check the stream checksum first so damaged files still report corruption.
+    const plain = try persist_bin.inflate(arena, bytes);
+    const version = try persist_bin.decode(u32, arena, plain);
+    if (details) |result| result.version = version;
+    if (version != file_version) return error.UnsupportedVersion;
+    return persist_bin.decode(Snapshot, arena, plain);
+}
+
 fn loadBundle(allocator: std.mem.Allocator, io: std.Io, data: []const u8, details: ?*LoadDetails) !Session {
     const snap_offset = try bundleSnapOffset(data);
     var arena: std.heap.ArenaAllocator = .init(allocator);
     defer arena.deinit();
-    const snap = try persist_bin.decodeCompressed(Snapshot, arena.allocator(), data[@intCast(snap_offset)..]);
-    if (details) |result| result.version = snap.version;
+    const snap = try decodeSnapshot(arena.allocator(), data[@intCast(snap_offset)..], details);
     const cache: AudioCache = .{ .entries = snap.audio_cache, .file = data, .snap_offset = snap_offset };
 
     var session = try buildSession(allocator, &snap);

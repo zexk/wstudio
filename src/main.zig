@@ -282,14 +282,21 @@ fn convertProject(allocator: std.mem.Allocator, io: std.Io, input_path: []const 
         var buf: [8192]u8 = undefined;
         var fw = output.file.writer(io, &buf);
         if (ws.persist.convert.isWsj(input)) {
-            ws.persist.convert.toJson(allocator, input, &fw.interface) catch |err| {
-                try stderr.print("wstudio: {s}: {t} (this build reads file_version {d}; export with the build that wrote it)\n", .{ input_path, err, ws.persist.file_version });
+            var details: ws.persist.LoadDetails = .{};
+            ws.persist.convert.toJsonWithDetails(allocator, input, &fw.interface, &details) catch |err| {
+                try stderr.writeAll("wstudio: ");
+                try ws.project_load_error.write(stderr, input_path, err, &details);
+                try stderr.writeByte('\n');
                 try stderr.flush();
                 return error.CliReported;
             };
         } else {
             const imported = ws.persist.convert.fromJson(arena.allocator(), input, &fw.interface) catch |err| {
-                try stderr.print("wstudio: {s}: {t}\n", .{ input_path, err });
+                switch (err) {
+                    error.UnsupportedVersion => try stderr.print("wstudio: '{s}' is a newer JSON export. Get the latest build at https://github.com/zexk/wstudio/releases/tag/rolling\n", .{input_path}),
+                    error.NotAProjectExport => try stderr.print("wstudio: '{s}' is not a JSON export from wstudio convert. For a legacy project, open it in the original build and run :bounce mix.wav.\n", .{input_path}),
+                    else => try stderr.print("wstudio: {s}: {t}\n", .{ input_path, err }),
+                }
                 try stderr.flush();
                 return error.CliReported;
             };

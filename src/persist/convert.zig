@@ -36,15 +36,16 @@ pub fn isWsj(bytes: []const u8) bool {
 
 /// Write `wsj`, a complete .wsj file of this build's version, as JSON.
 pub fn toJson(gpa: std.mem.Allocator, wsj: []const u8, out: *std.Io.Writer) !void {
+    return toJsonWithDetails(gpa, wsj, out, null);
+}
+
+pub fn toJsonWithDetails(gpa: std.mem.Allocator, wsj: []const u8, out: *std.Io.Writer, details: ?*persist_load.LoadDetails) !void {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const aa = arena.allocator();
 
     const snap_offset: usize = @intCast(try persist_load.bundleSnapOffset(wsj));
-    // Decoding is positional, so a file of another version reads as garbage
-    // or fails part way. Only its own build can export it.
-    const snap = try persist_bin.decodeCompressed(Snapshot, aa, wsj[snap_offset..]);
-    if (snap.version != file_version) return error.UnsupportedVersion;
+    const snap = try persist_load.decodeSnapshot(aa, wsj[snap_offset..], details);
 
     const audio = wsj[persist_types.bundle_header_len..snap_offset];
     const encoder = std.base64.standard.Encoder;
