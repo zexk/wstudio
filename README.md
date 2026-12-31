@@ -48,6 +48,7 @@ command, type the colon and the command, then press `Enter`.
 | `-` / `+`, `<` / `>` | adjust track gain and pan |
 | `s` | open the FX chain, then `a` to add an effect |
 | `Tab` | switch between Tracks and Arrangement |
+| `T` | switch between song and pattern playback |
 | `Space` | start or stop playback |
 | `u` / `U` | undo / redo |
 | `?` or `:help` | show keys for the current view. Search with `/` and `Enter` |
@@ -59,10 +60,13 @@ steps. Press `Space` to hear it. In the grid,
 `i` lets you play pads live and records hits while the transport runs.
 At octave 4, try `d`, `r` and `t` for pads 1, 3 and 5.
 
-Use `:write song.wsj` to save and `:edit` to browse projects. Export the
-current pattern or song with `:bounce mix.wav`. An enabled A/B loop limits
-the export to that range. Use `:quit` to exit or `:write-quit` to save and
-exit.
+Use `:write song.wsj` to save and `:edit` to browse projects. Use `:quit`
+to exit or `:write-quit` to save and exit.
+
+`:bounce mix.wav` exports the current playback mode. For the whole song,
+stop playback and press `Tab` from Tracks to open Arrangement in song mode.
+Tabbing back while stopped selects pattern mode. An enabled A/B loop limits
+the export to that range. Press `=` in Arrangement to toggle the loop.
 
 [Night Ferry](demos/night-ferry.wsj) is a finished ten-track song to open
 and take apart. [Shear Pin](demos/shear-pin.wsj) is a 174 BPM neurofunk

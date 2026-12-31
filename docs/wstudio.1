@@ -89,9 +89,7 @@ Use
 .B :write song.wsj
 to save,
 .B :edit
-to browse projects,
-.B :bounce mix.wav
-to export audio and
+to browse projects and
 .B :quit
 to leave. With unsaved changes,
 .B :quit
@@ -100,6 +98,15 @@ refuses to exit. Use
 to save and quit or
 .B :quit!
 to discard those changes.
+.PP
+.B :bounce mix.wav
+exports audio in the current playback mode.
+To export the whole song, stop playback and press Tab from Tracks to
+open Arrangement in song mode. Tabbing back while stopped selects
+pattern mode. An enabled A/B loop limits the export to that range.
+Press
+.B =
+in Arrangement to toggle the loop.
 .SH OPTIONS
 .TP
 .RI [ path ]
