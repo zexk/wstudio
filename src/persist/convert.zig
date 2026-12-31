@@ -61,6 +61,9 @@ pub const Imported = struct {
     /// A renamed field shows up here, and lands at its default unless a
     /// `Migration` moved it.
     dropped: []const []const u8,
+    /// The rendered audio survives conversion, but frozen_state is a nested
+    /// binary project. Editing its source still needs the old reader.
+    frozen_source_version: ?u32 = null,
 };
 
 /// Write `json`, a `toJson` export from this or an older version, as a .wsj
@@ -99,6 +102,11 @@ pub fn fromJson(arena: std.mem.Allocator, json: []const u8, out: *std.Io.Writer)
     try out.writeAll(&offset_bytes);
     try out.writeAll(audio);
     try persist_bin.encodeCompressed(arena, out, snap);
+    if (version < file_version) {
+        for (snap.racks) |rack| {
+            if (rack.frozen_state.len != 0) return .{ .dropped = dropped.items, .frozen_source_version = version };
+        }
+    }
     return .{ .dropped = dropped.items };
 }
 

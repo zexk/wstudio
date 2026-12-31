@@ -572,6 +572,8 @@ pub fn cmdUnfreeze(app: *App, _: []const u8) void {
         return;
     }
     var source = ws.persist.loadBytes(app.allocator, app.io, frozen.frozen_state) catch |err| {
+        if (err == error.UnsupportedVersion)
+            return app.setStatus("Use :unfreeze on a copy in the original build, save and convert again.", .{});
         app.setStatus("unfreeze: invalid source state: {s}", .{@errorName(err)});
         return;
     };

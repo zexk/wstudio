@@ -302,6 +302,9 @@ fn convertProject(allocator: std.mem.Allocator, io: std.Io, input_path: []const 
                 try stderr.flush();
                 return error.CliReported;
             };
+            if (imported.frozen_source_version) |version| {
+                try stderr.print("wstudio: frozen tracks still play, but their sources use format {d}. To edit them, open a copy in the old build, run :unfreeze on each track, save and convert again.\n", .{version});
+            }
             for (imported.dropped) |path| try stderr.print("wstudio: dropped {s}, which this version no longer has\n", .{path});
             try stderr.flush();
         }

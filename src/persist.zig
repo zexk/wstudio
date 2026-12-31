@@ -3794,6 +3794,23 @@ fn expectDemoConversion(path: []const u8) !void {
     try testing.expectEqualSlices(u8, original, wsj.written());
 }
 
+test "a JSON import warns about frozen sources only across a format change" {
+    const testing = std.testing;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const aa = arena.allocator();
+
+    for ([_]u32{ file_version - 1, file_version }) |version| {
+        const json = try std.fmt.allocPrint(aa,
+            \\{{"snapshot": {{"version": {d}, "tracks": [{{"name": "Bass"}}],
+            \\  "racks": [{{"content": {{"empty": {{}}}}, "frozen_state": "WSJ1"}}]}}, "audio": ""}}
+        , .{version});
+        var wsj: std.Io.Writer.Allocating = .init(aa);
+        const imported = try convert.fromJson(aa, json, &wsj.writer);
+        try testing.expectEqual(if (version == file_version) null else @as(?u32, version), imported.frozen_source_version);
+    }
+}
+
 test "a JSON import defaults missing fields and reports unknown ones" {
     const testing = std.testing;
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
