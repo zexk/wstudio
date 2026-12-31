@@ -310,6 +310,10 @@ test "bundled high kalimba strikes sound the played pitch" {
     try expectPitchedStrikes(.kalimba, &.{ 83, 84 }, 1);
 }
 
+test "bundled soft upper marimba strikes sound above the rumble" {
+    try expectPitchedStrikes(.marimba, &.{ 89, 96 }, 0.12);
+}
+
 test "bundled looping banks kept their loop points" {
     // The FreePats winds were sampled short and loop to hold a longer note,
     // and the electric guitar loops the zones that sustain; everything else
