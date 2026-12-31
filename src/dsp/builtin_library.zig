@@ -275,6 +275,41 @@ test "bundled chord instruments leave headroom at full velocity" {
     }
 }
 
+fn expectPitchedStrikes(id: Id, keys: []const u7, velocity: f32) !void {
+    const Player = @import("soundfont_player.zig").SoundfontPlayer;
+    const sr = 48_000;
+    const frames = sr / 10;
+    var player = Player.init(std.testing.allocator, sr);
+    defer player.deinit();
+    try player.loadBuiltin(std.testing.io, id);
+    for (keys) |key| {
+        player.resetAll();
+        player.trigger(key, velocity, 0);
+        var block = [_]f32{0} ** (frames * 2);
+        player.processBlock(&block);
+
+        // At least a third of the first 100 ms should ring at the played pitch.
+        const step = 2 * std.math.pi * @import("../midi.zig").noteToFreq(key) / sr;
+        var re: f32 = 0;
+        var im: f32 = 0;
+        var energy: f32 = 0;
+        for (0..frames) |i| {
+            const x = block[i * 2] + block[i * 2 + 1];
+            const phase = step * @as(f32, @floatFromInt(i));
+            re += x * @cos(phase);
+            im += x * @sin(phase);
+            energy += x * x;
+        }
+        const fundamental = 2 * (re * re + im * im) / frames;
+        errdefer std.debug.print("{s} at MIDI {d}, fundamental share {d}\n", .{ id.label(), key, fundamental / energy });
+        try std.testing.expect(fundamental > energy / 3);
+    }
+}
+
+test "bundled high kalimba strikes sound the played pitch" {
+    try expectPitchedStrikes(.kalimba, &.{ 83, 84 }, 1);
+}
+
 test "bundled looping banks kept their loop points" {
     // The FreePats winds were sampled short and loop to hold a longer note,
     // and the electric guitar loops the zones that sustain; everything else

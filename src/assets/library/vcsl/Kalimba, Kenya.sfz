@@ -126,15 +126,7 @@ volume=6.031477
 sample=Kalimba, Kenya/Mbira6_Normal_MainSpirit_A4_k1_vl3_rr2.flac
 pitch_keycenter=81
 lokey=80
-hikey=82
+hikey=84
 tune=44
 volume=9.6803
-
-<region>
-sample=Kalimba, Kenya/Mbira6_Normal_MainSpirit_B4_k15_vl3_rr2.flac
-pitch_keycenter=83
-lokey=83
-hikey=84
-volume=7.7
-tune=-38
 
