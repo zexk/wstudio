@@ -1,180 +1,72 @@
 # Changelog
 
-Notable user-visible changes per release. The `.wsj` format's own version
-history lives in [FORMAT.md](FORMAT.md).
+## 2026-12-31
 
-## Unreleased
+### Updating from beta.9
 
-### Added
+- [Rolling downloads](README.md#download) cover Linux x86-64, both Windows
+  architectures and both Mac architectures. `wstudio --version` and Help
+  show the commit date, revision and project format.
+- Keep beta.9 and back up your projects and sample folders. Beta.9 files
+  predate `wstudio convert`. Open them in beta.9 to bounce a mix or run
+  `wstudio render-stems song.wsj stems` to export separate tracks.
+- This build saves [format 83](FORMAT.md#converting-across-a-bump), including
+  Utility's Mono Below setting. When rolling changes format, the last build
+  for the old format stays available to export JSON. Import it with the new
+  build. Unfreeze any tracks you want to edit before exporting.
+- The GUI now opens by default. Run `wstudio --tui demos/night-ferry.wsj` to
+  play the ten-track example in the terminal. The demos also include Redial,
+  a seven-track rap beat.
 
-- `wstudio convert` writes a project as JSON and reads it back, so a project
-  saved by one version can be exported there and imported into a newer one
-  after a format change.
-- `gN` in the drum and slicer grids adds a blank pattern, and `g[` / `g]`
-  take a count.
-- `:slice <n> [beats]` divides only the first `beats` of the clip, leaving a
-  bounce's decay tail out of the last slice.
-- `:chop [1-9] [ms]` keeps cuts at least `ms` apart, so a strummed chord or a
-  scooped note stays one slice.
-- The GUI slicer grid shows the clip and its cuts above the steps. Click the
-  waveform to select a slice.
-- `f` in the automation editor puts a point at the track's fader or knob
-  setting, which the graph marks with a dotted rule.
-- `:bounce-slicer [project.wsj]` renders the mix, the loop or a saved project
-  into a new slicer track, cut at its original beats.
-- `gt` steps to the next pattern in the drum and slicer grids and `3gt` jumps to
-  the third. `[` and `]` take a count, also on arrangement step lanes.
-- `:pad-copy <pad> [velocity%] [offset%]` copies the cursor pad's rhythm to
-  another pad.
-- Tab in the drum picker loads a hit and moves on to the next pad.
-- `p` in clip automation also lists the track's effects.
-- The terminal slicer grid shows the waveform below the steps when there is
-  room.
-- Redial (`demos/redial.wsj`), a seven-track rap beat.
+### Making music
 
-### Changed
+- The acoustic instruments use bundled samples. SFZ banks play in stereo.
+  Acoustic and SoundFont previews find a playable note when the cursor is
+  outside the instrument's range.
+- The arrangement supports tempo and meter changes, punch recording and audio
+  tracks. Press `e` to open a clip at its first note or in its step grid.
+  Piano and automation rulers follow the song's meter.
+- `:bounce-slicer` turns a mix, loop or saved song into a playable track.
+  `:slice` can leave out the decay tail, and `:chop` can space cuts apart.
+  Both frontends show the sliced waveform when space permits.
+- In the drum and slicer grids, `gN` adds a pattern and `3gt` opens the third.
+  `:pad-copy` copies a rhythm to another pad. The picker marks the empty kit
+  and Tab loads a hit and moves to the next pad.
+- Clip automation shows inherited levels. Press `p` to choose an effect
+  parameter or `f` to insert its current value. The synth keeps its settings
+  after the clip ends.
+- MIDI 2.0 input, MIDI learn and `:capture-midi` are available. Older ALSA
+  installations still accept MIDI 1.0. Changing tracks while holding a key
+  no longer sends the release to the wrong instrument.
 
-- The automation editor draws what a clip inherits from its neighbours and
-  shows its in and out levels. A first nudge starts from the level already
-  playing instead of 0, and the last parameter stays open from clip to clip on
-  one track.
-- `e` on a slicer clip in the arrangement opens that stamp in the slicer grid,
-  as it does for drums.
-- Digits in the pad and slice panels are counts like everywhere else (`64l`
-  nudges 64 steps). `12gt` jumps to slot 12, replacing the 1-8 keys.
-- Region edges on pads and slices move 10 ms a step instead of 1% of the clip,
-  and read in seconds.
-- `:bounce-stems` shows progress while it renders, and escape cancels it.
-- Stem exports skip instruments the soloed track does not need.
-- `e` in the arrangement opens the piano roll at the clip's first note.
-- Loading and exporting name the missing acoustic banks ahead of the path.
-- Synth choice rows step one at a time and take a count. Section names appear
-  with the parameter, and switched-off sections are marked in the tabs.
-- The arrangement footer names the selected track and says when `e` opens a new
-  phrase. The piano roll footer shows the bar of the clip it edits.
-- GUI editors share one look for the same control. Every instrument and effect
-  panel uses the same cards, stacked knobs and lower-case names, picker lists
-  mark the cursor the same way, and the status bar names the track being
-  edited. Knobs with a zero in their range light up from zero.
-- Dynamics effects are violet instead of the red kept for errors and mute, and
-  effect chips in the track list carry their family's color. The arrangement
-  loop region uses the timing color.
-- Night Ferry (`demos/night-ferry.wsj`), a ten-track authored song,
-  replaces the generated four-track `demo.wsj` in the repo and in release
-  archives.
+### Saving and exporting
 
-### Fixed
+- Saving reports disk errors before replacing the project. Exports protect
+  older JSON projects too. Missing instruments and plugins are named on load,
+  and a missing CLAP effect ID no longer loads a different effect.
+- Undo and redo cover CLAP loading, track duplication and deletion, routing,
+  tempo and meter changes, tuning and kit splits. Undoing a recording removes
+  the take from all its tracks.
+- Repeated exports reset effect tails and round-robin samples. Latency
+  compensation keeps the first beat and stems aligned. `:bounce-stems`
+  reports progress and Esc cancels it.
+- A failed plugin stops export without replacing the previous mix. Failed
+  loads and repeated instrument changes release plugin resources. Automating
+  Odin2 no longer crashes the CLAP host.
 
-- Utility's mono below setting is saved with the project. This is format 83:
-  convert older projects with `wstudio convert`.
-- Nudging the edge of a slice shorter than 1% of its clip can no longer crash.
-- Alt + wheel over a step in the GUI grids turns the way it does in the
-  terminal, and in the slicer it no longer moves the cut instead of the tuning
-  or velocity.
-- Every render of a song is identical. Group and master effects kept their
-  tails between bounces, so the second one in a session started differently.
-  Round-robin takes and pad modulation now restart with each export too.
-- Clip automation no longer overwrites the synth's own settings once it ends.
-- Loading a project no longer changes its master level away from the one shown.
-- Fast typing in the GUI is handled in the order it was typed.
-- Deleting a drum or slicer pattern no longer changes stamps of another one.
-- Clicking below the last slice row no longer edits a hidden slice.
-- GUI windows down to 960 pixels wide keep every readout on screen: the
-  transport drops the sample rate and phase first, and bar numbers and clip
-  labels shorten instead of overlapping.
-- The arrangement's empty-lane hint names the key that stamps a clip, and
-  `:load` reports the bar it used instead of the grid cell.
-- Clip labels stay readable on muted track colors.
-- The GUI slicer draws the waveform of a clip that has no slices yet.
-- The synth's FILTER 2 tab is clickable while that filter is off.
-- Drum clip labels no longer run over the next clip, and audio clips show
-  their length in seconds instead of frames.
-- Empty-state panels no longer cut off their button.
-- Exports start on the first beat. Effects with latency used to push the whole
-  file late by that amount.
-- Some songs will sound slightly different. Mono and legato synths no longer
-  restart the current note when an earlier key is released, Tape no longer lags
-  the other tracks, and LFOs on pads and slices run at the rate shown instead
-  of far slower.
-- Releasing one of two overlapping presses of a key no longer cuts the other,
-  in the synth, the arpeggiator and SoundFont instruments.
-- Saturator, Pitch Shift, Tape, multiband and OTT no longer cancel or double
-  the dry signal at partial mix.
-- Moving an EQ band or crossover quickly no longer causes a loud burst, and
-  bass bands stay accurate at high sample rates.
-- Delay and reverb tails always decay, and short fractional delays no longer
-  run away. The limiter holds its ceiling when the ceiling or lookahead changes.
-- Effects stop replaying old audio after a bypass, copy or mode change.
-- Pad, slice and SoundFont playback stays inside its cut and loop points, and
-  stolen voices fade out fully.
-- Playback, loops and punch-in land on the exact frame. The metronome keeps
-  every click and follows meter changes.
-- MIDI key releases reach the track that played them, and a full input queue no
-  longer leaves notes stuck.
-- Saving reports disk errors before replacing the project, and keeps short
-  trims, slice envelopes, rendered loops and paths over 1,024 bytes.
-- Songs that use a missing instrument bank open with a warning and keep the
-  bank selection when saved.
-- Undo restores linked clips, group routes, sidechains, choke groups and
-  effect settings that it used to lose.
-- `.` repeats a cut at its original width, `dw` leaves the next downbeat alone,
-  `@@` repeats a whole nested macro, and recursive macros stop.
-- Chop, flam, humanize, quantize and grid reverse no longer drop notes, move
-  them too far or leave them held.
-- Extreme `:transpose` amounts, a damaged time signature or tuning in a
-  project, and copying after a switch to a shorter grid no longer crash.
-- Panels fit short terminals, clicks reach the control under the pointer, and
-  wide characters no longer shift columns.
-- Notes, drum and slicer hits, arps, synced LFOs and song audio follow tempo
-  changes and ramps to the frame. Very short loops play their first hit on
-  every pass.
-- Exports stay aligned while the mix, pitch or lookahead of an effect is
-  automated. `:bounce-stems` keeps other soloed groups out of a stem.
-- Recordings land on the bar where they started, report dropped audio and keep
-  its place as silence. One undo removes a take from every track it reached.
-- A controller bound to a parameter takes over from the clip's automation of
-  that parameter. Mixer automation saved in a pattern project plays on load.
-- SFZ banks play in stereo. They used to be folded to mono, so songs on the
-  bundled banks sound wider. SoundFont samples at mixed rates stay in tune.
-- Audio at a different sample rate keeps its short transients and its last
-  moments, and no longer adds false high tones.
-- Synth glides move smoothly, sharp filter sweeps stay stable, and held notes
-  follow changes to the sustain level.
-- Arp hold, note order and mode changes no longer leave notes stuck.
-- Stretch and ping-pong work on short slices and across loop turns.
-- Delay time, predelay and tape depth changes blend instead of clicking. Pitch
-  Shift no longer drops samples during a slide.
-- Loudness, spectrum, compression and EQ displays show the right levels. EQ
-  freeze holds the reading in the GUI as well.
-- Splitting a drum kit, tempo and meter changes, routing, imports, tuning,
-  scale snaps and waveform choices can be undone. Undoing a track deletion
-  brings back its sidechains, sends and controller links.
-- Reloading keeps short releases, row loops, pitch bends, send levels and
-  slicer names. Unfreezing a reopened track restores its audio.
-- Counted pastes and `.` repeat correctly on the piano, drum, slicer,
-  automation and arrangement grids, and edits stay on the selected clip layer.
-- Commands with extra or malformed arguments show their usage and change
-  nothing. Tab completes more names and options.
-- Piano and automation rulers follow 6/8, 7/8 and other meters.
-- Save As, MIDI export and freeze leave neighbouring files alone.
-- GUI panels fit a 960x600 window: every multiband, EQ and plug-in control, the
-  piano controller lane, the pad bank and the clip inspector stay in view.
-- The mouse wheel reaches the end of long track lists, editors and pickers, and
-  long effect chains scroll to the selected effect.
-- Long track, pad, preset and file names no longer cover other controls. They
-  end in an ellipsis and show in full on hover.
-- Long commands and searches scroll with the caret, and suggestions wrap.
-- Oscillators B and C, filter 2 and the arpeggiator show their on/off switch in
-  the GUI. Two-way choices show both options.
-- Clicking or dragging overlapping clips in the GUI acts on the one on top, and
-  the clip inspector edits the clip that was clicked. One drag of an audio clip
-  dial is one undo.
-- Tempo, meter and section labels in the arrangement ruler have separate rows.
-- Gate filters, formants, loudness targets and attacks under 1 ms show the
-  right units and values.
-- Redo keeps later edits to tracks that were added, copied or moved.
-- Patina Light has dark sharps and light naturals on the piano, and clearer
-  switches, scrollbars, meter marks and secondary text.
+### Sound and controls
+
+- The metronome starts quieter and remembers its level across projects.
+  The initial synth and five factory sounds have more headroom on chords.
+- New Amp and Saturator inserts start closer to the dry level. Auto Pan,
+  Chorus, Flanger, Phaser and Reverb keep more of the original signal.
+  Moving EQ bands or crossovers quickly no longer produces loud bursts.
+- Overlapping key presses release independently. Tape stays in time, pad
+  and slice modulation follows the displayed rate, and delay and reverb
+  tails decay. Short slices stretch and loop across direction changes.
+- The GUI fits 960 × 600. Long names and overlapping clips are easier to
+  select. Terminal help wraps long entries and shows shortcuts for playing,
+  saving, exporting and quitting. Long paths and searches follow the cursor.
 
 ## v1.0.0-beta.11
 
