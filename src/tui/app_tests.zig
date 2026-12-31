@@ -7955,6 +7955,19 @@ test "sampler panel: the pad waveform and mouse agree on the start row" {
     try std.testing.expectEqual(0, app.sampler_param);
 }
 
+test "sampler header helps distinguish the track from the sample name" {
+    var app = try testApp();
+    defer app.deinit();
+    app.cursor = 1;
+    app.session.racks.items[1].instrument.sampler.rename("kick");
+    app.handleKey(.enter, 0);
+    var buf: [32 * 1024]u8 = undefined;
+    var plain: [32 * 1024]u8 = undefined;
+    var w = std.Io.Writer.fixed(&buf);
+    try tui_mod.draw(&app, &w, .{ .cols = 80, .rows = 24 });
+    try std.testing.expect(std.mem.indexOf(u8, ansi.stripAnsi(w.buffered(), &plain), "\"samp\"  sample \"kick\"") != null);
+}
+
 test "draw renders standalone sampler editor with root row" {
     var app = try testApp();
     defer app.deinit();

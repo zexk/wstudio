@@ -97,7 +97,7 @@ pub fn drawSamplerEditor(
         try w.print("\"{s}\"", .{app.slicerInst().clipName()});
         try w.writeAll(rst);
     } else {
-        try w.writeAll(rst ++ acc);
+        try w.writeAll("  sample " ++ rst ++ acc);
         try w.print("\"{s}\"", .{if (app.editingSampler()) |s| s.clipName() else "clip"});
         try w.writeAll(rst);
     }
