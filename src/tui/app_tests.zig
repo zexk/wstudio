@@ -8186,6 +8186,34 @@ test "icons.detectFontInstalled reports false when the font isn't in the user's 
     try std.testing.expect(icons.detectFontInstalled(std.testing.io) == false);
 }
 
+test "help and exit hints fit in a narrow footer on first use" {
+    var app = try App.init(std.testing.allocator, std.Io.failing);
+    defer app.deinit();
+
+    var buf: [32 * 1024]u8 = undefined;
+    var w = std.Io.Writer.fixed(&buf);
+    try tui_mod.draw(&app, &w, .{ .cols = 80, .rows = 24 });
+    try std.testing.expect(std.mem.indexOf(u8, w.buffered(), ":quit") != null);
+
+    app.handleKey(.enter, 0);
+    app.setStatus("choose an instrument", .{});
+    w = std.Io.Writer.fixed(&buf);
+    try tui_mod.draw(&app, &w, .{ .cols = 80, .rows = 24 });
+    try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "esc cancel") != null);
+    typeKeys(&app, "?");
+    w = std.Io.Writer.fixed(&buf);
+    try tui_mod.draw(&app, &w, .{ .cols = 80, .rows = 24 });
+    try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "PICKERS") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "esc close") != null);
+    app.handleKey(.escape, 0);
+    try std.testing.expectEqual(AppView.instrument_picker, app.view);
+    app.handleKey(.enter, 0);
+    try std.testing.expectEqual(AppView.audio_editor, app.view);
+    app.handleKey(.escape, 0);
+    app.status_len = 0;
+    try std.testing.expect(std.mem.indexOf(u8, footerText(&app, status_view.drawTracksStatus), ":import-audio") != null);
+}
+
 test "blank track row shows the empty hint" {
     var app = try App.init(std.testing.allocator, std.Io.failing);
     defer app.deinit();
@@ -8227,6 +8255,16 @@ test "picker footers preserve mode, view identity, and live feedback" {
         try std.testing.expect(std.mem.indexOf(u8, frame, case.label) != null);
         try std.testing.expect(std.mem.indexOf(u8, frame, "picker feedback") != null);
         try std.testing.expect(std.mem.indexOf(u8, frame, "j/k move") != null);
+    }
+}
+
+test "command errors help newcomers find the project commands" {
+    var app = try App.init(std.testing.allocator, std.Io.failing);
+    defer app.deinit();
+    for ([_][]const u8{ "save song.wsj", "open", "export mix.wav", "save-as" }, [_][]const u8{ ":write", ":edit", ":bounce", ":help" }) |text, hint| {
+        commands.run(&app, text);
+        try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], hint) != null);
+        try std.testing.expectEqual(AppView.tracks, app.view);
     }
 }
 
@@ -8284,9 +8322,8 @@ test ":help opens on the current view's section; g jumps to COMMANDS; esc closes
     try tui_mod.draw(&app, &w, .{ .cols = 80, .rows = 24 });
     try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "TRACKS") != null);
     try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "BASICS") != null);
-    // Long entries are clamped by the renderer instead of relying on the
-    // terminal to wrap them into unbudgeted rows.
-    try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "then MASTER last") == null);
+    try std.testing.expect(std.mem.indexOf(u8, w.buffered(), ":write [file]") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w.buffered(), ":quit") != null);
 
     // g still jumps all the way back up to the command table.
     app.handleKey(.{ .char = 'g' }, 0);

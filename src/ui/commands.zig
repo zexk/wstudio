@@ -98,7 +98,7 @@ pub const cmds: []const cmd_mod.Def = &.{
     .{ .name = "quit!",       .desc = "quit, discarding unsaved changes",    .run = noArgs("quit!", cmdQuitForce) },
     .{ .name = "q!",          .desc = "quit, discarding unsaved changes (alias for :quit!)", .run = noArgs("q!", cmdQuitForce) },
     .{ .name = "bpm",         .desc = "[<value>]  tempo in BPM (20–400)",    .run = wrap(commands_mixer.cmdBpm) },
-    .{ .name = "signature",   .desc = "[<n>/<d>]  base time signature", .run = wrap(commands_mixer.cmdSig) },
+    .{ .name = "signature",   .desc = "[<n>[/<d>]]  show or set the base time signature", .run = wrap(commands_mixer.cmdSig) },
     .{ .name = "tempo-point", .desc = "<beat> <bpm> [step|ramp]  add tempo-map point", .run = wrap(commands_mixer.cmdTempoPoint) },
     .{ .name = "meter-point", .desc = "<beat> <n>/<d>  add meter-map point", .run = wrap(commands_mixer.cmdMeterPoint) },
     .{ .name = "automation-point", .desc = "<master|group:n|send:t:s> <beat> <dB> [linear|hold|ease]", .run = wrap(commands_mixer.cmdAutomationPoint) },
@@ -107,9 +107,9 @@ pub const cmds: []const cmd_mod.Def = &.{
     .{ .name = "pan",         .desc = "[<track> [<-1..1>]]  show pan or set it with :pan 1 0", .run = wrap(commands_mixer.cmdPan) },
     .{ .name = "unmute",      .desc = "clear mute on every track (m toggles one track at a time)", .run = noArgs("unmute", commands_mixer.cmdUnmute) },
     .{ .name = "unsolo",      .desc = "clear solo on every track (S toggles one track at a time)", .run = noArgs("unsolo", commands_mixer.cmdUnsolo) },
-    .{ .name = "volume",      .desc = "[<dB>]  master volume (–40 to +6)",   .run = wrap(commands_mixer.cmdVol) },
-    .{ .name = "seek",        .desc = "<bar>  move playhead to bar",         .run = wrap(commands_mixer.cmdSeek) },
-    .{ .name = "section",     .desc = "<name>  add or rename section at arrangement cursor", .run = wrap(commands_mixer.cmdSection) },
+    .{ .name = "volume",      .desc = "[<dB>]  master volume (-40 to +6 dB)", .run = wrap(commands_mixer.cmdVol) },
+    .{ .name = "seek",        .desc = "<bar>  move the playhead to a bar, starting at 1", .run = wrap(commands_mixer.cmdSeek) },
+    .{ .name = "section",     .desc = "<name>  name a section at the arrangement cursor", .run = wrap(commands_mixer.cmdSection) },
     .{ .name = "section-del", .desc = "delete section at arrangement cursor", .run = noArgs("section-del", commands_mixer.cmdSectionDel) },
     .{ .name = "clip-gain",   .desc = "[<dB>]  audio-region gain at arrangement cursor (-60..24)", .run = wrap(commands_mixer.cmdClipGain) },
     .{ .name = "clip-fade",   .desc = "[<in-seconds> <out-seconds> [linear|equal_power]]  audio-region edge fades", .run = wrap(commands_mixer.cmdClipFade) },
@@ -124,8 +124,8 @@ pub const cmds: []const cmd_mod.Def = &.{
     .{ .name = "resample", .desc = "<track:n|group:n|master|off>  record internal audio into the cursor Audio track", .run = wrap(commands_mixer.cmdResample) },
     .{ .name = "take",        .desc = "[next|prev]  cycle alternate recordings on audio region", .run = wrap(commands_mixer.cmdTake) },
     .{ .name = "comp",        .desc = "<take> <start-beat> <end-beat>  splice take range into selected audio region", .run = wrap(commands_mixer.cmdComp) },
-    .{ .name = "import-audio", .desc = "<file>  place an audio clip at the arrangement cursor", .run = wrap(commands_load.cmdImportAudio) },
-    .{ .name = "load",        .desc = "[file]  load the WAV/SF2 type for the current view and selected instrument; omit the file to browse", .run = wrap(commands_load.cmdLoad) },
+    .{ .name = "import-audio", .desc = "[file]  place audio at the arrangement cursor or browse files", .run = wrap(commands_load.cmdImportAudio) },
+    .{ .name = "load",        .desc = "[file]  browse or load a sample, clip, wavetable or SoundFont for this view", .run = wrap(commands_load.cmdLoad) },
     .{ .name = "clap-instrument", .desc = "<plugin-id> <path>  load a CLAP instrument on the cursor track", .run = wrap(cmdClapInstrument) },
     .{ .name = "clap-fx",     .desc = "<plugin-id> <path>  append a CLAP effect to the cursor track", .run = wrap(cmdClapFx) },
     .{ .name = "clap-param",  .desc = "<1-based-index> [value]  inspect or set a CLAP instrument parameter", .run = atMost(2, "clap-param [<1-based-index> [value]]", cmdClapParam) },
@@ -133,9 +133,9 @@ pub const cmds: []const cmd_mod.Def = &.{
     .{ .name = "vst3-gui",    .desc = "toggle the current VST3 instrument or focused effect's native GUI", .run = noArgs("vst3-gui", cmdVst3Gui) },
     .{ .name = "sf-preset",   .desc = "<bank> <program>  jump to a SoundFont preset (alias for :preset)", .run = wrap(commands_load.cmdSfPreset), .scope = .{ .soundfont = true } },
     .{ .name = "library",     .desc = "<name>  load a bundled acoustic instrument (alias for :preset)", .run = wrap(commands_load.cmdLibrary), .scope = .{ .acoustic = true } },
-    .{ .name = "slice",       .desc = "<n> [beats]  equal-divide the slicer's clip into n slices (1-64); beats leaves out what follows, like a bounce's tail", .run = wrap(commands_load.cmdSlice), .scope = .{ .slicer = true } },
-    .{ .name = "chop",        .desc = "[1-9] [ms]  chop the slicer's clip at detected transients (sensitivity, default 5; ms = least time between cuts)", .run = wrap(commands_load.cmdChop), .scope = .{ .slicer = true } },
-    .{ .name = "chop-random", .desc = "[n]  roll the dice: chop the slicer's clip into n uneven slices (default 8)", .run = wrap(commands_load.cmdChopRandom), .scope = .{ .slicer = true } },
+    .{ .name = "slice",       .desc = "<n> [beats]  divide the clip into 1-64 equal slices. Optional length in beats excludes a tail", .run = wrap(commands_load.cmdSlice), .scope = .{ .slicer = true } },
+    .{ .name = "chop",        .desc = "[1-9] [ms]  cut at transients. Sensitivity defaults to 5, ms sets the minimum gap", .run = wrap(commands_load.cmdChop), .scope = .{ .slicer = true } },
+    .{ .name = "chop-random", .desc = "[n]  chop the slicer clip into uneven slices (default 8)", .run = wrap(commands_load.cmdChopRandom), .scope = .{ .slicer = true } },
     .{ .name = "bpm-sync",    .desc = "[clip-bpm]  warp the clip to project tempo, tune it to the project key", .run = wrap(commands_load.cmdBpmSync), .scope = cmd_mod.scopes.sampler_slicer },
     .{ .name = "spread",      .desc = "[semitones]  ramp pitch across the slices/pads, one step each (default 1)", .run = wrap(commands_load.cmdSpread), .scope = cmd_mod.scopes.drum_slicer },
     .{ .name = "pad-len",     .desc = "<n|off>  loop the cursor pad/slice over its own n steps (polymeter)", .run = wrap(commands_load.cmdPadLen), .scope = .{ .drum = true, .slicer = true } },
@@ -148,11 +148,11 @@ pub const cmds: []const cmd_mod.Def = &.{
     .{ .name = "restore-backup", .desc = "load the <project>~ autosave backup over the current session", .run = noArgs("restore-backup", cmdRestoreBackup) },
     .{ .name = "new",         .desc = "start a blank project (refuses if unsaved changes)", .run = noArgs("new", cmdNew) },
     .{ .name = "new!",        .desc = "start a blank project, discarding unsaved changes", .run = noArgs("new!", cmdNewForce) },
-    .{ .name = "help",        .desc = "list all commands",                   .run = noArgs("help", cmdHelp) },
+    .{ .name = "help",        .desc = "show keys for this view. g jumps to commands, / searches", .run = noArgs("help", cmdHelp) },
     .{ .name = "track-add",   .desc = "[name]  add an empty track",           .run = wrap(commands_tracks.cmdTrackAdd) },
     .{ .name = "track-del",   .desc = "[n]  delete track n (default: cursor)", .run = wrap(commands_tracks.cmdTrackDel) },
-    .{ .name = "rename",      .desc = "[<n>] <name>  rename what the open editor is editing - a drum pad, a slicer/sampler clip, a group (cursor on a group row), else a track; n picks a different pad or track", .run = wrap(commands_tracks.cmdRename) },
-    .{ .name = "track-instrument", .desc = "[<n>] <audio|synth|sampler|drum|slicer|soundfont|acoustic>  change track n's instrument, keeping its notes where the old and new kinds are compatible (no n: cursor track)", .run = wrap(commands_tracks.cmdTrackInstrument) },
+    .{ .name = "rename",      .desc = "[<n>] <name>  rename the current track, group, drum pad or sampler/slicer clip. n selects a pad or track", .run = wrap(commands_tracks.cmdRename) },
+    .{ .name = "track-instrument", .desc = "[<n>] <audio|synth|sampler|drum|slicer|soundfont|acoustic>  replace an instrument, keeping compatible notes. Defaults to the cursor track", .run = wrap(commands_tracks.cmdTrackInstrument) },
     .{ .name = "group-add",   .desc = "create an untitled track-grouping submix bus", .run = wrap(commands_tracks.cmdGroupAdd) },
     .{ .name = "group-gain",  .desc = "<n> [<dB>]  group bus fader, post-FX (-60..12; no dB: report)", .run = wrap(commands_tracks.cmdGroupGain) },
     .{ .name = "group-del",   .desc = "<n>  delete group n (members fall back to the master mix)", .run = wrap(commands_tracks.cmdGroupDel) },
@@ -165,13 +165,13 @@ pub const cmds: []const cmd_mod.Def = &.{
     .{ .name = "cc",          .desc = "[<number>]  list learned MIDI bindings, or bind one to the param under the cursor", .run = wrap(commands_tracks.cmdCc) },
     .{ .name = "cc-learn",    .desc = "arm MIDI learn on the param under the cursor - the next knob you move binds to it", .run = noArgs("cc-learn", commands_tracks.cmdCcLearn) },
     .{ .name = "cc-clear",    .desc = "[<number>]  drop one MIDI binding, or all of them", .run = wrap(commands_tracks.cmdCcClear) },
-    .{ .name = "write",       .desc = "[file]  save project (default: project.wsj)", .run = wrap(commands_mixer.cmdSave) },
+    .{ .name = "write",       .desc = "[file]  save to this path, the current project or the default (project.wsj)", .run = wrap(commands_mixer.cmdSave) },
     .{ .name = "w",           .desc = "[file]  save project (alias for :write)",     .run = wrap(commands_mixer.cmdSave) },
-    .{ .name = "write-quit",  .desc = "[file]  save project and quit",               .run = wrap(commands_mixer.cmdWriteQuit) },
+    .{ .name = "write-quit",  .desc = "[file]  save the project, then quit if the save succeeds", .run = wrap(commands_mixer.cmdWriteQuit) },
     .{ .name = "wq",          .desc = "[file]  save project and quit (alias for :write-quit)", .run = wrap(commands_mixer.cmdWriteQuit) },
     .{ .name = "x",           .desc = "[file]  save project and quit (alias for :write-quit)", .run = wrap(commands_mixer.cmdWriteQuit) },
     .{ .name = "wq!",         .desc = "[file]  save project and quit (alias for :write-quit)", .run = wrap(commands_mixer.cmdWriteQuit) },
-    .{ .name = "bounce",       .desc = "[file] [16|24]  render session (wav, or .flac/.ogg by extension)", .run = wrap(commands_mixer.cmdBounce) },
+    .{ .name = "bounce",       .desc = "[file] [16|24]  export the loop, song or pattern as WAV, FLAC or Ogg by extension", .run = wrap(commands_mixer.cmdBounce) },
     .{ .name = "bounce-slicer", .desc = "[project.wsj]  bounce to a new slicer at source beats (max 64)", .run = wrap(commands_mixer.cmdBounceSlicer) },
     .{ .name = "bounce-stems", .desc = "[dir] [16|24]  solo WAVs. esc cancels and keeps finished files. Each non-empty track goes to <dir>/<N>-<track>.wav (default: stems/)", .run = wrap(commands_mixer.cmdBounceStems) },
     .{ .name = "freeze",       .desc = "render MIDI track through its FX and unload its devices", .run = noArgs("freeze", commands_mixer.cmdFreeze), .scope = cmd_mod.scopes.pattern },
@@ -180,9 +180,9 @@ pub const cmds: []const cmd_mod.Def = &.{
     .{ .name = "reference",    .desc = "[track|off]  designate and A/B a loudness-matched reference track", .run = wrap(commands_mixer.cmdReference) },
     .{ .name = "clear",       .desc = "erase all notes in the piano-roll pattern, or every lane of a step grid", .run = noArgs("clear", cmdClear), .scope = cmd_mod.scopes.pattern },
     .{ .name = "%d",          .desc = "erase all notes/hits in the pattern (alias for :clear)",  .run = noArgs("%d", cmdClear), .scope = cmd_mod.scopes.pattern },
-    .{ .name = "humanize",    .desc = "[amount]  jitter the pattern's note timing/velocity 0-100% (default 15)", .run = wrap(cmdHumanize), .scope = cmd_mod.scopes.pattern },
+    .{ .name = "humanize",    .desc = "[amount]  vary note timing and velocity (0-100%, default 15). Step grids vary velocity only", .run = wrap(cmdHumanize), .scope = cmd_mod.scopes.pattern },
     .{ .name = "quantize",    .desc = "[strength]  snap the pattern's notes to the current grid 0-100% (default 100, hard snap)", .run = wrap(cmdQuantize), .scope = cmd_mod.scopes.melodic },
-    .{ .name = "swing",       .desc = "[percent]  swing 50-75% (default 50, straight) for the piano roll, or the drum or slicer grid when one is open", .run = wrap(commands_pattern.cmdSwing) },
+    .{ .name = "swing",       .desc = "[percent]  show or set piano, drum or slicer swing (50-75%, 50 is straight)", .run = wrap(commands_pattern.cmdSwing) },
     .{ .name = "reverse",     .desc = "reverse the audio clip at the arrangement cursor, or mirror the current pattern in time", .run = noArgs("reverse", cmdReverse) },
     .{ .name = "invert",      .desc = "[pitch]  mirror the pattern around a pitch axis (default: its first note) - :reverse's vertical twin", .run = wrap(commands_pattern.cmdInvert), .scope = cmd_mod.scopes.melodic },
     .{ .name = "double",      .desc = "copy the pattern after itself and double the loop length - vary the back half from there", .run = noArgs("double", commands_pattern.cmdDouble), .scope = cmd_mod.scopes.melodic },
@@ -210,8 +210,8 @@ pub const cmds: []const cmd_mod.Def = &.{
     .{ .name = "snap-scale",  .desc = "[<root> [<type>]]  pull every off-scale note onto the nearest tone of the active :scale", .run = wrap(commands_pattern.cmdSnapScale), .scope = cmd_mod.scopes.melodic },
     .{ .name = "ghost",       .desc = "[on|off]  dim every other melodic track's notes into the piano-roll background", .run = wrap(cmdGhost) },
     .{ .name = "audition",    .desc = "[on|off]  preview the pitch under the piano-roll cursor on every j/k move", .run = wrap(cmdAudition) },
-    .{ .name = "preset",      .desc = "[name|bank program]  choose the current instrument's preset, kit, or library bank", .run = wrap(commands_load.cmdPreset), .scope = .{ .drum = true, .synth = true, .soundfont = true, .acoustic = true } },
-    .{ .name = "preset-save", .desc = "<name>  save the current synth patch or drum kit", .run = wrap(commands_load.cmdPresetSave), .scope = .{ .drum = true, .synth = true } },
+    .{ .name = "preset",      .desc = "[name]  synth patch or drum kit. Acoustic needs a bank name, SoundFont needs <bank> <program>", .run = wrap(commands_load.cmdPreset), .scope = .{ .drum = true, .synth = true, .soundfont = true, .acoustic = true } },
+    .{ .name = "preset-save", .desc = "<name>  save a synth patch with FX or the tuning for drum pads 1-8", .run = wrap(commands_load.cmdPresetSave), .scope = .{ .drum = true, .synth = true } },
     .{ .name = "synth-preset", .desc = "[name]  apply a synth patch (alias for :preset)", .run = wrap(commands_load.cmdSynthPreset), .scope = .{ .synth = true } },
     .{ .name = "synth-macro", .desc = "<1-4> [name]  name a macro knob on the cursor synth (no name: clear it)", .run = wrap(commands_load.cmdSynthMacro), .scope = .{ .synth = true } },
     .{ .name = "synth-preset-save", .desc = "<name>  save a synth patch (alias for :preset-save)", .run = wrap(commands_load.cmdSynthPresetSave), .scope = .{ .synth = true } },
@@ -239,7 +239,16 @@ pub fn run(app: *App, text: []const u8) void {
         return;
     }
     if (!cmd_mod.dispatch(app.allCmds(), app, text)) {
-        app.setStatus("not a command: {s}  (try :help)", .{text});
+        const name = std.mem.sliceTo(text, ' ');
+        const hint: []const u8 = if (std.mem.eql(u8, name, "save"))
+            ":write [file]"
+        else if (std.mem.eql(u8, name, "open"))
+            ":edit [file]"
+        else if (std.mem.eql(u8, name, "export"))
+            ":bounce mix.wav"
+        else
+            ":help";
+        app.setStatus("not a command: {s}  (try {s})", .{ name, hint });
     }
 }
 
@@ -648,13 +657,11 @@ pub fn cmdHelp(app: *App, _: []const u8) void {
         .synth_editor => .synth_editor,
         .piano_roll => .piano_roll,
         .arrangement => .arrangement,
-        .automation, .automation_param_picker => .automation,
-        .track_spectrum, .master_spectrum, .group_spectrum, .fx_picker => .spectrum,
-        // zig fmt: off
+        .automation => .automation,
+        .track_spectrum, .master_spectrum, .group_spectrum => .spectrum,
         .file_browser => .file_browser,
-        .preset_picker => switch (app.preset_picker_kind) { .synth => .synth_editor, .drum => .drum_grid, .drum_hit => .file_browser, .soundfont, .acoustic => .soundfont_editor },
-        // zig fmt: on
-        .help, .instrument_picker => null,
+        .instrument_picker, .fx_picker, .automation_param_picker, .preset_picker => .pickers,
+        .help => null,
     };
     if (app.view != .help) app.help_return = app.view;
     app.help_scroll = help_view.scrollForSection(section, app.allCmds(), app.userKeymapsSlice());

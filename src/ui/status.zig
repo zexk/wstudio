@@ -126,8 +126,8 @@ pub fn drawTracksStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Writer) 
         } else if (app.cursorTrack()) |ti| {
             const track = app.session.project.tracks.items[ti];
             switch (std.meta.activeTag(app.session.racks.items[ti].instrument)) {
-                .empty => try w.writeAll("enter instrument  a add track  ? help"),
-                .audio => try w.writeAll("r arm  space record  :load  ? help"),
+                .empty => try w.writeAll("enter instrument  a add track  ? help  :quit"),
+                .audio => try w.writeAll("enter edit  :import-audio  r arm  space record"),
                 // Solo and arm are as reachable as mute (see ui/help.zig's
                 // `S`/`r`), and the GUI puts all three on every row as
                 // buttons - the footer used to name only mute.
@@ -151,7 +151,7 @@ pub fn drawAudioStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Writer) !
     try writeViewBadge(right, "AUDIO", app.modal.mode);
     try writeStatus(w, app);
     if (app.status_len > 0) return;
-    try w.writeAll(dim ++ "  " ++ rst ++ "j/k regions  [/] take  s sampler  c slicer  n normalize  v reverse  x FX  -/+ gain  </> pan  r arm  a arrangement  i import");
+    try w.writeAll(dim ++ "  " ++ rst ++ "i import  j/k regions  [/] take  x FX  esc back  ? help");
 }
 
 fn writeNoteLength(w: *std.Io.Writer, ticks: u16) !void {
@@ -340,9 +340,9 @@ pub fn drawPickerStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Writer, 
     try writeModeBadge(w, app);
     try writeViewBadge(right, label, app.modal.mode);
     try writeStatus(w, app);
-    try w.writeAll(dim ++ "  " ++ rst ++ "j/k move  g/G ends");
+    try w.print(dim ++ "  " ++ rst ++ "esc cancel  enter {s}  j/k move", .{action});
     if (filterable) try w.writeAll("  / filter");
-    try w.print("  enter {s}  esc cancel", .{action});
+    try w.writeAll("  g/G ends");
 }
 
 /// Help's footer status row: the live `/` prompt while typing, otherwise
@@ -352,7 +352,7 @@ pub fn drawHelpStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Writer) !v
     try writeModeBadge(w, app);
     try writeViewBadge(right, "HELP", app.modal.mode);
     try writeStatus(w, app);
-    try w.writeAll(dim ++ "  " ++ rst ++ "j/k scroll  d/u page  {/} section  g/G ends  / search  n/N repeat  ?/esc close");
+    try w.writeAll(dim ++ "  " ++ rst ++ "esc close  / search  n/N repeat  j/k scroll  {/} section  g/G ends");
 }
 
 pub fn drawFxStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Writer, target: spectrum_ed.EqTarget) !void {
@@ -733,11 +733,11 @@ pub fn drawFileBrowserStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Wri
     } else if (app.browser_bookmark_mode) {
         try w.writeAll(dim ++ "  " ++ rst ++ "enter jump  d remove  esc back");
     } else {
+        try w.writeAll(dim ++ "  " ++ rst ++ "esc cancel  enter open  h parent");
         if (app.browser_purpose == .load_pad) try w.writeAll("  f factory drums");
-        try w.writeAll(dim ++ "  " ++ rst ++ "enter open  / search");
         if (app.browser_purpose.canAudition()) try w.writeAll("  a audition");
         if (app.browser_purpose.canMultiSelect()) try w.writeAll("  v select");
-        try w.writeAll("  B locations  esc cancel");
+        try w.writeAll("  / search  B locations");
     }
 }
 
@@ -835,14 +835,14 @@ pub fn drawPresetPickerStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Wr
     try writeModeBadge(w, app);
     try writeViewBadge(right, "PRESETS", app.modal.mode);
     try writeStatus(w, app);
-    try w.writeAll(dim ++ "  " ++ rst ++ "j/k move");
+    try w.writeAll(dim ++ "  " ++ rst ++ "esc close  j/k move");
+    if (app.preset_picker_kind == .drum_hit)
+        return w.writeAll("  tab load + next pad  enter load  a audition  / filter  [ ] kit  f files");
+    try w.writeAll("  enter apply  / filter");
     switch (app.preset_picker_kind) {
         .synth => try w.writeAll("  a audition C3"),
-        .drum_hit => return w.writeAll("  tab load + next pad  enter load  a audition  / filter  [ ] kit  f files"),
         .soundfont, .acoustic => try w.writeAll("  a audition"),
-        .drum => {},
+        .drum, .drum_hit => {},
     }
-    try w.writeAll("  enter apply  / filter");
-    if (app.preset_picker_kind == .drum or app.preset_picker_kind == .synth) try w.writeAll("  d delete save");
-    try w.writeAll("  esc close");
+    if (app.preset_picker_kind == .drum or app.preset_picker_kind == .synth) try w.writeAll("  d delete saved");
 }
