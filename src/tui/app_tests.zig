@@ -8425,6 +8425,50 @@ test "structural track changes remap every editor-target field" {
     try std.testing.expectEqual(@as(u16, std.math.maxInt(u16)), app.drum_track);
 }
 
+test "track delete after duplicate preserves both undo steps" {
+    var app = try testApp();
+    defer app.deinit();
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
+
+    app.doTrackDup(0);
+    const copied = try savedProject(&app);
+    defer std.testing.allocator.free(copied);
+    app.doTrackDel(app.cursor);
+    try expectSavedProject(&app, before);
+
+    history.doUndo(&app);
+    try expectSavedProject(&app, copied);
+    history.doUndo(&app);
+    try expectSavedProject(&app, before);
+    history.doRedo(&app);
+    try expectSavedProject(&app, copied);
+    history.doRedo(&app);
+    try expectSavedProject(&app, before);
+}
+
+test "track delete and swap keep an earlier duplicate in its original undo layout" {
+    var app = try testApp();
+    defer app.deinit();
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
+
+    // Delete a different track above the copy, then swap the copy up.
+    app.doTrackDup(0);
+    app.doTrackDel(1);
+    app.cursor = 2;
+    app.doTrackMove(-1);
+    const edited = try savedProject(&app);
+    defer std.testing.allocator.free(edited);
+
+    history.doUndo(&app);
+    history.doUndo(&app);
+    try expectSavedProject(&app, before);
+    history.doRedo(&app);
+    history.doRedo(&app);
+    try expectSavedProject(&app, edited);
+}
+
 test "track delete remaps a surviving track's undo entry instead of wiping history" {
     var app = try testApp();
     defer app.deinit();
