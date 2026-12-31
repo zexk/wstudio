@@ -511,7 +511,7 @@ test "renderBounce sequences notes offline and restores transport" {
     try std.testing.expect(!app.session.engine.transport.playing);
 
     var buffer: [4096 * engine_mod.channels]types.Sample = undefined;
-    commands_mixer.renderBounce(&app, &buffer, 0);
+    try commands_mixer.renderBounce(&app, &buffer, 0);
 
     var peak: f32 = 0.0;
     for (buffer) |s| peak = @max(peak, @abs(s));
@@ -536,7 +536,7 @@ test "renderBounce honors a nonzero start_frame and restores transport position"
 
     const start_frame: u64 = @intFromFloat(fpb * 1.0);
     var buffer: [256 * engine_mod.channels]types.Sample = undefined;
-    commands_mixer.renderBounce(&app, &buffer, start_frame);
+    try commands_mixer.renderBounce(&app, &buffer, start_frame);
 
     var peak: f32 = 0.0;
     for (buffer) |s| peak = @max(peak, @abs(s));
@@ -2335,7 +2335,7 @@ test ":freeze unloads MIDI devices, persists source state, and :unfreeze restore
     const replay = try std.testing.allocator.alloc(f32, frozen_source.samples.len);
     defer std.testing.allocator.free(replay);
     try std.testing.expect(commands_mixer.parkAudio(&app));
-    ws.bounce.renderTrack(&app.session, 0, replay, .{
+    try ws.bounce.renderTrack(&app.session, 0, replay, .{
         .start_frame = 0,
         .total_frames = frozen_source.samples.len / engine_mod.channels,
         .content_frames = frozen_source.samples.len / engine_mod.channels,

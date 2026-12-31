@@ -59,6 +59,25 @@ pub var spawn_timeout_ns: u64 = 10 * std.time.ns_per_s;
 /// for that block rather than stalling the audio callback.
 const block_timeout_ns: u64 = 40 * std.time.ns_per_ms;
 
+/// Device callbacks return void. Record a failure only on the rendering
+/// thread, and only if a plugin actually processed this offline block.
+pub const OfflineBlock = struct {
+    pub const Error = error{ PluginCrashed, PluginStalled };
+    threadlocal var current: ?*OfflineBlock = null;
+    failure: ?Error = null,
+
+    pub fn begin(self: *OfflineBlock) void {
+        std.debug.assert(current == null);
+        current = self;
+    }
+
+    pub fn finish(self: *OfflineBlock) Error!void {
+        std.debug.assert(current == self);
+        current = null;
+        if (self.failure) |err| return err;
+    }
+};
+
 pub const Bridge = struct {
     allocator: std.mem.Allocator,
     io_threaded: std.Io.Threaded,
@@ -286,25 +305,27 @@ pub const Bridge = struct {
 
     // --- real-time path: shared memory, no RPC, bounded wait ---
 
+    fn silence(self: *Bridge, buf: []types.Sample) void {
+        const dead = self.isDead();
+        if (!dead) _ = self.stalled_blocks.fetchAdd(1, .monotonic);
+        if (OfflineBlock.current) |block|
+            block.failure = if (dead) error.PluginCrashed else error.PluginStalled;
+        @memset(buf, 0);
+    }
+
     /// Publishes `buf`'s input, any pending `events`, and the current
     /// transport, then waits (bounded) for the child's output and copies
     /// it back into `buf`. On a stalled or dead child, `buf` is zeroed
     /// instead - the caller (ClapPlugin/Vst3Plugin.processBlock) never
     /// blocks past `block_timeout_ns`.
     pub fn processBlock(self: *Bridge, buf: []types.Sample, events: []const transport.WireEvent, xport: ?*const transport_mod.Transport) void {
-        if (self.isDead()) {
-            @memset(buf, 0);
-            return;
-        }
+        if (self.isDead()) return self.silence(buf);
         const frames = buf.len / 2;
         if (frames == 0 or frames > transport.max_frames) return;
         const block = self.block;
         // A timeout leaves the worker owning the single shared buffer.
-        if (@atomicLoad(u64, &block.output_seq, .acquire) != self.last_input_seq) {
-            _ = self.stalled_blocks.fetchAdd(1, .monotonic);
-            @memset(buf, 0);
-            return;
-        }
+        if (@atomicLoad(u64, &block.output_seq, .acquire) != self.last_input_seq)
+            return self.silence(buf);
         block.frames = @intCast(frames);
         block.input_channels = 2;
         if (xport) |t| block.xport = transport.TransportWire.from(t);
@@ -316,11 +337,8 @@ pub const Bridge = struct {
             block.audio_in[1][i] = buf[i * 2 + 1];
         }
         self.last_input_seq = block.publish();
-        if (!block.waitForOutput(self.last_input_seq, transport.monotonicNs() + block_timeout_ns)) {
-            _ = self.stalled_blocks.fetchAdd(1, .monotonic);
-            @memset(buf, 0);
-            return;
-        }
+        if (!block.waitForOutput(self.last_input_seq, transport.monotonicNs() + block_timeout_ns))
+            return self.silence(buf);
         for (0..frames) |i| {
             buf[i * 2] = block.audio_out[0][i];
             buf[i * 2 + 1] = block.audio_out[1][i];
