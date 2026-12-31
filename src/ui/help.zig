@@ -199,7 +199,11 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.key(":write [file]", "save the project, for example :write song.wsj");
     t.key(":quit",        "exit unless there are unsaved changes. :write-quit saves first");
     t.key(":edit [file]", "open a project or browse files with :edit");
-    t.key(":bounce [file]", "export audio, for example :bounce mix.wav for a WAV");
+    t.key(":bounce [file]", "export song, pattern or A/B loop to WAV with :bounce mix.wav");
+    t.key("tab",          "open Arrangement. While stopped this selects song mode");
+    t.key("",             "  tab back or open a pattern from Tracks for pattern mode");
+    t.key("",             "  changing views while playing keeps the current mode");
+    t.key("T",            "switch song / pattern mode in Tracks or Arrangement");
     t.group("ORGANIZE AND MIX");
     t.key("m / S",        "toggle mute / solo on the selected track or group");
     t.key("r",            "arm / disarm. Space records on an armed Audio track");
@@ -223,10 +227,6 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.key(":cc-learn",     "arm MIDI learn on the param under the cursor - the next knob you move binds to it");
     t.key(":cc",           "[<number>]  list learned MIDI bindings, or bind one by number");
     t.key(":cc-clear",     "[<number>]  drop one MIDI binding, or all of them");
-    t.key("tab",          "open the arrangement (song timeline) - tab there returns here; while");
-    t.key("",             "  stopped this enables song mode, tabbing back (or opening a pattern");
-    t.key("",             "  editor from here) reverts to pattern mode; nothing changes while playing");
-    t.key("T",            "toggle song / pattern mode (manual override, same as the arrangement's T)");
     t.key("t",            "tap tempo (tap a few times to set bpm)");
     t.key("c",            "toggle the click track (also :metronome [on|off])");
     t.key("l",            "MASTER row only: reset the integrated LUFS measurement");
@@ -738,6 +738,8 @@ test "tracks help leads from an empty project to save, export and quit" {
     try expectBinding(&t, .tracks, ":write [file]", "save");
     try expectBinding(&t, .tracks, ":edit [file]", "browse");
     try expectBinding(&t, .tracks, ":bounce [file]", "WAV");
+    try expectBinding(&t, .tracks, ":bounce [file]", "song");
+    try expectBinding(&t, .tracks, "tab", "song mode");
     try expectBinding(&t, .tracks, ":quit", "unsaved");
     const first = search(commands.cmds, &.{}, "save", t.section_start.get(.tracks), 1) orelse return error.MissingCommand;
     try std.testing.expect(std.mem.indexOf(u8, t.line(first), ":write") != null);

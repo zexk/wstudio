@@ -3529,6 +3529,31 @@ test ":bounce-slicer refuses an overlong loop before adding a track" {
     try std.testing.expectEqual(undo_count, app.history.undo_stack.items.len);
 }
 
+test "bounce feedback helps distinguish a single pattern from the song and loop" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try redirectHome(&tmp);
+    var threaded = std.Io.Threaded.init(std.testing.allocator, .{});
+    defer threaded.deinit();
+    var app = try App.init(std.testing.allocator, threaded.io());
+    defer app.deinit();
+    try app.session.setInstrument(0, .poly_synth);
+    try app.session.stampClip(0, 1);
+    var audio = app.audioHost(types.default_block_frames, "");
+    try audio.start(threaded.io(), .none);
+    defer audio.stop();
+    app.bounce_tail_seconds = 0;
+    for ([_][]const u8{ "pattern", "song", "loop region" }, 0..) |source, i| {
+        if (i == 1) app.session.setSongMode(true);
+        if (i == 2) app.apiSetLoop(true, 0, 1);
+        var buf: [128]u8 = undefined;
+        commands.run(&app, try std.fmt.bufPrint(&buf, "bounce .zig-cache/tmp/{s}/mix.wav", .{tmp.sub_path}));
+        const status = app.status_buf[0..app.status_len];
+        try std.testing.expect(std.mem.indexOf(u8, status, source) != null);
+        try std.testing.expect(std.mem.indexOf(u8, status, "mix.wav") != null);
+    }
+}
+
 test "bounce and bounce-stems report missing acoustic banks once each" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
