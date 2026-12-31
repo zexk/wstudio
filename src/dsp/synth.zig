@@ -665,7 +665,7 @@ pub const PolySynth = struct {
     channel_pressure: f32 = 0.0,
 
     // ── OUT ─────────────────────────────────────────────────────────────────
-    gain: f32 = 0.35,
+    gain: f32 = (Patch{}).gain,
     /// Project transport, for the tempo-synced LFO/arp divisions. Null on a
     /// bare synth (tests, `main.zig`'s standalone instance) - every sync
     /// path falls back to plain Hz then. Set through `attachTransport` after
@@ -1289,7 +1289,7 @@ pub const PolySynth = struct {
         noise_level: f32 = 0.0,
         noise_color: f32 = 1.0,
 
-        gain: f32 = 0.35,
+        gain: f32 = 0.2,
 
         fx_gate_on: bool = false,
         fx_gate_threshold_db: f32 = -50.0,

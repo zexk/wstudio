@@ -286,7 +286,7 @@ pub const presets = [_]Preset{
             .{ .source = .keytrack, .dest = dA, .depth = -0.32 },
         }),
         .macro_labels = macros(.{ "", "bell", "space", "" }),
-        .gain = 0.198,
+        .gain = 0.18,
     }, .fx = &.{
         .{ .kind = .reverb, .params = &.{ .{ .idx = 0, .value = 0.8 }, .{ .idx = 1, .value = 0.3 } } },
     } },
@@ -1627,7 +1627,7 @@ pub const presets = [_]Preset{
             .{ .source = .keytrack, .dest = dA, .depth = -0.19 },
         }),
         .macro_labels = macros(.{ "", "bell", "space", "crush" }),
-        .gain = 0.204,
+        .gain = 0.18,
     }, .fx = &.{
         .{ .kind = .crush, .params = &.{ .{ .idx = 0, .value = 12 }, .{ .idx = 1, .value = 2 }, .{ .idx = 2, .value = 0.31 } } },
         .{ .kind = .reverb, .params = &.{ .{ .idx = 0, .value = 0.7 }, .{ .idx = 1, .value = 0.6 } } },
@@ -1797,7 +1797,7 @@ pub const presets = [_]Preset{
         // Level pass: this patch measured far off its category's median
         // momentary loudness, and its own chain is nonlinear, so the trim
         // goes after it rather than into the voice gain ahead of it.
-        .{ .kind = .utility, .params = &.{ .{ .idx = 0, .value = 5 } } },
+        .{ .kind = .utility, .params = &.{ .{ .idx = 0, .value = 3.5 } } },
     } },
 
     // === Round 4: reinforce the least-covered genres ===
@@ -2608,7 +2608,7 @@ pub const presets = [_]Preset{
         // Level pass: this measured 13 dB under the median pluck, which is
         // the widest gap in the library. Its chain is a delay into a hall, both
         // linear, so the voice gain is the right place to fix it.
-        .gain = 0.935,
+        .gain = 0.84,
     }, .fx = &.{
         .{ .kind = .delay, .params = &.{ .{ .idx = 0, .value = 0.281 }, .{ .idx = 1, .value = 0.43 }, .{ .idx = 2, .value = 0.31 } } },
         .{ .kind = .reverb, .params = &.{ .{ .idx = 0, .value = 0.92 }, .{ .idx = 1, .value = 0.35 }, .{ .idx = 2, .value = 0.32 } } },
@@ -2891,7 +2891,7 @@ pub const presets = [_]Preset{
             .{ .source = .keytrack, .dest = dA, .depth = -0.15 },
         }),
         .macro_labels = macros(.{ "brightness", "layer", "space", "age" }),
-        .gain = 0.235,
+        .gain = 0.205,
     }, .fx = &.{
         .{ .kind = .crush, .params = &.{ .{ .idx = 0, .value = 12 }, .{ .idx = 1, .value = 2 }, .{ .idx = 2, .value = 0.14 } } },
         .{ .kind = .tape, .params = &.{ .{ .idx = 0, .value = 0.45 }, .{ .idx = 1, .value = 0.28 }, .{ .idx = 2, .value = 6 }, .{ .idx = 3, .value = 0.14 } } },
@@ -3168,6 +3168,13 @@ test "factory preset peaks stay below full scale through the insert chain" {
         .{ .name = "detroit-stab", .notes = &.{ 50, 57, 60, 65 }, .velocity = 1 },
         .{ .name = "koto-pluck", .notes = &.{ 72, 79, 82, 87 }, .velocity = 1 },
         .{ .name = "marimba-pluck", .notes = &.{ 72, 79, 82, 87 }, .velocity = 1 },
+        .{ .name = "happy-piano", .notes = &.{ 72, 79, 82, 87 }, .velocity = 1 },
+        .{ .name = "init", .notes = &.{ 60, 64, 67, 72 }, .velocity = 1 },
+        .{ .name = "init", .notes = &.{ 66, 69, 73 }, .velocity = 1, .repeat = true },
+        .{ .name = "bell-fm", .notes = &.{ 66, 69, 73 }, .velocity = 1, .repeat = true },
+        .{ .name = "shaolin-bell", .notes = &.{ 66, 69, 73 }, .velocity = 1, .repeat = true },
+        .{ .name = "melodic-pluck", .notes = &.{ 66, 69, 73 }, .velocity = 1, .repeat = true },
+        .{ .name = "vapor-keys", .notes = &.{ 73, 76, 80 }, .velocity = 1, .repeat = true },
         .{ .name = "bell-fm", .notes = &.{ 73, 76, 80 }, .velocity = 1, .repeat = true },
         .{ .name = "shaolin-bell", .notes = &.{ 73, 76, 80 }, .velocity = 1, .repeat = true },
         .{ .name = "ama-keys", .notes = &.{ 66, 69, 73 }, .velocity = 1, .repeat = true },
