@@ -8425,6 +8425,29 @@ test "structural track changes remap every editor-target field" {
     try std.testing.expectEqual(@as(u16, std.math.maxInt(u16)), app.drum_track);
 }
 
+test "track delete after a plugin crash cannot shift an older undo onto another track" {
+    if (!ws.plugin_host.bridge.sandboxActive()) return error.SkipZigTest;
+    const plugin_path = std.c.getenv("WSTUDIO_TEST_CLAP") orelse return error.SkipZigTest;
+    var app = try testApp();
+    defer app.deinit();
+    try app.session.setClapInstrument(0, std.mem.span(plugin_path), "studio.wstudio.test.instrument");
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
+
+    app.doTrackDup(1);
+    app.doTrackMove(-1);
+    {
+        const bridge = app.session.racks.items[0].instrument.clap.impl.bridged;
+        bridge.dead.store(true, .release);
+        defer bridge.dead.store(false, .release);
+        app.doTrackDel(0);
+        try std.testing.expectEqual(4, app.session.racks.items.len);
+        try std.testing.expect(std.mem.startsWith(u8, app.status_buf[0..app.status_len], "cannot delete track"));
+    }
+    history.doUndo(&app);
+    try expectSavedProject(&app, before);
+}
+
 test "track delete after duplicate preserves both undo steps" {
     var app = try testApp();
     defer app.deinit();
