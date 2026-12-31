@@ -2228,6 +2228,18 @@ test "generic FX snapshot loading ignores non-finite fields" {
     try std.testing.expectEqual(phaser_before.mix, phaser.mix);
 }
 
+test "plugin snapshot rejects CLAP effects without a saved id before loading a default" {
+    const sandbox = &@import("plugin_host/bridge.zig").sandbox_enabled;
+    const saved = sandbox.swap(false, .acq_rel);
+    defer sandbox.store(saved, .release);
+
+    var fx: Fx = .{};
+    defer fx.deinit(std.testing.allocator);
+    try std.testing.expectError(error.MalformedProject, applyFxChain(std.testing.allocator, &fx, &.{
+        .{ .content = .{ .clap = .{ .path = "missing.clap" } } },
+    }, 48_000, null));
+}
+
 test "FX snapshot loading clamps in-range, not just finite" {
     const testing = std.testing;
     var fx: Fx = .{};

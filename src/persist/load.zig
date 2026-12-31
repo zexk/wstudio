@@ -1160,6 +1160,7 @@ pub fn applyFxChain(
         if (fx_out.units.items.len >= Fx.max_units) break;
         const unit = switch (us.content) {
             .clap => |cs| blk: {
+                if (cs.path.len == 0 or cs.plugin_id.len == 0) return error.MalformedProject;
                 const loaded = try fx_out.insertClap(allocator, fx_out.units.items.len, cs.path, cs.plugin_id, sr);
                 if (transport) |value| loaded.payload.clap.attachTransport(value);
                 try loadClapState(allocator, loaded.payload.clap, cs.state_base64);
