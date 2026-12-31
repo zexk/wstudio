@@ -476,6 +476,7 @@ pub const ClapPlugin = struct {
     /// - the parent-process counterpart of `Direct.events`.
     pending: wire.PendingEvents = .{},
     automatable_params: [max_parameters]device_mod.AutomatableParam = undefined,
+    automatable_cookies: [max_parameters]?*anyopaque = undefined,
     automatable_names: [max_parameters][256]u8 = undefined,
     automatable_count: usize = 0,
 
@@ -597,6 +598,7 @@ pub const ClapPlugin = struct {
             const param_name = std.mem.sliceTo(&info.name, 0);
             const len = @min(param_name.len, self.automatable_names[slot].len);
             @memcpy(self.automatable_names[slot][0..len], param_name[0..len]);
+            self.automatable_cookies[slot] = info.cookie;
             self.automatable_params[slot] = .{
                 .id = info.id,
                 .label = self.automatable_names[slot][0..len],
@@ -1089,7 +1091,15 @@ const Direct = struct {
             // guard. It used to also require zero audio inputs as an
             // "am I the instrument" proxy, which silently dropped automation
             // for every synth that has an audio input (Surge XT, Odin2).
-            .automation_param => |param| if (param.instance_id == 0) self.pushParameter(param.id, null, param.value, param.sample_offset),
+            .automation_param => |param| if (param.instance_id == 0) {
+                // Some instruments (Odin2) dereference the cookie. Resolve
+                // the saved id in this instance's cache off the host RPC path.
+                for (outer.automationParams(), 0..) |info, i| {
+                    if (info.id != param.id) continue;
+                    self.pushParameter(param.id, outer.automatable_cookies[i], param.value, param.sample_offset);
+                    break;
+                }
+            },
             else => {},
         }
     }

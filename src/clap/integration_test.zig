@@ -87,6 +87,12 @@ fn runScenario(gpa: std.mem.Allocator, io: std.Io, plugin_path: []const u8) !voi
         const hybrid = session.racks.items[0].instrument.clap;
         try std.testing.expect(hybrid.acceptsNotes());
         try std.testing.expectEqual(@as(u32, 1), hybrid.audio_inputs_count);
+        // Instrument automation addresses the parameter by id. Its cookie
+        // belongs to this instance and must reach the plugin with the value.
+        hybrid.device().sendEvent(.{ .automation_param = .{ .id = 7, .value = 1.25 } });
+        var audio = [_]f32{ 1, 1 };
+        hybrid.device().process(&audio);
+        try std.testing.expectEqual(@as(f64, 1.25), hybrid.parameterValue(7).?);
     }
     const automated = try fx.insertClap(gpa, 0, plugin_path, "studio.wstudio.test.double", 48_000);
     const transport: ws.Transport = .{ .sample_rate = 48_000, .playing = true };
