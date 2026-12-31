@@ -2530,6 +2530,9 @@ pub const App = struct {
                             else => {},
                         }
                     } else {
+                        if (key.char == 'p' or key.char == 'f') {
+                            if (self.missingInstrumentHint()) |hint| return self.setStatus("{s}", .{hint});
+                        }
                         switch (key.char) {
                             'M' => { spectrum_ed.switchToMaster(self); self.setTrackRow(self.track_rows_len); return; },
                             's' => { spectrum_ed.switchToTrack(self, @intCast(self.cursor)); return; },
@@ -4024,6 +4027,16 @@ pub const App = struct {
         };
     }
     // zig fmt: on
+
+    pub fn missingInstrumentHint(self: *App) ?[]const u8 {
+        const track = self.currentTrack();
+        if (track >= self.session.racks.items.len) return null;
+        return switch (self.session.racks.items[track].instrument) {
+            .empty => "empty track: enter in Tracks to choose an instrument",
+            .audio => "audio track: use :import-audio to add a clip",
+            else => null,
+        };
+    }
 
     pub fn applyAction(self: *App, action: modal_mod.Action, now_ns: i96) void {
         switch (action) {

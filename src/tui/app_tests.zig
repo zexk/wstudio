@@ -8283,6 +8283,25 @@ test "picker footers preserve mode, view identity, and live feedback" {
     }
 }
 
+test "unavailable track actions help find an instrument or import audio" {
+    var app = try App.init(std.testing.allocator, std.Io.failing);
+    defer app.deinit();
+    for ([_][]const u8{ "enter", ":import-audio" }, 0..) |hint, i| {
+        if (i == 1) try app.session.setInstrument(0, .audio);
+        for ([_][]const u8{ "p", "f", ":load" }) |keys| {
+            app.status_len = 0;
+            typeKeys(&app, keys);
+            if (keys[0] == ':') app.handleKey(.enter, 0);
+            try std.testing.expectEqual(AppView.tracks, app.view);
+            try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], hint) != null);
+        }
+    }
+    app.handleKey(.enter, 0);
+    try std.testing.expectEqual(AppView.audio_editor, app.view);
+    commands.run(&app, "load voice.wav");
+    try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], ":import-audio") != null);
+}
+
 test "command errors help newcomers find the project commands" {
     var app = try App.init(std.testing.allocator, std.Io.failing);
     defer app.deinit();
