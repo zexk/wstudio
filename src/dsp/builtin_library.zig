@@ -278,23 +278,26 @@ test "bundled chord instruments leave headroom at full velocity" {
 fn expectPitchedStrikes(id: Id, keys: []const u7, velocity: f32) !void {
     const Player = @import("soundfont_player.zig").SoundfontPlayer;
     const sr = 48_000;
-    const frames = sr / 10;
+    const start = sr / 10;
+    const frames = sr / 20;
     var player = Player.init(std.testing.allocator, sr);
     defer player.deinit();
     try player.loadBuiltin(std.testing.io, id);
     for (keys) |key| {
         player.resetAll();
         player.trigger(key, velocity, 0);
-        var block = [_]f32{0} ** (frames * 2);
+        var block = [_]f32{0} ** ((start + frames) * 2);
         player.processBlock(&block);
 
-        // At least a third of the first 100 ms should ring at the played pitch.
+        // Skip the attack. At least a third of the energy from 100 to 150 ms
+        // should be at the played pitch, even with bright mallet overtones.
+        const ring = block[start * 2 ..];
         const step = 2 * std.math.pi * @import("../midi.zig").noteToFreq(key) / sr;
         var re: f32 = 0;
         var im: f32 = 0;
         var energy: f32 = 0;
         for (0..frames) |i| {
-            const x = block[i * 2] + block[i * 2 + 1];
+            const x = ring[i * 2] + ring[i * 2 + 1];
             const phase = step * @as(f32, @floatFromInt(i));
             re += x * @cos(phase);
             im += x * @sin(phase);
@@ -312,6 +315,12 @@ test "bundled high kalimba strikes sound the played pitch" {
 
 test "bundled soft upper marimba strikes sound above the rumble" {
     try expectPitchedStrikes(.marimba, &.{ 89, 96 }, 0.12);
+}
+
+test "bundled low vibraphone strikes ring at the played pitch" {
+    for ([_]f32{ 0.25, 1 }) |velocity| {
+        try expectPitchedStrikes(.vibraphone, &.{ 53, 55, 56, 58 }, velocity);
+    }
 }
 
 test "bundled looping banks kept their loop points" {
