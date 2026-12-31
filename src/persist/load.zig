@@ -103,14 +103,18 @@ pub fn isProjectFile(io: std.Io, path: []const u8) !bool {
         else => |e| return e,
     };
     defer file.close(io);
-    var reader_buf: [64]u8 = undefined;
-    var reader = file.reader(io, &reader_buf);
-    var magic: [persist_types.bundle_magic.len]u8 = undefined;
-    reader.interface.readSliceAll(&magic) catch |err| switch (err) {
-        error.EndOfStream => return false,
-        else => |e| return e,
-    };
-    return std.mem.eql(u8, &magic, &persist_types.bundle_magic);
+    var buf: [64]u8 = undefined;
+    const header = buf[0..try file.readPositionalAll(io, &buf, 0)];
+    return std.mem.startsWith(u8, header, &persist_types.bundle_magic) or isLegacyProject(header);
+}
+
+/// The pre-bundle JSON writer always emitted these two fields first.
+/// Keep its files safe from export even though we cannot load them.
+fn isLegacyProject(data: []const u8) bool {
+    const prefix = "{\n  \"version\": ";
+    if (!std.mem.startsWith(u8, data, prefix)) return false;
+    const end = std.mem.findNonePos(u8, data[0..@min(data.len, 64)], prefix.len, "0123456789") orelse return false;
+    return end > prefix.len and std.mem.startsWith(u8, data[end..], ",\n  \"tempo_bpm\": ");
 }
 
 /// Inverse of `persist_save.snapFromDevice`: write a Snap's fields onto a
@@ -166,6 +170,7 @@ const max_project_bytes = 2 * 1024 * 1024 * 1024;
 /// Offset of the snapshot section in a .wsj container, or an error if the
 /// file isn't one (an old sidecar-era project, or something else entirely).
 pub fn bundleSnapOffset(data: []const u8) !u64 {
+    if (isLegacyProject(data)) return error.UnsupportedVersion;
     if (data.len < persist_types.bundle_header_len) return error.NotAProjectFile;
     if (!std.mem.eql(u8, data[0..persist_types.bundle_magic.len], &persist_types.bundle_magic)) return error.NotAProjectFile;
     const offset = std.mem.readInt(u64, data[persist_types.bundle_magic.len..][0..8], .little);

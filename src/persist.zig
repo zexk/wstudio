@@ -3465,6 +3465,25 @@ fn writeSnapshotFile(path: []const u8, snap: Snapshot) !void {
     try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = path, .data = buf.written() });
 }
 
+test "legacy JSON project files are protected from export and report the version mismatch" {
+    const testing = std.testing;
+    var project_path = TestProjectPath.init();
+    defer project_path.deinit();
+    const path = try project_path.getNamed("old.wsj");
+
+    for ([_][]const u8{ "26", "27" }) |version| {
+        var buf: [128]u8 = undefined;
+        const header = try std.fmt.bufPrint(&buf, "{{\n  \"version\": {s},\n  \"tempo_bpm\": 120,\n  \"beats_per_bar\": 4\n}}", .{version});
+        try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = path, .data = header });
+        try testing.expect(try isProjectFile(testing.io, path));
+        try testing.expectError(error.UnsupportedVersion, load(testing.allocator, testing.io, path));
+    }
+
+    try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = path, .data = "{\n  \"version\": 1,\n  \"name\": \"other\"\n}" });
+    try testing.expect(!try isProjectFile(testing.io, path));
+    try testing.expectError(error.NotAProjectFile, load(testing.allocator, testing.io, path));
+}
+
 test "a file from another format version is refused, not half-read" {
     const testing = std.testing;
     var project_path = TestProjectPath.init();
