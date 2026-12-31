@@ -53,8 +53,9 @@ command, type the colon and the command, then press `Enter`.
 | `?` or `:help` | show keys for the current view. Search with `/` and `Enter` |
 
 For a beat, press `Enter`, choose **Drum Machine**, then choose **digital**
-(`init` is empty). Press `p` for the grid. Type `4n` four times on the kick
-row to place a hit every four steps. Press `Space` to hear it. In the grid,
+(`init` is empty). Press `p` for the grid, then `-` to shorten the loop to
+one bar. Type `4n` four times on the kick row to place a hit every four
+steps. Press `Space` to hear it. In the grid,
 `i` lets you play pads live and records hits while the transport runs.
 At octave 4, try `d`, `r` and `t` for pads 1, 3 and 5.
 
