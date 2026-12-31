@@ -14,6 +14,17 @@
       ];
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
       version = "1.0.0-beta.11";
+      # The Nix source tree omits .git. Use the same commit identity as the CLI.
+      buildStamp =
+        let
+          date = self.lastModifiedDate or "";
+          rev = self.rev or self.dirtyRev or "";
+          part = start: len: builtins.substring start len date;
+        in
+        if rev == "" || date == "" then
+          ""
+        else
+          "${part 0 4}-${part 4 2}-${part 6 2} ${builtins.substring 0 12 rev}";
       # fetchDeps converts build.zig.zon's source dependencies into Zig's
       # package cache. One hash keeps native, macOS, and Windows builds synced.
       zigDepsHash = "sha256-0GeMYLsWO89SK6f7rw0HxIqkahbSt/8/SeEkI5WVFus=";
@@ -194,6 +205,7 @@
           inherit version;
           meta = wstudioMeta pkgs;
           src = self;
+          WSTUDIO_BUILD_STAMP = buildStamp;
           zigDeps = pkgs.zig_0_16.fetchDeps {
             inherit (finalAttrs) pname version src;
             hash = zigDepsHash;
@@ -269,6 +281,7 @@
           inherit version;
           meta = wstudioMeta pkgs;
           src = self;
+          WSTUDIO_BUILD_STAMP = buildStamp;
           zigDeps = pkgs.zig_0_16.fetchDeps {
             inherit (finalAttrs) pname version src;
             hash = zigDepsHash;
@@ -292,6 +305,7 @@
           inherit version;
           meta = wstudioMeta pkgs;
           src = self;
+          WSTUDIO_BUILD_STAMP = buildStamp;
           zigDeps = pkgs.zig_0_16.fetchDeps {
             inherit (finalAttrs) pname version src;
             hash = zigDepsHash;

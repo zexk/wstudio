@@ -8,6 +8,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const ws = @import("wstudio");
 const build_options = @import("build_options");
+const build_info = @import("build_info.zig");
 const config_mod = @import("config.zig");
 
 /// Restore the terminal (cooked mode, mouse tracking off, alternate screen
@@ -23,6 +24,7 @@ fn panicHandler(msg: []const u8, first_trace_addr: ?usize) noreturn {
         const app = @import("tui/tui.zig");
         if (app.active_terminal) |t| t.deinit();
     }
+    std.debug.print("{s}\n", .{build_info.banner});
     std.debug.defaultPanic(msg, first_trace_addr);
 }
 
@@ -176,7 +178,7 @@ fn printVersion(io: std.Io) !void {
     var stdout_buffer: [64]u8 = undefined;
     var stdout_writer = std.Io.File.stdout().writer(io, &stdout_buffer);
     const stdout = &stdout_writer.interface;
-    try stdout.print("wstudio {s}\n", .{ws.version});
+    try stdout.print("{s}\n", .{build_info.banner});
     try stdout.flush();
 }
 
@@ -185,7 +187,7 @@ fn printHelp(io: std.Io) !void {
     var stdout_writer = std.Io.File.stdout().writer(io, &stdout_buffer);
     const stdout = &stdout_writer.interface;
     try stdout.print(
-        "wstudio {s} - digital audio workstation\n\n" ++
+        "{s} - digital audio workstation\n\n" ++
             "Usage:\n" ++
             "  wstudio [path]      Launch the preferred frontend (wstudio.o.preferred_frontend,\n" ++
             "                      default gui), optionally opening a .wsj project\n" ++
@@ -207,7 +209,7 @@ fn printHelp(io: std.Io) !void {
             "                      (~/.config/wstudio/init.lua, then /etc/xdg/wstudio/init.lua);\n" ++
             "                      -u NONE skips loading any config file. May appear\n" ++
             "                      anywhere on the command line.\n",
-        .{ws.version},
+        .{build_info.banner},
     );
     try stdout.flush();
 }

@@ -1,5 +1,16 @@
 const std = @import("std");
 
+fn sourceStamp(b: *std.Build) []const u8 {
+    if (b.graph.environ_map.get("WSTUDIO_BUILD_STAMP")) |stamp| return stamp;
+    // Source archives may have no git, or be unpacked in an unrelated repository.
+    b.build_root.handle.access(b.graph.io, ".git", .{}) catch return "";
+    var code: u8 = undefined;
+    const output = b.runAllowFail(&.{
+        "git", "-C", b.pathFromRoot(""), "log", "-1", "--no-show-signature", "--format=%cs %h", "--abbrev=12",
+    }, &code, .ignore) catch return "";
+    return std.mem.trimEnd(u8, output, "\r\n");
+}
+
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
@@ -21,6 +32,8 @@ pub fn build(b: *std.Build) void {
     // should carry, since the engine also hooks every item submission.
     const enable_gui_test = b.option(bool, "gui-test", "Build the GUI test-engine harness") orelse false;
     const build_options = b.addOptions();
+    const stamp = b.option([]const u8, "build-stamp", "Release name, commit date and revision") orelse sourceStamp(b);
+    build_options.addOption([]const u8, "build_stamp", stamp);
     build_options.addOption(bool, "tui", enable_tui);
     build_options.addOption(bool, "gui", enable_gui);
     build_options.addOption(bool, "gui_test", enable_gui_test);
