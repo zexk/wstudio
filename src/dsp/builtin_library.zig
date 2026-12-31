@@ -323,6 +323,10 @@ test "bundled low vibraphone strikes ring at the played pitch" {
     }
 }
 
+test "bundled soft upper grand piano strikes ring at the played pitch" {
+    try expectPitchedStrikes(.grand, &.{ 105, 106 }, 0.25);
+}
+
 test "bundled looping banks kept their loop points" {
     // The FreePats winds were sampled short and loop to hold a longer note,
     // and the electric guitar loops the zones that sustain; everything else
