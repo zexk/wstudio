@@ -1166,9 +1166,10 @@ pub const App = struct {
         errdefer app.deinit();
 
         if (init_path) |path| {
-            const loaded = ws.persist.load(allocator, io, path) catch |err| {
+            var details: ws.persist.LoadDetails = .{};
+            const loaded = ws.persist.loadWithDetails(allocator, io, path, &details) catch |err| {
                 var error_buf: [512]u8 = undefined;
-                std.debug.print("wstudio: {s}\n", .{ws.project_load_error.message(&error_buf, path, err)});
+                std.debug.print("wstudio: {s}\n", .{ws.project_load_error.message(&error_buf, path, err, &details)});
                 return error.ProjectLoadReported;
             };
             app.session.deinit();
@@ -5281,14 +5282,15 @@ pub const App = struct {
         const kind = self.pending_reload;
         if (kind == .none or self.stem_job != null) return null;
         self.pending_reload = .none;
+        var details: ws.persist.LoadDetails = .{};
         const session = switch (kind) {
             .blank => ws.Session.initDefault(self.allocator) catch |err| {
                 self.setStatus("new: {s}", .{@errorName(err)});
                 return null;
             },
-            .load, .restore_backup => ws.persist.load(self.allocator, self.io, self.pendingReloadPath()) catch |err| {
+            .load, .restore_backup => ws.persist.loadWithDetails(self.allocator, self.io, self.pendingReloadPath(), &details) catch |err| {
                 var error_buf: [512]u8 = undefined;
-                self.setStatus("{s}", .{ws.project_load_error.message(&error_buf, self.pendingReloadPath(), err)});
+                self.setStatus("{s}", .{ws.project_load_error.message(&error_buf, self.pendingReloadPath(), err, &details)});
                 return null;
             },
             .none => unreachable,
