@@ -5244,6 +5244,14 @@ pub const App = struct {
         self.help_return = .tracks;
         self.cursor = 0;
         self.invalidateTrackRow();
+        // Imports from Tracks use the arrangement cursor before its first draw.
+        self.arr_cursor_bar = 0;
+        self.arr_scroll_bar = 0;
+        self.arr_scroll_lane = 0;
+        self.drum_cursor = .{ 0, 0 };
+        self.drum_step_scroll = 0;
+        self.slicer_cursor = .{ 0, 0 };
+        self.slicer_step_scroll = 0;
         self.synth_track = 0;
         self.drum_track = 0;
         self.piano_track = 0;

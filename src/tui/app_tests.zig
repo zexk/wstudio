@@ -9292,6 +9292,13 @@ test "session swap resets view, editor targets, and undo history" {
     app.tap_count = 2;
     app.last_playing = true;
     app.view = .drum_grid;
+    app.arr_cursor_bar = 80;
+    app.arr_scroll_bar = 64;
+    app.arr_scroll_lane = 1;
+    app.drum_cursor = .{ 4, 64 };
+    app.drum_step_scroll = 32;
+    app.slicer_cursor = .{ 3, 64 };
+    app.slicer_step_scroll = 32;
     history.push(&app, history.captureDrum(&app, 2));
     app.playNote(2, 60, 0);
     app.piano_clip_link = .{ .track = 2, .start_tick = 0 };
@@ -9313,6 +9320,13 @@ test "session swap resets view, editor targets, and undo history" {
     try std.testing.expectEqual(@as(u16, 0), app.audio_track);
     try std.testing.expectEqual(@as(usize, 0), app.audio_clip);
     try std.testing.expectEqual(@as(usize, 0), app.cursor);
+    try std.testing.expectEqual(0, app.arr_cursor_bar);
+    try std.testing.expectEqual(0, app.arr_scroll_bar);
+    try std.testing.expectEqual(0, app.arr_scroll_lane);
+    try std.testing.expectEqual([2]u16{ 0, 0 }, app.drum_cursor);
+    try std.testing.expectEqual(0, app.drum_step_scroll);
+    try std.testing.expectEqual([2]u16{ 0, 0 }, app.slicer_cursor);
+    try std.testing.expectEqual(0, app.slicer_step_scroll);
     try std.testing.expect(app.piano_clip_link == null);
     try std.testing.expect(app.alt_context == null);
     try std.testing.expect(app.reference_track == null);
