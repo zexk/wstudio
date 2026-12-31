@@ -17067,6 +17067,35 @@ test "every mod-matrix source has a name the synth editor can draw" {
     }
 }
 
+test "ticks reclaim retired racks and individual effects only after audio advances" {
+    var app = try App.init(std.testing.allocator, std.Io.failing);
+    defer app.deinit();
+    const session = &app.session;
+    try session.setInstrument(0, .poly_synth);
+    const rack = session.racks.items[0];
+    _ = try rack.fx.insert(app.allocator, 0, .delay, session.project.sample_rate);
+    session.syncTrackChain(0, rack);
+    app.eq_track = 0;
+    spectrum_ed.removeFocused(&app, .track);
+    app.tick(1);
+    app.tick(2);
+    try std.testing.expectEqual(1, session.retired_racks.items.len);
+    try std.testing.expectEqual(1, session.retired_fx.items.len);
+
+    var audio: [128]f32 = undefined;
+    session.engine.process(&audio);
+    // This rack was retired after the block. The older rack can go now.
+    try session.setInstrument(0, .sampler);
+    app.tick(3);
+    try std.testing.expectEqual(0, session.retired_fx.items.len);
+    try std.testing.expectEqual(1, session.retired_racks.items.len);
+    try std.testing.expectEqual(rack, session.retired_racks.items[0]);
+
+    session.engine.process(&audio);
+    app.tick(4);
+    try std.testing.expectEqual(0, session.retired_racks.items.len);
+}
+
 test "applying a synth preset defers the displaced FX chain's free until the audio thread passes it" {
     var app = try testApp();
     defer app.deinit();

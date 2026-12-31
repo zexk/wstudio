@@ -4494,6 +4494,7 @@ pub const App = struct {
         // The render moves the live transport, so nothing below may react to
         // it as playback.
         if (self.stem_job != null) return commands_mixer.pumpStems(self);
+        self.session.reclaimRetiredDevices();
         commands_tracks.pollCcLearn(self);
         step_grid.syncLinkedStamp(self);
         const dropped_commands = self.session.engine.takeDroppedCommands();
