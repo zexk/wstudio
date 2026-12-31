@@ -441,6 +441,10 @@ pub fn build(b: *std.Build) void {
             .imports = &.{.{ .name = "clap_api", .module = clap_api_mod }},
         }),
     });
+    const clap_fixture = "tests/fixture.clap";
+    run_exe_tests.step.dependOn(&b.addInstallFile(clap_test_plugin.getEmittedBin(), clap_fixture).step);
+    run_exe_tests.setEnvironmentVariable("WSTUDIO_TEST_CLAP", b.getInstallPath(.prefix, clap_fixture));
+
     // Defined after `clap_test_plugin` because the plugin-bridge scenario
     // hosts that very plugin: its DSP is one multiply, so what the in-process
     // versus bridged rows measure is the round trip, not the plugin.
