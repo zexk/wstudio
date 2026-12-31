@@ -646,9 +646,31 @@ pub const Fx = struct {
         };
     }
 
-    /// A fresh payload of `kind` with its defaults. Only chorus/delay/reverb
-    /// allocate (their mod/delay lines).
+    /// New inserts and the editor's reset action share the same levels.
     pub fn initPayload(allocator: std.mem.Allocator, kind: FxKind, sr: u32) !FxPayload {
+        var payload = try basePayload(allocator, kind, sr);
+        setInsertLevels(&payload);
+        return payload;
+    }
+
+    fn setInsertLevels(payload: *FxPayload) void {
+        switch (payload.*) {
+            .amp => |*amp| {
+                amp.drive_db = 0;
+                amp.master_db = 0;
+                amp.out_db = -6;
+            },
+            .sat => |*sat| {
+                sat.drive_db = 6;
+                sat.out_db = -6;
+            },
+            .auto_pan => |*pan| pan.depth = 0.4,
+            inline .chorus, .phaser, .flanger, .reverb => |*effect| effect.mix = 0.2,
+            else => {},
+        }
+    }
+
+    fn basePayload(allocator: std.mem.Allocator, kind: FxKind, sr: u32) !FxPayload {
         // zig fmt: off
         return switch (kind) {
             .gate    => .{ .gate = Gate.init(sr) },
@@ -694,10 +716,17 @@ pub const Fx = struct {
     /// Insert a fresh `kind` unit (defaults) at `pos`, clamped to the chain
     /// end. Fails without touching the chain on `error.ChainFull` / OOM.
     pub fn insert(self: *Fx, allocator: std.mem.Allocator, pos: usize, kind: FxKind, sr: u32) !*FxUnit {
+        const unit = try self.insertStored(allocator, pos, kind, sr);
+        setInsertLevels(&unit.payload);
+        return unit;
+    }
+
+    /// Presets and saved chains can omit knobs. Keep the values they were authored with.
+    pub fn insertStored(self: *Fx, allocator: std.mem.Allocator, pos: usize, kind: FxKind, sr: u32) !*FxUnit {
         if (self.units.items.len >= max_units) return error.ChainFull;
         const unit = try allocator.create(FxUnit);
         errdefer allocator.destroy(unit);
-        unit.* = .{ .payload = try initPayload(allocator, kind, sr), .instance_id = self.allocInstanceId() };
+        unit.* = .{ .payload = try basePayload(allocator, kind, sr), .instance_id = self.allocInstanceId() };
         errdefer unit.payload.deinit(allocator);
         try self.units.insert(allocator, @min(pos, self.units.items.len), unit);
         return unit;
@@ -1341,11 +1370,11 @@ test "Fx.dupe leaves a tempo synced Auto Pan independent of the old transport" {
     var transport: Transport = .{ .sample_rate = 48_000, .tempo_bpm = 120 };
     var source = try Fx.initPayload(allocator, .auto_pan, 48_000);
     defer source.deinit(allocator);
+    var expected = source.auto_pan;
     source.auto_pan.attachTransport(&transport);
     var copy = try source.dupe(allocator, 48_000);
     defer copy.deinit(allocator);
     // Until the new project attaches, use the copied free-running rate.
-    var expected = AutoPan.init(48_000);
     var a = [_]f32{1} ** 480;
     var b = a;
     copy.device().process(&a);
@@ -1408,16 +1437,36 @@ test "every internal FX default keeps normal audio audible, finite, and bounded"
             .ott => |ott| try std.testing.expectApproxEqAbs(@as(f32, 0.1), ott.depth(), 1e-6),
             else => {},
         }
-        var buf: [2048]f32 = undefined;
-        for (&buf, 0..) |*sample, i| sample.* = 0.5 * @sin(@as(f32, @floatFromInt(i / 2)) * 0.1);
-        payload.device().process(&buf);
-        var peak: f32 = 0.0;
-        for (buf) |sample| {
-            try std.testing.expect(std.math.isFinite(sample));
-            peak = @max(peak, @abs(sample));
+        var fx: Fx = .{};
+        defer fx.deinit(allocator);
+        const unit = try fx.insert(allocator, 0, kind, 48_000);
+        for (0..fx_params.paramCount(kind)) |i| {
+            try std.testing.expectEqual(fx_params.getParam(&payload, i), fx_params.getParam(&unit.payload, i));
         }
-        try std.testing.expect(peak > 0.001);
-        try std.testing.expect(peak <= 2.0);
+        // A half-second chord gives the time-based effects a chance to mix in.
+        const Meter = @import("dsp/meter.zig").LoudnessMeter;
+        var dry = Meter.init(48_000);
+        var wet = Meter.init(48_000);
+        var peak: f32 = 0;
+        for (0..100) |block| {
+            var buf: [480]f32 = undefined;
+            for (0..240) |frame| {
+                const t = @as(f32, @floatFromInt(block * 240 + frame)) * (2 * std.math.pi / 48_000.0);
+                const x = 0.09 * (@sin(220 * t) + @sin(261.63 * t) + @sin(329.63 * t));
+                buf[2 * frame ..][0..2].* = .{ x, x };
+            }
+            dry.push(&buf);
+            unit.device().process(&buf);
+            wet.push(&buf);
+            for (buf) |sample| {
+                try std.testing.expect(std.math.isFinite(sample));
+                peak = @max(peak, @abs(sample));
+            }
+        }
+        const change = wet.integrated() - dry.integrated();
+        errdefer std.debug.print("{s} peak {d}, change {d} LU\n", .{ @tagName(kind), peak, change });
+        try std.testing.expect(peak > 0.001 and peak < 1);
+        try std.testing.expect(@abs(change) <= 3);
     }
 }
 

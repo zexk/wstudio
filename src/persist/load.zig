@@ -1155,7 +1155,7 @@ pub fn applyFxChain(
                     .freq_shift => .freq_shift, .pitch_shift => .pitch_shift, .delay => .delay, .reverb => .reverb,
                     .clap, .vst3 => unreachable,
                 };
-                break :blk try fx_out.insert(allocator, fx_out.units.items.len, kind, sr);
+                break :blk try fx_out.insertStored(allocator, fx_out.units.items.len, kind, sr);
             },
         };
         unit.setBypassed(us.bypassed);
@@ -1306,7 +1306,7 @@ fn buildPresetFx(allocator: std.mem.Allocator, patch: *const PolySynth.Patch, s:
             .flanger => .flanger, .tape => .tape, .phaser => .phaser,
             .freq_shift => .freq_shift, .delay => .delay, .reverb => .reverb,
         };
-        const unit = try fx.insert(allocator, pos, rack_kind, sr);
+        const unit = try fx.insertStored(allocator, pos, rack_kind, sr);
         for (&s.mod_matrix) |*row| {
             if (row.fx_instance_id != 0) continue;
             if (legacyFxParamIndex(kind, row.dest)) |idx| {
@@ -1486,7 +1486,7 @@ fn buildPresetFxChain(
     if (specs.len == 0) return;
     var ids: [PolySynth.max_mod_rows]u32 = @splat(0);
     for (specs, 0..) |spec, i| {
-        const unit = try fx.insert(allocator, fx.units.items.len, spec.kind, sr);
+        const unit = try fx.insertStored(allocator, fx.units.items.len, spec.kind, sr);
         for (spec.params) |p| fx_params.setParamAbsolute(&unit.payload, p.idx, p.value);
         if (i < ids.len) ids[i] = unit.instance_id;
     }
