@@ -46,6 +46,23 @@ fn writeStatus(w: *std.Io.Writer, app: anytype) !void {
     try w.writeAll(app.status_buf[0..app.status_len]);
 }
 
+fn writeInsertStatus(app: anytype, w: *std.Io.Writer) !void {
+    try writeStatus(w, app);
+    try w.writeAll("  esc normal");
+    const track = app.currentTrack();
+    if (track >= app.session.racks.items.len) return w.writeAll("  then j/k to select an instrument track");
+    switch (app.session.racks.items[track].instrument) {
+        .empty => return w.writeAll("  then enter to choose an instrument"),
+        .audio => return w.writeAll("  then enter to edit audio or I to change instrument"),
+        .sampler => |*s| if (s.pad.samples.len == 0) return w.writeAll("  then :load to choose a sample"),
+        .soundfont => |*sf| if (sf.presetCount() == 0) return w.writeAll("  then :load to choose a .sf2 file"),
+        .slicer => |*sl| if (sl.slice_count == 0) return w.writeAll(if (sl.hasAudio()) "  then :chop to make slices" else "  then :load to choose a sample"),
+        else => {},
+    }
+    try w.print("  a/q rows play  z/x octave {d}", .{app.modal.octave});
+    if (app.view != .tracks) try w.writeAll("  space rec/stop");
+}
+
 pub fn hasPriorityStatus(app: anytype) bool {
     return app.stem_job != null or (app.status_priority and app.status_len != 0);
 }
@@ -83,6 +100,7 @@ pub fn drawTracksStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Writer) 
     // row position - display rows (tracks + groups) + 1 for master
     try w.writeAll(dim ++ "  " ++ rst);
     try w.print("{d}/{d}", .{ app.track_row + 1, app.track_rows_len + 1 });
+    if (app.modal.mode == .insert) return writeInsertStatus(app, w);
     try w.writeAll(dim ++ "  oct " ++ rst);
     try w.print("{d}", .{app.modal.octave});
     if (app.modal.count > 0) try w.print("  {d}", .{app.modal.count});
@@ -154,6 +172,7 @@ pub fn drawDrumStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Writer) !v
     try right.print(bcyn ++ "{s}" ++ rst ++ "  ", .{app.drum_grid.label()});
     try writeViewBadge(right, "DRUM", app.modal.mode);
     try writeStepTarget(app, w, app.drum_track, dm.variant);
+    if (app.modal.mode == .insert) return writeInsertStatus(app, w);
     try writeStatus(w, app);
     try w.writeAll(dim ++ "  pad " ++ rst);
     try w.print("{d}/{d}", .{ p + 1, DrumMachine.max_pads });
@@ -226,6 +245,7 @@ pub fn drawSlicerStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Writer) 
     try right.print(bcyn ++ "{s}" ++ rst ++ "  ", .{app.slicer_grid.label()});
     try writeViewBadge(right, "SLICER", app.modal.mode);
     try writeStepTarget(app, w, app.slicer_track, sl.variant);
+    if (app.modal.mode == .insert) return writeInsertStatus(app, w);
     try writeStatus(w, app);
     if (sl.slice_count == 0) {
         try w.writeAll(dim ++ "  no slices  " ++ rst);
@@ -432,6 +452,7 @@ pub fn drawPianoRollStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Write
     try writeModeBadge(w, app);
     try right.print(bcyn ++ "{s}" ++ rst ++ "  ", .{app.pianoGridLabel()});
     try writeViewBadge(right, "PIANO", app.modal.mode);
+    if (app.modal.mode == .insert) return writeInsertStatus(app, w);
     try w.writeAll(dim ++ "  " ++ rst);
     try w.print("{s}", .{label});
     try w.writeAll(dim ++ "  pos " ++ rst);

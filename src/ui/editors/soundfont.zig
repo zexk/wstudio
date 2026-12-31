@@ -60,7 +60,10 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
             return true;
         },
         .char => |c| switch (c) {
-            'i' => return true, // block insert mode, same as the sampler editor
+            'i' => {
+                app.setStatus("press p then i to play notes", .{});
+                return true;
+            },
             'e' => {
                 history.flushParamNudge(app);
                 app.view = .tracks;

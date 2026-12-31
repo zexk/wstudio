@@ -3806,13 +3806,14 @@ pub const App = struct {
         const acoustic_ok = kind != .acoustic or self.loadDefaultAcoustic(self.cursor);
         const hint: []const u8 = switch (kind) {
             .empty => "? help",
-            .audio => "r arm  space record  ? help",
-            .poly_synth, .sampler => "j/k move  h/l adjust  i play  ? help",
-            .drum_machine => "enter pads  p steps  i play  ? help",
-            .slicer => "enter slices  p steps  :load  ? help",
-            .clap, .vst3 => "enter plugin GUI  p piano  i play  ? help",
-            .soundfont => "h/l adjust  :load  i play  ? help",
-            .acoustic => "h/l adjust  f banks  i play  ? help",
+            .audio => "i import  r arm  space record  ? help",
+            .poly_synth => "p piano  f presets  ? help",
+            .sampler => "enter load sample  p piano  ? help",
+            .drum_machine => "choose a kit",
+            .slicer => "enter load sample  p steps  ? help",
+            .clap, .vst3 => "enter plugin GUI  p piano  ? help",
+            .soundfont => "enter load .sf2  p piano  ? help",
+            .acoustic => "p piano  f banks  ? help",
         };
         if (acoustic_ok) self.setStatus("{s} inserted  {s}", .{ item.label, hint });
         self.view = .tracks;

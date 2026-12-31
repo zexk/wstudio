@@ -183,8 +183,7 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
             return true;
         },
         .char => |c| switch (c) {
-            // Block insert mode - piano keys conflict with param navigation.
-            'i' => return true,
+            'i' => { app.setStatus("press p then i to play notes", .{}); return true; },
             'e' => {
                 history.flushParamNudge(app);
                 app.view = returnView(app);

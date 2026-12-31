@@ -402,6 +402,44 @@ test "picker inserts the highlighted instrument and opens its editor" {
     try expectUndoRedo(&app, before);
 }
 
+test "insert mode hints lead from instrument controls to playable keys" {
+    var app = try App.init(std.testing.allocator, std.Io.failing);
+    defer app.deinit();
+
+    app.handleKey(.enter, 0);
+    typeKeys(&app, "j");
+    app.handleKey(.enter, 0);
+    try std.testing.expectEqual(AppView.synth_editor, app.view);
+    try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], "p piano") != null);
+    typeKeys(&app, "i");
+    try std.testing.expectEqual(ws.input.Mode.normal, app.modal.mode);
+    try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], "p then i") != null);
+
+    typeKeys(&app, "pi");
+    try std.testing.expectEqual(ws.input.Mode.insert, app.modal.mode);
+    const roll = footerText(&app, status_view.drawPianoRollStatus);
+    try std.testing.expect(std.mem.indexOf(u8, roll, "esc") != null);
+    try std.testing.expect(std.mem.indexOf(u8, roll, "enter toggle") == null);
+    typeKeys(&app, "za");
+    try std.testing.expectEqual(1, app.note_off_len);
+    try std.testing.expectEqual(@as(u7, 48), app.note_offs[0].note);
+    app.handleKey(.escape, 0);
+    app.handleKey(.escape, 0);
+    typeKeys(&app, "i");
+    const tracks = footerText(&app, status_view.drawTracksStatus);
+    try std.testing.expect(std.mem.indexOf(u8, tracks, "z/x") != null);
+    try std.testing.expect(std.mem.indexOf(u8, tracks, "mute") == null);
+}
+
+test "insert mode on an empty track explains how to get a sound" {
+    var app = try App.init(std.testing.allocator, std.Io.failing);
+    defer app.deinit();
+    typeKeys(&app, "ia");
+    const text = footerText(&app, status_view.drawTracksStatus);
+    try std.testing.expect(std.mem.indexOf(u8, text, "esc") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "enter") != null);
+}
+
 test "picker opens drum kits after inserting a drum machine" {
     var app = try App.init(std.testing.allocator, std.Io.failing);
     defer app.deinit();
