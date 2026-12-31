@@ -226,11 +226,21 @@ pub fn draw(self: *App, w: *std.Io.Writer, size: terminal_mod.Size) !void {
         const buf = self.modal.cmd_buf[0..self.modal.cmd_len];
         const cursor = self.modal.cmd_cursor;
         // Two columns for " :" or " /" and the right margin below.
-        const start = style.promptStart(buf, cursor, size.cols -| 3);
+        const cols = size.cols -| 3;
+        var clipped: [self.modal.cmd_buf.len + "…".len]u8 = undefined;
+        var text: []const u8 = buf;
+        if (style.promptStart(buf, cursor, cols) != 0) {
+            // Keep the command visible so a path fragment cannot look like
+            // a different command. Leave at least half the row for editing.
+            const space = std.mem.indexOfScalar(u8, buf[0..cursor], ' ') orelse buf.len;
+            const keep = if (self.modal.mode == .command and space < cols / 2) space + 1 else 0;
+            const start = style.promptStart(buf, cursor, cols -| style.visibleWidth(buf[0..keep]) -| 1);
+            text = try std.fmt.bufPrint(&clipped, "{s}…{s}", .{ buf[0..keep], buf[start..] });
+        }
+        const prompt_cursor = text.len - (buf.len - cursor);
         if (self.modal.mode == .command) {
-            const cmds = if (start == 0) self.allCmds() else &.{};
-            try cmd_mod.writePrompt(&prompt_w, cmds, buf[start..], cursor - start, 60);
-        } else try cmd_mod.writeSearchPrompt(&prompt_w, buf[start..], cursor - start);
+            try cmd_mod.writePrompt(&prompt_w, self.allCmds(), text, prompt_cursor, 60);
+        } else try cmd_mod.writeSearchPrompt(&prompt_w, text, prompt_cursor);
     }
     try style.writeClamped(w, prompt_w.buffered(), size.cols -| 1);
     try style.endLine(w);

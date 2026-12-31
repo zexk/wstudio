@@ -8391,6 +8391,8 @@ test "long command paths and help searches keep the cursor visible" {
         var w = std.Io.Writer.fixed(&buf);
         try tui_mod.draw(&app, &w, .{ .cols = 80, .rows = 24 });
         try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "song.wsj" ++ style.sel ++ " ") != null);
+        const lead = if (prefix[0] == ':') style.rst ++ "write …" else style.rst ++ "…";
+        try std.testing.expect(std.mem.indexOf(u8, w.buffered(), lead) != null);
         app.handleKey(.home, 0);
         w = std.Io.Writer.fixed(&buf);
         try tui_mod.draw(&app, &w, .{ .cols = 80, .rows = 24 });
