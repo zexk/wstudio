@@ -338,7 +338,7 @@ pub fn finiteClamp(comptime T: type, value: T, lo: T, hi: T, fallback: T) T {
     return std.math.clamp(value, lo, hi);
 }
 
-pub fn buildSession(allocator: std.mem.Allocator, snap: *const Snapshot) !Session {
+fn buildTracks(allocator: std.mem.Allocator, snap: *const Snapshot) !Session {
     // Reject files this build cannot represent; clamp what can be clamped.
     // Racks, tracks, and lanes are parallel arrays everywhere downstream
     // (engine slots, editor indices), so a mismatch is a malformed file.
@@ -709,8 +709,7 @@ pub fn buildSession(allocator: std.mem.Allocator, snap: *const Snapshot) !Sessio
     errdefer armed.deinit(allocator);
     try armed.appendNTimes(allocator, false, racks.items.len);
 
-    // zig fmt: off
-    var self: Session = .{
+    return .{
         .allocator = allocator,
         .project = project,
         .engine = engine,
@@ -720,13 +719,20 @@ pub fn buildSession(allocator: std.mem.Allocator, snap: *const Snapshot) !Sessio
         .retired_fx = .empty,
         .arrangement = arrangement,
     };
+}
+
+pub fn buildSession(allocator: std.mem.Allocator, snap: *const Snapshot) !Session {
+    // The session now owns the tracks as well as any mixer state created
+    // below, including plugin processes started before a later load fails.
+    var self = try buildTracks(allocator, snap);
+    errdefer self.deinit();
+    const sr = self.project.sample_rate;
     for (self.racks.items, 0..) |rack, i| {
         self.syncTrackChain(@intCast(i), rack);
     }
 
     try applyFxChain(allocator, &self.master_fx, snap.master_fx_chain, sr, &self.engine.transport);
     self.syncMasterChain();
-    // zig fmt: on
 
     // Groups: dense, positional (see GroupSnap's doc comment) - restore
     // exactly the active slots, push each to the engine, then sweep tracks
@@ -765,13 +771,14 @@ pub fn buildSession(allocator: std.mem.Allocator, snap: *const Snapshot) !Sessio
             try lane.place(allocator, try clipFromSnapWithParams(allocator, cs, params));
         }
     }
+    try self.mix_automation.ensureTotalCapacity(allocator, snap.mix_automation.len);
     for (snap.mix_automation) |lane| {
         switch (lane.target) {
             .master_gain => {},
             .group_gain => |group| if (group >= engine_mod.max_groups) return error.MalformedProject,
             .send_level => |send_target| if (send_target.track >= self.project.tracks.items.len or send_target.slot >= project_mod.max_sends_per_track) return error.MalformedProject,
         }
-        try self.mix_automation.append(allocator, .{ .target = lane.target, .points = try automationFromSnap(allocator, lane.points, -60.0, 12.0) });
+        self.mix_automation.appendAssumeCapacity(.{ .target = lane.target, .points = try automationFromSnap(allocator, lane.points, -60.0, 12.0) });
     }
     self.setSongMode(snap.song_mode);
 

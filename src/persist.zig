@@ -2036,6 +2036,35 @@ test "buildSession: a track referencing a slot the file never marked active load
     try testing.expectEqual(@as(?u8, null), session.project.tracks.items[0].group);
 }
 
+test "buildSession frees loaded mixer effects when a group plugin fails to load" {
+    const snap: Snapshot = .{
+        .tracks = &.{.{ .name = "track" }},
+        .racks = &.{.{ .label = "track", .content = .empty }},
+        .master_fx_chain = &.{.{ .content = .{ .delay = .{} } }},
+        .groups = &.{.{
+            .active = true,
+            .name = "bus",
+            .fx_chain = &.{
+                .{ .content = .{ .comp = .{} } },
+                .{ .content = .{ .vst3 = .{} } },
+            },
+        }},
+    };
+    try std.testing.expectError(error.MalformedProject, buildSession(std.testing.allocator, &snap));
+}
+
+test "buildSession frees earlier mix automation on an invalid send" {
+    const snap: Snapshot = .{
+        .tracks = &.{.{ .name = "track" }},
+        .racks = &.{.{ .label = "track", .content = .empty }},
+        .mix_automation = &.{
+            .{ .target = .master_gain, .points = &.{.{ .beat = 2, .value = -6 }} },
+            .{ .target = .{ .send_level = .{ .track = 1, .slot = 0 } } },
+        },
+    };
+    try std.testing.expectError(error.MalformedProject, buildSession(std.testing.allocator, &snap));
+}
+
 test "buildSession restores independent mix automation lanes" {
     const testing = std.testing;
     const snap: Snapshot = .{
