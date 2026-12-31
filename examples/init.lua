@@ -164,7 +164,7 @@
 
 -- Click track loudness, a multiplier on its built-in accent/regular ratio.
 -- Range 0-1.
--- wstudio.o.metronome_click_gain = 1.0
+-- wstudio.o.metronome_click_gain = 0.35
 
 -- Bars the metronome clicks through before playback starts when recording
 -- (Enter in insert mode, piano roll or drum grid, while stopped). 0 skips

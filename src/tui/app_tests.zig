@@ -9570,6 +9570,33 @@ test "c toggles the click track" {
     try std.testing.expect(!app.session.metronome_enabled);
 }
 
+test "default metronome accent leaves headroom for the first beat" {
+    var app = try App.init(std.testing.allocator, std.Io.failing);
+    defer app.deinit();
+    app.applyUserConfig(.{}, true);
+    app.session.setMetronome(true);
+    try std.testing.expect(app.session.engine.send(.play));
+
+    var block: [4096]f32 = undefined;
+    app.session.engine.process(&block);
+    var peak: f32 = 0;
+    for (block) |sample| peak = @max(peak, @abs(sample));
+    errdefer std.debug.print("metronome peak {d}\n", .{peak});
+    try std.testing.expect(peak > 0.15 and peak < 0.4);
+}
+
+test "a new project keeps the configured metronome level" {
+    var app = try App.init(std.testing.allocator, std.Io.failing);
+    defer app.deinit();
+    app.applyUserConfig(.{ .metronome_click_gain = 0.2 }, true);
+    app.requestReload(null);
+    app.installPreparedReload(app.preparePendingReload().?);
+
+    var block: [512]f32 = undefined;
+    app.session.engine.process(&block);
+    try std.testing.expectEqual(@as(f32, 0.2), app.session.engine.metronome.gain);
+}
+
 test ":metronome toggles, and on/off set it explicitly" {
     var app = try testApp();
     defer app.deinit();

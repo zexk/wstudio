@@ -533,6 +533,7 @@ pub const App = struct {
     /// Bars clicked through before a record count-in starts playback, from
     /// `count_in_bars` - see `toggle_play`'s insert-mode recording arm.
     count_in_bars: u8 = 1,
+    metronome_click_gain: f32 = (config_mod.Config{}).metronome_click_gain,
     /// Record only inside the arrangement A/B bounds. Recording aid, not
     /// project content, like count-in and metronome state.
     punch_enabled: bool = false,
@@ -1918,13 +1919,13 @@ pub const App = struct {
         self.search_history_pos = self.search_history.items.len;
         self.default_velocity = user_config.default_velocity;
         self.master_gain_db = user_config.default_master_gain_db;
-        _ = self.session.engine.send(.{ .set_master_gain = types.dbToGain(self.master_gain_db) });
+        self.metronome_click_gain = user_config.metronome_click_gain;
+        self.applyMonitorLevels();
         self.count_in_bars = user_config.count_in_bars;
         self.audio_input_device = user_config.audio_input_device;
         self.automation_gain_step_db = user_config.default_automation_gain_step_db;
         self.automation_pan_step = user_config.default_automation_pan_step;
         self.history.cap = user_config.undo_history_entries;
-        _ = self.session.engine.send(.{ .set_metronome_gain = user_config.metronome_click_gain });
         // Not gated by `if (blank)`: `Session.metronome_enabled` is never
         // persisted (see its doc comment), so every load - blank or from a
         // project file - starts silent unless this restores the click.
@@ -5316,11 +5317,16 @@ pub const App = struct {
         return self.status_buf[0..self.status_len];
     }
 
+    // Monitoring levels belong to the app and outlive the engine.
+    fn applyMonitorLevels(self: *App) void {
+        _ = self.session.engine.send(.{ .set_master_gain = types.dbToGain(self.master_gain_db) });
+        _ = self.session.engine.send(.{ .set_metronome_gain = self.metronome_click_gain });
+    }
+
     pub fn installPreparedReload(self: *App, prepared: PreparedReload) void {
         self.session.deinit();
         self.session = prepared.session;
-        // The volume knob belongs to the app and outlives the engine.
-        _ = self.session.engine.send(.{ .set_master_gain = types.dbToGain(self.master_gain_db) });
+        self.applyMonitorLevels();
         self.resetForNewSession();
         switch (prepared.kind) {
             .load => {
