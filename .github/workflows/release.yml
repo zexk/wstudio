@@ -98,5 +98,8 @@ jobs:
           path: dist
       - name: Verify the build and publish the complete set
         env:
-          GH_TOKEN: ${{ github.token }}
+          # Updating an older release can require Workflows write access
+          # when its workflow files differ from master. Keep this optional
+          # repository-scoped token out of builds and numbered tag runs.
+          GH_TOKEN: ${{ github.ref == 'refs/heads/master' && secrets.WSTUDIO_RELEASE_TOKEN || github.token }}
         run: bash .github/scripts/release.sh publish

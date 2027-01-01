@@ -6,7 +6,8 @@ on:
   pull_request:
   push:
     branches-ignore: [master]
-    tags-ignore: ["v*"]
+    # A release token can trigger push events for the publisher's own tags.
+    tags-ignore: ["v*", rolling, "format-*"]
 
 permissions:
   contents: read

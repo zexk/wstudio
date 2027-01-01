@@ -65,6 +65,8 @@ class PublishTest(unittest.TestCase):
             del self.releases[r["id"]]
             return
         if method == "PATCH":
+            if self.failure == "edit" and not r["draft"]:
+                raise PermissionError("Cannot edit a release with different workflows")
             promote = r["draft"] and fields.get("draft") is False and r["id"] == self.sequence
             if promote and self.failure == "publish":
                 raise IOError("publish failed")
@@ -106,7 +108,7 @@ class PublishTest(unittest.TestCase):
         self.push("a")
         old = publish.release("rolling")
         for version in (83, 84):
-            for self.failure in ("upload", "digest", "publish"):
+            for self.failure in ("upload", "digest", "edit", "publish"):
                 with self.assertRaises((IOError, ValueError)):
                     self.push("b", version)
                 self.assertEqual(self.refs["rolling"], "a")
