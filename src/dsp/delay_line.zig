@@ -87,7 +87,11 @@ pub fn readInterp(line: []const Sample, write_pos: usize, delay_frames: f32) Sam
     // never had the magnitude to trigger it). Clamp defensively.
     const idx0: usize = @min(@as(usize, @intFromFloat(pos)), line.len - 1);
     const t = pos - @as(f32, @floatFromInt(idx0));
+    // Whole-frame taps need no interpolation. Even a zero coefficient
+    // would let a non-finite neighbour contaminate the selected sample.
+    if (t == 0) return line[idx0];
     const idx1 = (idx0 + 1) % line.len;
+    if (t == 1) return line[idx1];
     // At either end a cubic neighbour would cross the write head. That
     // ghost tap can push the feedback loop above unity at short delays.
     if (delay_frames < 1 or delay_frames > len_f - 2)
@@ -116,6 +120,19 @@ test "interpolates exactly on-grid and stays close on a linear ramp" {
     // A straight ramp is inside the interpolator's polynomial order, so the
     // fractional read should land on the ramp value exactly too.
     try std.testing.expectApproxEqAbs(@as(Sample, 3.5), readInterp(&line, 5, 1.5), 1e-5);
+}
+
+test "delay line exact taps ignore invalid neighbouring samples across wrap" {
+    var line: [7]Sample = @splat(std.math.nan(Sample));
+    line[6] = 0.625;
+    try std.testing.expectEqual(@as(Sample, 0.625), readInterp(&line, 1, 2));
+    try std.testing.expectEqual(@as(Sample, 0.625), readFeedback(&line, 2, 3));
+
+    line[6] = std.math.nan(Sample);
+    line[0] = 0.5;
+    try std.testing.expectEqual(@as(Sample, 0.5), readInterp(&line, 0, 0));
+    // The wrapped read position rounds up to line.len at f32 precision.
+    try std.testing.expectEqual(@as(Sample, 0.5), readInterp(&line, 0, 1e-8));
 }
 
 test "a sub-frame predelay cannot pull in the oldest sample" {
