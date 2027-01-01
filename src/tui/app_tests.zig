@@ -8221,14 +8221,16 @@ test "help and exit hints fit in a narrow footer on first use" {
     try std.testing.expect(std.mem.indexOf(u8, w.buffered(), ":quit") != null);
 
     app.handleKey(.enter, 0);
-    app.setStatus("choose an instrument", .{});
+    app.setStatus("saved: " ++ "folder/" ** 12 ++ "song.wsj", .{});
     w = std.Io.Writer.fixed(&buf);
     try tui_mod.draw(&app, &w, .{ .cols = 80, .rows = 24 });
+    try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "saved:") != null);
     try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "esc cancel") != null);
     typeKeys(&app, "?");
     w = std.Io.Writer.fixed(&buf);
     try tui_mod.draw(&app, &w, .{ .cols = 80, .rows = 24 });
     try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "PICKERS") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "saved:") != null);
     try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "esc close") != null);
     app.handleKey(.escape, 0);
     try std.testing.expectEqual(AppView.instrument_picker, app.view);

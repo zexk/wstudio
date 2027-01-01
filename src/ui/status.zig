@@ -334,25 +334,24 @@ pub fn drawSlicerStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Writer) 
     }
 }
 
-/// Shared footer keeps selection views inside the same status contract as the
-/// editors: mode and identity stay visible while filtering or showing errors.
+/// A long message from the previous view can fill a narrow footer. Keep
+/// the exit key first, then live feedback before the remaining hints.
 pub fn drawPickerStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Writer, label: []const u8, action: []const u8, filterable: bool) !void {
     try writeModeBadge(w, app);
     try writeViewBadge(right, label, app.modal.mode);
+    try w.writeAll("  esc cancel");
     try writeStatus(w, app);
-    try w.print(dim ++ "  " ++ rst ++ "esc cancel  enter {s}  j/k move", .{action});
+    try w.print("  enter {s}  j/k move", .{action});
     if (filterable) try w.writeAll("  / filter");
     try w.writeAll("  g/G ends");
 }
 
-/// Help's footer status row: the live `/` prompt while typing, otherwise
-/// mode badge + any pending status message + the key hints - same
-/// message-before-hints clamp ordering views/browser.zig documents.
 pub fn drawHelpStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Writer) !void {
     try writeModeBadge(w, app);
     try writeViewBadge(right, "HELP", app.modal.mode);
+    try w.writeAll("  esc close");
     try writeStatus(w, app);
-    try w.writeAll(dim ++ "  " ++ rst ++ "esc close  / search  n/N repeat  j/k scroll  {/} section  g/G ends");
+    try w.writeAll("  / search  n/N repeat  j/k scroll  {/} section  g/G ends");
 }
 
 pub fn drawFxStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Writer, target: spectrum_ed.EqTarget) !void {
@@ -834,8 +833,9 @@ fn writeAutomationValue(w: *std.Io.Writer, target: automation_ed.AutomationFocus
 pub fn drawPresetPickerStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Writer) !void {
     try writeModeBadge(w, app);
     try writeViewBadge(right, "PRESETS", app.modal.mode);
+    try w.writeAll("  esc close");
     try writeStatus(w, app);
-    try w.writeAll(dim ++ "  " ++ rst ++ "esc close  j/k move");
+    try w.writeAll("  j/k move");
     if (app.preset_picker_kind == .drum_hit)
         return w.writeAll("  tab load + next pad  enter load  a audition  / filter  [ ] kit  f files");
     try w.writeAll("  enter apply  / filter");
