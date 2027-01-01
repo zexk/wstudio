@@ -447,6 +447,13 @@ const TrackAutomation = struct {
     sends: [max_sends_per_track]AutomationCurve = [_]AutomationCurve{.{}} ** max_sends_per_track,
     /// Parameter-id automation. Empty curves allocate no point storage.
     synth_slots: [max_synth_slots]SynthAutomationSlot = [_]SynthAutomationSlot{.{}} ** max_synth_slots,
+    /// One past the last active slot. The control thread publishes this
+    /// after the slot, so a track with no lanes costs one load per block.
+    synth_limit: std.atomic.Value(u16) = .init(0),
+
+    fn parameterSlots(self: *TrackAutomation) []SynthAutomationSlot {
+        return self.synth_slots[0..self.synth_limit.load(.acquire)];
+    }
 
     fn deinit(self: *TrackAutomation, allocator: std.mem.Allocator) void {
         self.gain.deinit(allocator);
@@ -463,6 +470,7 @@ const TrackAutomation = struct {
             slot.curve.set(allocator, &.{}) catch unreachable;
             slot.active.store(false, .release);
         }
+        self.synth_limit.store(0, .release);
     }
 
     fn swapContent(self: *TrackAutomation, other: *TrackAutomation) void {
@@ -481,6 +489,9 @@ const TrackAutomation = struct {
             b.param_id.store(param_id, .release);
             b.instance_id.store(instance_id, .release);
         }
+        const limit = self.synth_limit.load(.monotonic);
+        self.synth_limit.store(other.synth_limit.load(.monotonic), .release);
+        other.synth_limit.store(limit, .release);
     }
 };
 
@@ -1227,6 +1238,14 @@ pub const Engine = struct {
         slot.param_id.store(param_id, .release);
         slot.instance_id.store(instance_id, .release);
         slot.active.store(points.len != 0, .release);
+        var limit = pair.synth_limit.load(.monotonic);
+        const end = @as(u16, slot_index) + 1;
+        if (points.len != 0 and end > limit) {
+            pair.synth_limit.store(end, .release);
+        } else if (points.len == 0 and end == limit) {
+            while (limit > 0 and !pair.synth_slots[limit - 1].active.load(.monotonic)) limit -= 1;
+            pair.synth_limit.store(limit, .release);
+        }
     }
 
     fn releaseClipSlot(self: *Engine, track: u16, slot: *SynthAutomationSlot) void {
@@ -1249,10 +1268,11 @@ pub const Engine = struct {
     /// since the last rebuild doesn't linger in a stale slot forever.
     pub fn clearTrackSynthParams(self: *Engine, track: u16) void {
         const pair = &self.automation[@min(track, max_tracks - 1)];
-        for (&pair.synth_slots) |*slot| {
+        for (pair.parameterSlots()) |*slot| {
             self.releaseClipSlot(track, slot);
             slot.curve.set(self.allocator, &.{}) catch unreachable;
         }
+        pair.synth_limit.store(0, .release);
     }
 
     pub fn trackLatencyFrames(self: *const Engine, track: u16) u32 {
@@ -2142,7 +2162,7 @@ pub const Engine = struct {
             for (track.chain.slice()) |dev| {
                 const target = dev.vtable.latency_target orelse continue;
                 const id = target(dev.ptr) orelse continue;
-                for (&self.automation[ti].synth_slots) |*slot| {
+                for (self.automation[ti].parameterSlots()) |*slot| {
                     if (!slot.active.load(.acquire) or slot.instance_id.load(.acquire) != id) continue;
                     const value = slot.curve.valueAt(beat_pos) orelse continue;
                     dev.sendEvent(.{ .automation_param = .{
@@ -2182,7 +2202,7 @@ pub const Engine = struct {
         // tracks with no synth-param automation pay nothing extra.
         var lanes: [max_sample_accurate_lanes]*SynthAutomationSlot = undefined;
         var lane_count: usize = 0;
-        slots: for (&auto.synth_slots) |*slot| {
+        slots: for (auto.parameterSlots()) |*slot| {
             if (!slot.active.load(.acquire)) continue;
             // Queued lane events run inside each device, after the block
             // controller below. Leave its bound parameters to it alone.
@@ -3797,6 +3817,27 @@ test "reusing an automation slot releases the original knob with its edits" {
     engine.process(&block);
     try std.testing.expectApproxEqAbs(0.55, synth.macro1, 1e-5);
     try std.testing.expectEqual(1, synth.macro2);
+}
+
+test "automation scans only the populated range after sparse plugin edits and track moves" {
+    const engine = try testEngine();
+    defer destroyTestEngine(engine);
+    const points = [_]AutomationPoint{.{ .beat = 0, .value = 1 }};
+    try std.testing.expectEqual(0, engine.automation[0].parameterSlots().len);
+    engine.setTrackSynthParam(0, 3, 0, 42, &points);
+    engine.setTrackSynthParam(0, 255, 7, 1, &points);
+    engine.swapTracks(0, 1);
+    try std.testing.expectEqual(0, engine.automation[0].parameterSlots().len);
+    try std.testing.expectEqual(256, engine.automation[1].parameterSlots().len);
+    try std.testing.expectEqual(7, engine.automation[1].parameterSlots()[255].instance_id.load(.acquire));
+
+    engine.setTrackSynthParam(1, 255, 7, 1, &.{});
+    try std.testing.expectEqual(4, engine.automation[1].parameterSlots().len);
+    engine.applyDeleteTrack(0, 2);
+    try std.testing.expectEqual(4, engine.automation[0].parameterSlots().len);
+    try std.testing.expectEqual(0, engine.automation[1].parameterSlots().len);
+    engine.clearTrackSynthParams(0);
+    try std.testing.expectEqual(0, engine.automation[0].parameterSlots().len);
 }
 
 test "setTrackSynthParam covers the complete persisted parameter id space" {
