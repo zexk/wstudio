@@ -15,7 +15,10 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
     const portable = b.option(bool, "portable", "Build standalone release binaries") orelse false;
-    const strip: ?bool = if (portable) true else null;
+    // Zig 0.16 misplaces ARM64 COFF thread-local variables with -fstrip.
+    // Keep their symbols through linking, then strip the packaged executables.
+    const windows_arm64 = target.result.os.tag == .windows and target.result.cpu.arch == .aarch64;
+    const strip: ?bool = if (portable) !windows_arm64 else null;
     const rubberband_source = b.option(std.Build.LazyPath, "rubberband-source", "Build the pitch shifter from a Rubber Band source tree");
     const macos_sdk = if (target.result.os.tag == .macos) b.graph.environ_map.get("SDKROOT") else null;
     // A macOS target that zig will not auto-detect an SDK for: detection only

@@ -91,7 +91,11 @@ case "$1" in
     windows-*)
         cp zig-out/bin/wstudio{,-plugin-bridge}.exe "$dir/"
         bundle_dlls
-        if [[ $1 == windows-x86_64 ]]; then test -f "$dir/libsndfile-1.dll"; fi
+        if [[ $1 == windows-arm64 ]]; then
+            aarch64-w64-mingw32-strip --strip-debug "$dir"/*.exe
+        else
+            test -f "$dir/libsndfile-1.dll"
+        fi
         ;;
     linux-*)
         cp zig-out/bin/wstudio{,-plugin-bridge} "$dir/"
