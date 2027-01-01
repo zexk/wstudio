@@ -47,6 +47,13 @@ const redirectHome = @import("../ui/store/json.zig").testRedirectHome;
 fn testApp() !App {
     var app = try App.init(std.testing.allocator, std.Io.failing);
     errdefer app.deinit();
+    try populateTestTracks(&app);
+    return app;
+}
+
+// In Debug each error return from a !App helper can reserve another App
+// on the stack. Keep the fallible instrument setup in a !void frame.
+fn populateTestTracks(app: *App) !void {
     try app.session.setInstrument(0, .poly_synth);
     _ = try app.session.addTrack("samp");
     try app.session.setInstrument(1, .sampler);
@@ -55,7 +62,6 @@ fn testApp() !App {
     // A fresh drum machine is the blank "init" kit; most tests here poke at
     // real pads (names, params, waveforms), so stock it like a user would.
     try app.session.racks.items[2].instrument.drum_machine.loadKitVariant(ws.dsp.drum_kit.byName("digital").?);
-    return app;
 }
 
 fn pianoRollApp() !App {
@@ -9791,9 +9797,7 @@ test "tracks visual mode supports counts, endpoints, and anchor swap" {
     try std.testing.expectEqual(@as(usize, 0), app.track_row);
 }
 
-fn splitDrumsApp() !App {
-    var app = try testApp();
-    errdefer app.deinit();
+fn prepareSplitDrums(app: *App) !void {
     app.cursor = 1;
     try app.session.setInstrument(1, .drum_machine);
     const dm = &app.session.racks.items[1].instrument.drum_machine;
@@ -9809,12 +9813,12 @@ fn splitDrumsApp() !App {
     const f = &app.session.racks.items[1].fx;
     _ = try f.insert(app.allocator, 0, .sidechain, app.session.project.sample_rate);
     f.units.items[0].payload.sidechain.sidechain_source = .{ .track = 2 };
-    return app;
 }
 
 test "split-drums undo restores the kit and the edits before the split" {
-    var app = try splitDrumsApp();
+    var app = try testApp();
     defer app.deinit();
+    try prepareSplitDrums(&app);
     const tuning = ws.dsp.tuning.Preset.just_major.tuning(2);
     app.session.setTuning(tuning);
     const initial = try savedProject(&app);
@@ -9835,8 +9839,9 @@ test "split-drums undo restores the kit and the edits before the split" {
 }
 
 test "split-drums undo and redo follow sampler tracks moved around a neighbour" {
-    var app = try splitDrumsApp();
+    var app = try testApp();
     defer app.deinit();
+    try prepareSplitDrums(&app);
     const initial = try savedProject(&app);
     defer std.testing.allocator.free(initial);
     commands.run(&app, "split-drums");
