@@ -1843,7 +1843,7 @@ pub const PolySynth = struct {
     fn allocVoice(self: *PolySynth) u8 {
         var oldest: u8 = 0;
         var quietest_release: ?u8 = null;
-        for (self.voices, 0..) |v, i| {
+        for (&self.voices, 0..) |*v, i| {
             if (!v.active) return @intCast(i);
             if (v.id < self.voices[oldest].id) oldest = @intCast(i);
             if (v.stage == .release and (quietest_release == null or v.env < self.voices[quietest_release.?].env))
@@ -2054,7 +2054,7 @@ pub const PolySynth = struct {
         // zig fmt: off
         // osc_budget: split evenly between active oscillators so total ≤ 32.
         var active_count: usize = 0;
-        for (self.voices) |v| if (v.active) { active_count += 1; };
+        for (&self.voices) |*v| if (v.active) { active_count += 1; };
         const osc_count: usize = 1 + @as(usize, if (self.osc_b_on) 1 else 0)
                                    + @as(usize, if (self.osc_c_on) 1 else 0);
         const per_osc_cap: usize = if (active_count > 0)
@@ -6100,6 +6100,24 @@ test "voice trigger decorrelates oscillator lanes" {
         try std.testing.expect(b >= 0.0 and b < 1.0);
         try std.testing.expect(c >= 0.0 and c < 1.0);
     }
+}
+
+test "polyphonic note start and rendering fit a small audio thread stack" {
+    var synth = try testSynth();
+    defer synth.deinit();
+    var buf = [_]Sample{0} ** 256;
+    const render = struct {
+        fn play(s: *PolySynth, out: []Sample) void {
+            s.noteOn(60, 1.0);
+            s.processBlock(out);
+        }
+    }.play;
+    // Iterating the voice array by value used to put a full copy on the
+    // audio stack, even in ReleaseSafe when starting a note.
+    const thread = try std.Thread.spawn(.{ .stack_size = 512 * 1024 }, render, .{ &synth, &buf });
+    thread.join();
+    try std.testing.expect(synth.voices[0].active);
+    try std.testing.expect(!std.mem.allEqual(Sample, &buf, 0));
 }
 
 test "voice stealing prefers releases then oldest active voice" {
