@@ -419,8 +419,8 @@ pub fn isAutomatable(k: FxKind, idx: usize) bool {
 /// dynamic rather than represented by `paramCount`.
 pub fn isPayloadAutomatable(p: *const FxPayload, idx: usize) bool {
     return switch (p.*) {
-        .clap => |plugin| idx < plugin.parameterCount(),
-        .vst3 => |plugin| idx < plugin.parameterCount(),
+        .clap => |plugin| idx < plugin.effect_parameters.len and plugin.effect_parameters[idx] != null,
+        .vst3 => |plugin| idx < plugin.effect_parameter_ids.len and plugin.effect_parameter_ids[idx] != null,
         else => isAutomatable(std.meta.activeTag(p.*), idx),
     };
 }

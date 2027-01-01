@@ -61,9 +61,8 @@ const instrument_descriptor: abi.PluginDescriptor = .{
 };
 
 /// An instrument that also takes audio in - the shape Surge XT, Odin2 and
-/// every LSP sampler have. Nothing distinguishes it from `instrument` except
-/// that audio input, which is exactly the thing the instrument slot used to
-/// reject plugins for.
+/// every LSP sampler have. It also checks the host returns the parameter
+/// cookie it provided, as Odin2 expects.
 const hybrid_descriptor: abi.PluginDescriptor = .{
     .clap_version = abi.version,
     .id = "studio.wstudio.test.hybrid",
@@ -134,7 +133,7 @@ fn stopProcessing(_: *const abi.Plugin) callconv(.c) void {
 
 fn reset(_: *const abi.Plugin) callconv(.c) void {}
 
-fn process(_: *const abi.Plugin, block: *const abi.Process) callconv(.c) i32 {
+fn process(plugin_ptr: *const abi.Plugin, block: *const abi.Process) callconv(.c) i32 {
     if (!state.processing or block.audio_inputs_count > 1 or block.audio_outputs_count != 1)
         return 0;
     if (!state.restart_sent) {
@@ -162,6 +161,7 @@ fn process(_: *const abi.Plugin, block: *const abi.Process) callconv(.c) i32 {
             switch (header.event_type) {
                 abi.event_param_value => {
                     const event: *const abi.EventParamValue = @ptrCast(@alignCast(header));
+                    if (plugin_ptr.desc == &hybrid_descriptor and event.cookie != @as(*anyopaque, @ptrCast(&state.gain))) continue;
                     if (event.param_id == 7) state.gain = event.value;
                 },
                 abi.event_note_expression => {
@@ -245,12 +245,12 @@ fn paramCount(_: *const abi.Plugin) callconv(.c) u32 {
     return 1;
 }
 
-fn paramInfo(_: *const abi.Plugin, index: u32, info: *abi.ParamInfo) callconv(.c) bool {
+fn paramInfo(plugin_ptr: *const abi.Plugin, index: u32, info: *abi.ParamInfo) callconv(.c) bool {
     if (index != 0) return false;
     info.* = .{
         .id = 7,
         .flags = 1 << 5,
-        .cookie = null,
+        .cookie = if (plugin_ptr.desc == &hybrid_descriptor) &state.gain else null,
         .name = @splat(0),
         .module = @splat(0),
         .min_value = 0,

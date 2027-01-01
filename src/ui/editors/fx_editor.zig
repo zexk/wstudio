@@ -966,8 +966,8 @@ pub fn removeFocused(app: *App, target: EqTarget) void {
     // guarantees a whole-chain-consistent read, not that the audio thread
     // has finished calling process() on a unit that was in the chain it
     // read just before the flip. Freeing here immediately would be a
-    // crash-capable use-after-free race; retired_fx is freed at session
-    // deinit instead, same policy as retired_racks.
+    // use-after-free race. The control tick reclaims the unit after playback
+    // has advanced beyond this block.
     const unit = fx.units.orderedRemove(app.fx_focus);
     syncChain(app, target);
     const label = unitLabel(unit.kind());

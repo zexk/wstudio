@@ -588,6 +588,36 @@ fn writeDemoWav(io: std.Io, path: []const u8, samples: []const ws.types.Sample, 
     try output.replace(io);
 }
 
+test "export refuses to replace a mix if a sandboxed plugin dies" {
+    const testing = std.testing;
+    if (builtin.os.tag != .linux or !ws.plugin_host.bridge.sandboxActive()) return error.SkipZigTest;
+    const plugin_path = std.c.getenv("WSTUDIO_TEST_CLAP") orelse return error.SkipZigTest;
+    var session = try ws.Session.initDefault(testing.allocator);
+    defer session.deinit();
+    try session.setClapInstrument(0, std.mem.span(plugin_path), "studio.wstudio.test.instrument");
+    const bridge = session.racks.items[0].instrument.clap.impl.bridged;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [128]u8 = undefined;
+    const path = try std.fmt.bufPrint(&buf, ".zig-cache/tmp/{s}/mix.wav", .{&tmp.sub_path});
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "mix.wav", .data = "previous mix" });
+    const selection: ws.bounce.Range = .{ .start_frame = 0, .total_frames = 1024, .content_frames = 1024, .has_loop_region = false };
+    {
+        const job = try ws.bounce.WavRender.create(testing.allocator, testing.io, path, &session, selection, .pcm16);
+        defer job.destroy();
+        try testing.expect(try job.step());
+        try std.posix.kill(bridge.child.id.?, .KILL);
+        const deadline = ws.plugin_host.transport.monotonicNs() + 2 * std.time.ns_per_s;
+        while (!bridge.isDead() and ws.plugin_host.transport.monotonicNs() < deadline)
+            try testing.io.sleep(.fromMilliseconds(1), .awake);
+        try testing.expect(bridge.isDead());
+        try testing.expectError(error.PluginCrashed, job.step());
+    }
+    try testing.expectError(error.PluginCrashed, ws.bounce.writeFile(testing.allocator, testing.io, path, &session, selection, .pcm16));
+    try testing.expectEqualStrings("previous mix", try tmp.dir.readFile(testing.io, "mix.wav", &buf));
+}
+
 test "demo render leaves an existing .tmp sibling intact" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

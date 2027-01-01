@@ -299,12 +299,14 @@ fn cmdClapInstrument(app: *App, args: []const u8) void {
     var path_buf: [path_buf_len]u8 = undefined;
     const path = expandHome(&path_buf, parsed.path);
     const track = clapTrack(app) orelse return;
+    var before = history.captureTrackKindSwap(app, track);
     app.session.setClapInstrument(track, path, parsed.id) catch |err| {
+        if (before) |*entry| entry.deinit(app.allocator);
         app.setStatus("CLAP instrument: {s}", .{@errorName(err)});
         return;
     };
+    history.push(app, before);
     app.exitStaleEditors();
-    app.dirty = true;
     app.setStatus("CLAP instrument loaded: {s}", .{parsed.id});
 }
 
@@ -314,6 +316,8 @@ fn cmdClapFx(app: *App, args: []const u8) void {
     const path = expandHome(&path_buf, parsed.path);
     const track = clapTrack(app) orelse return;
     const rack = app.session.racks.items[track];
+    history.flushFxNudge(app);
+    const before = history.captureFxRaw(app, .{ .track = track });
     const unit = rack.fx.insertClap(
         app.session.allocator,
         rack.fx.units.items.len,
@@ -321,12 +325,14 @@ fn cmdClapFx(app: *App, args: []const u8) void {
         parsed.id,
         app.session.project.sample_rate,
     ) catch |err| {
+        history.pushFxIfOk(app, before, false);
         if (err == error.ClapPluginIsNotEffect)
             app.setStatus("CLAP plugin has no main audio input", .{})
         else
             app.setStatus("CLAP effect: {s}", .{@errorName(err)});
         return;
     };
+    history.pushFxIfOk(app, before, true);
     unit.payload.clap.attachTransport(&app.session.engine.transport);
     app.session.syncTrackChain(@intCast(track), rack);
     app.dirty = true;
@@ -951,6 +957,43 @@ test ":write reports the expanded path, not the literal ~, on failure" {
     const status = app.status_buf[0..app.status_len];
     try std.testing.expect(std.mem.indexOf(u8, status, home) != null);
     try std.testing.expect(std.mem.indexOf(u8, status, "~") == null);
+}
+
+fn checkClapCommandHistory(comptime command: []const u8) !void {
+    const testing = std.testing;
+    const plugin_path = std.c.getenv("WSTUDIO_TEST_CLAP") orelse return error.SkipZigTest;
+    var app = try App.init(testing.allocator, testing.io);
+    defer app.deinit();
+    try app.session.setInstrument(0, .poly_synth);
+    app.session.racks.items[0].pattern_player.?.addNote(.{ .pitch = 64, .start_beat = 1, .duration_beat = 0.5 });
+    _ = try app.session.racks.items[0].fx.insert(app.allocator, 0, .comp, app.session.project.sample_rate);
+    app.session.syncTrackChain(0, app.session.racks.items[0]);
+
+    const before = try ws.persist.saveBytes(app.allocator, &app.session);
+    defer app.allocator.free(before);
+    var buf: [path_buf_len + 80]u8 = undefined;
+    run(&app, try std.fmt.bufPrint(&buf, command ++ " {s}", .{std.mem.span(plugin_path)}));
+    try testing.expect(app.dirty);
+    const edited = try ws.persist.saveBytes(app.allocator, &app.session);
+    defer app.allocator.free(edited);
+    try testing.expect(!std.mem.eql(u8, before, edited));
+
+    history.doUndo(&app);
+    const undone = try ws.persist.saveBytes(app.allocator, &app.session);
+    defer app.allocator.free(undone);
+    try testing.expectEqualSlices(u8, before, undone);
+    history.doRedo(&app);
+    const redone = try ws.persist.saveBytes(app.allocator, &app.session);
+    defer app.allocator.free(redone);
+    try testing.expectEqualSlices(u8, edited, redone);
+}
+
+test "CLAP commands undo and redo an instrument swap" {
+    try checkClapCommandHistory("clap-instrument studio.wstudio.test.instrument");
+}
+
+test "CLAP commands undo and redo an effect insertion" {
+    try checkClapCommandHistory("clap-fx studio.wstudio.test.double");
 }
 
 test ":preset applies a factory patch to the cursor track's synth" {

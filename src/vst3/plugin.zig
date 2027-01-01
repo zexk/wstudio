@@ -546,6 +546,8 @@ pub const Vst3Plugin = struct {
     /// Bridged-mode only: events queued by `handleEvent`/`setParameter`
     /// between blocks, published to the child on the next `processBlock`.
     pending: wire.PendingEvents = .{},
+    // Indexed by the exposed control row, preserving gaps if a query fails.
+    effect_parameter_ids: [max_parameters]?u32 = @splat(null),
     /// Bridged-mode only: populated once at load time over RPC (the same
     /// eager-population loop `Direct.loadModule` runs itself, just fed by
     /// `parameterCount`/`parameterInfo` calls instead of direct vtable
@@ -585,13 +587,8 @@ pub const Vst3Plugin = struct {
             .class_id = abi.formatUid(class_id),
             .impl = .{ .bridged = b },
         };
-        // Populated for every plugin with a controller, not just instruments:
-        // `Instrument.automatableParams` is the only live consumer today, but
-        // gating this on `instrument` left it silently empty for a bridged
-        // effect, unlike `loadDirect` below which has no such gate. Found via
-        // `plugincheck`: it made the sandboxed sweep's "automate" step a
-        // no-op for every VST3 effect, so a parameter driven to the end of
-        // its declared range never got a chance to misbehave there.
+        // Both instruments and effects need their parameter IDs before the
+        // first block. The audio thread cannot query the control pipe.
         const count_resp = b.call(.parameter_count, &.{}) catch &.{};
         const count: usize = if (count_resp.len >= 4) std.mem.bytesToValue(u32, count_resp[0..4]) else 0;
         var index: usize = 0;
@@ -601,6 +598,7 @@ pub const Vst3Plugin = struct {
             if (info_resp.len < @sizeOf(abi.ParameterInfo)) continue;
             const info = std.mem.bytesToValue(abi.ParameterInfo, info_resp[0..@sizeOf(abi.ParameterInfo)]);
             if (info.flags & 1 == 0) continue;
+            self.effect_parameter_ids[index] = info.id;
             const slot = self.automatable_count;
             const title = std.mem.sliceTo(&info.title, 0);
             const len = std.unicode.utf16LeToUtf8(&self.automatable_names[slot], title) catch 0;
@@ -810,6 +808,7 @@ pub const Vst3Plugin = struct {
                 var info: abi.ParameterInfo = undefined;
                 if (value.vtable.get_parameter_info(value, @intCast(raw_index), &info) != 0 or info.flags & 1 == 0) continue;
                 const index = direct.parameter_count;
+                self.effect_parameter_ids[index] = info.id;
                 direct.parameter_indices[index] = @intCast(raw_index);
                 direct.parameter_count += 1;
                 const title = std.mem.sliceTo(&info.title, 0);

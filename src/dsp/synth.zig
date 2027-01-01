@@ -2061,6 +2061,11 @@ pub const PolySynth = struct {
             @max(osc_budget / active_count / osc_count, 1)
         else max_unison;
 
+        const warp_modes = [3]WarpMode{ self.warp_mode, self.osc_b_warp_mode, self.osc_c_warp_mode };
+        // Depths ramp inside the block. The modes alone determine
+        // which unmodulated sources and amplitude routes are needed.
+        const routes = warpRoutes(warp_modes);
+
         for (&self.voices) |*v| {
             if (!v.active) continue;
             syncFilterTypes(v, .{ self.filter_type, self.filter2_type });
@@ -2262,21 +2267,6 @@ pub const PolySynth = struct {
             var pan_r_c: [max_unison]f32 = undefined;
             if (self.osc_c_on) computeUnisonPan(n_c, uni_spread, &pan_l_c, &pan_r_c);
 
-            const warp_modes = [3]WarpMode{ self.warp_mode, self.osc_b_warp_mode, self.osc_c_warp_mode };
-
-            // With no FM route in the patch every `fm_*` below is zero, so the
-            // modulated increment collapses to the base one (already
-            // Nyquist-capped, which makes `modulatedPhaseInc` by 1.0 the
-            // identity) and the render pass resamples exactly what the source
-            // pass sampled. Skipping the source pass then halves the
-            // oscillator work for every non-FM patch, which is most of them.
-            // Keyed off the modes, not the depths: `warp_amounts` ramps per
-            // frame at the bottom of this loop, so a depth read out here would
-            // go stale, while the modes hold for the whole block.
-            const fm_active = for (warp_modes) |mode| {
-                if (mode.isFm()) break true;
-            } else false;
-
             for (0..frames) |i| {
                 if (glide.step != 1) {
                     const ratio = glide.advance();
@@ -2297,23 +2287,27 @@ pub const PolySynth = struct {
 
                 // Read unmodulated current samples first. Every FM direction then
                 // sees same-sample source data, including mutual and cyclic routes.
-                var source = [3]f32{ 0.0, 0.0, 0.0 };
-                if (fm_active) {
-                    for (0..n_a) |ui| source[0] += self.oscSampleA(v.phases[ui], phase_incs_a[ui], v.warp_amounts[0], v.wt_positions[0]);
-                    source[0] /= @as(f32, @floatFromInt(n_a));
-                    if (self.osc_b_on) {
+                var fm_a: f32 = 0;
+                var fm_b: f32 = 0;
+                var fm_c: f32 = 0;
+                if (routes.fm[0] or routes.fm[1] or routes.fm[2]) {
+                    var source = [3]f32{ 0.0, 0.0, 0.0 };
+                    if (routes.fm[0]) {
+                        for (0..n_a) |ui| source[0] += self.oscSampleA(v.phases[ui], phase_incs_a[ui], v.warp_amounts[0], v.wt_positions[0]);
+                        source[0] /= @as(f32, @floatFromInt(n_a));
+                    }
+                    if (routes.fm[1] and self.osc_b_on) {
                         for (0..n_b) |ui| source[1] += self.oscSampleB(v.phases_b[ui], phase_incs_b[ui], v.warp_amounts[1], v.wt_positions[1]);
                         source[1] /= @as(f32, @floatFromInt(n_b));
                     }
-                    if (self.osc_c_on) {
+                    if (routes.fm[2] and self.osc_c_on) {
                         for (0..n_c) |ui| source[2] += oscSample(self.osc_c_wt, self.osc_c_warp_mode, v.phases_c[ui], phase_incs_c[ui], v.warp_amounts[2], v.wt_positions[2]);
                         source[2] /= @as(f32, @floatFromInt(n_c));
                     }
+                    fm_a = routeAmount(warp_modes, v.warp_amounts, .fm_b_to_a) * source[1] + routeAmount(warp_modes, v.warp_amounts, .fm_c_to_a) * source[2];
+                    fm_b = routeAmount(warp_modes, v.warp_amounts, .fm_a_to_b) * source[0] + routeAmount(warp_modes, v.warp_amounts, .fm_c_to_b) * source[2];
+                    fm_c = routeAmount(warp_modes, v.warp_amounts, .fm_a_to_c) * source[0] + routeAmount(warp_modes, v.warp_amounts, .fm_b_to_c) * source[1];
                 }
-
-                const fm_a = routeAmount(warp_modes, v.warp_amounts, .fm_b_to_a) * source[1] + routeAmount(warp_modes, v.warp_amounts, .fm_c_to_a) * source[2];
-                const fm_b = routeAmount(warp_modes, v.warp_amounts, .fm_a_to_b) * source[0] + routeAmount(warp_modes, v.warp_amounts, .fm_c_to_b) * source[2];
-                const fm_c = routeAmount(warp_modes, v.warp_amounts, .fm_a_to_c) * source[0] + routeAmount(warp_modes, v.warp_amounts, .fm_b_to_c) * source[1];
 
                 for (0..n_a) |ui| {
                     const inc = modulatedPhaseInc(phase_incs_a[ui], 1.0 + fm_a);
@@ -2352,7 +2346,7 @@ pub const PolySynth = struct {
                     c_mono /= @as(f32, @floatFromInt(n_c));
                 }
 
-                applyAmplitudeWarp(warp_modes, v.warp_amounts, .{ a_mono, b_mono, c_mono }, &a_l, &a_r, &b_l, &b_r, &c_l, &c_r);
+                if (routes.amplitude) applyAmplitudeWarp(warp_modes, v.warp_amounts, .{ a_mono, b_mono, c_mono }, &a_l, &a_r, &b_l, &b_r, &c_l, &c_r);
 
                 // Sub: always centre (mono → both channels). Routed through
                 // oscWave at a fixed 50% duty so the square sub gets the same
@@ -2821,6 +2815,23 @@ pub const PolySynth = struct {
 
     fn oscSampleB(self: *const PolySynth, phase: f32, inc: f32, warp_amount: f32, wt_pos: f32) Sample {
         return oscSample(self.osc_b_wt, self.osc_b_warp_mode, phase, inc, warp_amount, wt_pos);
+    }
+
+    const WarpRoutes = struct {
+        fm: [3]bool = @splat(false),
+        amplitude: bool = false,
+    };
+
+    fn warpRoutes(modes: [3]WarpMode) WarpRoutes {
+        var routes: WarpRoutes = .{};
+        for (modes) |mode| switch (mode) {
+            .none, .bend, .mirror, .sync => {},
+            .fm_a_to_b, .fm_a_to_c => routes.fm[0] = true,
+            .fm_b_to_a, .fm_b_to_c => routes.fm[1] = true,
+            .fm_c_to_a, .fm_c_to_b => routes.fm[2] = true,
+            else => routes.amplitude = true,
+        };
+        return routes;
     }
 
     fn routeAmount(modes: [3]WarpMode, amounts: [3]f32, route: WarpMode) f32 {
@@ -6183,6 +6194,18 @@ test "oscillator warp amount ramps to live target across one block" {
     var buf = [_]Sample{0.0} ** 16;
     synth.processBlock(&buf);
     try std.testing.expectApproxEqAbs(@as(f32, 6.0), synth.voices[synth.newest_voice].warp_amounts[1], 1e-6);
+}
+
+test "synth only computes warp sources used by the patch" {
+    const single = PolySynth.warpRoutes(.{ .none, .fm_b_to_a, .sync });
+    try std.testing.expectEqual([3]bool{ false, true, false }, single.fm);
+    try std.testing.expect(!single.amplitude);
+    const mixed = PolySynth.warpRoutes(.{ .fm_c_to_b, .ring_a_c, .fm_a_to_c });
+    try std.testing.expectEqual([3]bool{ true, false, true }, mixed.fm);
+    try std.testing.expect(mixed.amplitude);
+    const am = PolySynth.warpRoutes(.{ .mirror, .am_b_to_c, .bend });
+    try std.testing.expectEqual([3]bool{ false, false, false }, am.fm);
+    try std.testing.expect(am.amplitude);
 }
 
 test "FM route still modulates once the no-FM source pass is skipped" {

@@ -200,11 +200,12 @@ fn bounceSlicer(app: *App, source: *ws.Session, name: []const u8) void {
         return app.setStatus("bounce-slicer: out of memory", .{});
     defer app.allocator.free(stereo);
     if (source == &app.session and !parkAudio(app)) return app.setStatus("bounce-slicer: audio thread did not park", .{});
-    ws.bounce.render(source, stereo, range.start_frame);
+    const result = ws.bounce.render(source, stereo, range.start_frame);
     if (source == &app.session) {
         source.engine.bounce_active.store(false, .release);
         source.engine.bounce_parked.store(false, .release);
     }
+    result catch |err| return app.setStatus("bounce-slicer: {s}", .{@errorName(err)});
 
     for (0..frames) |i| stereo[i] = (stereo[2 * i] + stereo[2 * i + 1]) * 0.5;
     const mono = ws.dsp.pad.resample(app.allocator, stereo[0..frames], project.sample_rate, app.session.project.sample_rate) catch |err|
@@ -390,8 +391,8 @@ pub fn writeParkedBounce(app: *App, path: []const u8, range: ws.bounce.Range, bi
 /// Render the session from `start_frame` into `buffer` (interleaved stereo),
 /// then restore the live transport position and playing state. Assumes the
 /// caller owns the engine (audio thread parked).
-pub fn renderBounce(app: *App, buffer: []types.Sample, start_frame: u64) void {
-    ws.bounce.render(&app.session, buffer, start_frame);
+pub fn renderBounce(app: *App, buffer: []types.Sample, start_frame: u64) !void {
+    try ws.bounce.render(&app.session, buffer, start_frame);
 }
 
 const RenderedTrack = struct {
@@ -450,7 +451,11 @@ fn renderCursorTrack(app: *App, command: []const u8) ?RenderedTrack {
         app.session.engine.bounce_active.store(false, .release);
         app.session.engine.bounce_parked.store(false, .release);
     }
-    ws.bounce.renderTrack(&app.session, @intCast(track), samples, render_range);
+    ws.bounce.renderTrack(&app.session, @intCast(track), samples, render_range) catch |err| {
+        app.allocator.free(samples);
+        app.setStatus("{s}: {s}", .{ command, @errorName(err) });
+        return null;
+    };
     if (app.session.song_mode) return .{ .samples = samples, .range = output_range };
 
     const output_samples: usize = @intCast(output_range.total_frames * engine_mod.channels);

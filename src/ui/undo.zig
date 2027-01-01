@@ -429,9 +429,8 @@ pub const Entry = union(enum) {
     /// delete, or redo of a restore).
     track_insert: TrackFullState,
     drum_split: DrumSplit,
-    /// Just the index of a live track; applying captures it fresh and
-    /// deletes it (redo of a delete, or undo of a restore) - lightweight
-    /// since `Session.deleteTrack` needs no prior snapshot to run.
+    /// Index when this entry is applied. Newer edits may temporarily
+    /// remove the track. Applying captures it fresh and deletes it.
     track_delete: u16,
     /// A live track's rack/clips before an instrument-kind swap; applying
     /// swaps the stored state back in via `Session.restoreRackAt` (undo or
@@ -637,7 +636,7 @@ fn dropGroupStack(stack: *std.ArrayListUnmanaged(Entry), allocator: std.mem.Allo
 
 /// Embedded references name tracks as they will be when the snapshot is
 /// applied. Inserts and deletes unwind first, but a J/K swap persists.
-fn swapSavedReferences(entry: *Entry, current: TrackRemap, direct: TrackRemap) ?TrackRemap {
+fn swapSavedReferences(entry: *Entry, current: TrackRemap) ?TrackRemap {
     var op = current;
     switch (entry.*) {
         .modulation => |*m| {
@@ -661,12 +660,13 @@ fn swapSavedReferences(entry: *Entry, current: TrackRemap, direct: TrackRemap) ?
                 if (ref.target == .track) ref.target.track = op.apply(ref.target.track).?;
             }
         },
-        .track_delete => |idx| {
-            // The two tracks are neighbours. Removing either cancels
-            // the swap for subsequent snapshots. A preceding track shifts both.
-            if (idx == direct.swap.a or idx == direct.swap.b) return null;
-            if (idx < direct.swap.a) op.swap.a -|= 1;
-            if (idx < direct.swap.b) op.swap.b -|= 1;
+        .track_delete => |*idx| {
+            // A swap follows the copy even across intervening deletions.
+            // Removing one neighbour cancels the swap for older entries.
+            idx.* = op.apply(idx.*).?;
+            if (idx.* == op.swap.a or idx.* == op.swap.b) return null;
+            if (idx.* < op.swap.a) op.swap.a -= 1;
+            if (idx.* < op.swap.b) op.swap.b -= 1;
         },
         else => {},
     }
@@ -682,7 +682,7 @@ fn retargetStack(stack: *std.ArrayListUnmanaged(Entry), allocator: std.mem.Alloc
         // Undo targets follow live rows. Redo targets, like the references
         // inside snapshots, use the layout at the time of each edit.
         const remap = if (side == .redo and live == .swap) swap orelse break else live;
-        if (swap) |op| swap = swapSavedReferences(&stack.items[i], op, remap);
+        if (swap) |op| swap = swapSavedReferences(&stack.items[i], op);
         var keep = true;
         switch (stack.items[i]) {
             // zig fmt: off
@@ -723,11 +723,10 @@ fn retargetStack(stack: *std.ArrayListUnmanaged(Entry), allocator: std.mem.Alloc
                 .track => |t| if (remap.apply(t)) |nt| { f.target = .{ .track = nt }; } else { keep = false; },
                 else => {},
             },
-            .track_delete => |*idx| if (remap.apply(idx.*)) |nt| { idx.* = nt; } else { keep = false; },
-            // This is a gap at the time of deletion. Newer inserts and
-            // deletes unwind first. Shifting the gap loses which side of
-            // it an adjacent track used to occupy.
-            .track_insert, .drum_split => {},
+            // Structural entries use the layout at replay. Newer inserts
+            // and deletes unwind first, including restoration of a track
+            // whose creation we still need to undo.
+            .track_insert, .track_delete, .drum_split => {},
             // zig fmt: on
         }
         if (!keep) {

@@ -84,9 +84,11 @@ pub const Session = struct {
     engine: *Engine,
     /// Each *Rack is heap-allocated; pointers are stable for DSP self-refs.
     racks: std.ArrayListUnmanaged(*Rack),
-    /// Racks removed from active use but not yet freed - the audio thread may
-    /// still be mid-frame referencing them. Freed at deinit.
+    /// The audio thread may still be processing a removed rack. Track the
+    /// prefix observed on the previous control tick and its block count.
     retired_racks: std.ArrayListUnmanaged(*Rack),
+    retired_racks_seen: usize = 0,
+    retired_racks_block: u64 = 0,
     /// FX units removed from a track/master/group chain but not yet freed -
     /// same rationale as `retired_racks`: `ChainBank.set`'s atomic buffer
     /// flip only guarantees the audio thread reads a whole chain
@@ -790,7 +792,7 @@ pub const Session = struct {
 
     /// Remove the track at `track_idx`. The displaced rack is moved to
     /// `retired_racks` rather than freed immediately - the audio thread may
-    /// still be referencing it. Racks are freed at `deinit`.
+    /// still be referencing it. See `reclaimRetiredDevices`.
     pub fn deleteTrack(self: *Session, track_idx: usize) DeleteTrackError!void {
         if (track_idx >= self.project.tracks.items.len) return error.InvalidTrack;
         if (self.project.tracks.items.len <= 1) return error.CannotDeleteLastTrack;
@@ -1066,6 +1068,25 @@ pub const Session = struct {
     /// `Command.reset_loudness`). Runtime-only - nothing here is persisted.
     pub fn resetLoudness(self: *Session) void {
         _ = self.engine.send(.reset_loudness);
+    }
+
+    /// Called between edits on the control thread, after all chain updates.
+    /// A block completed since the last tick protects only the racks we
+    /// observed then. Later edits can have retired more racks in this block.
+    pub fn reclaimRetiredDevices(self: *Session) void {
+        self.reclaimRetiredFx();
+        const racks = &self.retired_racks;
+        if (racks.items.len == 0) return;
+        const done = self.engine.blocksDone();
+        if (self.retired_racks_seen != 0 and done > self.retired_racks_block) {
+            for (racks.items[0..self.retired_racks_seen]) |rack| {
+                rack.deinit(self.allocator);
+                self.allocator.destroy(rack);
+            }
+            racks.replaceRangeAssumeCapacity(0, self.retired_racks_seen, &.{});
+        }
+        self.retired_racks_seen = racks.items.len;
+        self.retired_racks_block = done;
     }
 
     /// One FX unit awaiting a deferred free, stamped with the engine block

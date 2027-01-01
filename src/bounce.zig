@@ -10,6 +10,7 @@ const audio_file = @import("core/audio_file.zig");
 const persist_load = @import("persist/load.zig");
 const project_magic = @import("persist/types.zig").bundle_magic;
 const Session = @import("session.zig").Session;
+const OfflineBlock = @import("plugin_host/bridge.zig").OfflineBlock;
 
 pub const Range = struct {
     start_frame: u64,
@@ -139,7 +140,7 @@ pub fn range(session: *const Session, tail_seconds: f32) Range {
 
 /// Render from `start_frame`, then restore transport and device state.
 /// Caller must own engine; frontends park realtime audio first.
-pub fn render(session: *Session, buffer: []types.Sample, start_frame: u64) void {
+pub fn render(session: *Session, buffer: []types.Sample, start_frame: u64) OfflineBlock.Error!void {
     const frames = buffer.len / engine_mod.channels;
     var run = RenderRun.begin(session, .{
         .start_frame = start_frame,
@@ -148,16 +149,16 @@ pub fn render(session: *Session, buffer: []types.Sample, start_frame: u64) void 
         .has_loop_region = false,
     }, null);
     defer run.finish();
-    run.fill(buffer);
+    try run.fill(buffer);
 }
 
 /// Render one track after its rack, before mixer routing. Used by freeze and
 /// flatten so track gain/pan, sends, groups, and master FX remain editable.
-pub fn renderTrack(session: *Session, track: u16, buffer: []types.Sample, bounce_range: Range) void {
+pub fn renderTrack(session: *Session, track: u16, buffer: []types.Sample, bounce_range: Range) OfflineBlock.Error!void {
     var run = RenderRun.begin(session, bounce_range, track);
     defer run.finish();
     run.frames_left = buffer.len / engine_mod.channels;
-    run.fill(buffer);
+    try run.fill(buffer);
 }
 
 /// Render into `encoder`, which owns the output format. Same transport
@@ -166,12 +167,12 @@ pub fn writeEncoded(
     session: *Session,
     encoder: *audio_file.Encoder,
     bounce_range: Range,
-) audio_file.Encoder.Error!void {
+) (audio_file.Encoder.Error || OfflineBlock.Error)!void {
     var run = RenderRun.begin(session, bounce_range, null);
     defer run.finish();
 
     var block: [types.default_block_frames * engine_mod.channels]types.Sample = undefined;
-    while (run.next(&block)) |samples| try encoder.writeSamples(samples);
+    while (try run.next(&block)) |samples| try encoder.writeSamples(samples);
 }
 
 const ParameterRange = struct {
@@ -284,17 +285,17 @@ const RenderRun = struct {
         return run;
     }
 
-    fn fill(self: *RenderRun, buffer: []types.Sample) void {
+    fn fill(self: *RenderRun, buffer: []types.Sample) OfflineBlock.Error!void {
         var block: [types.default_block_frames * engine_mod.channels]types.Sample = undefined;
         var offset: usize = 0;
-        while (self.next(&block)) |samples| {
+        while (try self.next(&block)) |samples| {
             @memcpy(buffer[offset..][0..samples.len], samples);
             offset += samples.len;
         }
     }
 
     /// Renders the next block into `block`, or null once the range is done.
-    fn next(self: *RenderRun, block: []types.Sample) ?[]types.Sample {
+    fn next(self: *RenderRun, block: []types.Sample) OfflineBlock.Error!?[]types.Sample {
         if (self.frames_left == 0) return null;
         const engine = self.session.engine;
         // Once content ends, stop the transport instead of letting it keep
@@ -313,7 +314,10 @@ const RenderRun = struct {
         var frames: usize = @intCast(@min(self.frames_left +| self.discard_frames, types.default_block_frames));
         if (self.content_left > 0) frames = @intCast(@min(frames, self.content_left));
         const samples = block[0 .. frames * engine_mod.channels];
+        var status: OfflineBlock = .{};
+        status.begin();
         engine.processOffline(self.isolated_track, samples);
+        try status.finish();
         self.content_left -|= frames;
 
         // Discard the pipeline delay without spending the output budget.
@@ -338,7 +342,7 @@ const RenderRun = struct {
 };
 
 /// Render directly to PCM WAV using one fixed audio block of memory.
-pub fn writeWav(session: *Session, writer: *std.Io.Writer, bounce_range: Range, bit_depth: wav.BitDepth) wav.WriteError!void {
+pub fn writeWav(session: *Session, writer: *std.Io.Writer, bounce_range: Range, bit_depth: wav.BitDepth) (wav.WriteError || OfflineBlock.Error)!void {
     const frame_count = std.math.cast(usize, bounce_range.total_frames) orelse return error.FileTooLarge;
     const sample_count = std.math.mul(usize, frame_count, engine_mod.channels) catch return error.FileTooLarge;
 
@@ -347,7 +351,7 @@ pub fn writeWav(session: *Session, writer: *std.Io.Writer, bounce_range: Range, 
 
     var wav_writer = try wav.StreamWriter.init(writer, session.project.sample_rate, engine_mod.channels, sample_count, bit_depth);
     var block: [types.default_block_frames * engine_mod.channels]types.Sample = undefined;
-    while (run.next(&block)) |samples| try wav_writer.writeSamples(samples);
+    while (try run.next(&block)) |samples| try wav_writer.writeSamples(samples);
     try wav_writer.finish();
 }
 
@@ -403,7 +407,7 @@ pub const WavRender = struct {
     /// Render one block. False once the whole range is written.
     pub fn step(self: *WavRender) !bool {
         var block: [types.default_block_frames * engine_mod.channels]types.Sample = undefined;
-        const samples = self.run.next(&block) orelse return false;
+        const samples = (try self.run.next(&block)) orelse return false;
         try self.wav_writer.writeSamples(samples);
         return true;
     }
@@ -549,14 +553,14 @@ test "bounce keeps every source frame aligned through automated latency changes"
     }
     var out: [source.len * engine_mod.channels]types.Sample = undefined;
     for (0..2) |_| {
-        render(&session, &out, 0);
+        try render(&session, &out, 0);
         for (source, 0..) |sample, i| {
             try std.testing.expectApproxEqAbs(sample, out[2 * i], 1e-6);
             try std.testing.expectApproxEqAbs(sample, out[2 * i + 1], 1e-6);
         }
         try std.testing.expectEqual(0, engine.trackLatencyFrames(0));
     }
-    renderTrack(&session, 0, &out, .{ .start_frame = 0, .content_frames = source.len, .total_frames = source.len, .has_loop_region = false });
+    try renderTrack(&session, 0, &out, .{ .start_frame = 0, .content_frames = source.len, .total_frames = source.len, .has_loop_region = false });
     for (source, 0..) |sample, i| try std.testing.expectEqual(sample, out[i * engine_mod.channels]);
 }
 
@@ -590,7 +594,7 @@ test "bounce applies automated latency to the detector without repeating the sig
         .samples = &source,
     }});
     var out: [source.len * engine_mod.channels]types.Sample = undefined;
-    render(&session, &out, 0);
+    try render(&session, &out, 0);
     for ([_]usize{ 500, 1300, 1738 }) |frame| try std.testing.expectEqual(0.5, out[2 * frame]);
     try std.testing.expectEqual(0.125, out[2 * 499]);
     try std.testing.expect(out[2 * 819] > 0.12);
@@ -621,7 +625,7 @@ test "bounce settles a pending bypass before measuring latency" {
     var out: [6]types.Sample = undefined;
     for ([_]bool{ true, false }) |bypassed| {
         fx.bypassed = bypassed;
-        render(&session, &out, 0);
+        try render(&session, &out, 0);
         try std.testing.expectEqual(0.25, out[0]);
         try std.testing.expectEqual(-0.5, out[4]);
     }
@@ -656,7 +660,7 @@ fn checkAutomatedMix(comptime kind: @import("rack.zig").FxKind, mix_id: u32) !vo
         .samples = &source,
     }});
     var out: [source.len * engine_mod.channels]types.Sample = undefined;
-    render(&session, &out, 0);
+    try render(&session, &out, 0);
     for (source, 0..) |sample, i| {
         if (i < 768 or i >= 1536) try std.testing.expectEqual(sample, out[2 * i]);
     }
@@ -702,7 +706,7 @@ test "automated pitch shifter returns to unity without dropping the wet section"
         .samples = &source,
     }});
     var out: [source.len * engine_mod.channels]types.Sample = undefined;
-    render(&session, &out, 0);
+    try render(&session, &out, 0);
     for (source, 0..) |sample, i| {
         if (i < 3072 or i >= 9216) try std.testing.expectEqual(sample, out[2 * i]);
     }
@@ -732,7 +736,7 @@ test "bounce compensates audio tracks added after a latent insert" {
         .samples = &.{ 0.25, 0, -0.5 },
     }});
     var out: [3 * engine_mod.channels]types.Sample = undefined;
-    render(&session, &out, 0);
+    try render(&session, &out, 0);
     try std.testing.expectEqual(0.25, out[0]);
     try std.testing.expectEqual(-0.5, out[4]);
 }
@@ -784,7 +788,7 @@ test "bounce applies track, send, group and master automation to compensated sam
     });
 
     var out: [source.len * engine_mod.channels]types.Sample = undefined;
-    render(&session, &out, 0);
+    try render(&session, &out, 0);
     for (0..source.len) |i| {
         const track: f32 = if (i < 192) 0.25 else 0.125;
         const bus: f32 = if (i < 384) 1 else 0.5;
@@ -869,13 +873,13 @@ test "bounce removes route and master latency without losing the last frame" {
     _ = engine.send(.play);
     engine.renderRealtime(&out);
     try std.testing.expectEqual(672 * engine_mod.channels, std.mem.indexOfScalar(types.Sample, &out, 0.25).?);
-    render(&session, &out, 0);
+    try render(&session, &out, 0);
     for (source, 0..) |sample, i| try std.testing.expectEqual(sample, out[i * engine_mod.channels]);
     try std.testing.expectEqual(source.len, engine.transport.position_frames);
     try std.testing.expect(engine.transport.playing);
 
     // Freeze taps the rack before the group, master effects and output limiter.
-    renderTrack(&session, 0, &out, .{ .start_frame = 0, .content_frames = source.len, .total_frames = source.len, .has_loop_region = false });
+    try renderTrack(&session, 0, &out, .{ .start_frame = 0, .content_frames = source.len, .total_frames = source.len, .has_loop_region = false });
     for (source, 0..) |sample, i| try std.testing.expectEqual(sample, out[i * engine_mod.channels]);
 }
 
@@ -944,14 +948,14 @@ test "a solo stem matches the full graph with a drum pad detector and a latent p
     var reference: [1025 * engine_mod.channels]types.Sample = undefined;
     var stem: @TypeOf(reference) = undefined;
     session.engine.trackAt(0).soloed = true;
-    render(&session, &reference, 0);
+    try render(&session, &reference, 0);
     soloStem(&session, 0);
-    render(&session, &stem, 0);
+    try render(&session, &stem, 0);
     try std.testing.expectEqualSlices(types.Sample, &reference, &stem);
     try std.testing.expect(std.mem.max(types.Sample, &stem) > 0.001);
     comp.sidechain_source = null;
     session.syncTrackChain(0, rack);
-    render(&session, &reference, 0);
+    try render(&session, &reference, 0);
     try std.testing.expect(reference[1024] > 2 * stem[1024]);
 }
 
@@ -1213,7 +1217,7 @@ test "offline render honors its range with a stop and seek queued before export"
     _ = engine.send(.stop);
     _ = engine.send(.{ .seek_frames = 1234 });
     var buffer: [256 * engine_mod.channels]types.Sample = undefined;
-    render(&session, &buffer, 24_000);
+    try render(&session, &buffer, 24_000);
     try std.testing.expect(!std.mem.allEqual(types.Sample, &buffer, 0));
     try std.testing.expectEqual(1234, engine.transport.position_frames);
     try std.testing.expect(!engine.transport.playing);
@@ -1248,8 +1252,8 @@ test "rendering the same session twice gives the same audio" {
     session.assignTrackGroup(0, group);
     session.syncGroupChain(group);
 
-    render(&session, first, bounce_range.start_frame);
-    render(&session, second, bounce_range.start_frame);
+    try render(&session, first, bounce_range.start_frame);
+    try render(&session, second, bounce_range.start_frame);
 
     var peak: f32 = 0.0;
     for (first) |s| peak = @max(peak, @abs(s));
@@ -1294,8 +1298,8 @@ fn checkPadBounce(kind: @import("rack.zig").InstrumentKind) !void {
     // End partway through a modulation interval to exercise both clocks.
     var first: [1201 * engine_mod.channels]types.Sample = undefined;
     var second: @TypeOf(first) = undefined;
-    render(&session, &first, 0);
-    render(&session, &second, 0);
+    try render(&session, &first, 0);
+    try render(&session, &second, 0);
     try std.testing.expect(std.mem.max(types.Sample, &first) > 0.01);
     try std.testing.expectEqualSlices(types.Sample, &first, &second);
 }
@@ -1327,7 +1331,7 @@ test "offline render excludes the click, preview, monitored input and live MIDI"
     engine.setResampleSource(.master);
 
     var buffer: [256 * engine_mod.channels]types.Sample = undefined;
-    render(&session, &buffer, 0);
+    try render(&session, &buffer, 0);
     try std.testing.expect(std.mem.allEqual(types.Sample, &buffer, 0));
     try std.testing.expect(engine.popResample() == null);
     try std.testing.expect(engine.metronome_enabled);
@@ -1347,7 +1351,7 @@ test "offline render leaves an armed count-in and live playhead untouched" {
     engine.process(&buffer);
     const remaining = engine.pre_roll_frames_remaining;
     try std.testing.expect(remaining > 0);
-    render(&session, &buffer, 0);
+    try render(&session, &buffer, 0);
     try std.testing.expectEqual(remaining, engine.pre_roll_frames_remaining);
     try std.testing.expectEqual(321, engine.uiSnapshot().position_frames);
     try std.testing.expect(std.mem.allEqual(types.Sample, &buffer, 0));
@@ -1380,9 +1384,9 @@ test "FX automation at the bounce start determines how many frames to discard" {
         .{ .beat = 1, .value = 1 },
     });
     var out: [source.len * engine_mod.channels]types.Sample = undefined;
-    render(&session, &out, start);
+    try render(&session, &out, start);
     for (source, 0..) |sample, i| try std.testing.expectEqual(sample, out[i * engine_mod.channels]);
     unit.payload.limiter.lookahead_ms = 0;
-    renderTrack(&session, 0, &out, .{ .start_frame = start, .content_frames = source.len, .total_frames = source.len, .has_loop_region = false });
+    try renderTrack(&session, 0, &out, .{ .start_frame = start, .content_frames = source.len, .total_frames = source.len, .has_loop_region = false });
     for (source, 0..) |sample, i| try std.testing.expectEqual(sample, out[i * engine_mod.channels]);
 }

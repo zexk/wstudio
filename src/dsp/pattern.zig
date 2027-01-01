@@ -322,6 +322,8 @@ pub const Sel = struct {
 pub const PatternPlayer = struct {
     pub const swing_min: f32 = 50.0;
     pub const swing_max: f32 = 75.0;
+    const group_size = 16;
+    const SongBounds = struct { first: f64, last: f64 };
 
     /// Instrument fed note events (synth, sampler, …). Stable for the rack's
     /// lifetime because the rack is heap-allocated.
@@ -352,6 +354,7 @@ pub const PatternPlayer = struct {
     /// absolute start_beat (clip start + note offset). Guarded by `notes_lock`.
     song_notes:       [max_notes]Note = undefined,
     song_note_count:  u16 = 0,
+    song_bounds:      [max_notes / group_size]SongBounds = undefined,
     /// Loop length of the whole arrangement in beats. Past this point
     /// process() goes silent instead of wrapping - the arrangement plays
     /// once through, unlike the live loop above.
@@ -438,7 +441,15 @@ pub const PatternPlayer = struct {
         defer self.notes_lock.unlock();
         for (self.song_notes[0..self.song_note_count]) |note| self.queueNoteOff(note.pitch);
         const count = @min(notes.len, @as(usize, max_notes));
-        for (notes[0..count], self.song_notes[0..count]) |n, *dst| dst.* = sanitizeNote(n);
+        // Clip layers can overlap and the event order matters. Bound small
+        // groups in place, allowing swing to change without another rebuild.
+        for (notes[0..count], self.song_notes[0..count], 0..) |n, *dst, i| {
+            dst.* = sanitizeNote(n);
+            const bounds = &self.song_bounds[i / group_size];
+            if (i % group_size == 0) bounds.* = .{ .first = dst.start_beat, .last = 0 };
+            bounds.first = @min(bounds.first, dst.start_beat);
+            bounds.last = @max(bounds.last, dst.start_beat + swingDelay(dst.start_beat, swing_max) + dst.duration_beat);
+        }
         self.song_note_count = @intCast(count);
         self.song_length_beats = if (std.math.isFinite(length_beats) and length_beats >= 0.0) length_beats else 0.0;
     }
@@ -799,6 +810,19 @@ pub const PatternPlayer = struct {
         self.event_count += 1;
     }
 
+    fn songNotesInRange(self: *const PatternPlayer, lo: f64, hi: f64) []const Note {
+        var first: usize = self.song_note_count;
+        var end: usize = 0;
+        const groups = (self.song_note_count + group_size - 1) / group_size;
+        for (self.song_bounds[0..groups], 0..) |bounds, i| {
+            if (bounds.first >= hi or bounds.last < lo) continue;
+            first = @min(first, i * group_size);
+            end = (i + 1) * group_size;
+        }
+        if (end == 0) return &.{};
+        return self.song_notes[first..@min(end, self.song_note_count)];
+    }
+
     fn scanRange(
         self: *PatternPlayer,
         notes: []const Note,
@@ -971,9 +995,10 @@ pub const PatternPlayer = struct {
 
         const swing_pct = self.swing.load(.monotonic);
         const hi = if (self.song_mode and self.target.note_queue == null) @min(e, loop) else e;
-        self.scanRange(notes, loop, s, hi, swing_pct);
+        const active = if (self.song_mode) self.songNotesInRange(s, hi) else notes;
+        self.scanRange(active, loop, s, hi, swing_pct);
         if (self.target.note_queue) |queue| queue.set(self.events[0..self.event_count]);
-        self.emitPitchBends(notes, loop, s, swing_pct);
+        self.emitPitchBends(active, loop, s, swing_pct);
     }
 
     pub fn handleEvent(self: *PatternPlayer, ev: dsp.Event) void {
@@ -1073,6 +1098,29 @@ test "PatternPlayer releases the final song gates on the mapped end frame" {
         try std.testing.expect(!v.active or v.note != 67);
     }
     try std.testing.expect(std.mem.allEqual(u16, &pp.sounding, 0));
+}
+
+test "PatternPlayer skips distant song notes without losing swung releases or unsorted layers" {
+    var synth = try testSynth();
+    defer synth.deinit();
+    const transport: Transport = .{ .sample_rate = 192_000 };
+    var pp = PatternPlayer.init(synth.device(), &transport);
+    var notes: [max_notes]Note = undefined;
+    for (&notes, 0..) |*n, i| n.* = .{ .pitch = 60, .start_beat = @floatFromInt(i), .duration_beat = 0.25 };
+    pp.setSongNotes(&notes, 512);
+    try std.testing.expect(pp.songNotesInRange(256, 256.001).len <= 32);
+    try std.testing.expectEqual(0, pp.songNotesInRange(511.5, 512).len);
+
+    // One long offbeat note reaches the block only at maximum swing.
+    // The last, partial group belongs to an earlier overlapping clip.
+    notes[0] = .{ .pitch = 62, .start_beat = 0.25, .duration_beat = 64 };
+    notes[100] = .{ .pitch = 64, .start_beat = 64.375, .duration_beat = 1 };
+    pp.setSongNotes(notes[0..101], 128);
+    const active = pp.songNotesInRange(64.375, 64.376);
+    try std.testing.expectEqual(62, active[0].pitch);
+    try std.testing.expectEqual(64, active[active.len - 1].pitch);
+    pp.setSongNotes(notes[50..51], 128);
+    try std.testing.expectEqual(0, pp.songNotesInRange(64.375, 64.376).len);
 }
 
 test "PatternPlayer swing past song end cannot trigger or release notes at song start" {

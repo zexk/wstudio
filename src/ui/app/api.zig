@@ -206,7 +206,7 @@ pub fn apiTrackAdd(self: *App, kind: ws.InstrumentKind, name: ?[]const u8) ?usiz
     return self.cursor;
 }
 
-/// False when the delete was refused (the last remaining track).
+/// False if this is the last track or deletion could not be completed.
 pub fn apiTrackDel(self: *App, idx: usize) bool {
     const before = self.session.project.tracks.items.len;
     self.doTrackDel(idx);

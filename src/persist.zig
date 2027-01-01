@@ -2038,6 +2038,35 @@ test "buildSession: a track referencing a slot the file never marked active load
     try testing.expectEqual(@as(?u8, null), session.project.tracks.items[0].group);
 }
 
+test "buildSession frees loaded mixer effects when a group plugin fails to load" {
+    const snap: Snapshot = .{
+        .tracks = &.{.{ .name = "track" }},
+        .racks = &.{.{ .label = "track", .content = .empty }},
+        .master_fx_chain = &.{.{ .content = .{ .delay = .{} } }},
+        .groups = &.{.{
+            .active = true,
+            .name = "bus",
+            .fx_chain = &.{
+                .{ .content = .{ .comp = .{} } },
+                .{ .content = .{ .vst3 = .{} } },
+            },
+        }},
+    };
+    try std.testing.expectError(error.MalformedProject, buildSession(std.testing.allocator, &snap));
+}
+
+test "buildSession frees earlier mix automation on an invalid send" {
+    const snap: Snapshot = .{
+        .tracks = &.{.{ .name = "track" }},
+        .racks = &.{.{ .label = "track", .content = .empty }},
+        .mix_automation = &.{
+            .{ .target = .master_gain, .points = &.{.{ .beat = 2, .value = -6 }} },
+            .{ .target = .{ .send_level = .{ .track = 1, .slot = 0 } } },
+        },
+    };
+    try std.testing.expectError(error.MalformedProject, buildSession(std.testing.allocator, &snap));
+}
+
 test "buildSession restores independent mix automation lanes" {
     const testing = std.testing;
     const snap: Snapshot = .{
@@ -2197,6 +2226,18 @@ test "generic FX snapshot loading ignores non-finite fields" {
     try std.testing.expectEqual(phaser_before.depth, phaser.depth);
     try std.testing.expectEqual(phaser_before.feedback, phaser.feedback);
     try std.testing.expectEqual(phaser_before.mix, phaser.mix);
+}
+
+test "plugin snapshot rejects CLAP effects without a saved id before loading a default" {
+    const sandbox = &@import("plugin_host/bridge.zig").sandbox_enabled;
+    const saved = sandbox.swap(false, .acq_rel);
+    defer sandbox.store(saved, .release);
+
+    var fx: Fx = .{};
+    defer fx.deinit(std.testing.allocator);
+    try std.testing.expectError(error.MalformedProject, applyFxChain(std.testing.allocator, &fx, &.{
+        .{ .content = .{ .clap = .{ .path = "missing.clap" } } },
+    }, 48_000, null));
 }
 
 test "FX snapshot loading clamps in-range, not just finite" {
@@ -3493,6 +3534,61 @@ test "format version is checked before decoding a different snapshot layout" {
         try testing.expectEqual(version, details.version);
         try testing.expectEqual(0, out.written().len);
     }
+}
+
+test "plugin snapshot errors identify missing instruments and effects before the project path" {
+    const testing = std.testing;
+    const sandbox = &@import("plugin_host/bridge.zig").sandbox_enabled;
+    const saved = sandbox.swap(false, .acq_rel);
+    defer sandbox.store(saved, .release);
+    var project_path = TestProjectPath.init();
+    defer project_path.deinit();
+    const path = try project_path.getNamed("long-project-name.wsj");
+
+    for ([_]Snapshot{
+        .{
+            .tracks = &.{.{ .name = "synth" }},
+            .racks = &.{.{ .label = "synth", .content = .{ .clap = .{ .path = "absent/Synth.clap", .plugin_id = "missing" } } }},
+        },
+        .{
+            .tracks = &.{.{ .name = "track" }},
+            .racks = &.{.{ .label = "track", .content = .empty }},
+            .master_fx_chain = &.{.{ .content = .{ .vst3 = .{ .path = "absent/Delay.vst3", .class_id = "0" ** 32 } } }},
+        },
+    }, [_][]const u8{ "Synth.clap", "Delay.vst3" }) |snap, name| {
+        try writeSnapshotFile(path, snap);
+        var details: LoadDetails = .{};
+        if (loadWithDetails(testing.allocator, testing.io, path, &details)) |session| {
+            var loaded = session;
+            loaded.deinit();
+            return error.ExpectedMissingPlugin;
+        } else |err| {
+            var buf: [80]u8 = undefined;
+            const msg = @import("project_load_error.zig").message(&buf, path, err, &details);
+            try testing.expect(std.mem.indexOf(u8, msg, "missing") != null);
+            try testing.expect(std.mem.indexOf(u8, msg, name) != null);
+            try testing.expect(std.mem.indexOf(u8, msg, "settings") != null);
+        }
+    }
+}
+
+test "legacy JSON project files are protected from export and report the version mismatch" {
+    const testing = std.testing;
+    var project_path = TestProjectPath.init();
+    defer project_path.deinit();
+    const path = try project_path.getNamed("old.wsj");
+
+    for ([_][]const u8{ "26", "27" }) |version| {
+        var buf: [128]u8 = undefined;
+        const header = try std.fmt.bufPrint(&buf, "{{\n  \"version\": {s},\n  \"tempo_bpm\": 120,\n  \"beats_per_bar\": 4\n}}", .{version});
+        try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = path, .data = header });
+        try testing.expect(try isProjectFile(testing.io, path));
+        try testing.expectError(error.UnsupportedVersion, load(testing.allocator, testing.io, path));
+    }
+
+    try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = path, .data = "{\n  \"version\": 1,\n  \"name\": \"other\"\n}" });
+    try testing.expect(!try isProjectFile(testing.io, path));
+    try testing.expectError(error.NotAProjectFile, load(testing.allocator, testing.io, path));
 }
 
 test "a file from another format version is refused, not half-read" {

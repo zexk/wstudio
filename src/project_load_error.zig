@@ -45,6 +45,17 @@ fn versionMismatch(writer: *std.Io.Writer, path: []const u8, version: u32, curre
 }
 
 pub fn write(writer: *std.Io.Writer, path: []const u8, err: anyerror, details: *const persist_load.LoadDetails) !void {
+    if (details.plugin) |*plugin| {
+        const name = std.fs.path.basename(plugin.path());
+        if (plugin.missing) return writer.print(
+            "missing {s} plugin '{s}'. Saved settings are intact. Restore '{s}' and reopen '{s}'.",
+            .{ @tagName(plugin.format), name, plugin.path(), path },
+        );
+        return writer.print(
+            "cannot load {s} plugin '{s}' ({s}). Saved settings are intact. Check '{s}' before reopening '{s}'.",
+            .{ @tagName(plugin.format), name, @errorName(err), plugin.path(), path },
+        );
+    }
     switch (err) {
         error.UnsupportedVersion => try versionMismatch(writer, path, details.version, persist_types.file_version),
         error.CorruptProjectFile => try writer.print(

@@ -584,7 +584,7 @@ test "renderBounce sequences notes offline and restores transport" {
     try std.testing.expect(!app.session.engine.transport.playing);
 
     var buffer: [4096 * engine_mod.channels]types.Sample = undefined;
-    commands_mixer.renderBounce(&app, &buffer, 0);
+    try commands_mixer.renderBounce(&app, &buffer, 0);
 
     var peak: f32 = 0.0;
     for (buffer) |s| peak = @max(peak, @abs(s));
@@ -609,7 +609,7 @@ test "renderBounce honors a nonzero start_frame and restores transport position"
 
     const start_frame: u64 = @intFromFloat(fpb * 1.0);
     var buffer: [256 * engine_mod.channels]types.Sample = undefined;
-    commands_mixer.renderBounce(&app, &buffer, start_frame);
+    try commands_mixer.renderBounce(&app, &buffer, start_frame);
 
     var peak: f32 = 0.0;
     for (buffer) |s| peak = @max(peak, @abs(s));
@@ -2408,7 +2408,7 @@ test ":freeze unloads MIDI devices, persists source state, and :unfreeze restore
     const replay = try std.testing.allocator.alloc(f32, frozen_source.samples.len);
     defer std.testing.allocator.free(replay);
     try std.testing.expect(commands_mixer.parkAudio(&app));
-    ws.bounce.renderTrack(&app.session, 0, replay, .{
+    try ws.bounce.renderTrack(&app.session, 0, replay, .{
         .start_frame = 0,
         .total_frames = frozen_source.samples.len / engine_mod.channels,
         .content_frames = frozen_source.samples.len / engine_mod.channels,
@@ -8639,6 +8639,73 @@ test "structural track changes remap every editor-target field" {
     try std.testing.expectEqual(@as(u16, std.math.maxInt(u16)), app.drum_track);
 }
 
+test "track delete after a plugin crash cannot shift an older undo onto another track" {
+    if (!ws.plugin_host.bridge.sandboxActive()) return error.SkipZigTest;
+    const plugin_path = std.c.getenv("WSTUDIO_TEST_CLAP") orelse return error.SkipZigTest;
+    var app = try testApp();
+    defer app.deinit();
+    try app.session.setClapInstrument(0, std.mem.span(plugin_path), "studio.wstudio.test.instrument");
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
+
+    app.doTrackDup(1);
+    app.doTrackMove(-1);
+    {
+        const bridge = app.session.racks.items[0].instrument.clap.impl.bridged;
+        bridge.dead.store(true, .release);
+        defer bridge.dead.store(false, .release);
+        app.doTrackDel(0);
+        try std.testing.expectEqual(4, app.session.racks.items.len);
+        try std.testing.expect(std.mem.startsWith(u8, app.status_buf[0..app.status_len], "cannot delete track"));
+    }
+    history.doUndo(&app);
+    try expectSavedProject(&app, before);
+}
+
+test "track delete after duplicate preserves both undo steps" {
+    var app = try testApp();
+    defer app.deinit();
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
+
+    app.doTrackDup(0);
+    const copied = try savedProject(&app);
+    defer std.testing.allocator.free(copied);
+    app.doTrackDel(app.cursor);
+    try expectSavedProject(&app, before);
+
+    history.doUndo(&app);
+    try expectSavedProject(&app, copied);
+    history.doUndo(&app);
+    try expectSavedProject(&app, before);
+    history.doRedo(&app);
+    try expectSavedProject(&app, copied);
+    history.doRedo(&app);
+    try expectSavedProject(&app, before);
+}
+
+test "track delete and swap keep an earlier duplicate in its original undo layout" {
+    var app = try testApp();
+    defer app.deinit();
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
+
+    // Delete a different track above the copy, then swap the copy up.
+    app.doTrackDup(0);
+    app.doTrackDel(1);
+    app.cursor = 2;
+    app.doTrackMove(-1);
+    const edited = try savedProject(&app);
+    defer std.testing.allocator.free(edited);
+
+    history.doUndo(&app);
+    history.doUndo(&app);
+    try expectSavedProject(&app, before);
+    history.doRedo(&app);
+    history.doRedo(&app);
+    try expectSavedProject(&app, edited);
+}
+
 test "track delete remaps a surviving track's undo entry instead of wiping history" {
     var app = try testApp();
     defer app.deinit();
@@ -8787,6 +8854,58 @@ test ":track-instrument <n> <kind> targets track n, leaving the cursor track alo
     try std.testing.expectEqual(InstrumentKind.poly_synth, std.meta.activeTag(app.session.racks.items[0].instrument));
     try std.testing.expectEqual(InstrumentKind.sampler, std.meta.activeTag(app.session.racks.items[1].instrument));
     try std.testing.expectEqual(@as(usize, 0), app.cursor);
+}
+
+test "failed track delete undo keeps the snapshot ahead of earlier edits" {
+    var app = try testApp();
+    defer app.deinit();
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
+    app.doTrackDup(1);
+    app.doTrackMove(-1);
+    const copied = try savedProject(&app);
+    defer std.testing.allocator.free(copied);
+    app.doTrackDel(0);
+    const deleted = try savedProject(&app);
+    defer std.testing.allocator.free(deleted);
+
+    {
+        var failing = std.testing.FailingAllocator.init(app.allocator, .{ .fail_index = 0 });
+        app.session.project.allocator = failing.allocator();
+        defer app.session.project.allocator = app.allocator;
+        history.doUndo(&app);
+        try std.testing.expect(failing.has_induced_failure);
+    }
+    try expectSavedProject(&app, deleted);
+    history.doUndo(&app);
+    try std.testing.expectEqual(4, app.session.racks.items.len);
+    try expectSavedProject(&app, copied);
+    history.doUndo(&app);
+    try expectSavedProject(&app, before);
+    history.doRedo(&app);
+    history.doRedo(&app);
+    try expectSavedProject(&app, deleted);
+}
+
+test "failed track delete redo can retry the same track" {
+    var app = try testApp();
+    defer app.deinit();
+    app.doTrackDel(1);
+    const deleted = try savedProject(&app);
+    defer std.testing.allocator.free(deleted);
+    history.doUndo(&app);
+    {
+        const alloc = app.allocator;
+        var failing = std.testing.FailingAllocator.init(alloc, .{ .fail_index = 0 });
+        app.allocator = failing.allocator();
+        defer app.allocator = alloc;
+        history.doRedo(&app);
+        try std.testing.expect(failing.has_induced_failure);
+        try std.testing.expectEqual(3, app.session.racks.items.len);
+    }
+    history.doRedo(&app);
+    try std.testing.expectEqual(2, app.session.racks.items.len);
+    try expectSavedProject(&app, deleted);
 }
 
 test "failed undo of a track delete frees the snapshot just once" {
@@ -9527,6 +9646,23 @@ test "J/K track swap remaps an undo entry to follow the moved track" {
     app.handleKey(.{ .char = 'u' }, 0);
     const dm = &app.session.racks.items[1].instrument.drum_machine;
     try std.testing.expect(std.meta.eql(before, dm.variantData(dm.variant).midi[0][0]));
+}
+
+test "duplicate track reports a crashed plugin and leaves the original alone" {
+    if (!ws.plugin_host.bridge.sandboxActive()) return error.SkipZigTest;
+    const plugin_path = std.c.getenv("WSTUDIO_TEST_CLAP") orelse return error.SkipZigTest;
+    var app = try testApp();
+    defer app.deinit();
+    try app.session.setClapInstrument(0, std.mem.span(plugin_path), "studio.wstudio.test.instrument");
+    const bridge = app.session.racks.items[0].instrument.clap.impl.bridged;
+    bridge.dead.store(true, .release);
+    defer bridge.dead.store(false, .release);
+
+    app.doTrackDup(0);
+    try std.testing.expectEqual(3, app.session.racks.items.len);
+    try std.testing.expect(!app.dirty);
+    try std.testing.expectEqual(0, app.history.undo_stack.items.len);
+    try std.testing.expectEqualStrings("cannot duplicate track: plugin crashed", app.status_buf[0..app.status_len]);
 }
 
 test "Y duplicates the selected track and jumps the cursor to the copy" {
@@ -17299,6 +17435,35 @@ test "every mod-matrix source has a name the synth editor can draw" {
         var w = std.Io.Writer.fixed(&buf);
         try tui_mod.draw(&app, &w, .{ .cols = 210, .rows = 60 });
     }
+}
+
+test "ticks reclaim retired racks and individual effects only after audio advances" {
+    var app = try App.init(std.testing.allocator, std.Io.failing);
+    defer app.deinit();
+    const session = &app.session;
+    try session.setInstrument(0, .poly_synth);
+    const rack = session.racks.items[0];
+    _ = try rack.fx.insert(app.allocator, 0, .delay, session.project.sample_rate);
+    session.syncTrackChain(0, rack);
+    app.eq_track = 0;
+    spectrum_ed.removeFocused(&app, .track);
+    app.tick(1);
+    app.tick(2);
+    try std.testing.expectEqual(1, session.retired_racks.items.len);
+    try std.testing.expectEqual(1, session.retired_fx.items.len);
+
+    var audio: [128]f32 = undefined;
+    session.engine.process(&audio);
+    // This rack was retired after the block. The older rack can go now.
+    try session.setInstrument(0, .sampler);
+    app.tick(3);
+    try std.testing.expectEqual(0, session.retired_fx.items.len);
+    try std.testing.expectEqual(1, session.retired_racks.items.len);
+    try std.testing.expectEqual(rack, session.retired_racks.items[0]);
+
+    session.engine.process(&audio);
+    app.tick(4);
+    try std.testing.expectEqual(0, session.retired_racks.items.len);
 }
 
 test "applying a synth preset defers the displaced FX chain's free until the audio thread passes it" {

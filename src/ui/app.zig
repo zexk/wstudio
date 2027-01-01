@@ -4511,6 +4511,7 @@ pub const App = struct {
         // The render moves the live transport, so nothing below may react to
         // it as playback.
         if (self.stem_job != null) return commands_mixer.pumpStems(self);
+        self.session.reclaimRetiredDevices();
         commands_tracks.pollCcLearn(self);
         step_grid.syncLinkedStamp(self);
         const dropped_commands = self.session.engine.takeDroppedCommands();
@@ -4897,17 +4898,14 @@ pub const App = struct {
     }
 
     pub fn doTrackDel(self: *App, track_idx: usize) void {
-        // Capture the whole track BEFORE it's gone, so this delete becomes
-        // its own undo step (undo re-inserts it exactly as it was) - on top
-        // of (not instead of) the existing remap/drop below, which still
-        // clears out-of-date fine-grained edit history that named this
-        // track, since restoring from this snapshot supersedes it anyway.
-        var backup = history.captureTrackFull(self, track_idx);
-
-        self.session.deleteTrack(track_idx) catch {
-            self.setStatus("cannot delete the last track", .{});
-            if (backup) |*b| b.deinit(self.allocator);
-            return;
+        if (self.session.racks.items.len <= 1) return self.setStatus("cannot delete the last track", .{});
+        // Earlier structural undos rely on this row being restored first.
+        // A crashed plugin can make the rack impossible to copy.
+        var backup = history.captureTrackFull(self, track_idx) orelse
+            return self.setStatus("cannot delete track: undo backup failed. Check plugins and memory", .{});
+        self.session.deleteTrack(track_idx) catch |err| {
+            backup.deinit(self.allocator);
+            return self.setStatus("cannot delete track: {s}", .{@errorName(err)});
         };
 
         // Track indices shift below the deleted track: remap every undo/
@@ -4930,7 +4928,7 @@ pub const App = struct {
         // Exit any editor whose target track no longer holds the expected kind.
         self.exitStaleEditors();
 
-        if (backup) |b| history.push(self, .{ .track_insert = b });
+        history.push(self, .{ .track_insert = backup });
 
         self.dirty = true;
         if (dropped > 0) {
@@ -5015,12 +5013,11 @@ pub const App = struct {
     /// appearing out of nowhere, so it takes the same `track_delete` undo
     /// entry `doTrackAddKind` pushes for `a`.
     pub fn doTrackDup(self: *App, track_idx: usize) void {
-        const idx = self.session.duplicateTrack(track_idx) catch |err| {
-            if (err == error.TrackLimitReached)
-                self.setStatus("track limit reached", .{})
-            else
-                self.setStatus("out of memory", .{});
-            return;
+        const idx = self.session.duplicateTrack(track_idx) catch |err| switch (err) {
+            error.TrackLimitReached => return self.setStatus("track limit reached", .{}),
+            error.OutOfMemory => return self.setStatus("out of memory", .{}),
+            error.PluginCrashed => return self.setStatus("cannot duplicate track: plugin crashed", .{}),
+            else => return self.setStatus("cannot duplicate track: {s}", .{@errorName(err)}),
         };
         history.push(self, .{ .track_delete = @intCast(idx) });
         self.cursor = idx;
