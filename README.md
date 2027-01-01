@@ -11,6 +11,32 @@ commands. Instruments and effects are built in (pianos, synths, samplers, a
 drum machine, a slicer, 26 effects), and CLAP and VST3 plugins load
 alongside them.
 
+## Download
+
+Rolling is a pre-release of `master` that updates after the full CI suite and
+all five builds pass. The links stay the same, so run `wstudio --version`
+to see the date, commit and project format of your copy.
+
+| Platform | Download |
+| --- | --- |
+| Linux | [x86-64](https://github.com/zexk/wstudio/releases/download/rolling/wstudio-linux-x86_64.tar.gz) |
+| Windows | [x86-64](https://github.com/zexk/wstudio/releases/download/rolling/wstudio-windows-x86_64.zip) · [Arm64](https://github.com/zexk/wstudio/releases/download/rolling/wstudio-windows-arm64.zip) |
+| macOS | [Apple silicon](https://github.com/zexk/wstudio/releases/download/rolling/wstudio-macos-arm64.tar.gz) · [Intel](https://github.com/zexk/wstudio/releases/download/rolling/wstudio-macos-x86_64.tar.gz) |
+
+Check the archive against [SHA256SUMS](https://github.com/zexk/wstudio/releases/download/rolling/SHA256SUMS)
+and extract the whole folder. Open `wstudio`, `wstudio.exe` or `wstudio.app`.
+For the terminal, run `./wstudio --tui demos/night-ferry.wsj` from that folder
+(on Windows, `.\wstudio.exe --tui demos\night-ferry.wsj`).
+
+Linux needs glibc 2.31 or newer, ALSA and libsndfile (`libasound2` and
+`libsndfile1` on Debian 11 and Ubuntu 22.04). The GUI uses OpenGL with X11 or
+Wayland. The Windows archives include their DLLs.
+
+Back up your projects before updating. If a format changes, the last rolling
+build for that format stays available as `format-<number>`. Use it to export
+JSON, then import the JSON with the new build. See the [conversion
+instructions](FORMAT.md#converting-across-a-bump).
+
 ## Build
 
 ```sh

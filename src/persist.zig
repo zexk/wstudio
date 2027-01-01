@@ -95,6 +95,8 @@ pub const clipToSnap = persist_save.clipToSnap;
 pub const synthToSnap = persist_save.synthToSnap;
 pub const applySnapToDevice = persist_load.applySnapToDevice;
 pub const load = persist_load.load;
+pub const LoadDetails = persist_load.LoadDetails;
+pub const loadWithDetails = persist_load.loadWithDetails;
 pub const loadBytes = persist_load.loadBytes;
 pub const isProjectFile = persist_load.isProjectFile;
 pub const convert = @import("persist/convert.zig");
@@ -3465,6 +3467,34 @@ fn writeSnapshotFile(path: []const u8, snap: Snapshot) !void {
     try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = path, .data = buf.written() });
 }
 
+test "format version before compression still reports the matching build" {
+    const testing = std.testing;
+    var details: LoadDetails = .{};
+    try testing.expectError(error.UnsupportedVersion, persist_load.decodeSnapshot(testing.allocator, "{\n  \"version\": 58,\n  \"tempo_bpm\": 120\n}", &details));
+    try testing.expectEqual(58, details.version);
+    try testing.expectError(error.UnsupportedVersion, persist_load.decodeSnapshot(testing.allocator, &.{ 59, 0, 0, 0, 0, 0, 0, 94, 64 }, &details));
+    try testing.expectEqual(59, details.version);
+}
+
+test "format version is checked before decoding a different snapshot layout" {
+    const testing = std.testing;
+    for ([_]u32{ file_version - 1, file_version + 1, 200 }) |version| {
+        var buf: std.Io.Writer.Allocating = .init(testing.allocator);
+        defer buf.deinit();
+        try buf.writer.writeAll(&persist_types.bundle_magic);
+        try buf.writer.writeInt(u64, persist_types.bundle_header_len, .little);
+        // A valid zlib stream with only the version in common with Snapshot.
+        try persist_bin.encodeCompressed(testing.allocator, &buf.writer, .{ version, @as(u8, 255) });
+        try testing.expectError(error.UnsupportedVersion, loadBytes(testing.allocator, testing.io, buf.written()));
+        var out: std.Io.Writer.Allocating = .init(testing.allocator);
+        defer out.deinit();
+        var details: LoadDetails = .{};
+        try testing.expectError(error.UnsupportedVersion, convert.toJsonWithDetails(testing.allocator, buf.written(), &out.writer, &details));
+        try testing.expectEqual(version, details.version);
+        try testing.expectEqual(0, out.written().len);
+    }
+}
+
 test "a file from another format version is refused, not half-read" {
     const testing = std.testing;
     var project_path = TestProjectPath.init();
@@ -3478,7 +3508,9 @@ test "a file from another format version is refused, not half-read" {
     snap.version = file_version + 1;
     try writeSnapshotFile(wsj_path, snap);
 
-    try testing.expectError(error.UnsupportedVersion, load(testing.allocator, testing.io, wsj_path));
+    var details: LoadDetails = .{};
+    try testing.expectError(error.UnsupportedVersion, loadWithDetails(testing.allocator, testing.io, wsj_path, &details));
+    try testing.expectEqual(snap.version, details.version);
 }
 
 test "buildSession: a zero meter denominator is refused and a stray tuning root falls back to C" {
@@ -3760,6 +3792,23 @@ fn expectDemoConversion(path: []const u8) !void {
     const imported = try convert.fromJson(arena.allocator(), json.written(), &wsj.writer);
     try testing.expectEqual(@as(usize, 0), imported.dropped.len);
     try testing.expectEqualSlices(u8, original, wsj.written());
+}
+
+test "a JSON import warns about frozen sources only across a format change" {
+    const testing = std.testing;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const aa = arena.allocator();
+
+    for ([_]u32{ file_version - 1, file_version }) |version| {
+        const json = try std.fmt.allocPrint(aa,
+            \\{{"snapshot": {{"version": {d}, "tracks": [{{"name": "Bass"}}],
+            \\  "racks": [{{"content": {{"empty": {{}}}}, "frozen_state": "WSJ1"}}]}}, "audio": ""}}
+        , .{version});
+        var wsj: std.Io.Writer.Allocating = .init(aa);
+        const imported = try convert.fromJson(aa, json, &wsj.writer);
+        try testing.expectEqual(if (version == file_version) null else @as(?u32, version), imported.frozen_source_version);
+    }
 }
 
 test "a JSON import defaults missing fields and reports unknown ones" {

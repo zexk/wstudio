@@ -8,6 +8,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const ws = @import("wstudio");
 const build_options = @import("build_options");
+const build_info = @import("build_info.zig");
 const config_mod = @import("config.zig");
 
 /// Restore the terminal (cooked mode, mouse tracking off, alternate screen
@@ -23,6 +24,7 @@ fn panicHandler(msg: []const u8, first_trace_addr: ?usize) noreturn {
         const app = @import("tui/tui.zig");
         if (app.active_terminal) |t| t.deinit();
     }
+    std.debug.print("{s}\n", .{build_info.banner});
     std.debug.defaultPanic(msg, first_trace_addr);
 }
 
@@ -176,7 +178,7 @@ fn printVersion(io: std.Io) !void {
     var stdout_buffer: [64]u8 = undefined;
     var stdout_writer = std.Io.File.stdout().writer(io, &stdout_buffer);
     const stdout = &stdout_writer.interface;
-    try stdout.print("wstudio {s}\n", .{ws.version});
+    try stdout.print("{s}\n", .{build_info.banner});
     try stdout.flush();
 }
 
@@ -185,7 +187,7 @@ fn printHelp(io: std.Io) !void {
     var stdout_writer = std.Io.File.stdout().writer(io, &stdout_buffer);
     const stdout = &stdout_writer.interface;
     try stdout.print(
-        "wstudio {s} - digital audio workstation\n\n" ++
+        "{s} - digital audio workstation\n\n" ++
             "Usage:\n" ++
             "  wstudio [path]      Launch the preferred frontend (wstudio.o.preferred_frontend,\n" ++
             "                      default gui), optionally opening a .wsj project\n" ++
@@ -207,7 +209,7 @@ fn printHelp(io: std.Io) !void {
             "                      (~/.config/wstudio/init.lua, then /etc/xdg/wstudio/init.lua);\n" ++
             "                      -u NONE skips loading any config file. May appear\n" ++
             "                      anywhere on the command line.\n",
-        .{ws.version},
+        .{build_info.banner},
     );
     try stdout.flush();
 }
@@ -282,17 +284,27 @@ fn convertProject(allocator: std.mem.Allocator, io: std.Io, input_path: []const 
         var buf: [8192]u8 = undefined;
         var fw = output.file.writer(io, &buf);
         if (ws.persist.convert.isWsj(input)) {
-            ws.persist.convert.toJson(allocator, input, &fw.interface) catch |err| {
-                try stderr.print("wstudio: {s}: {t} (this build reads file_version {d}; export with the build that wrote it)\n", .{ input_path, err, ws.persist.file_version });
+            var details: ws.persist.LoadDetails = .{};
+            ws.persist.convert.toJsonWithDetails(allocator, input, &fw.interface, &details) catch |err| {
+                try stderr.writeAll("wstudio: ");
+                try ws.project_load_error.write(stderr, input_path, err, &details);
+                try stderr.writeByte('\n');
                 try stderr.flush();
                 return error.CliReported;
             };
         } else {
             const imported = ws.persist.convert.fromJson(arena.allocator(), input, &fw.interface) catch |err| {
-                try stderr.print("wstudio: {s}: {t}\n", .{ input_path, err });
+                switch (err) {
+                    error.UnsupportedVersion => try stderr.print("wstudio: '{s}' is a newer JSON export. Get the latest build at https://github.com/zexk/wstudio/releases/tag/rolling\n", .{input_path}),
+                    error.NotAProjectExport => try stderr.print("wstudio: '{s}' is not a JSON export from wstudio convert. For a legacy project, open it in the original build and run :bounce mix.wav.\n", .{input_path}),
+                    else => try stderr.print("wstudio: {s}: {t}\n", .{ input_path, err }),
+                }
                 try stderr.flush();
                 return error.CliReported;
             };
+            if (imported.frozen_source_version) |version| {
+                try stderr.print("wstudio: frozen tracks still play, but their sources use format {d}. To edit them, open a copy in the old build, run :unfreeze on each track, save and convert again.\n", .{version});
+            }
             for (imported.dropped) |path| try stderr.print("wstudio: dropped {s}, which this version no longer has\n", .{path});
             try stderr.flush();
         }
@@ -387,9 +399,10 @@ test "CLI rendering warns once per unavailable bank and still loads" {
 fn loadCliProject(allocator: std.mem.Allocator, io: std.Io, path: []const u8) !ws.Session {
     var stderr_buffer: [512]u8 = undefined;
     var stderr_writer = std.Io.File.stderr().writer(io, &stderr_buffer);
-    const session = ws.persist.load(allocator, io, path) catch |err| {
+    var details: ws.persist.LoadDetails = .{};
+    const session = ws.persist.loadWithDetails(allocator, io, path, &details) catch |err| {
         stderr_writer.interface.writeAll("wstudio: ") catch {};
-        ws.project_load_error.write(&stderr_writer.interface, path, err) catch {};
+        ws.project_load_error.write(&stderr_writer.interface, path, err, &details) catch {};
         stderr_writer.interface.writeByte('\n') catch {};
         stderr_writer.interface.flush() catch {};
         return error.CliReported;

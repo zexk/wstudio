@@ -1,8 +1,25 @@
 const std = @import("std");
 
+fn sourceStamp(b: *std.Build) []const u8 {
+    if (b.graph.environ_map.get("WSTUDIO_BUILD_STAMP")) |stamp| return stamp;
+    // Source archives may have no git, or be unpacked in an unrelated repository.
+    b.build_root.handle.access(b.graph.io, ".git", .{}) catch return "";
+    var code: u8 = undefined;
+    const output = b.runAllowFail(&.{
+        "git", "-C", b.pathFromRoot(""), "log", "-1", "--no-show-signature", "--format=%cs %h", "--abbrev=12",
+    }, &code, .ignore) catch return "";
+    return std.mem.trimEnd(u8, output, "\r\n");
+}
+
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    const portable = b.option(bool, "portable", "Build standalone release binaries") orelse false;
+    // Zig 0.16 misplaces ARM64 COFF thread-local variables with -fstrip.
+    // Keep their symbols through linking, then strip the packaged executables.
+    const windows_arm64 = target.result.os.tag == .windows and target.result.cpu.arch == .aarch64;
+    const strip: ?bool = if (portable) !windows_arm64 else null;
+    const rubberband_source = b.option(std.Build.LazyPath, "rubberband-source", "Build the pitch shifter from a Rubber Band source tree");
     const macos_sdk = if (target.result.os.tag == .macos) b.graph.environ_map.get("SDKROOT") else null;
     // A macOS target that zig will not auto-detect an SDK for: detection only
     // happens for a native target, so an explicit -Dtarget has to be pointed
@@ -18,6 +35,8 @@ pub fn build(b: *std.Build) void {
     // should carry, since the engine also hooks every item submission.
     const enable_gui_test = b.option(bool, "gui-test", "Build the GUI test-engine harness") orelse false;
     const build_options = b.addOptions();
+    const stamp = b.option([]const u8, "build-stamp", "Release name, commit date and revision") orelse sourceStamp(b);
+    build_options.addOption([]const u8, "build_stamp", stamp);
     build_options.addOption(bool, "tui", enable_tui);
     build_options.addOption(bool, "gui", enable_gui);
     build_options.addOption(bool, "gui_test", enable_gui_test);
@@ -66,8 +85,6 @@ pub fn build(b: *std.Build) void {
     // NIX_CFLAGS_COMPILE/NIX_LDFLAGS. Those variables describe the *host*
     // though, so a cross-compiled target is handed its own prefix instead -
     // flake.nix exports it the way it already exports SDKROOT for macOS.
-    // Rubber Band (dsp/pitch_shift.zig) joins them: C++ inside, so its own
-    // runtime comes along through the shared library's dependencies.
     const target_prefix = if (cross_compiling) b.graph.environ_map.get("WSTUDIO_TARGET_PREFIX") else null;
     if (target_prefix) |prefix| {
         wstudio_mod.addIncludePath(.{ .cwd_relative = b.pathJoin(&.{ prefix, "include" }) });
@@ -90,26 +107,41 @@ pub fn build(b: *std.Build) void {
                 // which Zig's system-library search does not find.
                 wstudio_mod.addObjectFile(.{ .cwd_relative = b.pathJoin(&.{ prefix, "lib", "libsndfile.dll.a" }) });
             }
-            // The C-only import library, not the full one: see flake.nix.
-            wstudio_mod.addObjectFile(.{ .cwd_relative = b.pathJoin(&.{ prefix, "lib", "librubberband-c.dll.a" }) });
             wstudio_mod.linkSystemLibrary("shlwapi", .{ .use_pkg_config = .no });
         } else {
             wstudio_mod.linkSystemLibrary("sndfile", .{ .use_pkg_config = .no });
-            wstudio_mod.linkSystemLibrary("rubberband", .{ .use_pkg_config = .no });
         }
     } else {
         wstudio_mod.linkSystemLibrary("sndfile", .{});
-        wstudio_mod.linkSystemLibrary("rubberband", .{});
         // Static, so a downloaded build does not need the user to have
         // installed it. libsndfile stays dynamic: static would drag in its
         // whole codec chain (FLAC, ogg, vorbis, opus, mpg123, lame) by hand.
         wstudio_mod.linkSystemLibrary("speexdsp", .{ .preferred_link_mode = .static });
     }
+    if (rubberband_source) |source| {
+        // Older distributions lack Rubber Band 4. Use the same libc++ as
+        // ImGui so the release also needs no separate MinGW C++ runtime.
+        wstudio_mod.link_libcpp = true;
+        wstudio_mod.addIncludePath(source);
+        wstudio_mod.addCSourceFile(.{
+            .file = source.path(b, "single/RubberBandSingle.cpp"),
+            .flags = &.{ "-std=c++17", "-fexceptions", "-DNDEBUG" },
+        });
+    } else if (target_prefix != null and target.result.os.tag == .windows) {
+        // The C-only import library, not the full one: see flake.nix.
+        wstudio_mod.addObjectFile(.{ .cwd_relative = b.pathJoin(&.{ target_prefix.?, "lib", "librubberband-c.dll.a" }) });
+    } else {
+        wstudio_mod.linkSystemLibrary("rubberband", .{ .use_pkg_config = if (target_prefix != null) .no else .yes });
+    }
     // Needed on every target for the two C libraries above, not just the two
     // targets that link a system audio API.
     wstudio_mod.link_libc = true;
     if (target.result.os.tag == .linux) {
-        wstudio_mod.linkSystemLibrary("asound", .{});
+        // An explicit glibc target ignores the native search paths.
+        if (target.query.glibc_version != null)
+            wstudio_mod.linkSystemLibrary("alsa", .{ .use_pkg_config = .force })
+        else
+            wstudio_mod.linkSystemLibrary("asound", .{});
         // glibc's fortified wrappers (active when optimizing) break
         // zig's translate-c on @cImport of alsa headers
         wstudio_mod.addCMacro("_FORTIFY_SOURCE", "0");
@@ -120,6 +152,8 @@ pub fn build(b: *std.Build) void {
         wstudio_mod.linkSystemLibrary("ole32", .{});
         wstudio_mod.linkSystemLibrary("oleaut32", .{});
         wstudio_mod.linkSystemLibrary("winmm", .{});
+        // WinRT embeds absolute paths to its generated headers in error messages.
+        if (portable) wstudio_mod.addCMacro("WINRT_NO_SOURCE_LOCATION", "1");
         wstudio_mod.link_libcpp = true;
         wstudio_mod.addCSourceFile(.{
             .file = b.path("src/audio/midi/windows_midi2.cpp"),
@@ -149,6 +183,7 @@ pub fn build(b: *std.Build) void {
         .name = "wstudio",
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/main.zig"),
+            .strip = strip,
             .target = target,
             .optimize = optimize,
             .imports = &.{
@@ -161,10 +196,16 @@ pub fn build(b: *std.Build) void {
     if (macos_sdk) |sdk| addMacosFrameworkPath(b, exe.root_module, sdk, macos_cross);
     // src/config.zig is the only Lua caller, and it lives in this module.
     exe.root_module.link_libc = true;
-    if (cross_compiling) {
+    // A native Nix Lua embeds its store paths for require() even when static.
+    if (cross_compiling or portable) {
         const lua_dep = b.dependency("lua", .{});
         exe.root_module.addIncludePath(lua_dep.path("src/"));
-        exe.root_module.linkLibrary(buildLua(b, lua_dep, target, optimize));
+        const lua = buildLua(b, lua_dep, target, optimize);
+        if (portable) {
+            remapSourcePaths(lua.root_module, lua_dep.builder);
+            installNotice(b, lua_dep.path("src/lua.h"), "lua.h");
+        }
+        exe.root_module.linkLibrary(lua);
     } else {
         exe.root_module.linkSystemLibrary("lua", .{ .preferred_link_mode = .static });
     }
@@ -208,6 +249,15 @@ pub fn build(b: *std.Build) void {
         zgui.artifact("imgui").root_module.addCMacro("GLFW_INCLUDE_NONE", "1");
         const zopengl = b.dependency("zopengl", .{});
         const glfw = zglfw.artifact("glfw");
+        if (portable) {
+            remapSourcePaths(glfw.root_module, zglfw.builder);
+            remapSourcePaths(zgui.artifact("imgui").root_module, zgui.builder);
+            installNotice(b, zgui.path("LICENSE"), "zgui");
+            installNotice(b, zgui.path("libs/imgui/LICENSE.txt"), "imgui");
+            installNotice(b, zglfw.path("LICENSE"), "zglfw");
+            installNotice(b, zglfw.path("libs/glfw/LICENSE.md"), "glfw");
+            installNotice(b, zopengl.path("LICENSE"), "zopengl");
+        }
         if (macos_sdk) |sdk| {
             addMacosFrameworkPath(b, glfw.root_module, sdk, macos_cross);
             addMacosFrameworkPath(b, zgui.artifact("imgui").root_module, sdk, macos_cross);
@@ -390,6 +440,7 @@ pub fn build(b: *std.Build) void {
         .name = "wstudio-plugin-bridge",
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/plugin_host/child_main.zig"),
+            .strip = strip,
             .target = target,
             .optimize = optimize,
             .imports = &.{
@@ -397,6 +448,13 @@ pub fn build(b: *std.Build) void {
             },
         }),
     });
+    if (portable) remapSourcePaths(wstudio_mod, b);
+    if (target.result.os.tag == .linux and target.query.glibc_version != null) {
+        // Only the sonames of ALSA and libsndfile ship. Their build-host
+        // copies can use a newer glibc than the target's linker stubs.
+        exe.linker_allow_shlib_undefined = true;
+        plugin_bridge.linker_allow_shlib_undefined = true;
+    }
     const install_plugin_bridge = b.addInstallArtifact(plugin_bridge, .{});
     b.getInstallStep().dependOn(&install_plugin_bridge.step);
     // Every run/test binary below executes straight out of `.zig-cache`, not
@@ -580,6 +638,23 @@ fn addMacosFrameworkPath(b: *std.Build, module: *std.Build.Module, sdk: []const 
     // leaves framework headers that reach for plain system ones
     // (Security.framework wants libDER) with nothing to resolve against.
     if (cross) module.addSystemIncludePath(.{ .cwd_relative = b.pathJoin(&.{ sdk, "usr/include" }) });
+}
+
+fn installNotice(b: *std.Build, source: std.Build.LazyPath, comptime name: []const u8) void {
+    b.getInstallStep().dependOn(&b.addInstallFile(source, "share/wstudio/licenses/" ++ name).step);
+}
+
+// C assertions contain absolute __FILE__ strings even after stripping.
+fn remapSourcePaths(module: *std.Build.Module, owner: *std.Build) void {
+    const flag = owner.fmt("-ffile-prefix-map={s}=.", .{owner.pathFromRoot("")});
+    for (module.link_objects.items) |object| {
+        const flags = switch (object) {
+            .c_source_file => |source| &source.flags,
+            .c_source_files => |sources| &sources.flags,
+            else => continue,
+        };
+        flags.* = std.mem.concat(owner.allocator, []const u8, &.{ flags.*, &.{flag} }) catch @panic("OOM");
+    }
 }
 
 fn removeSystemLibrary(module: *std.Build.Module, name: []const u8) void {

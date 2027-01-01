@@ -93,6 +93,10 @@ pub fn encodeCompressed(gpa: std.mem.Allocator, out: *std.Io.Writer, value: anyt
 /// `max_decompressed_bytes` - the size a project claims to be is the file's
 /// word, so it caps the allocation rather than driving it.
 pub fn decodeCompressed(comptime T: type, arena: std.mem.Allocator, bytes: []const u8) DecodeError!T {
+    return decode(T, arena, try inflate(arena, bytes));
+}
+
+pub fn inflate(arena: std.mem.Allocator, bytes: []const u8) DecodeError![]const u8 {
     const window = try arena.alloc(u8, std.compress.flate.max_window_len);
     // A `.fixed` reader over `bytes` is what this wants to be, but this Zig's
     // inflate crashes instead of erroring on a stream that stops mid-symbol:
@@ -118,7 +122,7 @@ pub fn decodeCompressed(comptime T: type, arena: std.mem.Allocator, bytes: []con
         else => return error.CorruptProjectFile,
     };
     if (std.hash.Adler32.hash(plain) != decompress.container_metadata.zlib.adler) return error.CorruptProjectFile;
-    return decode(T, arena, plain);
+    return plain;
 }
 
 /// Ceiling on an inflated snapshot. Generous next to a real project (a

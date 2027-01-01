@@ -1,19 +1,24 @@
 name: CI
 
 on:
-  push:
+  # Release calls these same jobs on master and numbered tags.
+  workflow_call:
   pull_request:
+  push:
+    branches-ignore: [master]
+    # A release token can trigger push events for the publisher's own tags.
+    tags-ignore: ["v*", rolling, "format-*"]
 
 permissions:
   contents: read
-  # cache-nix-action deletes superseded store caches.
-  actions: write
 
 jobs:
   macos:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: cachix/install-nix-action@v32
       # The patched windows-arm64 nixpkgs misses cache.nixos.org, so without
       # this every run rebuilds its whole toolchain from source.
@@ -21,10 +26,6 @@ jobs:
         with:
           primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock', 'nix/**') }}
           restore-prefixes-first-match: nix-${{ runner.os }}-
-          purge: true
-          purge-prefixes: nix-${{ runner.os }}-
-          purge-created: 0
-          purge-primary-key: never
 
       - name: Build and test
         run: nix develop --command zig build check
@@ -43,6 +44,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: cachix/install-nix-action@v32
       # The patched windows-arm64 nixpkgs misses cache.nixos.org, so without
       # this every run rebuilds its whole toolchain from source.
@@ -50,10 +53,9 @@ jobs:
         with:
           primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock', 'nix/**') }}
           restore-prefixes-first-match: nix-${{ runner.os }}-
-          purge: true
-          purge-prefixes: nix-${{ runner.os }}-
-          purge-created: 0
-          purge-primary-key: never
+
+      - name: Test release handover
+        run: python3 -B .github/scripts/test_publish.py
 
       - name: Check formatting
         run: nix develop --command zig fmt --check build.zig src tools

@@ -36,15 +36,16 @@ pub fn isWsj(bytes: []const u8) bool {
 
 /// Write `wsj`, a complete .wsj file of this build's version, as JSON.
 pub fn toJson(gpa: std.mem.Allocator, wsj: []const u8, out: *std.Io.Writer) !void {
+    return toJsonWithDetails(gpa, wsj, out, null);
+}
+
+pub fn toJsonWithDetails(gpa: std.mem.Allocator, wsj: []const u8, out: *std.Io.Writer, details: ?*persist_load.LoadDetails) !void {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const aa = arena.allocator();
 
     const snap_offset: usize = @intCast(try persist_load.bundleSnapOffset(wsj));
-    // Decoding is positional, so a file of another version reads as garbage
-    // or fails part way. Only its own build can export it.
-    const snap = try persist_bin.decodeCompressed(Snapshot, aa, wsj[snap_offset..]);
-    if (snap.version != file_version) return error.UnsupportedVersion;
+    const snap = try persist_load.decodeSnapshot(aa, wsj[snap_offset..], details);
 
     const audio = wsj[persist_types.bundle_header_len..snap_offset];
     const encoder = std.base64.standard.Encoder;
@@ -60,6 +61,9 @@ pub const Imported = struct {
     /// A renamed field shows up here, and lands at its default unless a
     /// `Migration` moved it.
     dropped: []const []const u8,
+    /// The rendered audio survives conversion, but frozen_state is a nested
+    /// binary project. Editing its source still needs the old reader.
+    frozen_source_version: ?u32 = null,
 };
 
 /// Write `json`, a `toJson` export from this or an older version, as a .wsj
@@ -98,6 +102,11 @@ pub fn fromJson(arena: std.mem.Allocator, json: []const u8, out: *std.Io.Writer)
     try out.writeAll(&offset_bytes);
     try out.writeAll(audio);
     try persist_bin.encodeCompressed(arena, out, snap);
+    if (version < file_version) {
+        for (snap.racks) |rack| {
+            if (rack.frozen_state.len != 0) return .{ .dropped = dropped.items, .frozen_source_version = version };
+        }
+    }
     return .{ .dropped = dropped.items };
 }
 

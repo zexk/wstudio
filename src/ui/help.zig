@@ -128,6 +128,7 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     // The user-keymap section renders LAST (see end of this function) so
     // registering maps never shifts the tagged sections' scroll offsets.
     t.section("COMMANDS");
+    t.push(dim ++ "  {s}", .{@import("../build_info.zig").banner});
     for (cmds) |c| {
         if (cmd_mod.hiddenFromCompletion(c)) continue;
         t.push(acc ++ "  :{s: <14}" ++ rst ++ dim ++ "{s}", .{ c.name, c.desc });
@@ -831,4 +832,10 @@ test "help lists mnemonic commands and omits compatibility aliases" {
     try std.testing.expect(std.mem.indexOf(u8, text, ":write") != null);
     try std.testing.expect(std.mem.indexOf(u8, text, "  :w             ") == null);
     try std.testing.expect(std.mem.indexOf(u8, text, "  :save          ") == null);
+}
+
+test "help shows the same build stamp as the command line" {
+    var text = HelpText{};
+    buildHelp(&text, &.{}, &.{});
+    try std.testing.expect(std.mem.indexOf(u8, text.buf[0..text.len], @import("../build_info.zig").banner) != null);
 }

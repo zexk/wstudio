@@ -1,9 +1,8 @@
 name: Bug report
-description: Report a reproducible problem in the wstudio beta
+description: Report a reproducible problem in wstudio
 title: "bug: "
 labels:
   - bug
-  - beta
 body:
   - type: markdown
     attributes:
@@ -13,8 +12,8 @@ body:
     id: version
     attributes:
       label: Version
-      description: Release version or commit hash.
-      placeholder: 1.0.0-beta.2
+      description: Copy the full line from `wstudio --version` or the top of Help. Include the date, commit and project format.
+      placeholder: wstudio rolling YYYY-MM-DD abcdef123456 (format 83)
     validations:
       required: true
   - type: input
