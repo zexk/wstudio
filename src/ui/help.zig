@@ -527,7 +527,7 @@ pub fn buildHelp(t: *HelpText, cmds: []const cmd_mod.Def, keymaps: []const confi
     t.key(":consolidate", "bake the cursor audio clip's gain, fades, stretch and reverse into one source");
     t.key(":audio-to-sampler", "turn cursor audio clip and its edits into a sampler track");
     t.key(":audio-to-slicer", "turn cursor audio clip and its edits into a slicer track");
-    t.key(":resample", "<track:n|group:n|master|off>  set internal recording source for cursor Audio track");
+    t.key(":resample",    "<track:n|group:n|master|off>  set the input for all armed Audio tracks");
     t.key("gs",           "play from cursor");
     t.key("T",            "toggle song / pattern mode (manual override; view switches while the");
     t.key("",             "  transport is stopped set it for you: arrangement = song, tracks (or a");
@@ -800,6 +800,15 @@ test "section rows are the only bold lines, and their titles strip clean" {
     try std.testing.expectEqualStrings("COMMANDS", sectionTitle(t.line(first)));
     // A key row inside that section reports the section it belongs to.
     try std.testing.expectEqual(first, t.sectionLineAt(first + 2).?);
+}
+
+test "help explains that resampling feeds all armed Audio tracks" {
+    const commands = @import("commands.zig");
+    var t = HelpText{};
+    buildHelp(&t, commands.cmds, &.{});
+    try expectBinding(&t, .arrangement, ":resample", "all armed Audio tracks");
+    const i = search(commands.cmds, &.{}, ":resample", 0, 1) orelse return error.MissingCommand;
+    try std.testing.expect(std.mem.indexOf(u8, t.line(i), "all armed Audio tracks") != null);
 }
 
 test "audio editor help has its own scroll target" {

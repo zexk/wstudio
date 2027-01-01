@@ -121,7 +121,7 @@ pub const cmds: []const cmd_mod.Def = &.{
     .{ .name = "consolidate", .desc = "render cursor audio region edits into one source", .run = noArgs("consolidate", commands_mixer.cmdConsolidate) },
     .{ .name = "audio-to-sampler", .desc = "turn cursor audio clip and its edits into a sampler track", .run = noArgs("audio-to-sampler", commands_mixer.cmdAudioToSampler) },
     .{ .name = "audio-to-slicer", .desc = "turn cursor audio clip and its edits into a slicer track", .run = noArgs("audio-to-slicer", commands_mixer.cmdAudioToSlicer) },
-    .{ .name = "resample", .desc = "<track:n|group:n|master|off>  record internal audio into the cursor Audio track", .run = wrap(commands_mixer.cmdResample) },
+    .{ .name = "resample", .desc = "<track:n|group:n|master|off>  select an Audio track to set the source for all armed Audio tracks", .run = wrap(commands_mixer.cmdResample) },
     .{ .name = "take",        .desc = "[next|prev]  cycle alternate recordings on audio region", .run = wrap(commands_mixer.cmdTake) },
     .{ .name = "comp",        .desc = "<take> <start-beat> <end-beat>  splice take range into selected audio region", .run = wrap(commands_mixer.cmdComp) },
     .{ .name = "import-audio", .desc = "[file]  place audio at the arrangement cursor or browse files", .run = wrap(commands_load.cmdImportAudio) },
