@@ -32,10 +32,16 @@ esac
 if [[ $1 != macos-* ]]; then flags+=("-Drubberband-source=$sources/rubberband"); fi
 zig build "${flags[@]}"
 
+# LLVM also prints the exported library's own name as "DLL name:".
+# Only "DLL Name:" rows describe imports, including ogg.dll on Arm64.
+dll_imports() {
+    "$objdump" -p "$@" | sed -n 's/^[[:space:]]*DLL Name: //p'
+}
+
 # Follow the codec imports of both executables and every DLL copied so far.
 bundle_dlls() {
     local queue dll src
-    queue=$("$objdump" -p "$dir"/*.exe | sed -n 's/^[[:space:]]*[Dd][Ll][Ll] [Nn]ame: //p')
+    queue=$(dll_imports "$dir"/*.exe)
     while [[ -n $queue ]]; do
         local next=""
         for dll in $queue; do
@@ -49,8 +55,13 @@ bundle_dlls() {
                 esac
                 continue
             fi
-            cp "$src" "$dir/$dll"
-            next+=" $("$objdump" -p "$src" | sed -n 's/^[[:space:]]*[Dd][Ll][Ll] [Nn]ame: //p')"
+            if [[ $objdump == aarch64-* ]]; then
+                # The Arm64 codec DLLs include DWARF paths to the build headers.
+                aarch64-w64-mingw32-strip --strip-debug -o "$dir/$dll" "$src"
+            else
+                cp "$src" "$dir/$dll"
+            fi
+            next+=" $(dll_imports "$src")"
         done
         queue=$next
     done
