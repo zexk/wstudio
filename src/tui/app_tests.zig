@@ -8642,6 +8642,58 @@ test ":track-instrument <n> <kind> targets track n, leaving the cursor track alo
     try std.testing.expectEqual(@as(usize, 0), app.cursor);
 }
 
+test "failed track delete undo keeps the snapshot ahead of earlier edits" {
+    var app = try testApp();
+    defer app.deinit();
+    const before = try savedProject(&app);
+    defer std.testing.allocator.free(before);
+    app.doTrackDup(1);
+    app.doTrackMove(-1);
+    const copied = try savedProject(&app);
+    defer std.testing.allocator.free(copied);
+    app.doTrackDel(0);
+    const deleted = try savedProject(&app);
+    defer std.testing.allocator.free(deleted);
+
+    {
+        var failing = std.testing.FailingAllocator.init(app.allocator, .{ .fail_index = 0 });
+        app.session.project.allocator = failing.allocator();
+        defer app.session.project.allocator = app.allocator;
+        history.doUndo(&app);
+        try std.testing.expect(failing.has_induced_failure);
+    }
+    try expectSavedProject(&app, deleted);
+    history.doUndo(&app);
+    try std.testing.expectEqual(4, app.session.racks.items.len);
+    try expectSavedProject(&app, copied);
+    history.doUndo(&app);
+    try expectSavedProject(&app, before);
+    history.doRedo(&app);
+    history.doRedo(&app);
+    try expectSavedProject(&app, deleted);
+}
+
+test "failed track delete redo can retry the same track" {
+    var app = try testApp();
+    defer app.deinit();
+    app.doTrackDel(1);
+    const deleted = try savedProject(&app);
+    defer std.testing.allocator.free(deleted);
+    history.doUndo(&app);
+    {
+        const alloc = app.allocator;
+        var failing = std.testing.FailingAllocator.init(alloc, .{ .fail_index = 0 });
+        app.allocator = failing.allocator();
+        defer app.allocator = alloc;
+        history.doRedo(&app);
+        try std.testing.expect(failing.has_induced_failure);
+        try std.testing.expectEqual(3, app.session.racks.items.len);
+    }
+    history.doRedo(&app);
+    try std.testing.expectEqual(2, app.session.racks.items.len);
+    try expectSavedProject(&app, deleted);
+}
+
 test "failed undo of a track delete frees the snapshot just once" {
     var app = try testApp();
     defer app.deinit();

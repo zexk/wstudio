@@ -1374,6 +1374,11 @@ fn applyAndPark(app: *App, comptime is_undo: bool) void {
             app.setStatus("undid {s} edit ({d} left)", .{ what, app.history.undo_stack.items.len })
         else
             app.setStatus("redid {s} edit", .{what});
+    } else if (entry == .track_insert or (entry == .track_delete and entry.track_delete < app.session.racks.items.len and app.session.racks.items.len > 1)) {
+        // A failed restore or snapshot left the layout unchanged. Older
+        // structural entries need this step to succeed before they can run.
+        if (is_undo) app.history.parkUndo(app.allocator, entry) else app.history.parkRedo(app.allocator, entry);
+        app.setStatus("{s} failed: track unchanged, try again", .{if (is_undo) "undo" else "redo"});
     } else {
         entry.deinit(app.allocator);
         app.setStatus(if (is_undo) "undo target is gone - skipped" else "redo target is gone - skipped", .{});
