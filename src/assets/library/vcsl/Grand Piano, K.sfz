@@ -1390,15 +1390,6 @@ volume=21.316852
 
 <region>
 lovel=0
-hivel=54
-sample=Grand Piano, K/Sustains/GPiano_sus_A6_v1_rr1_Player.flac
-pitch_keycenter=105
-lokey=105
-hikey=106
-volume=39.569762
-
-<region>
-lovel=55
 hivel=83
 sample=Grand Piano, K/Sustains/GPiano_sus_A6_v2_rr1_Player.flac
 pitch_keycenter=105

@@ -286,7 +286,7 @@ pub const presets = [_]Preset{
             .{ .source = .keytrack, .dest = dA, .depth = -0.32 },
         }),
         .macro_labels = macros(.{ "", "bell", "space", "" }),
-        .gain = 0.198,
+        .gain = 0.18,
     }, .fx = &.{
         .{ .kind = .reverb, .params = &.{ .{ .idx = 0, .value = 0.8 }, .{ .idx = 1, .value = 0.3 } } },
     } },
@@ -1627,7 +1627,7 @@ pub const presets = [_]Preset{
             .{ .source = .keytrack, .dest = dA, .depth = -0.19 },
         }),
         .macro_labels = macros(.{ "", "bell", "space", "crush" }),
-        .gain = 0.204,
+        .gain = 0.18,
     }, .fx = &.{
         .{ .kind = .crush, .params = &.{ .{ .idx = 0, .value = 12 }, .{ .idx = 1, .value = 2 }, .{ .idx = 2, .value = 0.31 } } },
         .{ .kind = .reverb, .params = &.{ .{ .idx = 0, .value = 0.7 }, .{ .idx = 1, .value = 0.6 } } },
@@ -1797,7 +1797,7 @@ pub const presets = [_]Preset{
         // Level pass: this patch measured far off its category's median
         // momentary loudness, and its own chain is nonlinear, so the trim
         // goes after it rather than into the voice gain ahead of it.
-        .{ .kind = .utility, .params = &.{ .{ .idx = 0, .value = 5 } } },
+        .{ .kind = .utility, .params = &.{ .{ .idx = 0, .value = 3.5 } } },
     } },
 
     // === Round 4: reinforce the least-covered genres ===
@@ -2496,10 +2496,8 @@ pub const presets = [_]Preset{
     }, .fx = &.{
         .{ .kind = .sat, .params = &.{ .{ .idx = 0, .value = 11 }, .{ .idx = 2, .value = 0.35 } } },
         .{ .kind = .crush, .params = &.{ .{ .idx = 0, .value = 10 }, .{ .idx = 1, .value = 3 }, .{ .idx = 2, .value = 0.3 } } },
-        // Level pass: 5.1 dB above the pluck category mean. Both inserts are
-        // nonlinear, so the trim goes here rather than into voice gain
-        // (which would also change how hard sat/crush are driven).
-        .{ .kind = .utility, .params = &.{ .{ .idx = 0, .value = -1.5 } } },
+        // Trim after saturation and bit crushing to preserve the attack.
+        .{ .kind = .utility, .params = &.{ .{ .idx = 0, .value = -7.5 } } },
     } },
 
     // Let the spectral octave fade before the echo repeats the glassy attack.
@@ -2608,7 +2606,7 @@ pub const presets = [_]Preset{
         // Level pass: this measured 13 dB under the median pluck, which is
         // the widest gap in the library. Its chain is a delay into a hall, both
         // linear, so the voice gain is the right place to fix it.
-        .gain = 0.935,
+        .gain = 0.84,
     }, .fx = &.{
         .{ .kind = .delay, .params = &.{ .{ .idx = 0, .value = 0.281 }, .{ .idx = 1, .value = 0.43 }, .{ .idx = 2, .value = 0.31 } } },
         .{ .kind = .reverb, .params = &.{ .{ .idx = 0, .value = 0.92 }, .{ .idx = 1, .value = 0.35 }, .{ .idx = 2, .value = 0.32 } } },
@@ -2737,6 +2735,7 @@ pub const presets = [_]Preset{
     }, .fx = &.{
         .{ .kind = .sat, .params = &.{ .{ .idx = 2, .value = 0.35 } } },
         .{ .kind = .delay, .params = &.{ .{ .idx = 0, .value = 0.14 }, .{ .idx = 1, .value = 0.3 }, .{ .idx = 2, .value = 0.18 } } },
+        .{ .kind = .utility, .params = &.{ .{ .idx = 0, .value = -5.5 } } },
     } },
 
     // reggaeton - the dembow stab. Short, mid-forward and mono, sitting in
@@ -2891,7 +2890,7 @@ pub const presets = [_]Preset{
             .{ .source = .keytrack, .dest = dA, .depth = -0.15 },
         }),
         .macro_labels = macros(.{ "brightness", "layer", "space", "age" }),
-        .gain = 0.235,
+        .gain = 0.205,
     }, .fx = &.{
         .{ .kind = .crush, .params = &.{ .{ .idx = 0, .value = 12 }, .{ .idx = 1, .value = 2 }, .{ .idx = 2, .value = 0.14 } } },
         .{ .kind = .tape, .params = &.{ .{ .idx = 0, .value = 0.45 }, .{ .idx = 1, .value = 0.28 }, .{ .idx = 2, .value = 6 }, .{ .idx = 3, .value = 0.14 } } },
@@ -3150,9 +3149,13 @@ test "struck FM voices shed the modulator and its sidebands before the body" {
     }
 }
 
-test "factory preset peaks stay below full scale through the insert chain" {
+test "factory preset levels stay bounded through the insert chain" {
     const allocator = std.testing.allocator;
-    for ([_]struct { name: []const u8, notes: []const u7, velocity: f32, repeat: bool = false }{
+    for ([_]struct { name: []const u8, notes: []const u7, velocity: f32, repeat: bool = false, max_lufs: ?f32 = null }{
+        // Sharp, sustained partials can sound much louder than the other plucks
+        // and stabs at the same peak. Check the first 400 ms at full velocity.
+        .{ .name = "phonk-cowbell", .notes = &.{65}, .velocity = 1, .max_lufs = -16 },
+        .{ .name = "hardgroove-stab", .notes = &.{72}, .velocity = 1, .max_lufs = -16 },
         .{ .name = "eurobeat-lead", .notes = &.{61}, .velocity = 1 },
         .{ .name = "screech-lead", .notes = &.{66}, .velocity = 1 },
         .{ .name = "talkbox-lead", .notes = &.{67}, .velocity = 0.83 },
@@ -3168,6 +3171,13 @@ test "factory preset peaks stay below full scale through the insert chain" {
         .{ .name = "detroit-stab", .notes = &.{ 50, 57, 60, 65 }, .velocity = 1 },
         .{ .name = "koto-pluck", .notes = &.{ 72, 79, 82, 87 }, .velocity = 1 },
         .{ .name = "marimba-pluck", .notes = &.{ 72, 79, 82, 87 }, .velocity = 1 },
+        .{ .name = "happy-piano", .notes = &.{ 72, 79, 82, 87 }, .velocity = 1 },
+        .{ .name = "init", .notes = &.{ 60, 64, 67, 72 }, .velocity = 1 },
+        .{ .name = "init", .notes = &.{ 66, 69, 73 }, .velocity = 1, .repeat = true },
+        .{ .name = "bell-fm", .notes = &.{ 66, 69, 73 }, .velocity = 1, .repeat = true },
+        .{ .name = "shaolin-bell", .notes = &.{ 66, 69, 73 }, .velocity = 1, .repeat = true },
+        .{ .name = "melodic-pluck", .notes = &.{ 66, 69, 73 }, .velocity = 1, .repeat = true },
+        .{ .name = "vapor-keys", .notes = &.{ 73, 76, 80 }, .velocity = 1, .repeat = true },
         .{ .name = "bell-fm", .notes = &.{ 73, 76, 80 }, .velocity = 1, .repeat = true },
         .{ .name = "shaolin-bell", .notes = &.{ 73, 76, 80 }, .velocity = 1, .repeat = true },
         .{ .name = "ama-keys", .notes = &.{ 66, 69, 73 }, .velocity = 1, .repeat = true },
@@ -3185,6 +3195,7 @@ test "factory preset peaks stay below full scale through the insert chain" {
         const instrument = &track.instrument.poly_synth;
         var devices: [rack.Rack.chain_cap]@import("device.zig").Device = undefined;
         const chain = track.chain(&devices);
+        var meter = @import("meter.zig").LoudnessMeter.init(48_000);
         var peak: f32 = 0;
         for (0..300) |block| {
             // Strike every 128 ms, while previous releases and echoes are still sounding.
@@ -3196,6 +3207,7 @@ test "factory preset peaks stay below full scale through the insert chain" {
             }
             var buf = [_]f32{0} ** 512;
             for (chain) |device| device.process(&buf);
+            if (phrase.max_lufs != null and block < 75) meter.push(&buf);
             for (buf) |x| {
                 try std.testing.expect(std.math.isFinite(x));
                 peak = @max(peak, @abs(x));
@@ -3203,5 +3215,9 @@ test "factory preset peaks stay below full scale through the insert chain" {
         }
         errdefer std.debug.print("{s} peak {d}\n", .{ phrase.name, peak });
         try std.testing.expect(peak > 0.01 and peak < 1);
+        if (phrase.max_lufs) |limit| {
+            errdefer std.debug.print("{s} at {d} LUFS\n", .{ phrase.name, meter.momentary() });
+            try std.testing.expect(meter.momentary() <= limit);
+        }
     }
 }

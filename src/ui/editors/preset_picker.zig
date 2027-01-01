@@ -494,16 +494,12 @@ pub fn auditionSelected(app: *App) void {
     // "temporary preview, revert on cancel" state worth adding here, so
     // audition is just select + play, same as pressing enter minus closing
     // the picker.
-    if (chosen.source == .soundfont) {
+    if (chosen.source == .soundfont or chosen.source == .library) {
         const sf = targetSoundfont(app) orelse return;
-        selectSoundfontPreset(app, app.preset_picker_track, sf, chosen.source.soundfont);
-        app.playNote(app.preset_picker_track, app.piano_cursor_pitch, app.now_ns);
-        app.setStatus("audition: {s}", .{chosen.name});
-        return;
-    }
-    if (chosen.source == .library) {
-        if (!loadLibrary(app, app.preset_picker_track, chosen.source.library)) return;
-        app.playNote(app.preset_picker_track, app.piano_cursor_pitch, app.now_ns);
+        if (chosen.source == .soundfont) {
+            selectSoundfontPreset(app, app.preset_picker_track, sf, chosen.source.soundfont);
+        } else if (!loadLibrary(app, app.preset_picker_track, chosen.source.library)) return;
+        app.playNote(app.preset_picker_track, sf.auditionPitch(app.piano_cursor_pitch, app.default_velocity), app.now_ns);
         app.setStatus("audition: {s}", .{chosen.name});
         return;
     }

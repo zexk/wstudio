@@ -7,41 +7,11 @@ ampeg_release=0.680000
 <region>
 lovel=0
 hivel=83
-sample=Vibraphone/Soft Mallets/Vibes_soft_F2_v1_rr1_Main.flac
-pitch_keycenter=53
-lokey=53
-hikey=55
-offset=90
-volume=33.58191
-
-<region>
-lovel=84
-hivel=127
-sample=Vibraphone/Soft Mallets/Vibes_soft_F2_v2_rr1_Main.flac
-pitch_keycenter=53
-lokey=53
-hikey=55
-offset=113
-volume=5.901338
-
-<region>
-lovel=0
-hivel=83
 sample=Vibraphone/Soft Mallets/Vibes_soft_A2_v1_rr1_Main.flac
 pitch_keycenter=57
-lokey=56
+lokey=53
 hikey=58
 volume=28.427232
-
-<region>
-lovel=84
-hivel=127
-sample=Vibraphone/Soft Mallets/Vibes_soft_A2_v2_rr1_Main.flac
-pitch_keycenter=57
-lokey=56
-hikey=58
-offset=113
-volume=5.19551
 
 <region>
 lovel=0
@@ -58,7 +28,7 @@ lovel=84
 hivel=127
 sample=Vibraphone/Soft Mallets/Vibes_soft_C3_v2_rr1_Main.flac
 pitch_keycenter=60
-lokey=59
+lokey=53
 hikey=62
 offset=127
 volume=12.313195

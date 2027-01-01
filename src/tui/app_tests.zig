@@ -9798,6 +9798,33 @@ test "c toggles the click track" {
     try std.testing.expect(!app.session.metronome_enabled);
 }
 
+test "default metronome accent leaves headroom for the first beat" {
+    var app = try App.init(std.testing.allocator, std.Io.failing);
+    defer app.deinit();
+    app.applyUserConfig(.{}, true);
+    app.session.setMetronome(true);
+    try std.testing.expect(app.session.engine.send(.play));
+
+    var block: [4096]f32 = undefined;
+    app.session.engine.process(&block);
+    var peak: f32 = 0;
+    for (block) |sample| peak = @max(peak, @abs(sample));
+    errdefer std.debug.print("metronome peak {d}\n", .{peak});
+    try std.testing.expect(peak > 0.15 and peak < 0.4);
+}
+
+test "a new project keeps the configured metronome level" {
+    var app = try App.init(std.testing.allocator, std.Io.failing);
+    defer app.deinit();
+    app.applyUserConfig(.{ .metronome_click_gain = 0.2 }, true);
+    app.requestReload(null);
+    app.installPreparedReload(app.preparePendingReload().?);
+
+    var block: [512]f32 = undefined;
+    app.session.engine.process(&block);
+    try std.testing.expectEqual(@as(f32, 0.2), app.session.engine.metronome.gain);
+}
+
 test ":metronome toggles, and on/off set it explicitly" {
     var app = try testApp();
     defer app.deinit();
@@ -16170,6 +16197,29 @@ test "sample bank undo and redo restore acoustic commands and picker choices" {
         } else preset_ed.applySelected(&app);
         try std.testing.expectEqual(id, app.session.racks.items[0].instrument.acoustic.builtin.?);
         try expectUndoRedo(&app, original);
+    }
+}
+
+test "acoustic preset audition sounds outside the cursor's register" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try redirectHome(&tmp);
+    var app = try App.init(std.testing.allocator, std.testing.io);
+    defer app.deinit();
+    try app.session.setInstrument(0, .acoustic);
+    preset_ed.open(&app, .acoustic, 0);
+    for ([_]ws.dsp.builtin_library.Id{ .finger_bass, .recorder, .ukulele }, [_]u7{ 60, 60, 54 }) |id, pitch| {
+        app.piano_cursor_pitch = pitch;
+        app.preset_picker_cursor = @intFromEnum(id);
+        app.handleKey(.{ .char = 'a' }, 0);
+        try std.testing.expectEqual(pitch, app.piano_cursor_pitch);
+        var peak: f32 = 0;
+        for (0..20) |_| {
+            var block: [512]f32 = undefined;
+            app.session.engine.process(&block);
+            for (block) |sample| peak = @max(peak, @abs(sample));
+        }
+        try std.testing.expect(peak > 0.001);
     }
 }
 

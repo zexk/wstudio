@@ -260,17 +260,6 @@ offset=18
 volume=16.681782
 
 <region>
-xfout_lovel=0
-xfout_hivel=83
-sample=Marimba/Marimba_hit_Outrigger_F5_soft_01.flac
-pitch_keycenter=89
-lokey=87
-hikey=92
-volume=62.766884
-
-<region>
-xfin_lovel=0
-xfin_hivel=83
 xfout_lovel=84
 xfout_hivel=127
 sample=Marimba/Marimba_hit_Outrigger_F5_med_01.flac
@@ -291,17 +280,6 @@ volume=20.264081
 offset=4
 
 <region>
-xfout_lovel=0
-xfout_hivel=83
-sample=Marimba/Marimba_hit_Outrigger_C6_soft_01.flac
-pitch_keycenter=96
-lokey=93
-hikey=97
-volume=57.199775
-
-<region>
-xfin_lovel=0
-xfin_hivel=83
 xfout_lovel=84
 xfout_hivel=127
 sample=Marimba/Marimba_hit_Outrigger_C6_med_01.flac
