@@ -6251,9 +6251,9 @@ test "FM route still modulates once the no-FM source pass is skipped" {
 }
 
 test "every warp type works from every oscillator slot" {
-    inline for (@typeInfo(WarpMode).@"enum".fields) |field| {
-        const mode: WarpMode = @enumFromInt(field.value);
-        if (comptime mode == .none) continue;
+    // An inline loop reserves another full synth fixture per mode in Debug.
+    for (std.enums.values(WarpMode)) |mode| {
+        if (mode == .none) continue;
         for (0..3) |slot| {
             var synth = try testSynth();
             defer synth.deinit();
