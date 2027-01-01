@@ -15,26 +15,31 @@ fn versionMismatch(writer: *std.Io.Writer, path: []const u8, version: u32, curre
         else
             try writer.print("Format {d}", .{version});
         return writer.print(
-            " predates convert. Open '{s}' in the original build and run :bounce mix.wav. Keep the project and its samples.",
+            ". Run :bounce mix.wav in the original build. '{s}' predates convert. Keep the project and its samples.",
             .{path},
         );
     }
 
     // Avoid suggesting a shell command that would expand part of a filename.
     const copy = std.mem.indexOfAny(u8, path, "\"$\x60!%\r\n") != null;
-    if (copy) try writer.writeAll("Copy the project to song.wsj. ");
 
+    // An 80-column terminal shows about 60 columns of status. Put the
+    // matching build and the command (or directions for long paths) first.
     // Format 82 had a converter but never had rolling archives.
     if (version == 82)
-        try writer.writeAll("Build commit 4a6611339a1e for format 82 and run ")
+        try writer.writeAll("Build 4a6611339a1e. ")
     else
-        try writer.print("Download format-{d} and run ", .{version});
+        try writer.print("Get format-{d}. ", .{version});
+    if (copy)
+        try writer.writeAll("Copy the project to song.wsj. ")
+    else if (path.len > 12)
+        try writer.writeAll("See FORMAT.md to convert. ");
     try writer.print(
         "wstudio convert \"{s}\" song.json. In this build ({d}), run wstudio convert song.json new.wsj. ",
         .{ if (copy) "song.wsj" else path, current },
     );
     if (version == 82)
-        try writer.writeAll("See FORMAT.md.")
+        try writer.writeAll("The original project uses format 82.")
     else
         try writer.print(releases ++ "format-{d}", .{version});
 }
@@ -106,4 +111,30 @@ test "project load errors name the file and recovery" {
         "cannot open project 'song.wsj': file is corrupt or incomplete. Restore 'song.wsj~' or another backup.",
         message(&actual_buf, "song.wsj", error.CorruptProjectFile, &.{}),
     );
+}
+
+test "format version recovery puts the action in the first 60 columns" {
+    for ([_]struct { version: u32, hint: []const u8 }{
+        .{ .version = 81, .hint = ":bounce mix.wav" },
+        .{ .version = 82, .hint = "wstudio convert \"night82.wsj\" song.json" },
+        .{ .version = 83, .hint = "wstudio convert \"night82.wsj\" song.json" },
+        .{ .version = 85, .hint = "rolling" },
+    }) |case| {
+        var buf: [512]u8 = undefined;
+        var writer = std.Io.Writer.fixed(&buf);
+        try versionMismatch(&writer, "night82.wsj", case.version, 84);
+        const first = writer.buffered()[0..@min(60, writer.buffered().len)];
+        try std.testing.expect(std.mem.indexOf(u8, first, case.hint) != null);
+        if (case.version == 83) try std.testing.expect(std.mem.indexOf(u8, first, "format-83") != null);
+    }
+}
+
+test "format version recovery directs long paths to FORMAT.md before the command" {
+    const path = "/projects/a long path to a project.wsj";
+    var buf: [512]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&buf);
+    try versionMismatch(&writer, path, 83, 84);
+    const first = writer.buffered()[0..60];
+    try std.testing.expect(std.mem.indexOf(u8, first, "Get format-83. See FORMAT.md") != null);
+    try std.testing.expect(std.mem.indexOf(u8, writer.buffered(), "wstudio convert \"" ++ path ++ "\" song.json") != null);
 }
