@@ -149,6 +149,8 @@ pub fn build(b: *std.Build) void {
         wstudio_mod.linkSystemLibrary("ole32", .{});
         wstudio_mod.linkSystemLibrary("oleaut32", .{});
         wstudio_mod.linkSystemLibrary("winmm", .{});
+        // WinRT embeds absolute paths to its generated headers in error messages.
+        if (portable) wstudio_mod.addCMacro("WINRT_NO_SOURCE_LOCATION", "1");
         wstudio_mod.link_libcpp = true;
         wstudio_mod.addCSourceFile(.{
             .file = b.path("src/audio/midi/windows_midi2.cpp"),

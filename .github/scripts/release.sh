@@ -106,7 +106,8 @@ esac
 test -s "$dir/$lib/library/vcsl/Grand Piano, K.sfz"
 test -s "$dir/docs/lua-api.md"
 test -s "$dir/demos/night-ferry.wsj"
-if LC_ALL=C grep -raFl -e "$PWD/" -e "$RUNNER_TEMP/" -e '/nix/store/' "$dir"; then
+if LC_ALL=C grep -raFl -e "$PWD/" -e "$RUNNER_TEMP/" -e '/nix/store/' \
+    -e "${PWD//\//\\}\\" -e "${RUNNER_TEMP//\//\\}\\" -e "\\nix\\store\\" "$dir"; then
     echo "Found build-machine paths in $name" >&2
     exit 1
 fi
