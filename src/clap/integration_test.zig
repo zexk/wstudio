@@ -98,7 +98,15 @@ fn runScenario(gpa: std.mem.Allocator, io: std.Io, plugin_path: []const u8) !voi
     const transport: ws.Transport = .{ .sample_rate = 48_000, .playing = true };
     fx.attachTransport(&transport);
     try std.testing.expect(automated.payload.clap.transport == &transport);
+    // A parameter lookup over the control pipe would overwrite this
+    // reply buffer and could block the audio thread on a stopped child.
+    const reply = switch (automated.payload.clap.impl) {
+        .bridged => |bridge| bridge.rpc_scratch[0..4],
+        .direct => null,
+    };
+    if (reply) |buf| @memcpy(buf, "idle");
     automated.device().sendEvent(.{ .automation_param = .{ .instance_id = automated.instance_id, .id = 0, .value = 2 } });
+    if (reply) |buf| try std.testing.expectEqualStrings("idle", buf);
     var automated_audio = [_]f32{ 1, 1 };
     automated.device().process(&automated_audio);
     try std.testing.expectEqual(@as(f64, 2), automated.payload.clap.parameterValue(7).?);

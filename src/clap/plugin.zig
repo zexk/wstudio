@@ -458,6 +458,7 @@ fn acceptOutputEvent(list: ?*const abi.OutputEvents, event: *const abi.EventHead
 /// (rack.zig, session.zig, persist_*.zig, ui/*) never need to know which
 /// mode a given instance is in.
 pub const ClapPlugin = struct {
+    const EffectParameter = struct { id: u32, cookie: ?*anyopaque };
     pub const sample_offset_events = true;
     allocator: std.mem.Allocator,
     /// Cached at load time so external readers (`Fx.insertClap`,
@@ -475,6 +476,9 @@ pub const ClapPlugin = struct {
     /// between blocks, published to the child on the next `processBlock`
     /// - the parent-process counterpart of `Direct.events`.
     pending: wire.PendingEvents = .{},
+    // Effect lanes store the original parameter index. The instrument
+    // list below filters and compacts entries, so it cannot resolve them.
+    effect_parameters: []?EffectParameter = &.{},
     automatable_params: [max_parameters]device_mod.AutomatableParam = undefined,
     automatable_cookies: [max_parameters]?*anyopaque = undefined,
     automatable_names: [max_parameters][256]u8 = undefined,
@@ -493,8 +497,13 @@ pub const ClapPlugin = struct {
         plugin_id: ?[]const u8,
         sample_rate: u32,
     ) !*ClapPlugin {
-        if (bridge_mod.sandboxActive()) return loadBridged(allocator, path, plugin_id, sample_rate);
-        return loadDirect(allocator, path, plugin_id, sample_rate);
+        const self = if (bridge_mod.sandboxActive())
+            try loadBridged(allocator, path, plugin_id, sample_rate)
+        else
+            try loadDirect(allocator, path, plugin_id, sample_rate);
+        errdefer self.deinit();
+        try self.cacheAutomatableParams();
+        return self;
     }
 
     fn loadBridged(
@@ -516,7 +525,6 @@ pub const ClapPlugin = struct {
             .audio_inputs_count = b.audio_inputs_count,
             .impl = .{ .bridged = b },
         };
-        self.cacheAutomatableParams();
         return self;
     }
 
@@ -584,14 +592,21 @@ pub const ClapPlugin = struct {
             } },
         };
         self.impl.direct.events.bind();
-        self.cacheAutomatableParams();
         return self;
     }
 
-    fn cacheAutomatableParams(self: *ClapPlugin) void {
-        const count = @min(self.parameterCount(), max_parameters);
+    fn cacheAutomatableParams(self: *ClapPlugin) !void {
+        // Bound plugin-supplied counts while covering every u16 FX control.
+        const effect = self.audio_inputs_count != 0;
+        const count = @min(self.parameterCount(), if (effect) @as(u32, 1 << 16) else max_parameters);
+        if (effect) {
+            self.effect_parameters = try self.allocator.alloc(?EffectParameter, count);
+            @memset(self.effect_parameters, null);
+        }
         for (0..count) |index| {
             const info = self.parameterInfo(@intCast(index)) orelse continue;
+            if (effect) self.effect_parameters[index] = .{ .id = info.id, .cookie = info.cookie };
+            if (index >= max_parameters) continue;
             if (info.flags & (1 << 5) == 0 or !std.math.isFinite(info.min_value) or !std.math.isFinite(info.max_value) or info.min_value >= info.max_value) continue;
             if (info.min_value < -std.math.floatMax(f32) or info.max_value > std.math.floatMax(f32)) continue;
             const slot = self.automatable_count;
@@ -615,6 +630,7 @@ pub const ClapPlugin = struct {
     }
 
     pub fn deinit(self: *ClapPlugin) void {
+        self.allocator.free(self.effect_parameters);
         switch (self.impl) {
             .direct => |*d| d.deinit(),
             .bridged => |b| b.deinit(),

@@ -103,7 +103,15 @@ fn runScenario(gpa: std.mem.Allocator, io: std.Io, module_path: []const u8, bund
     const automated = try fx.insertVst3(gpa, 0, bundle_path, "57535445464645435400000000000001", 48_000);
     fx.attachTransport(&transport);
     try std.testing.expect(automated.payload.vst3.transport == &transport);
+    // A parameter lookup over the control pipe would overwrite this
+    // reply buffer and could block the audio thread on a stopped child.
+    const reply = switch (automated.payload.vst3.impl) {
+        .bridged => |bridge| bridge.rpc_scratch[0..4],
+        .direct => null,
+    };
+    if (reply) |buf| @memcpy(buf, "idle");
     automated.device().sendEvent(.{ .automation_param = .{ .instance_id = automated.instance_id, .id = 0, .value = 0.75 } });
+    if (reply) |buf| try std.testing.expectEqualStrings("idle", buf);
     var automated_audio = [_]f32{ 1, 1 };
     automated.device().process(&automated_audio);
     try std.testing.expectEqual(@as(f64, 0.75), automated.payload.vst3.parameterValue(100).?);

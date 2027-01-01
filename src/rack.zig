@@ -535,13 +535,10 @@ pub const FxUnit = struct {
                 }
                 switch (self.payload) {
                     .clap => |plugin| {
-                        const info = plugin.parameterInfo(@intCast(idx)) orelse return;
+                        const info = plugin.effect_parameters[idx].?;
                         plugin.setParameterAt(info.id, info.cookie, p.value, p.sample_offset);
                     },
-                    .vst3 => |plugin| {
-                        const info = plugin.parameterInfo(idx) orelse return;
-                        plugin.setParameterAt(info.id, p.value, p.sample_offset);
-                    },
+                    .vst3 => |plugin| plugin.setParameterAt(plugin.effect_parameter_ids[idx].?, p.value, p.sample_offset),
                     else => fx_params.setParamAbsolute(&self.payload, idx, p.value),
                 }
             },
