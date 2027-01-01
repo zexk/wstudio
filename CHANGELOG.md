@@ -1,6 +1,6 @@
 # Changelog
 
-## 2026-12-31
+## 2027-01-01
 
 ### Updating from beta.9
 
@@ -17,6 +17,9 @@
 - The GUI now opens by default. Run `wstudio --tui demos/night-ferry.wsj` to
   play the ten-track example in the terminal. The demos also include Redial,
   a seven-track rap beat.
+- The README, manual and in-app help cover the first beat, instrument
+  controls, saving, quitting and export. Tracks and `:bounce` tell you
+  whether you are playing or exporting a song or a pattern.
 
 ### Making music
 
@@ -25,7 +28,8 @@
   outside the instrument's range.
 - The arrangement supports tempo and meter changes, punch recording and audio
   tracks. Press `e` to open a clip at its first note or in its step grid.
-  Piano and automation rulers follow the song's meter.
+  Piano and automation rulers follow the song's meter. Opening or creating
+  a project resets the cursor to bar 1, including for audio imports.
 - `:bounce-slicer` turns a mix, loop or saved song into a playable track.
   `:slice` can leave out the decay tail, and `:chop` can space cuts apart.
   Both frontends show the sliced waveform when space permits.
@@ -42,25 +46,32 @@
 ### Saving and exporting
 
 - Saving reports disk errors before replacing the project. Exports protect
-  older JSON projects too. Missing instruments and plugins are named on load,
-  and a missing CLAP effect ID no longer loads a different effect.
-- Undo and redo cover CLAP loading, track duplication and deletion, routing,
-  tempo and meter changes, tuning and kit splits. Undoing a recording removes
-  the take from all its tracks.
+  older JSON projects too. Opening a project names missing plugins and
+  leaves their saved settings on disk. A missing CLAP effect ID no longer
+  loads a different effect.
+- Undo and redo cover CLAP loading, routing, tempo and meter changes, tuning
+  and kit splits. Undoing a recording removes the take from all its tracks.
+  You can undo both steps after copying and deleting a track. If a plugin
+  prevents an undo backup, the track stays in place.
 - Repeated exports reset effect tails and round-robin samples. Latency
   compensation keeps the first beat and stems aligned. `:bounce-stems`
   reports progress and Esc cancels it.
-- A failed plugin stops export without replacing the previous mix. Failed
-  loads and repeated instrument changes release plugin resources. Automating
-  Odin2 no longer crashes the CLAP host.
+- Export honors CLAP restart requests. If a plugin crashes, copying the
+  track reports the problem and a failed export keeps the previous mix.
+- Effect automation no longer pauses audio to look up plugin controls.
+  Automating Odin2 no longer crashes the CLAP host. Failed loads and
+  changes of instrument or effect release plugin resources.
 
 ### Sound and controls
 
 - The metronome starts quieter and remembers its level across projects.
-  The initial synth and five factory sounds have more headroom on chords.
-- New Amp and Saturator inserts start closer to the dry level. Auto Pan,
-  Chorus, Flanger, Phaser and Reverb keep more of the original signal.
-  Moving EQ bands or crossovers quickly no longer produces loud bursts.
+  Eight synth sounds have more headroom, including the initial patch.
+- High kalimba, marimba and piano notes and low vibraphone strikes ring
+  more clearly. Existing projects that use these notes can sound different.
+- Amp, Saturator, Auto Pan, Chorus, Flanger, Phaser and Reverb start closer
+  to the dry level. Moving EQ bands or crossovers quickly no longer produces
+  loud bursts.
+- Song playback uses less CPU with small audio buffers.
 - Overlapping key presses release independently. Tape stays in time, pad
   and slice modulation follows the displayed rate, and delay and reverb
   tails decay. Short slices stretch and loop across direction changes.
