@@ -90,18 +90,21 @@ def publish(dist, tag, sha, version, title):
         raise ValueError("A rolling tag exists without its release. Check the previous run.")
     archive = None
     if old:
-        before = old["target_commitish"]
+        # GitHub can report a moving branch as target_commitish. Check the
+        # actual tag against the build recorded when uploading these files.
+        before = ref["object"]["sha"] if ref else None
+        body = old["body"] or ""
+        if old.get("immutable") or not before or f"Built from {before}." not in body.splitlines():
+            raise ValueError("Check the existing rolling tag and release settings")
         if before == sha or api(f"compare/{before}...{sha}")["status"] != "ahead":
             print("Skipping a rerun or a commit that does not advance rolling.")
             return
-        match = re.search(r"^Project format (\d+)\.\r?$", old["body"] or "", re.M)
+        match = re.search(r"^Project format (\d+)\.\r?$", body, re.M)
         if not match:
             raise ValueError("The previous release is missing its project format")
         previous = int(match[1])
         if version < previous:
             raise ValueError("Refusing to roll the project format backwards")
-        if old.get("immutable") or not ref or ref["object"]["sha"] != before:
-            raise ValueError("Check the existing rolling tag and release settings")
         if version > previous:
             archive = f"format-{previous}"
             if release(archive):

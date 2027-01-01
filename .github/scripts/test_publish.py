@@ -104,6 +104,17 @@ class PublishTest(unittest.TestCase):
         self.assertEqual(publish.release("rolling")["target_commitish"], "d")
         self.assertEqual(len(self.releases), 2)
 
+    def test_release_target_can_be_a_branch_but_the_tag_must_match_the_build(self):
+        self.push("a")
+        self.releases[1]["target_commitish"] = "master"
+        self.push("b")
+        self.assertEqual(self.refs["rolling"], "b")
+
+        self.refs["rolling"] = "c"
+        with self.assertRaisesRegex(ValueError, "rolling tag"):
+            self.push("d")
+        self.assertEqual(publish.release("rolling")["target_commitish"], "b")
+
     def test_failure_leaves_previous_files_and_commit_together(self):
         self.push("a")
         old = publish.release("rolling")
