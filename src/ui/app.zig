@@ -4032,8 +4032,8 @@ pub const App = struct {
         const track = self.currentTrack();
         if (track >= self.session.racks.items.len) return null;
         return switch (self.session.racks.items[track].instrument) {
-            .empty => "empty track: enter in Tracks to choose an instrument",
-            .audio => "audio track: use :import-audio to add a clip",
+            .empty => "select an instrument with enter in Tracks",
+            .audio => "use :import-audio to add a clip to this track",
             else => null,
         };
     }

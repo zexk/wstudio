@@ -8285,7 +8285,7 @@ test "picker footers preserve mode, view identity, and live feedback" {
     }
 }
 
-test "unavailable track actions help find an instrument or import audio" {
+test "p, f and :load help find an instrument or import audio" {
     var app = try App.init(std.testing.allocator, std.Io.failing);
     defer app.deinit();
     for ([_][]const u8{ "enter", ":import-audio" }, 0..) |hint, i| {
@@ -8295,7 +8295,9 @@ test "unavailable track actions help find an instrument or import audio" {
             typeKeys(&app, keys);
             if (keys[0] == ':') app.handleKey(.enter, 0);
             try std.testing.expectEqual(AppView.tracks, app.view);
-            try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], hint) != null);
+            const status = app.status_buf[0..app.status_len];
+            if (keys[0] == ':') try std.testing.expectStringStartsWith(status, "load: ");
+            try std.testing.expect(std.mem.indexOf(u8, status, hint) != null);
         }
     }
     app.handleKey(.enter, 0);
