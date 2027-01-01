@@ -2874,6 +2874,94 @@ test "save/load round-trip persists audio sources and regions" {
     try testing.expectEqual(@as(u64, 2), region.alternate_takes[0].?.source_length_frames);
 }
 
+test "save/load preserves each embedded FLAC encoding until its audio changes" {
+    const testing = std.testing;
+    const allocator = testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const aa = arena.allocator();
+
+    var session = try Session.initDefault(allocator);
+    defer session.deinit();
+    const clip = [_]f32{ 0.25, -0.25, 0.5, -0.5 };
+    try session.setInstrument(0, .slicer);
+    session.racks.items[0].instrument.slicer.setSamples(try allocator.dupe(f32, &clip), "chop");
+    try session.setInstrument(try session.addTrack("clip"), .sampler);
+    const sampler = &session.racks.items[1].instrument.sampler;
+    sampler.setSamples(try allocator.dupe(f32, &clip), "clip");
+    sampler.pad.user_sample = true;
+    try session.setInstrument(try session.addTrack("kit"), .drum_machine);
+    const dm = &session.racks.items[2].instrument.drum_machine;
+    dm.setPadSamples(3, try allocator.dupe(f32, &clip), "hit");
+    dm.pads[3].?.pad.user_sample = true;
+    try session.setInstrument(try session.addTrack("synth"), .poly_synth);
+    const table = try wav.encodeFlacAlloc(aa, &clip, session.project.sample_rate, 1) orelse return error.TestUnexpectedResult;
+    try session.racks.items[3].instrument.poly_synth.loadWavetable(.b, table);
+    const id = try session.project.addAudioSource("take", 44_100, 2, &clip);
+    try session.arrangement.lane(0).?.place(allocator, ws_arrangement.Clip.initAudio(0, 32, .{
+        .source_id = id,
+        .source_start_frame = 0,
+        .source_length_frames = 2,
+    }));
+
+    // Zero means unknown for both frame sizes in FLAC STREAMINFO (RFC 9639
+    // section 8.2). This makes a different valid encoding of the same PCM
+    // even on a machine whose encoder happens to match the original.
+    const original = try saveBytes(aa, &session);
+    const offset: usize = @intCast(try persist_load.bundleSnapOffset(original));
+    const snap = try persist_load.decodeSnapshot(aa, original[offset..], null);
+    try testing.expectEqual(5, snap.audio_cache.len);
+    for (snap.audio_cache) |entry| {
+        const blob = original[@intCast(entry.offset)..][0..@intCast(entry.len)];
+        try testing.expectEqualStrings("fLaC", blob[0..4]);
+        @memset(blob[12..18], 0);
+    }
+
+    const input = try aa.dupe(u8, original);
+    var loaded = try loadBytes(allocator, testing.io, input);
+    defer loaded.deinit();
+    @memset(input, 0); // No owner may borrow from the file buffer.
+    try testing.expectEqualSlices(u8, original, try saveBytes(aa, &loaded));
+
+    const slicer = &loaded.racks.items[0].instrument.slicer;
+    slicer.setSamples(try allocator.dupe(f32, &.{0.75}), "new");
+    var edited = try loadBytes(allocator, testing.io, try saveBytes(aa, &loaded));
+    defer edited.deinit();
+    const samples = edited.racks.items[0].instrument.slicer.samples;
+    try testing.expectEqual(1, samples.len);
+    try testing.expectApproxEqAbs(@as(f32, 0.75), samples[0], wav_eps);
+}
+
+test "loading a converted slicer clip does not cache the input as mono project audio" {
+    const testing = std.testing;
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const aa = arena.allocator();
+    var session = try Session.initDefault(testing.allocator);
+    defer session.deinit();
+    try session.setInstrument(0, .slicer);
+    const clip = [_]f32{ 0.25, 0.5 } ** 256;
+    const sr = session.project.sample_rate;
+    const key = "t0clip.flac";
+    const snap: Snapshot = .{
+        .tracks = &.{.{ .name = "clip" }},
+        .racks = &.{.{ .content = .{ .slicer = .{ .sample_file = key } } }},
+    };
+    for ([_]u32{ sr, sr / 2 }, [_]u16{ 2, 1 }) |rate, channels| {
+        const data = try wav.encodeFlacAlloc(aa, &clip, rate, channels) orelse return error.TestUnexpectedResult;
+        const header = [_]u8{0} ** persist_types.bundle_header_len;
+        const file = try std.mem.concat(aa, u8, &.{ &header, data });
+        persist_load.restoreSamples(testing.io, .{
+            .file = file,
+            .snap_offset = file.len,
+            .entries = &.{.{ .name = key, .offset = header.len, .len = data.len }},
+        }, &snap, &session);
+        const sl = &session.racks.items[0].instrument.slicer;
+        try testing.expectEqual(clip.len * sr / rate / channels, sl.samples.len);
+        try testing.expect(sl.cached_flac == null);
+    }
+}
+
 test "saving an audio source twice encodes it once and reuses the cache" {
     const testing = std.testing;
     var project_path = TestProjectPath.init();

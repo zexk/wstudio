@@ -82,10 +82,8 @@ pub const AudioSource = struct {
     /// source instead. That's what makes `cached_flac` below safe with no
     /// invalidation logic.
     samples: []f32,
-    /// Save's own encode cache - `persist.save.CacheWriter.addCachedAudio`
-    /// fills this in on first use and reuses it on every later save, owned
-    /// by `Project.allocator` rather than that save's arena. `null` until
-    /// then, or forever on a build whose libsndfile can't write FLAC.
+    /// The project's original FLAC, or the first save's encode for a new
+    /// recording. Owned by Project.allocator so it survives across saves.
     cached_flac: ?[]const u8 = null,
 
     fn deinit(self: AudioSource, allocator: std.mem.Allocator) void {

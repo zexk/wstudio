@@ -33,6 +33,8 @@ pub const Wavetable = struct {
     /// Flattened frame data: level, frame, then sample.
     frames: []f32,
     frame_count: usize,
+    /// Original project bytes, owned and swapped with the immutable frames.
+    cached_flac: ?[]const u8 = null,
 };
 
 /// Copies `samples` into a table of `frame_len`-sample frames. Truncates a
@@ -86,6 +88,7 @@ pub fn loadDefault(allocator: std.mem.Allocator) !Wavetable {
 
 pub fn deinit(table: *Wavetable, allocator: std.mem.Allocator) void {
     allocator.free(table.frames);
+    if (table.cached_flac) |flac| allocator.free(flac);
 }
 
 pub fn dupe(table: Wavetable, allocator: std.mem.Allocator) !Wavetable {

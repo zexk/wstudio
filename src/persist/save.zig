@@ -670,30 +670,20 @@ const CacheWriter = struct {
     sink: BundleWriter,
     entries: std.ArrayListUnmanaged(AudioCacheSnap) = .empty,
 
-    /// Append one clip as 16-bit FLAC, or as the 16-bit WAV it used to be if
-    /// this libsndfile can't write FLAC. Either way loading sniffs the bytes,
-    /// so the fallback needs nothing on the other side. Returns `name` back,
-    /// so a call site can store the key straight into the snapshot field
-    /// that owns it.
-    fn addAudio(
-        self: *CacheWriter,
-        aa: std.mem.Allocator,
-        name: []const u8,
-        sample_rate: u32,
-        channel_count: u16,
-        samples: []const f32,
-    ) ![]const u8 {
-        if (try wav.encodeFlacAlloc(aa, samples, sample_rate, channel_count)) |flac| {
+    /// Imported tables contain derived mip levels. Only the original level
+    /// belongs in the project, in its existing encoding when available.
+    fn addWavetable(self: *CacheWriter, aa: std.mem.Allocator, name: []const u8, sample_rate: u32, table: *const wavetable_mod.Wavetable) ![]const u8 {
+        if (table.cached_flac) |flac| return self.addBytes(aa, name, flac);
+        const samples = table.frames[0 .. table.frame_count * wavetable_mod.frame_len];
+        if (try wav.encodeFlacAlloc(aa, samples, sample_rate, 1)) |flac| {
             defer aa.free(flac);
             return self.addBytes(aa, name, flac);
         }
-        return self.addRawPcm(aa, name, sample_rate, channel_count, samples);
+        return self.addRawPcm(aa, name, sample_rate, 1, samples);
     }
 
-    /// Like `addAudio`, but FLAC-encodes at most once for the audio behind
-    /// `cached_flac` rather than on every save - shared by `AudioSource`
-    /// (write-once, id never reused), `Pad` (a drum pad or the standalone
-    /// Sampler's clip) and `Slicer` (the shared clip every slice aliases).
+    /// Keep a restored FLAC or encode at most once for an AudioSource,
+    /// drum pad, standalone sampler or slicer clip.
     /// Each owner invalidates its own `cached_flac` (frees and resets to
     /// null) whenever it replaces its samples - see `Pad.cached_flac`'s doc
     /// comment. The bytes are allocated with `owner_allocator` (the pad/
@@ -737,7 +727,7 @@ const CacheWriter = struct {
         return name;
     }
 
-    /// Append raw bytes verbatim - the SoundFont counterpart to `addAudio`. A
+    /// Append raw bytes verbatim - including a SoundFont's source file. A
     /// loaded .sf2 can't be losslessly reconstructed from the parsed,
     /// already-resolved `SoundFont` (see dsp/soundfont.zig's doc comment), so
     /// the original file bytes are what gets persisted, not a re-encoding.
@@ -797,15 +787,15 @@ pub fn exportSamples(
                 // zig fmt: off
                 if (s.wt_user) {
                     const key = try std.fmt.allocPrint(aa, "t{d}oscA.flac", .{ti});
-                    rs.content.poly_synth.wt_file = try cache.addAudio(aa, key, sr, 1, s.wt.frames[0 .. s.wt.frame_count * wavetable_mod.frame_len]);
+                    rs.content.poly_synth.wt_file = try cache.addWavetable(aa, key, sr, &s.wt);
                 }
                 if (s.osc_b_wt_user) {
                     const key = try std.fmt.allocPrint(aa, "t{d}oscB.flac", .{ti});
-                    rs.content.poly_synth.osc_b_wt_file = try cache.addAudio(aa, key, sr, 1, s.osc_b_wt.frames[0 .. s.osc_b_wt.frame_count * wavetable_mod.frame_len]);
+                    rs.content.poly_synth.osc_b_wt_file = try cache.addWavetable(aa, key, sr, &s.osc_b_wt);
                 }
                 if (s.osc_c_wt_user) {
                     const key = try std.fmt.allocPrint(aa, "t{d}oscC.flac", .{ti});
-                    rs.content.poly_synth.osc_c_wt_file = try cache.addAudio(aa, key, sr, 1, s.osc_c_wt.frames[0 .. s.osc_c_wt.frame_count * wavetable_mod.frame_len]);
+                    rs.content.poly_synth.osc_c_wt_file = try cache.addWavetable(aa, key, sr, &s.osc_c_wt);
                 }
                 // zig fmt: on
             },

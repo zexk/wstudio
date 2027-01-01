@@ -246,8 +246,9 @@ standalone sampler clip, `t<track>oscA.flac`/`oscB.flac`/`oscC.flac` for a
 synth oscillator's imported wavetable (same section, since it's the same
 "variable-size audio blob that shouldn't live inline in the snapshot"
 problem),
-and `t<track>.sf2` for a loaded SoundFont (the one blob written verbatim
-rather than re-encoded, since it isn't a bare PCM stream).
+and `t<track>.sf2` for a loaded SoundFont, which is always stored verbatim.
+Loading keeps the original 16-bit FLAC bytes for unchanged audio. Different
+encoders can produce different bytes for the same samples.
 
 A key is a name, not a promise about the bytes: loading identifies each blob
 from its own contents, so any format libsndfile decodes works. Saving falls

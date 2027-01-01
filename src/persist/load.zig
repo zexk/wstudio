@@ -265,6 +265,27 @@ pub const AudioCache = struct {
     }
 };
 
+/// Different FLAC encoders can choose different predictors for identical
+/// PCM. Keep the project's encoding when decoding left the audio intact.
+/// A .flac key alone doesn't rule out WAV, downmixing or resampling.
+fn retainFlac(allocator: std.mem.Allocator, data: []const u8, rate: u32, channels: u16, sample_count: usize) ?[]const u8 {
+    // The mandatory first STREAMINFO block (RFC 9639 section 8.2).
+    if (data.len < 42 or !std.mem.startsWith(u8, data, "fLaC") or
+        data[4] & 0x7f != 0 or std.mem.readInt(u24, data[5..8], .big) != 34) return null;
+    const Format = packed struct(u64) {
+        frames: u36,
+        bits_minus_one: u5,
+        channels_minus_one: u3,
+        sample_rate: u20,
+    };
+    const format: Format = @bitCast(std.mem.readInt(u64, data[18..26], .big));
+    if (format.sample_rate != rate or @as(u16, format.channels_minus_one) + 1 != channels or
+        format.bits_minus_one != 15 or @as(u64, format.frames) * channels != sample_count) return null;
+
+    // As with a fresh import, saving can encode from PCM if the cache won't fit.
+    return allocator.dupe(u8, data) catch null;
+}
+
 fn restoreAudioSources(allocator: std.mem.Allocator, cache: AudioCache, snap: *const Snapshot, session: *Session) void {
     for (snap.audio_sources) |source| {
         if (source.id == 0 or source.channel_count == 0 or source.channel_count > 2) continue;
@@ -273,6 +294,8 @@ fn restoreAudioSources(allocator: std.mem.Allocator, cache: AudioCache, snap: *c
         defer allocator.free(parsed.samples);
         if (parsed.channel_count != source.channel_count) continue;
         session.project.addAudioSourceWithId(source.id, source.file, parsed.sample_rate, parsed.channel_count, parsed.samples) catch continue;
+        const sources = session.project.audio_sources.items;
+        sources[sources.len - 1].cached_flac = retainFlac(session.project.allocator, data, parsed.sample_rate, parsed.channel_count, parsed.samples.len);
     }
 }
 
@@ -306,7 +329,9 @@ pub fn restoreSamples(
                     // keeps the params already applied by buildSession, and
                     // materializes the pad if it wasn't already.
                     dm.loadPadWav(@intCast(pi), data, sampleName(ps)) catch continue;
-                    dm.pads[pi].?.pad.user_sample = true;
+                    const sm = &dm.pads[pi].?;
+                    sm.pad.user_sample = true;
+                    sm.pad.cached_flac = retainFlac(sm.allocator, data, sm.sample_rate, 1, sm.pad.samples.len);
                 }
             },
             .sampler => |*s| {
@@ -320,6 +345,7 @@ pub fn restoreSamples(
                 // params applied by buildSession.
                 s.loadWav(data, sampleName(smp.pad)) catch continue;
                 s.pad.user_sample = true;
+                s.pad.cached_flac = retainFlac(s.allocator, data, s.sample_rate, 1, s.pad.samples.len);
             },
             .slicer => |*sl| {
                 const sls = rs.content.slicer;
@@ -332,12 +358,17 @@ pub fn restoreSamples(
                 // Slicer.loadWav's own doc comment).
                 sl.loadWav(data, name, false) catch continue;
                 sl.user_sample = true;
+                sl.cached_flac = retainFlac(sl.allocator, data, sl.sample_rate, 1, sl.samples.len);
             },
             .poly_synth => |*s| {
                 const ss = rs.content.poly_synth;
-                if (cache.get(ss.wt_file)) |data| s.loadWavetable(.a, data) catch {};
-                if (cache.get(ss.osc_b_wt_file)) |data| s.loadWavetable(.b, data) catch {};
-                if (cache.get(ss.osc_c_wt_file)) |data| s.loadWavetable(.c, data) catch {};
+                const keys = [_][]const u8{ ss.wt_file, ss.osc_b_wt_file, ss.osc_c_wt_file };
+                const tables = [_]*wavetable_mod.Wavetable{ &s.wt, &s.osc_b_wt, &s.osc_c_wt };
+                for ([_]PolySynth.OscSlot{ .a, .b, .c }, keys, tables) |slot, key, table| {
+                    const data = cache.get(key) orelse continue;
+                    s.loadWavetable(slot, data) catch continue;
+                    table.cached_flac = retainFlac(s.allocator, data, session.project.sample_rate, 1, table.frame_count * wavetable_mod.frame_len);
+                }
             },
             .soundfont, .acoustic => |*sf| {
                 const sfs = switch (rs.content) {
