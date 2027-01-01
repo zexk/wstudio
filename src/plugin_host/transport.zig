@@ -262,6 +262,8 @@ pub const SharedBlock = extern struct {
     audio_out: [2][max_frames]f32 = undefined,
     completion: [2]u32 = .{ 0, 0 },
     latency_frames: u32 = 0,
+    /// Published with output_seq when CLAP paused before processing the block.
+    clap_restart_pending: u8 = 0,
 
     pub const shm_size = @sizeOf(SharedBlock);
 

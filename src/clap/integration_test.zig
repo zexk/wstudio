@@ -133,6 +133,38 @@ fn runScenario(gpa: std.mem.Allocator, io: std.Io, plugin_path: []const u8) !voi
         try std.testing.expectEqual(@as(usize, 1), session.arrangement.lane(0).?.clips.items.len);
     }
 
+    {
+        // Double requests a restart on the first process call. The render
+        // must include the next block wet, including its automation.
+        var session = try ws.Session.initDefault(gpa);
+        defer session.deinit();
+        try session.setInstrument(0, .audio);
+        const rack = session.racks.items[0];
+        const unit = try rack.fx.insertClap(gpa, 0, plugin_path, "studio.wstudio.test.double", 48_000);
+        session.syncTrackChain(0, rack);
+        const frames = 3 * ws.types.default_block_frames;
+        const source = [_]f32{0.125} ** (frames + 16);
+        session.engine.setTrackAudioRegions(0, &.{.{
+            .start_frame = 0,
+            .end_frame = source.len,
+            .source_start_frame = 0,
+            .source_length_frames = source.len,
+            .source_sample_rate = 48_000,
+            .channel_count = 1,
+            .samples = &source,
+        }});
+        session.engine.setTrackSynthParam(0, 0, unit.instance_id, 0, &.{.{ .beat = 0, .value = 2 }});
+        var result: [frames * 2]f32 = undefined;
+        try ws.bounce.renderTrack(&session, 0, &result, .{
+            .start_frame = 0,
+            .content_frames = frames,
+            .total_frames = frames,
+            .has_loop_region = false,
+        });
+        // The fixture advertises 16 frames of latency but has no delay line.
+        for (result[0 .. (frames - 16) * 2]) |sample| try std.testing.expectEqual(@as(f32, 0.25), sample);
+    }
+
     const project_path = ".zig-cache/clap-integration.wsj";
     {
         var session = try ws.Session.initDefault(gpa);

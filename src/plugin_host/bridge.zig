@@ -62,9 +62,13 @@ const block_timeout_ns: u64 = 40 * std.time.ns_per_ms;
 /// Device callbacks return void. Record a failure only on the rendering
 /// thread, and only if a plugin actually processed this offline block.
 pub const OfflineBlock = struct {
-    pub const Error = error{ PluginCrashed, PluginStalled };
+    pub const Error = error{ PluginCrashed, PluginStalled, PluginRestartFailed };
     threadlocal var current: ?*OfflineBlock = null;
     failure: ?Error = null,
+
+    pub fn active() ?*OfflineBlock {
+        return current;
+    }
 
     pub fn begin(self: *OfflineBlock) void {
         std.debug.assert(current == null);

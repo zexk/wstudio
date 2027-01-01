@@ -638,12 +638,31 @@ pub const ClapPlugin = struct {
         self.allocator.destroy(self);
     }
 
-    pub fn processBlock(self: *ClapPlugin, buf: []types.Sample) void {
+    pub fn awaitingRestart(self: *const ClapPlugin) bool {
+        return switch (self.impl) {
+            .direct => |*d| d.restart_in_progress.load(.acquire),
+            .bridged => |b| b.block.clap_restart_pending != 0,
+        };
+    }
+
+    fn processOnce(self: *ClapPlugin, buf: []types.Sample) void {
         switch (self.impl) {
             .direct => |*d| d.processBlock(buf),
-            .bridged => |b| {
-                b.processBlock(buf, self.pending.take(), self.transport);
-            },
+            .bridged => |b| b.processBlock(buf, self.pending.take(), self.transport),
+        }
+    }
+
+    pub fn processBlock(self: *ClapPlugin, buf: []types.Sample) void {
+        self.processOnce(buf);
+        // Live playback services restarts on the next UI tick. An offline
+        // render owns the engine and has no tick. Direct paused before
+        // consuming the audio or queued events, so retry this block once.
+        if (bridge_mod.OfflineBlock.active()) |block| {
+            if (block.failure == null and self.awaitingRestart()) {
+                _ = self.serviceMainThread();
+                self.processOnce(buf);
+                if (block.failure == null and self.awaitingRestart()) block.failure = error.PluginRestartFailed;
+            }
         }
         // A third-party plugin's output is untrusted - see `scrubNonFinite`.
         types.scrubNonFinite(buf);

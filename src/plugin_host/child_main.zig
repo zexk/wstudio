@@ -161,7 +161,11 @@ fn audioLoop(shared: *Shared) void {
             buf[i * 2 + 1] = block.audio_in[1][i];
         }
         switch (shared.plugin) {
-            inline else => |p| p.processBlock(buf[0 .. frames * 2]),
+            .clap => |p| {
+                p.processBlock(buf[0 .. frames * 2]);
+                block.clap_restart_pending = @intFromBool(p.awaitingRestart());
+            },
+            .vst3 => |p| p.processBlock(buf[0 .. frames * 2]),
         }
         for (0..frames) |i| {
             block.audio_out[0][i] = buf[i * 2];
