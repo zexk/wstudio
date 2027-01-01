@@ -113,6 +113,7 @@ test -s "$dir/demos/night-ferry.wsj"
 if LC_ALL=C grep -raFl -e "$PWD/" -e "$RUNNER_TEMP/" -e '/nix/store/' \
     -e "${PWD//\//\\}\\" -e "${RUNNER_TEMP//\//\\}\\" -e "\\nix\\store\\" "$dir"; then
     echo "Found build-machine paths in $name" >&2
+    LC_ALL=C grep -raohE '/(nix/store|Users/runner|home/runner)/[[:graph:]]{0,120}' "$dir" | sort | uniq -c | sort -rn | head -n 20 >&2 || true
     exit 1
 fi
 (

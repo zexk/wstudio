@@ -7,6 +7,16 @@
 store_deps() {
     otool -L "$@" | awk '/^[[:space:]]+\/nix\/store\// {print $1}'
 }
+# A native build also records the nix library directories as search paths.
+# Every reference is executable-relative by now, so none of them is needed.
+drop_rpaths() {
+    local file path
+    for file in "$@"; do
+        while path=$(otool -l "$file" | awk '/LC_RPATH/ {found++} found == 1 && $1 == "path" {print $2; found++}') && [ -n "$path" ]; do
+            install_name_tool -delete_rpath "$path" "$file"
+        done
+    done
+}
 bundle_dylibs() {
     local app="$1" dep base lib next queue copied remaining
     mkdir -p "$app/Frameworks"
@@ -31,6 +41,7 @@ bundle_dylibs() {
             install_name_tool -change "$dep" "@executable_path/../Frameworks/$base" "$lib"
         done
     done
+    drop_rpaths "$app/MacOS/"* "$app/Frameworks"/*.dylib
     # Nothing may still point into the store, or it works here and
     # nowhere else.
     remaining=$(store_deps "$app/MacOS/"* "$app/Frameworks"/*.dylib)
