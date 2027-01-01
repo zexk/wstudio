@@ -131,6 +131,7 @@ def publish(dist, tag, sha, version, title):
         api(staged, "DELETE")
         raise
 
+    created_archive = False
     if old:
         retired = f"releases/{old['id']}"
     try:
@@ -140,6 +141,7 @@ def publish(dist, tag, sha, version, title):
                 raise ValueError(f"{archive} points to a different commit")
             if not ref:
                 api("git/refs", "POST", ref=f"refs/tags/{archive}", sha=before)
+                created_archive = True
             # Retag in place. The archive keeps its original assets and checksums.
             api(retired, "PATCH", tag_name=archive, name=f"wstudio {archive}",
                 body=old["body"] + "\n\nUse this build to run `wstudio convert song.wsj song.json` "
@@ -165,6 +167,12 @@ def publish(dist, tag, sha, version, title):
             if old and api(retired)["tag_name"] != tag:
                 api(retired, "PATCH", tag_name=tag, draft=False,
                     name=old["name"], body=old["body"])
+            # A failed bump may be reverted before the next release. Leave
+            # the tag free for whichever commit actually retires that format.
+            if created_archive:
+                ref = api(f"git/ref/tags/{archive}", missing_ok=True)
+                if ref and ref["object"]["sha"] == before:
+                    api(f"git/refs/tags/{archive}", "DELETE")
             api(staged, "DELETE")
             raise
     if old and not archive:

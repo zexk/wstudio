@@ -20,7 +20,7 @@ class PublishTest(unittest.TestCase):
         self.dist = Path(tmp.name)
         self.refs = {}
         self.releases = {}
-        self.fail = None
+        self.failure = None
         self.sequence = 0
         self.enterContext(patch.object(publish, "api", self.api))
         self.enterContext(patch.dict(os.environ, GITHUB_RUN_ID="1", GITHUB_RUN_ATTEMPT="1"))
@@ -52,11 +52,11 @@ class PublishTest(unittest.TestCase):
         r = self.releases[int(path.split("/")[1])]
         if upload:
             self.assertTrue(r["draft"])
-            if self.fail == "upload" and len(r["assets"]) == 3:
+            if self.failure == "upload" and len(r["assets"]) == 3:
                 raise IOError("upload failed")
             asset = dict(name=upload.name, size=upload.stat().st_size, state="uploaded",
                          digest="sha256:" + publish.digest(upload))
-            if self.fail == "digest":
+            if self.failure == "digest":
                 asset["digest"] = "wrong"
             r["assets"].append(asset)
             return asset
@@ -66,13 +66,13 @@ class PublishTest(unittest.TestCase):
             return
         if method == "PATCH":
             promote = r["draft"] and fields.get("draft") is False and r["id"] == self.sequence
-            if promote and self.fail == "publish":
+            if promote and self.failure == "publish":
                 raise IOError("publish failed")
             r.update(fields)
             if not r["draft"]:
                 self.assertEqual(self.refs[r["tag_name"]], r["target_commitish"])
                 self.assertEqual(len(r["assets"]), 6)
-            if promote and self.fail == "response":
+            if promote and self.failure == "response":
                 raise IOError("lost response")
         return deepcopy(r)
 
@@ -106,18 +106,37 @@ class PublishTest(unittest.TestCase):
         self.push("a")
         old = publish.release("rolling")
         for version in (83, 84):
-            for self.fail in ("upload", "digest", "publish"):
+            for self.failure in ("upload", "digest", "publish"):
                 with self.assertRaises((IOError, ValueError)):
                     self.push("b", version)
                 self.assertEqual(self.refs["rolling"], "a")
                 self.assertEqual(publish.release("rolling"), old)
                 self.assertEqual(len(self.releases), 1)
-        self.fail = "response"
+        self.failure = "response"
         self.push("b", 84)
         self.assertEqual(publish.release("rolling")["target_commitish"], "b")
 
+    def test_failed_format_bump_can_be_reverted_and_retried(self):
+        self.push("a")
+        self.failure = "publish"
+        with self.assertRaises(IOError):
+            self.push("b", 84)
+        self.assertEqual(self.refs, {"rolling": "a"})
+        self.failure = None
+        self.push("c", 83)
+        self.push("d", 84)
+        self.assertEqual(self.refs, {"rolling": "d", "format-83": "c"})
+
+    def test_failed_format_bump_keeps_an_existing_tag(self):
+        self.push("a")
+        self.refs["format-83"] = "a"
+        self.failure = "publish"
+        with self.assertRaises(IOError):
+            self.push("b", 84)
+        self.assertEqual(self.refs, {"rolling": "a", "format-83": "a"})
+
     def test_failed_first_switch_does_not_leave_an_empty_release(self):
-        self.fail = "publish"
+        self.failure = "publish"
         with self.assertRaises(IOError):
             self.push("a")
         self.assertEqual(self.refs, {})
