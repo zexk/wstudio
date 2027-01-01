@@ -402,6 +402,44 @@ test "picker inserts the highlighted instrument and opens its editor" {
     try expectUndoRedo(&app, before);
 }
 
+test "insert mode hints lead from instrument controls to playable keys" {
+    var app = try App.init(std.testing.allocator, std.Io.failing);
+    defer app.deinit();
+
+    app.handleKey(.enter, 0);
+    typeKeys(&app, "j");
+    app.handleKey(.enter, 0);
+    try std.testing.expectEqual(AppView.synth_editor, app.view);
+    try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], "p piano") != null);
+    typeKeys(&app, "i");
+    try std.testing.expectEqual(ws.input.Mode.normal, app.modal.mode);
+    try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], "p then i") != null);
+
+    typeKeys(&app, "pi");
+    try std.testing.expectEqual(ws.input.Mode.insert, app.modal.mode);
+    const roll = footerText(&app, status_view.drawPianoRollStatus);
+    try std.testing.expect(std.mem.indexOf(u8, roll, "esc") != null);
+    try std.testing.expect(std.mem.indexOf(u8, roll, "enter toggle") == null);
+    typeKeys(&app, "za");
+    try std.testing.expectEqual(1, app.note_off_len);
+    try std.testing.expectEqual(@as(u7, 48), app.note_offs[0].note);
+    app.handleKey(.escape, 0);
+    app.handleKey(.escape, 0);
+    typeKeys(&app, "i");
+    const tracks = footerText(&app, status_view.drawTracksStatus);
+    try std.testing.expect(std.mem.indexOf(u8, tracks, "z/x") != null);
+    try std.testing.expect(std.mem.indexOf(u8, tracks, "mute") == null);
+}
+
+test "insert mode on an empty track explains how to get a sound" {
+    var app = try App.init(std.testing.allocator, std.Io.failing);
+    defer app.deinit();
+    typeKeys(&app, "ia");
+    const text = footerText(&app, status_view.drawTracksStatus);
+    try std.testing.expect(std.mem.indexOf(u8, text, "esc") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "enter") != null);
+}
+
 test "picker opens drum kits after inserting a drum machine" {
     var app = try App.init(std.testing.allocator, std.Io.failing);
     defer app.deinit();
@@ -414,8 +452,43 @@ test "picker opens drum kits after inserting a drum machine" {
     try std.testing.expectEqual(AppView.preset_picker, app.view);
     try std.testing.expectEqual(preset_ed.Kind.drum, app.preset_picker_kind);
 
+    var buf: [preset_ed.max_display_rows]preset_ed.DisplayRow = undefined;
+    const rows = preset_ed.buildDisplayRows(&app, &buf);
+    try std.testing.expectEqualStrings("init (empty)", rows[0].entry.name);
     app.handleKey(.enter, 0);
     try std.testing.expectEqual(AppView.sampler_editor, app.view);
+    try std.testing.expectEqualStrings("init", app.drumMachine().kit);
+    typeKeys(&app, "p");
+    try std.testing.expect(std.mem.indexOf(u8, footerText(&app, status_view.drawDrumStatus), "f kits") != null);
+    typeKeys(&app, "ia");
+    try std.testing.expect(std.mem.indexOf(u8, footerText(&app, status_view.drawDrumStatus), "f for kits") != null);
+}
+
+test "drum kit picker leads to the step grid and audible pads" {
+    var app = try App.init(std.testing.allocator, std.Io.failing);
+    defer app.deinit();
+
+    app.handleKey(.enter, 0);
+    typeKeys(&app, "jjj");
+    app.handleKey(.enter, 0);
+    typeKeys(&app, "j");
+    app.handleKey(.enter, 0);
+    try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], "p steps") != null);
+    typeKeys(&app, "p");
+    try std.testing.expectEqual(AppView.drum_grid, app.view);
+    try std.testing.expect(std.mem.indexOf(u8, footerText(&app, status_view.drawDrumStatus), "n hit") != null);
+    typeKeys(&app, "4n");
+    try std.testing.expect(app.drumMachine().stepActive(0, 0));
+    try std.testing.expectEqual(4 * app.drum_grid.ticks(), app.drum_cursor[1]);
+
+    typeKeys(&app, "ia");
+    const silent = footerText(&app, status_view.drawDrumStatus);
+    try std.testing.expect(std.mem.indexOf(u8, silent, "pad 61 empty") != null);
+    try std.testing.expect(std.mem.indexOf(u8, silent, "d/r/t") != null);
+    typeKeys(&app, "d");
+    try std.testing.expect(std.mem.indexOf(u8, footerText(&app, status_view.drawDrumStatus), "pad 1 kick") != null);
+    typeKeys(&app, "z");
+    try std.testing.expect(std.mem.indexOf(u8, footerText(&app, status_view.drawDrumStatus), "pads 1/3/5") == null);
 }
 
 test "instrument picker / narrows instruments and enter inserts match" {
@@ -3454,6 +3527,31 @@ test ":bounce-slicer refuses an overlong loop before adding a track" {
     try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], "64 beats") != null);
     try std.testing.expectEqual(3, app.session.racks.items.len);
     try std.testing.expectEqual(undo_count, app.history.undo_stack.items.len);
+}
+
+test "bounce feedback helps distinguish a single pattern from the song and loop" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try redirectHome(&tmp);
+    var threaded = std.Io.Threaded.init(std.testing.allocator, .{});
+    defer threaded.deinit();
+    var app = try App.init(std.testing.allocator, threaded.io());
+    defer app.deinit();
+    try app.session.setInstrument(0, .poly_synth);
+    try app.session.stampClip(0, 1);
+    var audio = app.audioHost(types.default_block_frames, "");
+    try audio.start(threaded.io(), .none);
+    defer audio.stop();
+    app.bounce_tail_seconds = 0;
+    for ([_][]const u8{ "pattern", "song", "loop region" }, 0..) |source, i| {
+        if (i == 1) app.session.setSongMode(true);
+        if (i == 2) app.apiSetLoop(true, 0, 1);
+        var buf: [128]u8 = undefined;
+        commands.run(&app, try std.fmt.bufPrint(&buf, "bounce .zig-cache/tmp/{s}/mix.wav", .{tmp.sub_path}));
+        const status = app.status_buf[0..app.status_len];
+        try std.testing.expect(std.mem.indexOf(u8, status, source) != null);
+        try std.testing.expect(std.mem.indexOf(u8, status, "mix.wav") != null);
+    }
 }
 
 test "bounce and bounce-stems report missing acoustic banks once each" {
@@ -6530,6 +6628,29 @@ test "a linked piano roll names the clip's bar, not its tick" {
     try std.testing.expect(std.mem.indexOf(u8, footerText(&app, status_view.drawPianoRollStatus), "clip@bar 3") != null);
 }
 
+test "stamp help shows how to finish Enter and align the next lane" {
+    var app = try testApp();
+    defer app.deinit();
+    typeKeys(&app, "p");
+    app.handleKey(.enter, 0);
+    try std.testing.expect(app.piano_stamp);
+    const roll = footerText(&app, status_view.drawPianoRollStatus);
+    try std.testing.expect((std.mem.indexOf(u8, roll, "esc") orelse return error.MissingHint) < 55);
+    app.handleKey(.escape, 0);
+    app.handleKey(.escape, 0);
+    app.handleKey(.tab, 0);
+    try std.testing.expect(std.mem.indexOf(u8, footerText(&app, status_view.drawArrangementStatus), "enter place") != null);
+    app.handleKey(.enter, 0);
+    try std.testing.expect(app.arr_stamp);
+    const arrangement = footerText(&app, status_view.drawArrangementStatus);
+    try std.testing.expect((std.mem.indexOf(u8, arrangement, "esc") orelse return error.MissingHint) < 55);
+    app.handleKey(.escape, 0);
+    try std.testing.expect(app.arr_cursor_bar > 0);
+    try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], "0 start") != null);
+    typeKeys(&app, "0");
+    try std.testing.expectEqual(0, app.arr_cursor_bar);
+}
+
 test "arrangement status names the lane and what e does on an empty bar" {
     var app = try testApp();
     defer app.deinit();
@@ -7882,6 +8003,19 @@ test "sampler panel: the pad waveform and mouse agree on the start row" {
     try std.testing.expectEqual(0, app.sampler_param);
 }
 
+test "sampler header helps distinguish the track from the sample name" {
+    var app = try testApp();
+    defer app.deinit();
+    app.cursor = 1;
+    app.session.racks.items[1].instrument.sampler.rename("kick");
+    app.handleKey(.enter, 0);
+    var buf: [32 * 1024]u8 = undefined;
+    var plain: [32 * 1024]u8 = undefined;
+    var w = std.Io.Writer.fixed(&buf);
+    try tui_mod.draw(&app, &w, .{ .cols = 80, .rows = 24 });
+    try std.testing.expect(std.mem.indexOf(u8, ansi.stripAnsi(w.buffered(), &plain), "\"samp\"  sample \"kick\"") != null);
+}
+
 test "draw renders standalone sampler editor with root row" {
     var app = try testApp();
     defer app.deinit();
@@ -8077,6 +8211,36 @@ test "icons.detectFontInstalled reports false when the font isn't in the user's 
     try std.testing.expect(icons.detectFontInstalled(std.testing.io) == false);
 }
 
+test "help and exit hints fit in a narrow footer on first use" {
+    var app = try App.init(std.testing.allocator, std.Io.failing);
+    defer app.deinit();
+
+    var buf: [32 * 1024]u8 = undefined;
+    var w = std.Io.Writer.fixed(&buf);
+    try tui_mod.draw(&app, &w, .{ .cols = 80, .rows = 24 });
+    try std.testing.expect(std.mem.indexOf(u8, w.buffered(), ":quit") != null);
+
+    app.handleKey(.enter, 0);
+    app.setStatus("saved: " ++ "folder/" ** 12 ++ "song.wsj", .{});
+    w = std.Io.Writer.fixed(&buf);
+    try tui_mod.draw(&app, &w, .{ .cols = 80, .rows = 24 });
+    try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "saved:") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "esc cancel") != null);
+    typeKeys(&app, "?");
+    w = std.Io.Writer.fixed(&buf);
+    try tui_mod.draw(&app, &w, .{ .cols = 80, .rows = 24 });
+    try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "PICKERS") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "saved:") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "esc close") != null);
+    app.handleKey(.escape, 0);
+    try std.testing.expectEqual(AppView.instrument_picker, app.view);
+    app.handleKey(.enter, 0);
+    try std.testing.expectEqual(AppView.audio_editor, app.view);
+    app.handleKey(.escape, 0);
+    app.status_len = 0;
+    try std.testing.expect(std.mem.indexOf(u8, footerText(&app, status_view.drawTracksStatus), ":import-audio") != null);
+}
+
 test "blank track row shows the empty hint" {
     var app = try App.init(std.testing.allocator, std.Io.failing);
     defer app.deinit();
@@ -8118,6 +8282,37 @@ test "picker footers preserve mode, view identity, and live feedback" {
         try std.testing.expect(std.mem.indexOf(u8, frame, case.label) != null);
         try std.testing.expect(std.mem.indexOf(u8, frame, "picker feedback") != null);
         try std.testing.expect(std.mem.indexOf(u8, frame, "j/k move") != null);
+    }
+}
+
+test "p, f and :load help find an instrument or import audio" {
+    var app = try App.init(std.testing.allocator, std.Io.failing);
+    defer app.deinit();
+    for ([_][]const u8{ "enter", ":import-audio" }, 0..) |hint, i| {
+        if (i == 1) try app.session.setInstrument(0, .audio);
+        for ([_][]const u8{ "p", "f", ":load" }) |keys| {
+            app.status_len = 0;
+            typeKeys(&app, keys);
+            if (keys[0] == ':') app.handleKey(.enter, 0);
+            try std.testing.expectEqual(AppView.tracks, app.view);
+            const status = app.status_buf[0..app.status_len];
+            if (keys[0] == ':') try std.testing.expectStringStartsWith(status, "load: ");
+            try std.testing.expect(std.mem.indexOf(u8, status, hint) != null);
+        }
+    }
+    app.handleKey(.enter, 0);
+    try std.testing.expectEqual(AppView.audio_editor, app.view);
+    commands.run(&app, "load voice.wav");
+    try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], ":import-audio") != null);
+}
+
+test "command errors help newcomers find the project commands" {
+    var app = try App.init(std.testing.allocator, std.Io.failing);
+    defer app.deinit();
+    for ([_][]const u8{ "save song.wsj", "open", "export mix.wav", "save-as" }, [_][]const u8{ ":write", ":edit", ":bounce", ":help" }) |text, hint| {
+        commands.run(&app, text);
+        try std.testing.expect(std.mem.indexOf(u8, app.status_buf[0..app.status_len], hint) != null);
+        try std.testing.expectEqual(AppView.tracks, app.view);
     }
 }
 
@@ -8175,9 +8370,8 @@ test ":help opens on the current view's section; g jumps to COMMANDS; esc closes
     try tui_mod.draw(&app, &w, .{ .cols = 80, .rows = 24 });
     try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "TRACKS") != null);
     try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "BASICS") != null);
-    // Long entries are clamped by the renderer instead of relying on the
-    // terminal to wrap them into unbudgeted rows.
-    try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "then MASTER last") == null);
+    try std.testing.expect(std.mem.indexOf(u8, w.buffered(), ":write [file]") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w.buffered(), ":quit") != null);
 
     // g still jumps all the way back up to the command table.
     app.handleKey(.{ .char = 'g' }, 0);
@@ -8189,6 +8383,26 @@ test ":help opens on the current view's section; g jumps to COMMANDS; esc closes
 
     app.handleKey(.escape, 0);
     try std.testing.expectEqual(AppView.tracks, app.view);
+}
+
+test "long command paths and help searches keep the cursor visible" {
+    var app = try App.init(std.testing.allocator, std.Io.failing);
+    defer app.deinit();
+    for ([_][]const u8{ ":write ", "?/" }) |prefix| {
+        typeKeys(&app, prefix);
+        typeKeys(&app, "folder/" ** 12 ++ "song.wsj");
+        var buf: [32 * 1024]u8 = undefined;
+        var w = std.Io.Writer.fixed(&buf);
+        try tui_mod.draw(&app, &w, .{ .cols = 80, .rows = 24 });
+        try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "song.wsj" ++ style.sel ++ " ") != null);
+        const lead = if (prefix[0] == ':') style.rst ++ "write …" else style.rst ++ "…";
+        try std.testing.expect(std.mem.indexOf(u8, w.buffered(), lead) != null);
+        app.handleKey(.home, 0);
+        w = std.Io.Writer.fixed(&buf);
+        try tui_mod.draw(&app, &w, .{ .cols = 80, .rows = 24 });
+        try std.testing.expect(std.mem.indexOf(u8, w.buffered(), if (prefix[0] == ':') "rite folder" else "older/") != null);
+        app.handleKey(.escape, 0);
+    }
 }
 
 test "s key switches to track spectrum view" {
@@ -9128,6 +9342,13 @@ test "session swap resets view, editor targets, and undo history" {
     app.tap_count = 2;
     app.last_playing = true;
     app.view = .drum_grid;
+    app.arr_cursor_bar = 80;
+    app.arr_scroll_bar = 64;
+    app.arr_scroll_lane = 1;
+    app.drum_cursor = .{ 4, 64 };
+    app.drum_step_scroll = 32;
+    app.slicer_cursor = .{ 3, 64 };
+    app.slicer_step_scroll = 32;
     history.push(&app, history.captureDrum(&app, 2));
     app.playNote(2, 60, 0);
     app.piano_clip_link = .{ .track = 2, .start_tick = 0 };
@@ -9149,6 +9370,13 @@ test "session swap resets view, editor targets, and undo history" {
     try std.testing.expectEqual(@as(u16, 0), app.audio_track);
     try std.testing.expectEqual(@as(usize, 0), app.audio_clip);
     try std.testing.expectEqual(@as(usize, 0), app.cursor);
+    try std.testing.expectEqual(0, app.arr_cursor_bar);
+    try std.testing.expectEqual(0, app.arr_scroll_bar);
+    try std.testing.expectEqual(0, app.arr_scroll_lane);
+    try std.testing.expectEqual([2]u16{ 0, 0 }, app.drum_cursor);
+    try std.testing.expectEqual(0, app.drum_step_scroll);
+    try std.testing.expectEqual([2]u16{ 0, 0 }, app.slicer_cursor);
+    try std.testing.expectEqual(0, app.slicer_step_scroll);
     try std.testing.expect(app.piano_clip_link == null);
     try std.testing.expect(app.alt_context == null);
     try std.testing.expect(app.reference_track == null);

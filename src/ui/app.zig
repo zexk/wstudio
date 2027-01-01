@@ -2531,6 +2531,9 @@ pub const App = struct {
                             else => {},
                         }
                     } else {
+                        if (key.char == 'p' or key.char == 'f') {
+                            if (self.missingInstrumentHint()) |hint| return self.setStatus("{s}", .{hint});
+                        }
                         switch (key.char) {
                             'M' => { spectrum_ed.switchToMaster(self); self.setTrackRow(self.track_rows_len); return; },
                             's' => { spectrum_ed.switchToTrack(self, @intCast(self.cursor)); return; },
@@ -3807,13 +3810,14 @@ pub const App = struct {
         const acoustic_ok = kind != .acoustic or self.loadDefaultAcoustic(self.cursor);
         const hint: []const u8 = switch (kind) {
             .empty => "? help",
-            .audio => "r arm  space record  ? help",
-            .poly_synth, .sampler => "j/k move  h/l adjust  i play  ? help",
-            .drum_machine => "enter pads  p steps  i play  ? help",
-            .slicer => "enter slices  p steps  :load  ? help",
-            .clap, .vst3 => "enter plugin GUI  p piano  i play  ? help",
-            .soundfont => "h/l adjust  :load  i play  ? help",
-            .acoustic => "h/l adjust  f banks  i play  ? help",
+            .audio => "i import  r arm  space record  ? help",
+            .poly_synth => "p piano  f presets  ? help",
+            .sampler => "enter load sample  p piano  ? help",
+            .drum_machine => "choose a kit",
+            .slicer => "enter load sample  p steps  ? help",
+            .clap, .vst3 => "enter plugin GUI  p piano  ? help",
+            .soundfont => "enter load .sf2  p piano  ? help",
+            .acoustic => "p piano  f banks  ? help",
         };
         if (acoustic_ok) self.setStatus("{s} inserted  {s}", .{ item.label, hint });
         self.view = .tracks;
@@ -4025,6 +4029,16 @@ pub const App = struct {
     }
     // zig fmt: on
 
+    pub fn missingInstrumentHint(self: *App) ?[]const u8 {
+        const track = self.currentTrack();
+        if (track >= self.session.racks.items.len) return null;
+        return switch (self.session.racks.items[track].instrument) {
+            .empty => "select an instrument with enter in Tracks",
+            .audio => "use :import-audio to add a clip to this track",
+            else => null,
+        };
+    }
+
     pub fn applyAction(self: *App, action: modal_mod.Action, now_ns: i96) void {
         switch (action) {
             .none, .octave_up, .octave_down => {},
@@ -4135,12 +4149,14 @@ pub const App = struct {
                 const track_idx = self.currentTrack();
                 if (track_idx >= self.session.racks.items.len) return;
                 switch (self.session.racks.items[track_idx].instrument) {
-                    .drum_machine => {
+                    .drum_machine => |*dm| {
+                        const pad: u7 = @intCast(n.pitch % DrumMachine.max_pads);
                         _ = self.session.engine.send(.{ .note_on = .{
                             .track = track_idx,
-                            .note = @intCast(n.pitch % DrumMachine.max_pads),
+                            .note = pad,
                             .velocity = 0.9,
                         } });
+                        self.setStatus("pad {d} {s}", .{ pad + 1, dm.padName(pad) });
                         if (self.view == .drum_grid) drum_ed.recordNote(self, n.pitch, DrumMachine.vel_full);
                     },
                     .slicer => |*sl| if (sl.slice_count > 0) {
@@ -5242,6 +5258,14 @@ pub const App = struct {
         self.help_return = .tracks;
         self.cursor = 0;
         self.invalidateTrackRow();
+        // Imports from Tracks use the arrangement cursor before its first draw.
+        self.arr_cursor_bar = 0;
+        self.arr_scroll_bar = 0;
+        self.arr_scroll_lane = 0;
+        self.drum_cursor = .{ 0, 0 };
+        self.drum_step_scroll = 0;
+        self.slicer_cursor = .{ 0, 0 };
+        self.slicer_step_scroll = 0;
         self.synth_track = 0;
         self.drum_track = 0;
         self.piano_track = 0;

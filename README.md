@@ -47,23 +47,52 @@ zig build run -- --tui demos/night-ferry.wsj  # terminal UI
 zig build run -- render demos/night-ferry.wsj night-ferry.wav
 ```
 
-Without Nix: Zig 0.16, libsndfile, speexdsp, Lua 5.4 and, on Linux, the ALSA
-headers. See [CONTRIBUTING.md](CONTRIBUTING.md). The Linux release tarball
-needs libsndfile installed (`libsndfile1` on Debian and Ubuntu); the Windows
-archives bundle their DLLs.
+Without Nix, skip the first line. Install Zig 0.16, pkg-config and the
+development files for libsndfile, SpeexDSP, Rubber Band 4 or newer and Lua 5.4
+(`pkg-config --modversion lua` should report 5.4.x). On Linux, also install
+ALSA headers 1.2.10 or newer. The GUI uses OpenGL and X11 or Wayland on
+Linux. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+`zig build` installs the program at `zig-out/bin/wstudio` on Linux and
+macOS. Use `zig build --prefix ~/.local` for a per-user install. Keep
+`wstudio-plugin-bridge` beside the executable and the acoustic library in
+`share/wstudio/library` under the same prefix.
 
 ## Use
 
-| Key | Action |
+Press `Esc` to leave a mode or go back. Keys are case-sensitive. To run a
+command, type the colon and the command, then press `Enter`.
+
+| From Tracks | Action |
 | --- | --- |
-| `enter` | on a blank track, pick an instrument; otherwise open its editor |
-| `p` | the track's piano roll or step grid |
-| `tab` | tracks to arrangement and back |
-| `space` | play / pause |
-| `i` | insert mode: the keyboard plays notes |
-| `f` | presets for the selected track |
+| `j` / `k` | move down / up |
+| `Enter` | pick an instrument on a blank track or open the selected editor |
+| `a` | add a blank track |
+| `p` | open the piano roll or step grid, also from instrument controls |
+| `i` | play notes on the `a` and `q` rows, with `z` / `x` to change octave |
+| `f` | choose a synth preset, drum kit, acoustic bank or SoundFont preset |
+| `-` / `+`, `<` / `>` | adjust track gain and pan |
+| `s` | open the FX chain, then `a` to add an effect |
+| `Tab` | switch between Tracks and Arrangement |
+| `T` | switch between song and pattern playback |
+| `Space` | start or stop playback |
 | `u` / `U` | undo / redo |
-| `:help` | every key and command |
+| `?` or `:help` | show keys for the current view. Search with `/` and `Enter` |
+
+For a beat, press `Enter`, choose **Drum Machine**, then choose **digital**
+(`init` is empty). Press `p` for the grid, then `-` to shorten the loop to
+one bar. Type `4n` four times on the kick row to place a hit every four
+steps. Press `Space` to hear it. In the grid,
+`i` lets you play pads live and records hits while the transport runs.
+At octave 4, try `d`, `r` and `t` for pads 1, 3 and 5.
+
+Use `:write song.wsj` to save and `:edit` to browse projects. Use `:quit`
+to exit or `:write-quit` to save and exit.
+
+`:bounce mix.wav` exports the current playback mode. For the whole song,
+stop playback and press `Tab` from Tracks to open Arrangement in song mode.
+Tabbing back while stopped selects pattern mode. An enabled A/B loop limits
+the export to that range. Press `=` in Arrangement to toggle the loop.
 
 [Night Ferry](demos/night-ferry.wsj) is a finished ten-track song to open
 and take apart. [Shear Pin](demos/shear-pin.wsj) is a 174 BPM neurofunk
@@ -89,8 +118,9 @@ follow the first cut from the hook to the stuck key at bar 53.
 
 `init.lua` in the [user configuration directory](docs/user-config-storage.md)
 sets options, keymaps, `:` commands and autocmds, and can build a project
-from code. The first run writes a documented template (see
-[examples/init.lua](examples/init.lua)); the API is in
+from code. If neither a user nor a system configuration exists, the first
+launch writes a documented template (see [examples/init.lua](examples/init.lua)).
+The API is in
 [docs/lua-api.md](docs/lua-api.md). Nix users get `nixosModules.default` and
 `homeManagerModules.default`:
 
@@ -103,7 +133,8 @@ programs.wstudio = {
 
 ## Status
 
-Beta. Keep backups of `.wsj` projects while the [format](FORMAT.md) settles.
+Rolling pre-release. Keep backups of `.wsj` projects while the
+[format](FORMAT.md) settles.
 Linux is used daily, Windows is tested by hand, and macOS only builds and
 passes tests in CI. Reports from Mac users are welcome.
 

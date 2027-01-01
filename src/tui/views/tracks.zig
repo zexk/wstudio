@@ -100,9 +100,7 @@ fn writeTrackRow(app: anytype, w: *std.Io.Writer, ti: u16, is_sel: bool, in_sel:
     const is_empty = inst_tag == .empty;
     const label: []const u8 = if (is_empty) "-- empty --" else app.session.racks.items[ti].label;
     const hint: []const u8 = if (!is_sel) "" else switch (inst_tag) {
-        .empty => dim ++ "[enter insert]" ++ rst,
-        // No editor to open: an audio track is edited on the arrangement.
-        .audio => "",
+        .empty => dim ++ "[enter instrument]" ++ rst,
         else => dim ++ "[enter edit]" ++ rst,
     };
     // muted-but-not-selected rows get a dim wash over everything

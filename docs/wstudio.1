@@ -3,14 +3,17 @@
 wstudio \- keyboard-centric digital audio workstation
 .SH SYNOPSIS
 .B wstudio
+.RB [ \-u " init.lua" ]
 .RI [ path ]
 .br
 .B wstudio
 .B \-\-tui
+.RB [ \-u " init.lua" ]
 .RI [ path ]
 .br
 .B wstudio
 .B \-\-gui
+.RB [ \-u " init.lua" ]
 .RI [ path ]
 .br
 .B wstudio
@@ -44,9 +47,9 @@ wstudio \- keyboard-centric digital audio workstation
 .RB { \-h | \-\-help }
 .SH DESCRIPTION
 .B wstudio
-is a digital audio workstation for the terminal and as a native GUI.
-It borrows vim's modal editing model instead of a mouse-first workflow:
-.B normal
+is a digital audio workstation with graphical and terminal interfaces.
+It uses vim's editing modes.
+.B Normal
 mode navigates the project and drives the transport,
 .B insert
 turns the keyboard into a piano,
@@ -55,15 +58,15 @@ selects and yanks ranges, and
 .B command
 mode runs
 .B :
-commands. It ships with an acoustic instrument playing bundled VCSL grand and
-upright pianos and an Italian harpsichord, synths, samplers, a drum machine, a
+commands. It ships with acoustic instruments including grand and upright
+pianos and a harpsichord, synths, samplers, a drum machine, a
 sample-chopping slicer, a SoundFont player for your own .sf2 banks, and a full
 effects rack (gate,
 compressor, sidechain, multiband compressor, OTT, limiter, expander, clipper,
 crossover, transient shaper, EQ, multimode filter, utility, stereo width,
 auto-pan/tremolo, saturation, guitar amp, bitcrush, chorus,
 phaser, flanger, tape, frequency shifter, pitch shifter, delay, reverb) built in. It also
-hosts external CLAP 1.2 and VST3 instruments and effects; on Linux those run
+hosts external CLAP 1.2 and VST3 instruments and effects. On Linux those run
 in a separate process unless
 .I wstudio.o.sandbox_plugins
 is turned off.
@@ -76,6 +79,34 @@ in the user's Lua configuration (default: the graphical frontend). Pass a
 path to a
 .I .wsj
 project file to open it instead of starting blank.
+.PP
+Press Enter on a blank track to choose an instrument.
+Press
+.B ?
+in normal mode for the current view's keys, or Esc to go back.
+Type a command including the colon and press Enter.
+Use
+.B :write song.wsj
+to save,
+.B :edit
+to browse projects and
+.B :quit
+to leave. With unsaved changes,
+.B :quit
+refuses to exit. Use
+.B :write\-quit
+to save and quit or
+.B :quit!
+to discard those changes.
+.PP
+.B :bounce mix.wav
+exports audio in the current playback mode.
+To export the whole song, stop playback and press Tab from Tracks to
+open Arrangement in song mode. Tabbing back while stopped selects
+pattern mode. An enabled A/B loop limits the export to that range.
+Press
+.B =
+in Arrangement to toggle the loop.
 .SH OPTIONS
 .TP
 .RI [ path ]
@@ -97,8 +128,7 @@ Errors if the GUI frontend was disabled at build time.
 Render a built-in demo melody through a synth, compressor, delay, and
 reverb to
 .I out.wav
-in the current directory, then exit. Does not open a frontend; useful for
-sanity-checking the audio pipeline.
+in the current directory, then exit without opening a frontend.
 With a project path, renders that saved session instead. Optional output path
 defaults to
 .IR bounce.wav .
@@ -121,20 +151,16 @@ change. Fields the newer format no longer has are reported on stderr.
 .B clap\-scan
 List every installed CLAP plugin as
 .I <plugin-id> <name> <path>
-and exit. Discovery follows
+and exit. The scanner uses
 .I CLAP_PATH
-and the platform paths the CLAP specification requires, or only
-.I wstudio.o.clap_plugin_path
-when that option is set.
+and the standard CLAP directories. It does not read the Lua configuration.
 .TP
 .B vst3\-scan
 List every installed VST3 audio-module class as
 .I <class-id> <name> <path>
-and exit. Discovery follows
+and exit. The scanner uses
 .I VST3_PATH
-and standard platform VST3 directories, or only
-.I wstudio.o.vst3_plugin_path
-when that option is set.
+and the standard VST3 directories. It does not read the Lua configuration.
 .TP
 .B devices
 List backend-native audio input, audio output, and live MIDI input device
@@ -146,12 +172,12 @@ and
 then exit.
 .TP
 .BI \-u " path"
-Load
+For either frontend, load
 .I path
 as the Lua configuration instead of the usual search
 .RI ( $XDG_CONFIG_HOME/wstudio/init.lua ", then " /etc/xdg/wstudio/init.lua ).
 .B \-u NONE
-skips loading any configuration file. May appear anywhere on the command
+skips the Lua configuration. May appear anywhere on the command
 line.
 .TP
 .BR \-v ", " \-\-version
@@ -161,42 +187,42 @@ Print the version and exit.
 Print usage and exit.
 .SH CONFIGURATION
 .B wstudio
-is scripted with Lua: options, keymaps, custom
+uses Lua for options, keymaps, custom
 .B :
-commands, and autocmds. On first run it writes a fully documented
-template to the user configuration file below. A broken configuration is
-reported but never blocks startup.
+commands, and autocmds. If neither the user nor system configuration
+exists, the frontend writes a documented template to the user file.
+The program reports errors in the configuration and continues startup.
 .SH FILES
 .TP
 .I $XDG_CONFIG_HOME/wstudio/init.lua
 .RI ( ~/.config/wstudio/init.lua " when " XDG_CONFIG_HOME " is unset)
-Per-user Lua configuration, generated on first run if missing.
+Per-user Lua configuration.
 .TP
 .I /etc/xdg/wstudio/init.lua
-Optional system-wide Lua configuration, read before the user
-configuration. On NixOS this is written by the
+Optional system-wide Lua configuration, read only if the user file is
+missing. On NixOS this is written by the
 .I programs.wstudio
 module.
 .TP
 .I $XDG_CONFIG_HOME/wstudio/bookmarks.json
-File-browser bookmarks. This store and the three below sit in the same
-directory as
-.IR init.lua .
-They are optional conveniences: an unreadable or missing file leaves the
-matching list empty and never blocks startup. A file left at the older
-.I ~/.config/wstudio/
-location by a previous release is still read, and moves here on the next
-save.
+File-browser bookmarks. This and the following four files are optional.
+They live in the user configuration directory even when
+.B \-u
+selects a different Lua file.
 .TP
 .I $XDG_CONFIG_HOME/wstudio/cmd_history.json
-The last 50 submitted
+By default, the last 50 submitted
 .B :
 commands and
 .B /
 searches.
 .TP
+.I $XDG_CONFIG_HOME/wstudio/recent_projects.json
+Up to ten recent project paths for
+.BR :recent .
+.TP
 .I $XDG_CONFIG_HOME/wstudio/instrument_presets.wspreset
-User-saved instrument presets, each with its ordered FX chain.
+User-saved synth presets, each with its ordered FX chain.
 .TP
 .I $XDG_CONFIG_HOME/wstudio/drum_kits.json
 User-saved drum pad tuning.

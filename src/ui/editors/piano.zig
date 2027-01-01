@@ -649,7 +649,7 @@ fn toggleOrStamp(app: *App, pp: *pattern_mod.PatternPlayer) void {
     app.playNote(app.piano_track, app.piano_cursor_pitch, app.now_ns);
     app.piano_stamp = true;
     app.piano_grab_delta = .{};
-    app.setStatus("stamping - j/k pitch, J/K octave, h/l step, H/L beat", .{});
+    app.setStatus("release/esc finish  j/k pitch  h/l length", .{});
 }
 
 /// Drop a live-shaping stamp session, recording its accumulated pitch drag

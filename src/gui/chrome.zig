@@ -376,10 +376,10 @@ const StatusText = struct { left: []const u8, right: []const u8 };
 // ui/status.zig's renderers are the canonical footer content for both
 // frontends; the GUI strips their SGR codes and supplies its own
 // presentation so the two stay in sync.
-/// The track or bus an editor view is working on; empty where the view shows
-/// more than one, or names its target itself.
+/// The editor's track or bus, or the playback source on Tracks.
 fn statusSubject(core: anytype) []const u8 {
     return switch (core.view) {
+        .tracks => if (core.session.song_mode) "SONG" else "PATTERN",
         .synth_editor, .piano_roll, .drum_grid, .slicer_grid, .sampler_editor, .track_spectrum, .soundfont_editor, .audio_editor => {
             const track = core.currentTrack();
             const tracks = core.session.project.tracks.items;
@@ -428,6 +428,14 @@ fn tuiStatusText(app: anytype, left_out: []u8, right_out: []u8) StatusText {
         .left = without_mode,
         .right = std.mem.trim(u8, ansi.stripAnsi(right_writer.buffered(), right_out), " "),
     };
+}
+
+test "GUI Tracks helps distinguish song playback from a pattern" {
+    var core = try @import("../ui/app.zig").App.init(std.testing.allocator, std.Io.failing);
+    defer core.deinit();
+    try std.testing.expectEqualStrings("PATTERN", statusSubject(&core));
+    core.handleKey(.{ .char = 'T' }, 0);
+    try std.testing.expectEqualStrings("SONG", statusSubject(&core));
 }
 
 test "GUI FX status omits parameter fields for a plug-in with no controls" {

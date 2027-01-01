@@ -784,8 +784,7 @@ pub fn handleKey(app: *App, key: modal_mod.Key) bool {
             return true;
         },
         .char => |c| switch (c) {
-            // Block insert mode - piano keys conflict with parameter navigation.
-            'i' => return true,
+            'i' => { app.setStatus("press p then i to play notes", .{}); return true; },
             's' => { history.flushParamNudge(app); spectrum.switchToTrack(app, app.synth_track); return true; },
             // p opens the piano roll for this track (matches p in the tracks view);
             // e in the piano roll comes back here, so synth <-> roll is bidirectional.

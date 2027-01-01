@@ -340,7 +340,7 @@ pub fn cmdLoad(app: *App, args: []const u8) void {
         // Acoustic tracks play bundled banks only - there's no file to load,
         // so point at the two ways to pick one instead.
         .acoustic => app.setStatus("load: acoustic tracks pick a bundled bank - f: browse, or :library <name>", .{}),
-        .any, .plugin => app.setStatus("load: select an instrument track first", .{}),
+        .any, .plugin => app.setStatus("load: {s}", .{app.missingInstrumentHint() orelse "select a sampler, slicer, drum, synth or SoundFont track"}),
     }
 }
 

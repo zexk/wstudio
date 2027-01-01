@@ -157,8 +157,9 @@ pub fn cmdBounce(app: *App, args: []const u8) void {
         return;
     };
 
-    app.setStatusWithBanks("bounced {d:.1}s{s} -> {s}", .{
-        types.framesToSeconds(range.total_frames, sr), if (range.has_loop_region) " (loop region)" else "", path,
+    const source: []const u8 = if (range.has_loop_region) "loop region" else if (app.session.song_mode) "song" else "pattern";
+    app.setStatusWithBanks("bounced {d:.1}s ({s}) -> {s}", .{
+        types.framesToSeconds(range.total_frames, sr), source, path,
     });
 }
 

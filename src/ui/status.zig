@@ -46,6 +46,33 @@ fn writeStatus(w: *std.Io.Writer, app: anytype) !void {
     try w.writeAll(app.status_buf[0..app.status_len]);
 }
 
+fn writeInsertStatus(app: anytype, w: *std.Io.Writer) !void {
+    try writeStatus(w, app);
+    try w.writeAll("  esc normal");
+    const track = app.currentTrack();
+    if (track >= app.session.racks.items.len) return w.writeAll("  then j/k to select an instrument track");
+    switch (app.session.racks.items[track].instrument) {
+        .empty => return w.writeAll("  then enter to choose an instrument"),
+        .drum_machine => |*dm| {
+            for (&dm.pads) |*pad| {
+                if (pad.*) |*s| if (s.pad.samples.len != 0) break;
+            } else return w.writeAll("  then f for kits or :load for one pad");
+        },
+        .audio => return w.writeAll("  then enter to edit audio or I to change instrument"),
+        .sampler => |*s| if (s.pad.samples.len == 0) return w.writeAll("  then :load to choose a sample"),
+        .soundfont => |*sf| if (sf.presetCount() == 0) return w.writeAll("  then :load to choose a .sf2 file"),
+        .slicer => |*sl| if (sl.slice_count == 0) return w.writeAll(if (sl.hasAudio()) "  then :chop to make slices" else "  then :load to choose a sample"),
+        else => {},
+    }
+    const drums = app.session.racks.items[track].instrument == .drum_machine;
+    if (drums and app.modal.octave == 4)
+        try w.writeAll("  d/r/t pads 1/3/5")
+    else
+        try w.writeAll("  a/q rows play");
+    try w.print("  z/x octave {d}", .{app.modal.octave});
+    if (app.view != .tracks) try w.writeAll("  space rec/stop");
+}
+
 pub fn hasPriorityStatus(app: anytype) bool {
     return app.stem_job != null or (app.status_priority and app.status_len != 0);
 }
@@ -83,6 +110,7 @@ pub fn drawTracksStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Writer) 
     // row position - display rows (tracks + groups) + 1 for master
     try w.writeAll(dim ++ "  " ++ rst);
     try w.print("{d}/{d}", .{ app.track_row + 1, app.track_rows_len + 1 });
+    if (app.modal.mode == .insert) return writeInsertStatus(app, w);
     try w.writeAll(dim ++ "  oct " ++ rst);
     try w.print("{d}", .{app.modal.octave});
     if (app.modal.count > 0) try w.print("  {d}", .{app.modal.count});
@@ -98,8 +126,8 @@ pub fn drawTracksStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Writer) 
         } else if (app.cursorTrack()) |ti| {
             const track = app.session.project.tracks.items[ti];
             switch (std.meta.activeTag(app.session.racks.items[ti].instrument)) {
-                .empty => try w.writeAll("enter instrument  a add track  ? help"),
-                .audio => try w.writeAll("r arm  space record  :load  ? help"),
+                .empty => try w.writeAll("enter instrument  a add track  ? help  :quit"),
+                .audio => try w.writeAll("enter edit  :import-audio  r arm  space record"),
                 // Solo and arm are as reachable as mute (see ui/help.zig's
                 // `S`/`r`), and the GUI puts all three on every row as
                 // buttons - the footer used to name only mute.
@@ -123,7 +151,7 @@ pub fn drawAudioStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Writer) !
     try writeViewBadge(right, "AUDIO", app.modal.mode);
     try writeStatus(w, app);
     if (app.status_len > 0) return;
-    try w.writeAll(dim ++ "  " ++ rst ++ "j/k regions  [/] take  s sampler  c slicer  n normalize  v reverse  x FX  -/+ gain  </> pan  r arm  a arrangement  i import");
+    try w.writeAll(dim ++ "  " ++ rst ++ "i import  j/k regions  [/] take  x FX  esc back  ? help");
 }
 
 fn writeNoteLength(w: *std.Io.Writer, ticks: u16) !void {
@@ -154,7 +182,11 @@ pub fn drawDrumStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Writer) !v
     try right.print(bcyn ++ "{s}" ++ rst ++ "  ", .{app.drum_grid.label()});
     try writeViewBadge(right, "DRUM", app.modal.mode);
     try writeStepTarget(app, w, app.drum_track, dm.variant);
+    if (app.modal.mode == .insert) return writeInsertStatus(app, w);
     try writeStatus(w, app);
+    if (app.modal.mode == .normal and !dm.stepActive(@intCast(p), s)) {
+        try w.writeAll(if (padOf(dm, @intCast(p)).samples.len == 0) "  f kits  :load sample" else "  n hit + advance  enter toggle");
+    }
     try w.writeAll(dim ++ "  pad " ++ rst);
     try w.print("{d}/{d}", .{ p + 1, DrumMachine.max_pads });
     try w.writeAll(dim ++ "  bars " ++ rst);
@@ -226,6 +258,7 @@ pub fn drawSlicerStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Writer) 
     try right.print(bcyn ++ "{s}" ++ rst ++ "  ", .{app.slicer_grid.label()});
     try writeViewBadge(right, "SLICER", app.modal.mode);
     try writeStepTarget(app, w, app.slicer_track, sl.variant);
+    if (app.modal.mode == .insert) return writeInsertStatus(app, w);
     try writeStatus(w, app);
     if (sl.slice_count == 0) {
         try w.writeAll(dim ++ "  no slices  " ++ rst);
@@ -301,25 +334,24 @@ pub fn drawSlicerStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Writer) 
     }
 }
 
-/// Shared footer keeps selection views inside the same status contract as the
-/// editors: mode and identity stay visible while filtering or showing errors.
+/// A long message from the previous view can fill a narrow footer. Keep
+/// the exit key first, then live feedback before the remaining hints.
 pub fn drawPickerStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Writer, label: []const u8, action: []const u8, filterable: bool) !void {
     try writeModeBadge(w, app);
     try writeViewBadge(right, label, app.modal.mode);
+    try w.writeAll("  esc cancel");
     try writeStatus(w, app);
-    try w.writeAll(dim ++ "  " ++ rst ++ "j/k move  g/G ends");
+    try w.print("  enter {s}  j/k move", .{action});
     if (filterable) try w.writeAll("  / filter");
-    try w.print("  enter {s}  esc cancel", .{action});
+    try w.writeAll("  g/G ends");
 }
 
-/// Help's footer status row: the live `/` prompt while typing, otherwise
-/// mode badge + any pending status message + the key hints - same
-/// message-before-hints clamp ordering views/browser.zig documents.
 pub fn drawHelpStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Writer) !void {
     try writeModeBadge(w, app);
     try writeViewBadge(right, "HELP", app.modal.mode);
+    try w.writeAll("  esc close");
     try writeStatus(w, app);
-    try w.writeAll(dim ++ "  " ++ rst ++ "j/k scroll  d/u page  {/} section  g/G ends  / search  n/N repeat  ?/esc close");
+    try w.writeAll("  / search  n/N repeat  j/k scroll  {/} section  g/G ends");
 }
 
 pub fn drawFxStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Writer, target: spectrum_ed.EqTarget) !void {
@@ -432,6 +464,8 @@ pub fn drawPianoRollStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Write
     try writeModeBadge(w, app);
     try right.print(bcyn ++ "{s}" ++ rst ++ "  ", .{app.pianoGridLabel()});
     try writeViewBadge(right, "PIANO", app.modal.mode);
+    if (app.modal.mode == .insert) return writeInsertStatus(app, w);
+    if (app.piano_stamp and app.status_len > 0) return writeStatus(w, app);
     try w.writeAll(dim ++ "  " ++ rst);
     try w.print("{s}", .{label});
     try w.writeAll(dim ++ "  pos " ++ rst);
@@ -558,10 +592,12 @@ pub fn drawSamplerStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Writer)
         try w.writeAll(app.status_buf[0..app.status_len]);
     } else if (is_slice and app.slicerInst().slice_count == 0) {
         try w.writeAll(dim ++ "  enter grid  :chop  :slice <n>" ++ rst);
+    } else if (is_drum and pad.samples.len == 0) {
+        try w.writeAll(dim ++ "  enter load  p steps  esc back" ++ rst);
     } else if (pad.samples.len == 0) {
         try w.writeAll(dim ++ "  enter load  e/esc back" ++ rst);
     } else if (is_drum or is_slice) {
-        try w.writeAll(dim ++ "  j/k param  h/l adjust  []/J/K select  a hear  p steps" ++ rst);
+        try w.writeAll(dim ++ "  p steps  a hear  j/k param  h/l adjust  []/J/K select" ++ rst);
     } else {
         try w.writeAll(dim ++ "  j/k param  h/l adjust  a hear  p piano" ++ rst);
     }
@@ -616,6 +652,17 @@ pub fn drawArrangementStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Wri
         bar_pos.bar + 1,
         (cursor_tick - bar_pos.start_tick) / ws.time_grid.ticks_per_beat + 1,
     });
+    try writeStatus(w, app);
+    const lane_at_cursor = app.session.arrangement.lane(app.cursor);
+    if (lane_at_cursor) |lane| {
+        if (lane.clips.items.len == 0 and app.cursor < app.session.racks.items.len) {
+            try w.writeAll(switch (app.session.racks.items[app.cursor].instrument) {
+                .audio => "  i import audio",
+                .empty => "  tab tracks  enter instrument",
+                else => "  enter place pattern",
+            });
+        }
+    }
     try w.writeAll(dim ++ "  track " ++ rst);
     const p = &app.session.project;
     try w.print("{d}/{d}", .{ app.cursor + 1, p.tracks.items.len });
@@ -647,7 +694,7 @@ pub fn drawArrangementStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Wri
         }
     }
 
-    if (app.session.arrangement.lane(app.cursor)) |lane| {
+    if (lane_at_cursor) |lane| {
         if (lane.clipAt(cursor_tick)) |clip| {
             // Bars, like the ruler this row sits under - the span used to
             // print as raw ticks, which is an internal unit.
@@ -670,8 +717,6 @@ pub fn drawArrangementStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Wri
             try w.writeAll(dim ++ "  e " ++ rst ++ "new phrase here");
         }
     }
-
-    try writeStatus(w, app);
 }
 
 pub fn drawFileBrowserStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Writer) !void {
@@ -687,11 +732,11 @@ pub fn drawFileBrowserStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Wri
     } else if (app.browser_bookmark_mode) {
         try w.writeAll(dim ++ "  " ++ rst ++ "enter jump  d remove  esc back");
     } else {
+        try w.writeAll(dim ++ "  " ++ rst ++ "esc cancel  enter open  h parent");
         if (app.browser_purpose == .load_pad) try w.writeAll("  f factory drums");
-        try w.writeAll(dim ++ "  " ++ rst ++ "enter open  / search");
         if (app.browser_purpose.canAudition()) try w.writeAll("  a audition");
         if (app.browser_purpose.canMultiSelect()) try w.writeAll("  v select");
-        try w.writeAll("  B locations  esc cancel");
+        try w.writeAll("  / search  B locations");
     }
 }
 
@@ -788,15 +833,16 @@ fn writeAutomationValue(w: *std.Io.Writer, target: automation_ed.AutomationFocus
 pub fn drawPresetPickerStatus(app: anytype, w: *std.Io.Writer, right: *std.Io.Writer) !void {
     try writeModeBadge(w, app);
     try writeViewBadge(right, "PRESETS", app.modal.mode);
+    try w.writeAll("  esc close");
     try writeStatus(w, app);
-    try w.writeAll(dim ++ "  " ++ rst ++ "j/k move");
+    try w.writeAll("  j/k move");
+    if (app.preset_picker_kind == .drum_hit)
+        return w.writeAll("  tab load + next pad  enter load  a audition  / filter  [ ] kit  f files");
+    try w.writeAll("  enter apply  / filter");
     switch (app.preset_picker_kind) {
         .synth => try w.writeAll("  a audition C3"),
-        .drum_hit => return w.writeAll("  tab load + next pad  enter load  a audition  / filter  [ ] kit  f files"),
         .soundfont, .acoustic => try w.writeAll("  a audition"),
-        .drum => {},
+        .drum, .drum_hit => {},
     }
-    try w.writeAll("  enter apply  / filter");
-    if (app.preset_picker_kind == .drum or app.preset_picker_kind == .synth) try w.writeAll("  d delete save");
-    try w.writeAll("  esc close");
+    if (app.preset_picker_kind == .drum or app.preset_picker_kind == .synth) try w.writeAll("  d delete saved");
 }
